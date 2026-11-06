@@ -1,8 +1,9 @@
 //! File logging with size-capped files and a bounded file count.
 //!
 //! `tracing-appender` rotates by time only, so this module provides a small
-//! size-rotating writer and plugs it into `tracing-appender`'s non-blocking
-//! worker.
+//! size-rotating writer. It is used synchronously (no background worker):
+//! every record reaches the file before the logging call returns, so a crash
+//! or kill loses nothing.
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
@@ -14,9 +15,29 @@ pub const LOG_MAX_FILE_BYTES: u64 = 5 * 1024 * 1024;
 const PREFIX: &str = "champtkd";
 const SUFFIX: &str = "log";
 
-/// Keep alive for the whole process lifetime so buffered logs are flushed.
+/// Keep alive for the whole process lifetime. Writes are synchronous, so
+/// dropping it loses nothing; it is kept so callers need not change.
 pub struct LogGuard {
-    _guard: tracing_appender::non_blocking::WorkerGuard,
+    _private: (),
+}
+
+const PANIC_FILE: &str = "panic.log";
+const PANIC_MAX_BYTES: u64 = 256 * 1024;
+
+/// Appends `message` to `panic.log` in `dir`, synchronously. The file is
+/// restarted when it grows past `PANIC_MAX_BYTES`.
+pub fn append_panic(dir: &Path, message: &str) -> io::Result<()> {
+    let path = dir.join(PANIC_FILE);
+    let too_big = fs::metadata(&path).map(|m| m.len() >= PANIC_MAX_BYTES).unwrap_or(false);
+    let mut f = if too_big {
+        File::create(&path)?
+    } else {
+        OpenOptions::new().create(true).append(true).open(&path)?
+    };
+    f.write_all(message.as_bytes())?;
+    f.write_all(b"
+")?;
+    f.sync_all()
 }
 
 /// Parses `champtkd.<index>.log` into its numeric index.
@@ -111,10 +132,12 @@ pub fn init(dir: &Path) -> io::Result<LogGuard> {
     let writer = SizeRotatingWriter::new(dir, LOG_MAX_FILE_BYTES)?;
     // A new file may have been created; keep the count within bounds.
     let _ = prune(dir);
-    let (nb, guard) = tracing_appender::non_blocking(writer);
     // Ignore an already-installed global subscriber (e.g. a second init in tests).
-    let _ = tracing_subscriber::fmt().with_writer(nb).with_ansi(false).try_init();
-    Ok(LogGuard { _guard: guard })
+    let _ = tracing_subscriber::fmt()
+        .with_writer(std::sync::Mutex::new(writer))
+        .with_ansi(false)
+        .try_init();
+    Ok(LogGuard { _private: () })
 }
 
 #[cfg(test)]
@@ -122,6 +145,36 @@ mod tests {
     use super::*;
     use std::io::Write;
 
+    #[test]
+    fn append_panic_appends_to_file() {
+        let d = tempfile::tempdir().unwrap();
+        append_panic(d.path(), "first").unwrap();
+        append_panic(d.path(), "second").unwrap();
+        let text = std::fs::read_to_string(d.path().join("panic.log")).unwrap();
+        assert_eq!(text, "first
+second
+");
+    }
+    #[test]
+    fn append_panic_restarts_oversized_file() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::write(d.path().join("panic.log"), vec![b'x'; PANIC_MAX_BYTES as usize]).unwrap();
+        append_panic(d.path(), "fresh").unwrap();
+        let text = std::fs::read_to_string(d.path().join("panic.log")).unwrap();
+        assert_eq!(text, "fresh
+");
+    }
+    #[test]
+    fn written_line_is_on_disk_without_dropping_writer() {
+        let d = tempfile::tempdir().unwrap();
+        let mut w = SizeRotatingWriter::new(d.path(), 1024).unwrap();
+        w.write_all(b"hello
+").unwrap();
+        let text = std::fs::read_to_string(d.path().join("champtkd.000000.log")).unwrap();
+        assert_eq!(text, "hello
+");
+        drop(w);
+    }
     #[test]
     fn prune_keeps_at_most_max_files() {
         let d = tempfile::tempdir().unwrap();
@@ -147,8 +200,7 @@ mod tests {
     fn init_works_in_cyrillic_path() {
         let d = tempfile::tempdir().unwrap();
         let p = d.path().join("Журналы турнира");
-        let guard = init(&p).unwrap();
-        drop(guard);
+        let _guard = init(&p).unwrap();
         let has_log = std::fs::read_dir(&p)
             .unwrap()
             .any(|e| e.unwrap().path().extension().is_some_and(|x| x == "log"));

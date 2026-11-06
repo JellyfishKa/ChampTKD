@@ -19,6 +19,8 @@ legacy/tools/        bat-файлы запуска старой программ
 
 ```
 cargo test --workspace
-npm ci
+cd apps/desktop
+npm ci            # инструменты Tauri (пакет apps/desktop)
+npm --prefix ui ci # интерфейс (отдельный пакет apps/desktop/ui)
 npm run tauri dev
 ```

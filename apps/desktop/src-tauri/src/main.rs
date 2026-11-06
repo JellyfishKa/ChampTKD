@@ -1,37 +1,60 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-use std::path::PathBuf;
-
 use champtkd_desktop::commands::{self, AppState};
-use champtkd_desktop::{logging, settings};
+use champtkd_desktop::{logging, paths, settings};
 use tauri::{Manager, RunEvent};
-
-/// Per-user directory root, mirroring where Tauri puts app data on Windows.
-fn base_dir(var: &str) -> PathBuf {
-    std::env::var_os(var)
-        .map(PathBuf::from)
-        .unwrap_or_else(std::env::temp_dir)
-}
 
 fn main() {
     let context = tauri::generate_context!();
     let id = context.config().identifier.clone();
-    let log_dir = base_dir("LOCALAPPDATA").join(&id).join("logs");
-    let config_dir = base_dir("APPDATA").join(&id);
 
-    // Logging first, so everything after it is recorded. A broken log
-    // directory must not stop the program from starting.
-    let guard = logging::init(&log_dir).ok();
+    // Startup problems are collected, printed to stderr at once and logged
+    // as warnings as soon as logging works. None of them stops startup.
+    let mut warnings: Vec<String> = Vec::new();
+    let (local, local_fallback) = paths::base_dir_from(std::env::var_os("LOCALAPPDATA"));
+    let (roaming, roaming_fallback) = paths::base_dir_from(std::env::var_os("APPDATA"));
+    if local_fallback {
+        warnings.push("LOCALAPPDATA is not set; logs go to the temp directory".into());
+    }
+    if roaming_fallback {
+        warnings.push("APPDATA is not set; settings go to the temp directory".into());
+    }
+    let log_dir = local.join(&id).join("logs");
+    let config_dir = roaming.join(&id);
+
+    let guard = match logging::init(&log_dir) {
+        Ok(g) => Some(g),
+        Err(e) => {
+            warnings.push(format!("cannot start logging in {}: {e}", log_dir.display()));
+            None
+        }
+    };
+    if let Err(e) = std::fs::create_dir_all(&config_dir) {
+        warnings.push(format!("cannot create {}: {e}", config_dir.display()));
+    }
+    for w in &warnings {
+        eprintln!("ChampTKD: {w}");
+    }
+
+    // The panic text is written to disk synchronously, independent of the
+    // log pipeline, then also logged and passed on to the default hook.
     std::panic::set_hook(Box::new({
         let previous = std::panic::take_hook();
+        let log_dir = log_dir.clone();
         move |info| {
-            tracing::error!("panic: {info}");
+            let text = format!("panic: {info}");
+            if let Err(e) = logging::append_panic(&log_dir, &text) {
+                eprintln!("ChampTKD: cannot write panic.log: {e}");
+            }
+            tracing::error!("{text}");
             previous(info);
         }
     }));
     tracing::info!("ChampTKD {} starting", env!("CARGO_PKG_VERSION"));
+    for w in &warnings {
+        tracing::warn!("{w}");
+    }
 
-    let _ = std::fs::create_dir_all(&config_dir);
     let state = AppState::new(config_dir.clone(), settings::load(&config_dir));
 
     let app = tauri::Builder::default()
