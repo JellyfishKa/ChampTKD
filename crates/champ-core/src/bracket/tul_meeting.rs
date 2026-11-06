@@ -185,7 +185,7 @@ impl Bracket {
                 VoteDecision::Tie => AttemptOutcome::Tie,
             }
         };
-        self.record_attempt(
+        self.store_attempt(
             key,
             Attempt {
                 seq,
@@ -1282,6 +1282,71 @@ mod tests {
             .unwrap();
         let back: Bracket = serde_json::from_str(&serde_json::to_string(&b).unwrap()).unwrap();
         assert_eq!(back, b);
+    }
+
+    // --- Passes enter through the meeting only (P25) ---
+
+    fn pass_attempt(seq: u8, kind: TulPassKind, outcome: AttemptOutcome) -> Attempt {
+        Attempt {
+            seq,
+            scores: AttemptScores::Tul(pass(kind, "Чон-Джи", RED_3_BLUE_2)),
+            outcome,
+            duration_seconds: None,
+        }
+    }
+
+    #[test]
+    fn record_attempt_refuses_a_tul_pass() {
+        let mut b = two_entrants();
+        let before = b.clone();
+        let red_wins = AttemptOutcome::Winner {
+            side: Side::Red,
+            method: WinMethod::JudgesVotes,
+        };
+        for attempt in [
+            pass_attempt(1, Regular, AttemptOutcome::Tie),
+            pass_attempt(1, Regular, red_wins.clone()),
+            pass_attempt(1, TieBreak, red_wins),
+        ] {
+            assert_eq!(
+                b.record_attempt(K, attempt),
+                Err(BracketError::TulPassNeedsMeeting(K))
+            );
+            assert_eq!(b, before);
+        }
+    }
+
+    #[test]
+    fn a_change_after_a_pass_leaves_count_and_status_alone() {
+        let mut b = filled(2, 4);
+        let tied = b
+            .record_tul_pass(SEMI_0, 1, pass(Regular, "Чон-Джи", ALL_TIE), ONE)
+            .unwrap();
+        assert_eq!(
+            change(&mut b, TulCountScope::Round(2), TWO),
+            Ok(vec![SEMI_0])
+        );
+        assert_eq!(b.tuls_for(SEMI_0, ONE), Ok(ONE));
+        assert_eq!(b.tul_status(SEMI_0, ONE), Ok(tied));
+        assert_eq!(
+            b.record_tul_pass(SEMI_0, 2, pass(Regular, "Дан-Гун", ALL_TIE), ONE),
+            Err(BracketError::TieBreakRequired(SEMI_0))
+        );
+    }
+
+    #[test]
+    fn a_non_pass_attempt_does_not_freeze_the_count() {
+        let mut b = two_entrants();
+        let tie = Attempt {
+            seq: 1,
+            scores: AttemptScores::None,
+            outcome: AttemptOutcome::Tie,
+            duration_seconds: None,
+        };
+        b.record_attempt(K, tie).unwrap();
+        assert_eq!(b.bout(K).unwrap().tuls_required, None);
+        assert_eq!(b.tuls_for(K, ONE), Ok(ONE));
+        assert_eq!(b.tuls_for(K, TWO), Ok(TWO));
     }
 
     #[test]

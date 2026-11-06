@@ -241,8 +241,21 @@ impl Bracket {
     /// `Ok(Some(side))` when the bout is now decided. Replays are safe: an attempt equal to the
     /// stored one with the same seq changes nothing. A different one with a stored seq, a seq below
     /// the last stored, or any new attempt on a decided bout gives `AlreadyDecided`. On any error
-    /// the bracket is unchanged.
+    /// the bracket is unchanged. A tul pass goes through `record_tul_pass`, which keeps the
+    /// sequence of a meeting and freezes its count: here it gives `TulPassNeedsMeeting`.
     pub fn record_attempt(
+        &mut self,
+        key: BoutKey,
+        attempt: Attempt,
+    ) -> Result<Option<Side>, BracketError> {
+        if matches!(attempt.scores, AttemptScores::Tul(_)) {
+            return Err(BracketError::TulPassNeedsMeeting(key));
+        }
+        self.store_attempt(key, attempt)
+    }
+
+    /// The path of every attempt: the checks of `record_attempt`, the vote check, advancement.
+    pub(super) fn store_attempt(
         &mut self,
         key: BoutKey,
         attempt: Attempt,
@@ -996,15 +1009,15 @@ mod tests {
         let cards = [(80, 70), (80, 70), (80, 70), (60, 90), (60, 90)];
         let pass = || tul_pass(TulPassKind::Regular, cards);
         assert_eq!(
-            b.record_attempt(k, tul(1, pass(), won(Side::Blue, WinMethod::JudgesVotes))),
+            b.store_attempt(k, tul(1, pass(), won(Side::Blue, WinMethod::JudgesVotes))),
             Err(BracketError::OutcomeContradictsVotes(k))
         );
         assert_eq!(
-            b.record_attempt(k, tul(1, pass(), AttemptOutcome::Tie)),
+            b.store_attempt(k, tul(1, pass(), AttemptOutcome::Tie)),
             Err(BracketError::OutcomeContradictsVotes(k))
         );
         assert_eq!(
-            b.record_attempt(k, tul(1, pass(), won(Side::Red, WinMethod::JudgesVotes))),
+            b.store_attempt(k, tul(1, pass(), won(Side::Red, WinMethod::JudgesVotes))),
             Ok(Some(Side::Red))
         );
     }
@@ -1021,11 +1034,11 @@ mod tests {
             TulPassKind::Regular,
             [(80, 80), (80, 80), (80, 80), (60, 80), (60, 80)],
         );
-        b.record_attempt(k, tul(1, first, AttemptOutcome::Continues))
+        b.store_attempt(k, tul(1, first, AttemptOutcome::Continues))
             .unwrap();
         // The second pass alone goes to blue; the sums go to red.
         assert_eq!(
-            b.record_attempt(k, tul(2, second, won(Side::Red, WinMethod::JudgesVotes))),
+            b.store_attempt(k, tul(2, second, won(Side::Red, WinMethod::JudgesVotes))),
             Ok(Some(Side::Red))
         );
     }
@@ -1039,10 +1052,10 @@ mod tests {
             TulPassKind::TieBreak,
             [(70, 80), (70, 80), (70, 80), (60, 50), (60, 50)],
         );
-        b.record_attempt(k, tul(1, tied, AttemptOutcome::Tie))
+        b.store_attempt(k, tul(1, tied, AttemptOutcome::Tie))
             .unwrap();
         assert_eq!(
-            b.record_attempt(
+            b.store_attempt(
                 k,
                 tul(2, tie_break, won(Side::Blue, WinMethod::JudgesVotes))
             ),

@@ -252,6 +252,8 @@ pub enum BracketError {
     NoSuchRound(u8),
     #[error("bout has already started")]
     BoutAlreadyStarted(BoutKey),
+    #[error("a tul pass goes through the tul meeting")]
+    TulPassNeedsMeeting(BoutKey),
 }
 
 /// A bout with anything recorded on it; such a bout pins its subtree and keeps its entry.
