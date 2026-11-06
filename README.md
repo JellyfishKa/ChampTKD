@@ -18,9 +18,12 @@ legacy/tools/        bat-файлы запуска старой программ
 Требования: Rust (stable, см. `rust-toolchain.toml`; цели `x86_64-pc-windows-msvc` и `i686-pc-windows-msvc` подтягиваются автоматически), Node.js с npm и MSVC Build Tools.
 
 ```
+npm --prefix apps/desktop/ui ci      # интерфейс (отдельный пакет apps/desktop/ui)
+npm --prefix apps/desktop/ui run build # cargo собирает приложение только при наличии ui/dist
 cargo test --workspace
 cd apps/desktop
 npm ci            # инструменты Tauri (пакет apps/desktop)
-npm --prefix ui ci # интерфейс (отдельный пакет apps/desktop/ui)
 npm run tauri dev
 ```
+
+Минимальная версия Windows: Windows 10 (версия 1709 и новее) или Windows Server 2016; Windows 7 и 8 в первую версию сознательно не входят. Источники: список поддерживаемых систем WebView2 (learn.microsoft.com/microsoft-edge/webview2) и таблица tier 1 целей Rust `x86_64-pc-windows-msvc` и `i686-pc-windows-msvc` («Windows 10+», doc.rust-lang.org/rustc/platform-support.html); документация Tauri 2 заявляет Windows 7+, но это ограничивается двумя предыдущими источниками.
