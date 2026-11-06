@@ -81,6 +81,12 @@ pub const FIRST_TECHNICAL_TIMER_RUNS: bool = false;
 /// carries over and one more judge would finish.
 pub const FIRST_TECHNICAL_ZEROES_BOARD: bool = true;
 
+/// First technical ends as soon as `decide` on the cumulative cards has a winner, also through a
+/// warning, a third remark or a cancel. Documents the behaviour; no code reads it.
+/// Open question: 09-judging-rules 2.1 (T32) says at least two judges simultaneously and gives no
+/// window; 07-firmware-analysis 8 says the bout ends when votes diverge.
+pub const FIRST_TECHNICAL_FINISH_IS_CUMULATIVE: bool = true;
+
 /// Ticks between the 9 and 0 changes of the round number in a first-technical round.
 /// Open question: the manual gives "номер раунда меняется 0/9" but not the speed [Г].
 pub const FIRST_TECHNICAL_ROUND_TOGGLE_TICKS: u64 = 50;

@@ -171,7 +171,8 @@ proptest! {
     }
 }
 
-/// The operator's way through any bout: `Start` wherever it is due, two judges in first technical.
+/// The operator's way through any bout: `Start` wherever it is due, judges pressing in first
+/// technical.
 fn drive_to_the_end(e: &mut Engine) -> bool {
     for _ in 0..30 {
         if e.phase() == Phase::Finished {
@@ -185,7 +186,8 @@ fn drive_to_the_end(e: &mut Engine) -> bool {
             e.apply(Input::Timekeeper(TkButton::Start));
         }
         if e.phase() == Phase::Running && e.state().round_kind == RoundKind::FirstTechnical {
-            for judge in [1, 2] {
+            // Three judges: one card may hold a lead too large to overtake here.
+            for judge in [1, 2, 3] {
                 e.apply(Input::Judge {
                     judge: JudgeId::new(judge).unwrap(),
                     button: JudgeButton::Point {
