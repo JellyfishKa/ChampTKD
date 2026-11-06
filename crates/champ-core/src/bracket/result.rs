@@ -6,8 +6,8 @@ use serde::{Deserialize, Serialize};
 
 use super::tul_meeting::tul_passes;
 use super::{
-    is_played, tul_votes, BoutKey, Bracket, BracketError, Outcome, Slot, SlotRef, TeamMatch,
-    TulPass, TulPassKind,
+    is_played, tul_votes, BoutKey, Bracket, BracketError, Outcome, PlannedTul, Slot, SlotRef,
+    TeamMatch, TulPass, TulPassKind,
 };
 use crate::{
     DivisionEntryId, JudgeTotal, ProtestId, Side, SideStats, TulsPerMeeting, VoteDecision,
@@ -136,6 +136,8 @@ pub struct Bout {
     pub reverted: Vec<RevertedResult>,
     /// Frozen by the first pass of the current result; `None` until started.
     pub tuls_required: Option<TulsPerMeeting>,
+    /// Sorted by `pass_no`.
+    pub planned_tuls: Vec<PlannedTul>,
 }
 
 /// The votes of one tul attempt: regular passes are voted together on each judge's sum, a tie-break
@@ -210,13 +212,30 @@ impl Bracket {
         self.bouts.get(&key).ok_or(BracketError::NoSuchBout(key))
     }
 
-    /// Red and blue, known so far; a pair in range need not be complete.
+    /// Red and blue, known so far; red is the top entrant of the pair. A pair in range need not be
+    /// complete.
     pub fn bout_entrants(
         &self,
         key: BoutKey,
     ) -> Result<(Option<DivisionEntryId>, Option<DivisionEntryId>), BracketError> {
         let [red, blue] = self.pair_slots(key).ok_or(BracketError::NoSuchBout(key))?;
         Ok((red.entrant, blue.entrant))
+    }
+
+    /// The red slot and the blue slot of a pair in range. `ThirdPlace` has its own slots, so it
+    /// gives where its entrants lost: red the loser of semifinal pair 0, blue of pair 1, whichever
+    /// side each had there; `BoutNotReady` until both are known.
+    pub fn bout_sides(&self, key: BoutKey) -> Result<(SlotRef, SlotRef), BracketError> {
+        if self.pair_slots(key).is_none() {
+            return Err(BracketError::NoSuchBout(key));
+        }
+        let sides = match key.sides() {
+            Some([red, blue]) => Some((red, blue)),
+            None => self
+                .semifinal_loser_slot(0)
+                .zip(self.semifinal_loser_slot(1)),
+        };
+        sides.ok_or(BracketError::BoutNotReady(key))
     }
 
     /// `Ok(Some(side))` when the bout is now decided. Replays are safe: an attempt equal to the

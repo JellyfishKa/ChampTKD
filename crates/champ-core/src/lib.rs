@@ -22,11 +22,11 @@ pub use bracket::{
     draw, legacy_layout, min_possible_conflicts, pair_order, places, round_one_conflicts,
     seed_order, separation_key, traditional_time_ok, tul_votes, Attempt, AttemptOutcome,
     AttemptScores, Bout, BoutKey, BoutPosition, Bracket, BracketError, DrawEntrant, DrawReport,
-    DrawRuleNote, ForfeitReason, JudgeTulScore, ManualSeed, Medal, Outcome, Place, RevertCause,
-    RevertedResult, RoundStage, Slot, SlotRef, SparringScores, TeamBout, TeamBoutResult,
-    TeamExtraBout, TeamExtraResult, TeamMatch, TeamMatchStatus, TeamScore, TulCountChange,
-    TulCountScope, TulMeetingStatus, TulPass, TulPassKind, WinMethod, TEAM_FORFEIT_VOTES,
-    TEAM_REGULAR_BOUTS, TRADITIONAL_MAX_SECONDS, TRADITIONAL_MIN_SECONDS,
+    DrawRuleNote, ForfeitReason, JudgeTulScore, ManualSeed, Medal, Outcome, Place, PlannedTul,
+    RevertCause, RevertedResult, RoundStage, Slot, SlotRef, SparringScores, TeamBout,
+    TeamBoutResult, TeamExtraBout, TeamExtraResult, TeamMatch, TeamMatchStatus, TeamScore,
+    TulCountChange, TulCountScope, TulMeetingStatus, TulPass, TulPassKind, WinMethod,
+    TEAM_FORFEIT_VOTES, TEAM_REGULAR_BOUTS, TRADITIONAL_MAX_SECONDS, TRADITIONAL_MIN_SECONDS,
 };
 pub use division::{
     move_entrant, Division, DivisionEntry, DivisionError, DivisionFormat, DivisionState,
@@ -58,8 +58,8 @@ pub use tournament::{
     DEFAULT_POWER_STRIKES, DEFAULT_TEAM_ABSENT_PENALTY, DEFAULT_WEIGH_IN_TOLERANCE_G,
 };
 pub use tul::{
-    draw_tie_tul, tie_pool, tul_catalogue, tul_ceiling, Tenths, TieTulDraw, TulInfo, TulKind,
-    TulName, TulScore, TulSelection,
+    draw_meeting_tul, draw_tie_tul, meeting_pool, tie_pool, tul_catalogue, tul_ceiling, Tenths,
+    TieTulDraw, TulInfo, TulKind, TulName, TulScore, TulSelection,
 };
 pub use votes::{
     deduction, penalties_disqualify, sparring_tally, vote_from_points, JudgeTotal, Side, SideStats,

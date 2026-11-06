@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
-use crate::{DivisionEntryId, DivisionState};
+use crate::{DivisionEntryId, DivisionState, Side};
 
 pub mod draw;
 pub mod places;
@@ -30,8 +30,8 @@ pub use team_match::{
     TeamMatchStatus, TeamScore, TEAM_FORFEIT_VOTES, TEAM_REGULAR_BOUTS,
 };
 pub use tul_meeting::{
-    traditional_time_ok, tul_votes, JudgeTulScore, TulCountChange, TulCountScope, TulMeetingStatus,
-    TulPass, TulPassKind, TRADITIONAL_MAX_SECONDS, TRADITIONAL_MIN_SECONDS,
+    traditional_time_ok, tul_votes, JudgeTulScore, PlannedTul, TulCountChange, TulCountScope,
+    TulMeetingStatus, TulPass, TulPassKind, TRADITIONAL_MAX_SECONDS, TRADITIONAL_MIN_SECONDS,
 };
 
 /// Round 0 = champion slot; round `r` has `2^r` slots; the parent of `(r, p)` is `(r-1, p/2)`.
@@ -42,6 +42,15 @@ pub struct SlotRef {
 }
 
 impl SlotRef {
+    /// Even position = red, the top of the pair; odd = blue.
+    pub fn side(self) -> Side {
+        if self.position.is_multiple_of(2) {
+            Side::Red
+        } else {
+            Side::Blue
+        }
+    }
+
     fn parent(self) -> Option<SlotRef> {
         let round = self.round.checked_sub(1)?;
         Some(SlotRef {
@@ -70,7 +79,8 @@ impl SlotRef {
     }
 }
 
-/// Main: red = `(round, 2·pair)`, blue = `(round, 2·pair+1)`, winner → `(round-1, pair)`.
+/// Main: red = `(round, 2·pair)`, blue = `(round, 2·pair+1)`, winner → `(round-1, pair)`. Red is
+/// the top entrant of the pair. `ThirdPlace`: red = the loser of semifinal pair 0.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum BoutKey {
     Main { round: u8, pair: u32 },
@@ -613,6 +623,7 @@ impl Bracket {
                         winner: None,
                         reverted: Vec::new(),
                         tuls_required: None,
+                        planned_tuls: Vec::new(),
                     },
                 );
             }
@@ -745,17 +756,22 @@ impl Bracket {
 
     /// Red slot of the third-place bout for pair 0, blue for pair 1; empty until that loser exists.
     fn semifinal_loser(&self, pair: u32) -> Slot {
-        let entrant = BoutKey::Main { round: 2, pair }
-            .sides()
-            .into_iter()
-            .flatten()
-            .filter_map(|r| self.slot(r).ok())
-            .find(|s| s.outcome == Outcome::Loss)
+        let entrant = self
+            .semifinal_loser_slot(pair)
+            .and_then(|r| self.slot(r).ok())
             .and_then(|s| s.entrant);
         Slot {
             entrant,
             outcome: Outcome::None,
         }
+    }
+
+    fn semifinal_loser_slot(&self, pair: u32) -> Option<SlotRef> {
+        BoutKey::Main { round: 2, pair }
+            .sides()
+            .into_iter()
+            .flatten()
+            .find(|&r| self.slot(r).is_ok_and(|s| s.outcome == Outcome::Loss))
     }
 
     fn set_slot(&mut self, r: SlotRef, slot: Slot) {
@@ -773,7 +789,7 @@ impl Bracket {
 mod tests {
     use super::result::{Attempt, AttemptOutcome, AttemptScores, RevertCause, RevertedResult};
     use super::*;
-    use crate::{ProtestId, Side, VoteTally};
+    use crate::{ProtestId, VoteTally};
 
     fn e(i: i64) -> DivisionEntryId {
         DivisionEntryId(i)
@@ -1637,6 +1653,60 @@ mod tests {
     }
 
     #[test]
+    fn even_positions_are_red() {
+        assert_eq!(s(3, 0).side(), Side::Red);
+        assert_eq!(s(3, 1).side(), Side::Blue);
+        assert_eq!(s(3, 2).side(), Side::Red);
+        assert_eq!(s(3, 3).side(), Side::Blue);
+    }
+
+    #[test]
+    fn bout_sides_are_red_slot_then_blue_slot() {
+        let mut b = filled(2, 4);
+        assert_eq!(b.bout_sides(pair(2, 1)), Ok((s(2, 2), s(2, 3))));
+        assert_eq!(
+            b.bout_sides(pair(1, 0)),
+            Ok((s(1, 0), s(1, 1))),
+            "a pair in range need not be complete"
+        );
+        let (red, blue) = b.bout_sides(pair(2, 1)).unwrap();
+        assert_eq!((red.side(), blue.side()), (Side::Red, Side::Blue));
+        assert_eq!(
+            b.bout_entrants(pair(2, 1)),
+            Ok((holder(&b, red), holder(&b, blue)))
+        );
+        for unknown in [pair(3, 0), pair(2, 2), BoutKey::ThirdPlace] {
+            assert_eq!(
+                b.bout_sides(unknown),
+                Err(BracketError::NoSuchBout(unknown))
+            );
+        }
+
+        b.set_third_place_match(true).unwrap();
+        assert_eq!(
+            b.bout_sides(BoutKey::ThirdPlace),
+            Err(BracketError::BoutNotReady(BoutKey::ThirdPlace))
+        );
+    }
+
+    #[test]
+    fn third_place_red_is_the_loser_of_semifinal_pair_0() {
+        let mut b = filled(2, 4);
+        b.set_third_place_match(true).unwrap();
+        b.decide(pair(2, 1), Side::Red, WinMethod::ManualEntry)
+            .unwrap();
+        b.decide(pair(2, 0), Side::Blue, WinMethod::ManualEntry)
+            .unwrap();
+        assert_eq!(b.bout_sides(BoutKey::ThirdPlace), Ok((s(2, 0), s(2, 3))));
+        let (red, blue) = b.bout_sides(BoutKey::ThirdPlace).unwrap();
+        assert_eq!(
+            b.bout_entrants(BoutKey::ThirdPlace),
+            Ok((holder(&b, red), holder(&b, blue)))
+        );
+        assert_eq!(holder(&b, red), Some(e(1)));
+    }
+
+    #[test]
     fn third_place_key_and_data_types_serialise() {
         let mut b = Bracket::empty(2);
         let bout = Bout {
@@ -1665,6 +1735,7 @@ mod tests {
             winner: None,
             reverted: vec![],
             tuls_required: None,
+            planned_tuls: vec![],
         };
         b.bouts.insert(BoutKey::ThirdPlace, bout);
         let back: Bracket = serde_json::from_str(&serde_json::to_string(&b).unwrap()).unwrap();

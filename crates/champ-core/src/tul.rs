@@ -114,6 +114,16 @@ pub fn tie_pool(a: Qualification, b: Qualification) -> Vec<TulName> {
         .collect()
 }
 
+/// What may be drawn before a bout: like `tie_pool`, except that the 8 gup tie exception does not
+/// apply, so 8 gup performs only Чон-Джи.
+pub fn meeting_pool(a: Qualification, b: Qualification) -> Vec<TulName> {
+    if ceiling_ladder(a.min(b)) == CHON_JI_LADDER {
+        vec![TulName(NAMES[usize::from(CHON_JI_LADDER)].to_string())]
+    } else {
+        tie_pool(a, b)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TieTulDraw {
     pub tul: TulName,
@@ -136,6 +146,11 @@ pub fn draw_tie_tul(pool: &[TulName], performed: &[TulName], seed: u64) -> Optio
         tul: t.clone(),
         repeated: true,
     })
+}
+
+/// The rule of `draw_tie_tul`; `performed` = earlier tuls of this meeting.
+pub fn draw_meeting_tul(pool: &[TulName], performed: &[TulName], seed: u64) -> Option<TieTulDraw> {
+    draw_tie_tul(pool, performed, seed)
 }
 
 /// How the tul of a pass was chosen; `Manual` = the paper cards (09 section 3.3).
@@ -300,6 +315,62 @@ mod tests {
             draw_tie_tul(&pool, &performed, 7),
             draw_tie_tul(&pool, &performed, 7)
         );
+    }
+
+    #[test]
+    fn meeting_pool_is_by_the_junior_without_the_eighth_gup_exception() {
+        assert_eq!(
+            names(&meeting_pool(q_gup(10), q_gup(10))),
+            ["Са Джу Джириги"]
+        );
+        assert_eq!(
+            names(&meeting_pool(q_gup(9), q_gup(9))),
+            ["Са Джу Джириги", "Са Джу Макги"]
+        );
+        assert_eq!(names(&meeting_pool(q_gup(8), q_gup(8))), ["Чон-Джи"]);
+        assert_eq!(names(&meeting_pool(q_gup(5), q_gup(8))), ["Чон-Джи"]);
+        assert_eq!(
+            names(&meeting_pool(q_gup(7), q_gup(7))),
+            ["Чон-Джи", "Дан-Гун"]
+        );
+        let dan_pair = meeting_pool(q_dan(2), q_dan(1));
+        assert_eq!(dan_pair, tie_pool(q_dan(1), q_dan(1)));
+        assert_eq!(dan_pair.len(), 12);
+        assert_eq!(dan_pair.last().unwrap().0, "Ге-Бек");
+    }
+
+    #[test]
+    fn meeting_draw_is_seeded() {
+        let pool = meeting_pool(q_gup(4), q_gup(4));
+        for seed in 0..50 {
+            assert_eq!(
+                draw_meeting_tul(&pool, &[], seed),
+                draw_meeting_tul(&pool, &[], seed)
+            );
+        }
+        assert_eq!(
+            draw_meeting_tul(&pool, &[], 42),
+            Some(TieTulDraw {
+                tul: TulName("Дан-Гун".to_string()),
+                repeated: false
+            })
+        );
+    }
+
+    #[test]
+    fn second_meeting_tul_excludes_the_first() {
+        let pool = meeting_pool(q_gup(6), q_gup(6));
+        let first = draw_meeting_tul(&pool, &[], 3).unwrap().tul;
+        for seed in 0..200 {
+            let second = draw_meeting_tul(&pool, std::slice::from_ref(&first), seed).unwrap();
+            assert_ne!(second.tul, first);
+            assert!(!second.repeated);
+        }
+        let only = meeting_pool(q_gup(8), q_gup(8));
+        let repeat = draw_meeting_tul(&only, &only, 1).unwrap();
+        assert_eq!(repeat.tul, only[0]);
+        assert!(repeat.repeated);
+        assert_eq!(draw_meeting_tul(&[], &[], 1), None);
     }
 
     #[test]

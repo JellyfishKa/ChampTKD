@@ -87,6 +87,16 @@ pub struct TulCountChange {
     pub note: String,
 }
 
+/// What the mat shows before a bout; a pass still takes its own names and selection.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlannedTul {
+    /// Starts at 1.
+    pub pass_no: u8,
+    pub tul: TulName,
+    /// `Drawn { seed }`, `Manual` or `Assigned`.
+    pub selection: TulSelection,
+}
+
 pub const TRADITIONAL_MIN_SECONDS: u16 = 60;
 pub const TRADITIONAL_MAX_SECONDS: u16 = 75;
 
@@ -297,6 +307,22 @@ impl Bracket {
             .or(of_round)
             .or_else(|| latest(TulCountScope::Division))
             .unwrap_or(division_default))
+    }
+
+    /// The same `pass_no` replaces; the plan stays sorted by `pass_no`. `BoutNotReady` until the
+    /// pair is complete, `BoutAlreadyStarted` once it has an attempt.
+    pub fn plan_tul(&mut self, key: BoutKey, planned: PlannedTul) -> Result<(), BracketError> {
+        if !self.bout_to_play(key)?.attempts.is_empty() {
+            return Err(BracketError::BoutAlreadyStarted(key));
+        }
+        if let Some(bout) = self.bouts.get_mut(&key) {
+            let plan = &mut bout.planned_tuls;
+            match plan.binary_search_by_key(&planned.pass_no, |p| p.pass_no) {
+                Ok(found) => plan[found] = planned,
+                Err(place) => plan.insert(place, planned),
+            }
+        }
+        Ok(())
     }
 }
 
@@ -1169,6 +1195,93 @@ mod tests {
         assert_eq!(back, b);
         assert_eq!(back.tul_changes.len(), 3);
         assert_eq!(back.bout(SEMI_0).unwrap().tuls_required, Some(ONE));
+    }
+
+    // --- Tul draw before a bout (N3) ---
+
+    fn planned(pass_no: u8, tul: &str, selection: TulSelection) -> PlannedTul {
+        PlannedTul {
+            pass_no,
+            tul: name(tul),
+            selection,
+        }
+    }
+
+    #[test]
+    fn plan_keeps_order_and_any_selection() {
+        let mut b = filled(2, 4);
+        let second = planned(2, "Дан-Гун", TulSelection::Drawn { seed: 9 });
+        let first = planned(1, "Чон-Джи", TulSelection::Manual);
+        assert_eq!(b.plan_tul(SEMI_0, second.clone()), Ok(()));
+        assert_eq!(b.plan_tul(SEMI_0, first.clone()), Ok(()));
+        assert_eq!(b.bout(SEMI_0).unwrap().planned_tuls, vec![first, second]);
+        assert!(b.bout(SEMI_1).unwrap().planned_tuls.is_empty());
+    }
+
+    #[test]
+    fn replanning_before_the_start_replaces_the_same_pass() {
+        let mut b = filled(2, 4);
+        b.plan_tul(
+            SEMI_0,
+            planned(1, "Чон-Джи", TulSelection::Drawn { seed: 1 }),
+        )
+        .unwrap();
+        b.plan_tul(SEMI_0, planned(2, "До-Сан", TulSelection::Assigned))
+            .unwrap();
+        let again = planned(1, "Дан-Гун", TulSelection::Manual);
+        b.plan_tul(SEMI_0, again.clone()).unwrap();
+        let plan = &b.bout(SEMI_0).unwrap().planned_tuls;
+        assert_eq!(plan.len(), 2);
+        assert_eq!(plan[0], again);
+    }
+
+    #[test]
+    fn a_plan_is_refused_after_the_start() {
+        let mut b = filled(2, 4);
+        b.record_tul_pass(SEMI_0, 1, pass(Regular, "Чон-Джи", ALL_TIE), ONE)
+            .unwrap();
+        let before = b.clone();
+        assert_eq!(
+            b.plan_tul(SEMI_0, planned(2, "Дан-Гун", TulSelection::Manual)),
+            Err(BracketError::BoutAlreadyStarted(SEMI_0))
+        );
+        assert_eq!(b, before);
+    }
+
+    #[test]
+    fn a_plan_needs_a_complete_pair() {
+        let mut b = filled(2, 4);
+        let tul = || planned(1, "Чон-Джи", TulSelection::Manual);
+        assert_eq!(b.plan_tul(K, tul()), Err(BracketError::BoutNotReady(K)));
+        let unknown = BoutKey::Main { round: 3, pair: 0 };
+        assert_eq!(
+            b.plan_tul(unknown, tul()),
+            Err(BracketError::NoSuchBout(unknown))
+        );
+    }
+
+    #[test]
+    fn a_pass_is_not_checked_against_the_plan_and_undo_keeps_it() {
+        let mut b = two_entrants();
+        let plan = planned(1, "Чон-Джи", TulSelection::Drawn { seed: 5 });
+        b.plan_tul(K, plan.clone()).unwrap();
+        let st = b.record_tul_pass(K, 1, pass(Regular, "До-Сан", RED_3_BLUE_2), ONE);
+        assert!(matches!(st, Ok(TulMeetingStatus::Decided { .. })));
+        let bout = b.bout(K).unwrap();
+        assert_eq!(stored_pass(&bout.attempts[0]).red_tul, Some(name("До-Сан")));
+        assert_eq!(bout.planned_tuls, vec![plan.clone()]);
+
+        b.undo_last_attempt(K).unwrap();
+        assert_eq!(b.bout(K).unwrap().planned_tuls, vec![plan]);
+    }
+
+    #[test]
+    fn a_planned_bracket_round_trips_through_json() {
+        let mut b = two_entrants();
+        b.plan_tul(K, planned(1, "Вон-Хё", TulSelection::Drawn { seed: 5 }))
+            .unwrap();
+        let back: Bracket = serde_json::from_str(&serde_json::to_string(&b).unwrap()).unwrap();
+        assert_eq!(back, b);
     }
 
     #[test]
