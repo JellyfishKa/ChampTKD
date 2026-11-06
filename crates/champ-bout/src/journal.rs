@@ -2,7 +2,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::diff::{apply, diff as diff_states};
 use crate::guesses::DEVICE_POINT_STORAGE;
-use crate::rules::{derive, derive_team_match, DerivedResult, TeamMatchResult};
+use crate::rules::{
+    derive, derive_team_match, derive_tul, DerivedResult, TeamMatchResult, TulMeeting,
+};
 use crate::{
     effective, BoutSetup, BoutState, Change, ClockTime, JudgeId, LinkEvent, ManualAction, Mode,
     RoundKind, Side, SideState, SoundCue, StateDiff, WinBy, VOTING_JUDGES,
@@ -138,6 +140,12 @@ impl Journal {
             DEVICE_POINT_STORAGE,
             &self.snapshots(),
         ))
+    }
+
+    /// The tul-like meeting by its stages; None before a setup and outside the tul-like modes.
+    pub fn derived_tul(&self) -> Option<TulMeeting> {
+        let setup = self.setup().filter(|s| s.mode.is_tul_like())?;
+        Some(derive_tul(setup, &self.snapshots()))
     }
 
     pub fn protocol(&self) -> Protocol {
@@ -667,6 +675,34 @@ mod tests {
         let j = four_snapshot_journal();
         assert_eq!(j.derived_team_match(), None);
         assert_eq!(j.protocol().derived_team, None);
+    }
+
+    #[test]
+    fn a_tul_is_derived_by_its_stages_and_nothing_else_is() {
+        assert_eq!(Journal::new().derived_tul(), None);
+        assert_eq!(four_snapshot_journal().derived_tul(), None);
+
+        let board = |seconds, red, blue| {
+            let mut state = BoutState::blank(Mode::Tul);
+            state.timer = ClockTime {
+                minutes: 0,
+                seconds,
+            };
+            state.round = 1;
+            state.red.points = red;
+            state.blue.points = blue;
+            state
+        };
+        let mut j = Journal::new();
+        j.record_setup(UnixMillis(1), setup().with_mode(Mode::Tul));
+        j.record_snapshot(UnixMillis(2), board(1, [100; 5], [90; 5]));
+        j.record_snapshot(
+            UnixMillis(3),
+            board(3, [100, 100, 100, 100, 0], [90, 90, 90, 90, 0]),
+        );
+        let meeting = j.derived_tul().unwrap();
+        assert_eq!(meeting.winner, Some(Side::Red));
+        assert_eq!(meeting.attempts[0].sums[1], [90; 5]);
     }
 
     fn confirmed(winner: Side) -> OperatorAction {

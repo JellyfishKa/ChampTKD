@@ -10,4 +10,7 @@ pub use frame::{
     checksum, encode_restore, SideCells, StateFrame, FRAME_END, LINE_BAUD, STATE_FRAME_LEN,
 };
 pub use parser::{Frame, Parser};
-pub use tracker::{Tracker, BLINK_WINDOW_MS, FIRST_TECHNICAL_SETTLED_MS, TALLY_SETTLE_MS};
+pub use tracker::{
+    Tracker, BLINK_WINDOW_MS, FIRST_TECHNICAL_SETTLED_MS, TALLY_SETTLE_MS,
+    TRADITIONAL_BLINK_WINDOW_MS,
+};

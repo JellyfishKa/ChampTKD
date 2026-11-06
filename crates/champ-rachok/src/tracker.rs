@@ -3,8 +3,8 @@
 use champ_bout::guesses::{EXTRA_ROUND_DISPLAY_NUMBER, EXTRA_WAIT_DISPLAY_NUMBER, SIDE_A_IS_RED};
 use champ_bout::setup::EXTRA_ROUND_SECONDS;
 use champ_bout::{
-    BoutState, ClockTime, DeviceEvent, Flags, Mode, RoundKind, SideState, SoundCue, TeamTally,
-    Votes,
+    tul_attempt_result, tul_stage, BoutState, ClockTime, DeviceEvent, Flags, Mode, RoundKind,
+    SideState, SoundCue, TeamTally, TulCards, Votes, TUL_RESULT_STAGE,
 };
 
 use crate::frame::{SideCells, StateFrame};
@@ -13,6 +13,9 @@ use crate::parser::Frame;
 /// Bit 1 or bit 2 blinks every half second while its timer runs and sticks when it stops (05-trad,
 /// 03-sparring-5). No change for this long means stopped.
 pub const BLINK_WINDOW_MS: u64 = 800;
+/// A traditional stopwatch's last toggle comes about 1.2 s before its autostop frame (05-trad 5.922 to
+/// 7.122, also 101.411, 189.081, 338.239), so running needs a longer memory there.
+pub const TRADITIONAL_BLINK_WINDOW_MS: u64 = 1_500;
 /// The tally cell can read 00 for this long at a fight's end before it shows the new value (06-team
 /// 220.497 to 221.105).
 pub const TALLY_SETTLE_MS: u64 = 1_500;
@@ -98,6 +101,151 @@ impl TallyCells {
         }
         self.shown
     }
+}
+
+/// Where a mode that counts attempts stands. The number goes out as `round`; the rest only moves it.
+/// Stage and traditional memory are the tracker's own, kept for the next attempt's number, the same
+/// call the engine makes. The cards a result is derived from come from the journal: `derive_tul`.
+#[derive(Debug)]
+struct AttemptMemory {
+    mode: Option<Mode>,
+    attempt: u8,
+    /// The attempt after the result on the board.
+    next_attempt: u8,
+    /// Stage of a tul or team tul.
+    stage: u8,
+    /// A `DC` since this stage began. Team tul's result frame stays at 0:00 and only this tells it
+    /// (06-team 319.668 to 319.764).
+    stage_end_heard: bool,
+    /// The last board of stages 1 and 2.
+    stages: [Option<TulCards>; 2],
+    /// A traditional board with something on it has been seen since this mode was entered.
+    board_seen: bool,
+    /// A traditional board has left 100 on both sides since the last fresh one.
+    touched: bool,
+    /// Both sides are out of time (05-trad 338.527).
+    tied: bool,
+}
+
+impl Default for AttemptMemory {
+    fn default() -> AttemptMemory {
+        AttemptMemory {
+            mode: None,
+            attempt: 1,
+            next_attempt: 1,
+            stage: 0,
+            stage_end_heard: false,
+            stages: [None, None],
+            board_seen: false,
+            touched: false,
+            tied: false,
+        }
+    }
+}
+
+impl AttemptMemory {
+    /// The cards of the stages before a restart are in the journal, not here; a result right after one
+    /// compares what the tracker has seen.
+    fn resumed(last: &BoutState) -> AttemptMemory {
+        let mut memory = AttemptMemory::default();
+        if last.mode.is_tul_like() {
+            memory.mode = Some(last.mode);
+            memory.attempt = last.round.max(1);
+            memory.next_attempt = memory.attempt;
+            memory.stage = tul_stage(last.timer);
+            if last.mode == Mode::TraditionalSparring {
+                memory.board_seen = true;
+                memory.follow_traditional(last.timer, &last.red.points, &last.blue.points);
+            }
+        }
+        memory
+    }
+
+    fn enter_mode(&mut self, mode: Mode) {
+        if self.mode != Some(mode) {
+            *self = AttemptMemory {
+                mode: Some(mode),
+                ..AttemptMemory::default()
+            };
+        }
+    }
+
+    /// The stage this frame stands for.
+    fn follow_stages(&mut self, mode: Mode, f: &StateFrame) -> u8 {
+        self.enter_mode(mode);
+        let (red, blue) = if SIDE_A_IS_RED {
+            (f.a.cells, f.b.cells)
+        } else {
+            (f.b.cells, f.a.cells)
+        };
+        let cleared = red == [0; 5] && blue == [0; 5];
+        let team_result = mode == Mode::TeamTul
+            && clock(f) == ClockTime::ZERO
+            && !cleared
+            && (self.stage == TUL_RESULT_STAGE || self.stage_end_heard);
+        let stage = if team_result {
+            TUL_RESULT_STAGE
+        } else {
+            tul_stage(clock(f))
+        };
+        if stage != self.stage {
+            self.change_stage(stage);
+        }
+        if stage == 1 || stage == 2 {
+            self.stages[usize::from(stage - 1)] = Some(TulCards { red, blue });
+        }
+        stage
+    }
+
+    fn change_stage(&mut self, stage: u8) {
+        if self.stage == TUL_RESULT_STAGE {
+            self.attempt = self.next_attempt;
+            self.stages = [None, None];
+        }
+        if stage == 1 {
+            self.stages = [None, None];
+        }
+        if stage == TUL_RESULT_STAGE {
+            let performances: Vec<TulCards> = self.stages.iter().flatten().cloned().collect();
+            self.next_attempt = if performances.is_empty() {
+                self.attempt
+            } else if tul_attempt_result(&performances).is_some() {
+                1
+            } else {
+                self.attempt.saturating_add(1)
+            };
+        }
+        self.stage = stage;
+        self.stage_end_heard = false;
+    }
+
+    /// A fresh board ends the attempt: a tie makes the next one, anything else on the board before it
+    /// makes 1, and a board nobody touched leaves the number alone. All zero at 0:00 is the device passing
+    /// from one board to the next after a stop (05-trad 196.011, 250.602) and says nothing.
+    fn follow_traditional(&mut self, timer: ClockTime, red: &[u8; 5], blue: &[u8; 5]) {
+        let both = |value: u8| *red == [value; 5] && *blue == [value; 5];
+        if both(0) {
+            self.tied |= self.board_seen && timer != ClockTime::ZERO;
+        } else if both(TRADITIONAL_START) && timer == ClockTime::ZERO {
+            if self.tied {
+                self.attempt = self.attempt.saturating_add(1);
+            } else if self.touched {
+                self.attempt = 1;
+            }
+            self.board_seen = true;
+            self.touched = false;
+            self.tied = false;
+        } else {
+            self.board_seen = true;
+            self.touched |= !both(TRADITIONAL_START);
+            self.tied = false;
+        }
+    }
+}
+
+/// The modes whose timer shows a stage and never counts.
+fn has_stages(mode: Mode) -> bool {
+    matches!(mode, Mode::Tul | Mode::TeamTul)
 }
 
 /// The board of a tied final's wait: round 1 at 0:00, bit 0 clear.
@@ -202,6 +350,7 @@ pub struct Tracker {
     /// Since when the round field has stood at 0.
     round_zero_since: Option<u64>,
     tally: TallyCells,
+    attempts: AttemptMemory,
 }
 
 impl Tracker {
@@ -225,6 +374,7 @@ impl Tracker {
         };
         Tracker {
             round_phase: RoundPhase::resumed(&last),
+            attempts: AttemptMemory::resumed(&last),
             tally: TallyCells {
                 shown,
                 ..TallyCells::default()
@@ -252,6 +402,9 @@ impl Tracker {
                         self.silence_at = Some(at_ms);
                         self.round_open = true;
                     }
+                    if cue == SoundCue::TulC {
+                        self.attempts.stage_end_heard = true;
+                    }
                     out.push(DeviceEvent::Sound(cue));
                     if cue == SoundCue::Silence
                         && self.round_phase == RoundPhase::AwaitingFirstTechnical
@@ -274,8 +427,11 @@ impl Tracker {
         let Some(mut state) = self.last.clone() else {
             return;
         };
-        state.flags.main_timer_running = self.main_running(state.flags.in_break, at_ms);
-        state.flags.extra_timer_running = Self::recent(self.extra_changed_at, at_ms);
+        if !has_stages(state.mode) {
+            state.flags.main_timer_running =
+                self.main_running(state.mode, state.flags.in_break, at_ms);
+            state.flags.extra_timer_running = Self::recent(self.extra_changed_at, at_ms);
+        }
         if state.mode == Mode::TeamSparring {
             show_tally(&mut state, self.tally.settle(&f, at_ms));
         }
@@ -303,13 +459,22 @@ impl Tracker {
     }
 
     fn recent(changed_at: Option<u64>, at_ms: u64) -> bool {
-        changed_at.is_some_and(|t| at_ms.saturating_sub(t) < BLINK_WINDOW_MS)
+        Self::within(changed_at, at_ms, BLINK_WINDOW_MS)
+    }
+
+    fn within(changed_at: Option<u64>, at_ms: u64, window_ms: u64) -> bool {
+        changed_at.is_some_and(|t| at_ms.saturating_sub(t) < window_ms)
     }
 
     /// A break's bit 1 stops after about 1.3 s (03-sparring-2 198.464 to 199.760), but a break runs for
     /// its whole length, as in the engine (`timer.rs`, `to_break`).
-    fn main_running(&self, in_break: bool, at_ms: u64) -> bool {
-        in_break || Self::recent(self.main_changed_at, at_ms)
+    fn main_running(&self, mode: Mode, in_break: bool, at_ms: u64) -> bool {
+        let window_ms = if mode == Mode::TraditionalSparring {
+            TRADITIONAL_BLINK_WINDOW_MS
+        } else {
+            BLINK_WINDOW_MS
+        };
+        in_break || Self::within(self.main_changed_at, at_ms, window_ms)
     }
 
     fn round_zero_settled(&self, at_ms: u64) -> bool {
@@ -335,32 +500,64 @@ impl Tracker {
                     .as_ref()
                     .is_some_and(|l| moved_since_journal(l, f)),
             };
+        let proven = proven_mode(f.round);
+        let stage = proven
+            .filter(|mode| has_stages(*mode))
+            .map(|mode| self.attempts.follow_stages(mode, f));
+        let timer = stage.map_or(clock(f), |seconds| ClockTime {
+            minutes: 0,
+            seconds,
+        });
+        if proven == Some(Mode::TraditionalSparring) {
+            let (red, blue) = if SIDE_A_IS_RED {
+                (&f.a.cells, &f.b.cells)
+            } else {
+                (&f.b.cells, &f.a.cells)
+            };
+            self.attempts.enter_mode(Mode::TraditionalSparring);
+            self.attempts.follow_traditional(timer, red, blue);
+        }
         let in_break = f.flags & BIT_BREAK != 0;
-        let flags = Flags {
-            in_break,
-            main_timer_running: self.main_running(in_break, at_ms),
-            extra_timer_running: Self::recent(self.extra_changed_at, at_ms),
+        let flags = match stage {
+            // As in the engine: bits 1 and 2 do not blink here.
+            Some(stage) => Flags {
+                in_break,
+                main_timer_running: stage == 1 || stage == 2,
+                extra_timer_running: false,
+            },
+            None => Flags {
+                in_break,
+                main_timer_running: self.main_running(
+                    proven.unwrap_or(Mode::Sparring),
+                    in_break,
+                    at_ms,
+                ),
+                extra_timer_running: Self::recent(self.extra_changed_at, at_ms),
+            },
         };
         let began_extra = self.follow_round(f, at_ms);
         self.previous = Some((*f, at_ms));
 
         // A start without its sound jumps the timer like a clear does; its live votes tell them apart.
-        self.idle = self.read_idle(f, flags, at_ms, moved && !began_extra);
+        self.idle = self.read_idle(f, timer, flags, at_ms, moved && !began_extra);
         if self.idle {
             self.round_phase = RoundPhase::Regular;
         }
         let mode = self.mode_of(f);
+        if !mode.is_tul_like() && !self.idle {
+            // A bout of another mode is on; a power-on board between stages is idle and changes nothing.
+            self.attempts = AttemptMemory::default();
+        }
         let (a, b) = (side_state(&f.a, mode), side_state(&f.b, mode));
         let (red, blue) = if SIDE_A_IS_RED { (a, b) } else { (b, a) };
         let votes = if self.idle { [0; 3] } else { f.votes };
         let mut state = BoutState {
             mode,
-            timer: clock(f),
+            timer,
             red,
             blue,
-            // The attempt number in tul-like modes comes with their stages (Task 6).
             round: match self.round_phase {
-                _ if mode.is_tul_like() => 1,
+                _ if mode.is_tul_like() => self.attempts.attempt,
                 RoundPhase::FirstTechnical => TOGGLE_ZERO,
                 _ => f.round,
             },
@@ -475,18 +672,30 @@ impl Tracker {
     /// Idle: not running, not in a break, the board at rest (`board_at_rest`). Round 1 on a one-round
     /// preset equals its idle round, so a start is told by the sound and the blink (03-sparring-5 42.761
     /// to 42.841), and a pause on an empty board by the frames having neither jumped nor changed round
-    /// since. A fresh traditional board at 0:00 is idle whatever came before: a stopwatch at 0:00 with
-    /// 100 on both sides is no pause (05-trad 198.314, reached without a jump).
-    fn read_idle(&mut self, f: &StateFrame, flags: Flags, at_ms: u64, moved: bool) -> bool {
+    /// since. A tul's stage 0 on an empty board is a clear whatever step led there: a tul has no pause.
+    /// In traditional only a fresh board at 0:00 ends a run: a stopwatch at 0:00 with 100 on both sides
+    /// is no pause (05-trad 198.314, reached without a jump), while a zero board after a run is the device
+    /// passing between boards, even after the timer's jump (250.602, then 251.386 with a result).
+    fn read_idle(
+        &mut self,
+        f: &StateFrame,
+        timer: ClockTime,
+        flags: Flags,
+        at_ms: u64,
+        moved: bool,
+    ) -> bool {
         // Only a tul-like round field says what kind of mode it is; the others rest the same way.
         let kind = proven_mode(f.round).unwrap_or(Mode::Sparring);
-        let at_rest = board_at_rest(kind, clock(f), &raw_side(&f.a), &raw_side(&f.b));
+        let at_rest = board_at_rest(kind, timer, &raw_side(&f.a), &raw_side(&f.b));
         let shape = !flags.in_break && at_rest;
-        let fresh_traditional =
-            shape && kind == Mode::TraditionalSparring && f.a.cells == [TRADITIONAL_START; 5];
+        let ends_the_round = match kind {
+            Mode::Tul | Mode::TeamTul => shape,
+            Mode::TraditionalSparring => shape && f.a.cells == [TRADITIONAL_START; 5],
+            _ => shape && moved && !Self::recent(self.silence_at, at_ms),
+        };
         if flags.main_timer_running || flags.extra_timer_running {
             self.round_open = true;
-        } else if fresh_traditional || (shape && moved && !Self::recent(self.silence_at, at_ms)) {
+        } else if ends_the_round {
             self.round_open = false;
         }
         shape && !self.round_open
@@ -1662,5 +1871,440 @@ mod tests {
         f.t = Tracker::resume(last);
         f.frame(brk, 0);
         assert_eq!(f.t.state().unwrap().team.unwrap().red, 4);
+    }
+
+    #[test]
+    fn attempt_follows_the_result_of_the_stage_memory() {
+        let mut f = Feed::new();
+        let hundred = |s: u8| {
+            let mut x = fr(0, s, 0x37);
+            x.a.cells = [100; 5];
+            x.b.cells = [100; 5];
+            x.votes = [0, 5, 0];
+            x
+        };
+        f.frame(fr(0, 0, 0x37), 0).frame(hundred(1), 100);
+        assert_eq!(f.last().round, 1);
+        let mut total = hundred(3);
+        total.a.cells[4] = 0;
+        total.b.cells[4] = 0;
+        f.frame(total, 100);
+        f.frame(fr(0, 0, 0x37), 100).frame(hundred(1), 100);
+        assert_eq!(f.last().round, 2, "a tie makes the next attempt");
+    }
+
+    #[test]
+    fn stages_run_in_the_engines_meaning() {
+        let mut f = Feed::new();
+        let mut one = fr(0, 1, 0x37);
+        one.a.cells = [100; 5];
+        one.b.cells = [100; 5];
+        f.frame(one, 0);
+        assert!(f.last().flags.main_timer_running);
+        let mut result = one;
+        result.seconds = 3;
+        f.frame(result, 100);
+        assert!(!f.last().flags.main_timer_running);
+    }
+
+    #[test]
+    fn team_tul_result_at_zero_goes_out_at_three() {
+        // 06-team 319.764
+        let mut f = Feed::new();
+        let mut one = fr(0, 1, 0x38);
+        one.a.cells = [100, 94, 100, 100, 100];
+        one.b.cells = [100; 5];
+        f.frame(one, 0);
+        f.sound(0xDC, 100);
+        let mut shown = fr(0, 0, 0x38);
+        shown.a.cells = [100, 94, 100, 98, 98];
+        shown.b.cells = [100, 100, 100, 98, 98];
+        f.frame(shown, 100);
+        assert_eq!(f.last().timer.seconds, 3);
+        f.sound(0xDC, 500).frame(fr(0, 0, 0x38), 100);
+        assert_eq!(f.last().timer.seconds, 0);
+    }
+
+    #[test]
+    fn traditional_counts_past_fifty_nine() {
+        let mut f = Feed::new();
+        f.frame(fr(0, 75, 0x39), 0);
+        assert_eq!(
+            f.last().timer,
+            ClockTime {
+                minutes: 0,
+                seconds: 75
+            }
+        );
+    }
+
+    #[test]
+    fn press_counters_never_change_a_state() {
+        let mut f = Feed::new();
+        f.frame(fr(0, 1, 0x37), 0);
+        let before = f.states().len();
+        f.t.on_frame(&Frame::TulCounters(vec![1; 60]), 100, &mut f.out);
+        assert_eq!(f.states().len(), before);
+    }
+
+    fn tul_board(seconds: u8, a: [u8; 5], b: [u8; 5]) -> StateFrame {
+        let mut x = fr(0, seconds, 0x37);
+        x.a.cells = a;
+        x.b.cells = b;
+        x.votes = [0, 5, 0];
+        x
+    }
+
+    #[test]
+    fn a_winner_makes_the_next_attempt_the_first() {
+        let mut f = Feed::new();
+        // A tie first, so that the attempt has somewhere to fall from.
+        f.frame(tul_board(1, [100; 5], [100; 5]), 0);
+        f.frame(
+            tul_board(3, [100, 100, 100, 100, 0], [100, 100, 100, 100, 0]),
+            100,
+        );
+        assert_eq!(f.last().round, 1, "the result still belongs to its attempt");
+        f.frame(fr(0, 0, 0x37), 100);
+        assert_eq!(f.last().round, 2, "shown from the clear, as in the engine");
+        f.frame(tul_board(1, [100; 5], [90; 5]), 100);
+        f.frame(
+            tul_board(3, [100, 100, 100, 100, 0], [90, 90, 90, 90, 0]),
+            100,
+        );
+        assert_eq!(f.last().round, 2);
+        f.frame(fr(0, 0, 0x37), 100);
+        assert_eq!(f.last().round, 1);
+    }
+
+    #[test]
+    fn the_result_is_added_from_the_stages_not_from_the_total() {
+        // Judge 5 reads 00 in the total (04-tul-2 144.972). Red wins 2-3-0 on the stages; the total
+        // alone would read 1-4-0, a tie, and make the next attempt 2.
+        let mut f = Feed::new();
+        f.frame(
+            tul_board(1, [100, 100, 100, 100, 90], [100, 100, 100, 90, 80]),
+            0,
+        );
+        f.frame(tul_board(2, [100; 5], [100; 5]), 100);
+        f.frame(
+            tul_board(3, [200, 200, 200, 200, 0], [200, 200, 200, 190, 0]),
+            100,
+        );
+        f.frame(fr(0, 0, 0x37), 100);
+        assert_eq!(f.last().round, 1);
+    }
+
+    #[test]
+    fn a_restarted_stage_counts_its_last_board_in_the_attempt() {
+        // 04-tul-2 143.0: `DD` at the last stage goes back to 100. The cards before it no longer count.
+        let mut f = Feed::new();
+        f.frame(tul_board(1, [100; 5], [100; 5]), 0);
+        f.frame(tul_board(2, [80; 5], [100; 5]), 100);
+        f.frame(tul_board(2, [0; 5], [0; 5]), 100);
+        f.frame(tul_board(2, [100; 5], [100; 5]), 100);
+        f.frame(
+            tul_board(3, [200, 200, 200, 200, 0], [200, 200, 200, 200, 0]),
+            100,
+        );
+        f.frame(fr(0, 0, 0x37), 100);
+        assert_eq!(f.last().round, 2, "a tie, not Blue's win on the old cards");
+    }
+
+    #[test]
+    fn stage_one_again_forgets_a_second_stage_without_a_result() {
+        let mut f = Feed::new();
+        f.frame(tul_board(1, [100; 5], [100; 5]), 0);
+        f.frame(tul_board(2, [100; 5], [50; 5]), 100);
+        f.frame(fr(0, 0, 0x37), 100);
+        f.frame(tul_board(1, [100; 5], [100; 5]), 100);
+        f.frame(
+            tul_board(3, [100, 100, 100, 100, 0], [100, 100, 100, 100, 0]),
+            100,
+        );
+        f.frame(fr(0, 0, 0x37), 100);
+        assert_eq!(f.last().round, 2, "the 50s are gone: a tie");
+    }
+
+    #[test]
+    fn a_power_on_board_does_not_touch_the_attempt() {
+        // 04-tul-2 131.023 to 137.453, then the same mode again.
+        let mut f = Feed::new();
+        f.frame(tul_board(1, [100; 5], [100; 5]), 0);
+        f.frame(
+            tul_board(3, [100, 100, 100, 100, 0], [100, 100, 100, 100, 0]),
+            100,
+        );
+        f.frame(fr(0, 0, 0x37), 100);
+        f.frame(fr(2, 0, 2), 100).frame(fr(0, 0, 0x37), 6000);
+        assert_eq!(f.last().round, 2);
+    }
+
+    #[test]
+    fn another_mode_starts_the_count_over() {
+        let tied = |f: &mut Feed| {
+            f.frame(tul_board(1, [100; 5], [100; 5]), 0);
+            f.frame(
+                tul_board(3, [100, 100, 100, 100, 0], [100, 100, 100, 100, 0]),
+                100,
+            );
+            f.frame(fr(0, 0, 0x37), 100);
+            assert_eq!(f.last().round, 2);
+        };
+        let mut f = Feed::new();
+        tied(&mut f);
+        f.frame(fr(0, 0, 0x38), 100);
+        assert_eq!(f.last().round, 1, "team tul counts its own");
+
+        let mut f = Feed::new();
+        tied(&mut f);
+        let mut live = fr(1, 50, 1);
+        live.votes = [0, 4, 0];
+        f.frame(live, 100)
+            .frame(running(live, 2), 500)
+            .frame(fr(0, 0, 0x37), 100);
+        assert_eq!(f.last().round, 1, "a sparring bout was held in between");
+    }
+
+    #[test]
+    fn stage_flags_stand_on_the_seconds_field_not_on_the_bits() {
+        let mut f = Feed::new();
+        let mut one = tul_board(1, [100; 5], [100; 5]);
+        one.flags = 2;
+        f.frame(fr(0, 0, 0x37), 0).frame(one, 100);
+        f.tick(BLINK_WINDOW_MS * 3);
+        assert!(f.last().flags.main_timer_running, "no blink in a tul stage");
+        assert!(f.t.expects_traffic());
+
+        let mut result = tul_board(3, [100, 100, 100, 100, 0], [100, 100, 100, 100, 0]);
+        result.flags = 6;
+        f.frame(result, 100);
+        result.flags = 0;
+        f.frame(result, 100);
+        let s = f.last();
+        assert!(!s.flags.main_timer_running);
+        assert!(!s.flags.extra_timer_running);
+    }
+
+    #[test]
+    fn seconds_outside_the_stages_are_stage_zero() {
+        // 02-modes 190.625: a passing `F` key shows 0:30, with stale votes.
+        let mut passing = fr(0, 30, 0x37);
+        passing.votes = [0, 5, 0];
+        let mut f = Feed::new();
+        f.frame(fr(1, 30, 1), 0).frame(passing, 1500);
+        let s = f.last();
+        assert_eq!((s.mode, s.timer), (Mode::Tul, ClockTime::ZERO));
+        assert_eq!(s.votes, NO_VOTES);
+        assert!(!s.flags.main_timer_running);
+        assert!(!f.t.bout_in_progress());
+        f.frame(passing, 16);
+        assert!(!f.t.bout_in_progress());
+    }
+
+    #[test]
+    fn a_tul_clear_is_idle_whatever_step_it_took() {
+        // 04-tul-2 146.267 with stale votes; 06-team 320.516 stays at 0:00 from the result frame.
+        let mut clear = fr(0, 0, 0x37);
+        clear.votes = [0, 5, 0];
+        let mut f = Feed::new();
+        f.frame(tul_board(1, [100; 5], [100; 5]), 0)
+            .frame(clear, 100);
+        assert_eq!(f.last().votes, NO_VOTES);
+        assert!(!f.t.bout_in_progress());
+
+        let mut one = fr(0, 1, 0x38);
+        one.a.cells = [100; 5];
+        one.b.cells = [100; 5];
+        let mut shown = fr(0, 0, 0x38);
+        shown.a.cells = [100, 94, 100, 98, 98];
+        shown.b.cells = [100, 100, 100, 98, 98];
+        shown.votes = [0, 4, 1];
+        let mut cleared = fr(0, 0, 0x38);
+        cleared.votes = [0, 5, 0];
+        let mut f = Feed::new();
+        f.frame(one, 0).sound(0xDC, 100).frame(shown, 100);
+        assert!(f.t.bout_in_progress());
+        f.frame(shown, 100);
+        assert_eq!(
+            f.last().timer.seconds,
+            3,
+            "the result holds without the sound"
+        );
+        f.sound(0xDC, 500).frame(cleared, 100);
+        assert_eq!(f.last().votes, NO_VOTES);
+        assert!(!f.t.bout_in_progress());
+    }
+
+    #[test]
+    fn team_tul_on_zero_without_the_sound_is_as_sent() {
+        let mut f = Feed::new();
+        let mut one = fr(0, 1, 0x38);
+        one.a.cells = [100; 5];
+        let mut zero = one;
+        zero.seconds = 0;
+        f.frame(one, 0).frame(zero, 100);
+        assert_eq!(f.last().timer.seconds, 0);
+    }
+
+    #[test]
+    fn a_team_tul_result_counts_for_the_attempt() {
+        let mut f = Feed::new();
+        let mut one = fr(0, 1, 0x38);
+        one.a.cells = [100; 5];
+        one.b.cells = [100; 5];
+        let mut shown = fr(0, 0, 0x38);
+        shown.a.cells = [100, 100, 100, 98, 98];
+        shown.b.cells = [100, 100, 100, 98, 98];
+        f.frame(one, 0).sound(0xDC, 100).frame(shown, 100);
+        f.sound(0xDC, 500).frame(fr(0, 0, 0x38), 100);
+        assert_eq!(f.last().round, 2, "the stage's cards tied");
+    }
+
+    #[test]
+    fn resume_keeps_the_attempt() {
+        let mut last = journal_state(Mode::Tul, 0, 0, 2);
+        last.votes.draw = 5;
+        let mut f = Feed::new();
+        f.t = Tracker::resume(last);
+        f.frame(tul_board(1, [100; 5], [100; 5]), 0);
+        assert_eq!(f.last().round, 2);
+    }
+
+    /// A traditional board: the timer, side A's and side B's cells, the device's votes.
+    fn trad(seconds: u8, a: u8, b: u8, votes: [u8; 3]) -> StateFrame {
+        let mut x = fr(0, seconds, 0x39);
+        x.a.cells = [a; 5];
+        x.b.cells = [b; 5];
+        x.votes = votes;
+        x
+    }
+
+    #[test]
+    fn traditional_runs_right_up_to_its_autostop() {
+        // 05-trad 5.922 to 7.122: the last toggle comes 1.2 s before the autostop frame.
+        let (run, on) = (trad(73, 100, 100, [0, 5, 0]), trad(74, 100, 100, [0, 5, 0]));
+        let mut f = Feed::new();
+        f.frame(run, 0).frame(on, 500);
+        for _ in 0..12 {
+            f.frame(on, 100);
+            assert!(f.t.state().unwrap().flags.main_timer_running);
+        }
+        f.frame(running(trad(75, 0, 100, [0, 0, 5]), 2), 100);
+        assert!(f.last().flags.main_timer_running);
+        f.tick(TRADITIONAL_BLINK_WINDOW_MS);
+        assert!(
+            !f.last().flags.main_timer_running,
+            "stopped, within the window"
+        );
+    }
+
+    #[test]
+    fn the_longer_window_is_traditionals_alone() {
+        let mut f = Feed::new();
+        let (one, two) = (fr(1, 50, 1), fr(1, 49, 1));
+        f.frame(one, 0).frame(two, 500);
+        f.tick(BLINK_WINDOW_MS);
+        assert!(!f.last().flags.main_timer_running);
+    }
+
+    #[test]
+    fn a_zero_board_between_attempts_is_no_idle() {
+        // 05-trad 249.978 to 251.386: `DC`, 784 ms of zeros with fl02, then the zeroed side's board.
+        let mut f = Feed::new();
+        f.frame(trad(0, 100, 100, [0, 5, 0]), 0);
+        f.frame(trad(30, 100, 100, [0, 5, 0]), 1000);
+        f.frame(trad(31, 100, 100, [0, 5, 0]), 500);
+        assert!(f.t.bout_in_progress());
+        f.sound(0xDC, 500);
+        f.frame(running(trad(0, 0, 0, [0, 5, 0]), 2), 112);
+        assert!(f.t.bout_in_progress());
+        assert_eq!(f.last().votes.draw, 5, "the votes are not idle's");
+        f.frame(running(trad(0, 0, 0, [0, 5, 0]), 2), 700);
+        assert!(f.t.bout_in_progress());
+        f.frame(running(trad(0, 100, 0, [5, 0, 0]), 2), 84);
+        assert!(f.t.bout_in_progress());
+        assert_eq!(f.last().votes.red, 5);
+    }
+
+    #[test]
+    fn stale_votes_on_a_zero_board_after_a_run_stay_a_bout() {
+        // 05-trad 195.803 to 198.314: two zero boards, the second going to a fresh one.
+        let mut f = Feed::new();
+        f.frame(running(trad(0, 100, 0, [5, 0, 0]), 2), 0);
+        f.frame(trad(1, 100, 0, [5, 0, 0]), 500);
+        f.sound(0xDC, 80);
+        f.frame(running(trad(0, 0, 0, [5, 0, 0]), 2), 128);
+        assert!(f.t.bout_in_progress());
+        f.frame(running(trad(0, 100, 0, [5, 0, 0]), 2), 800);
+        assert!(f.t.bout_in_progress());
+        f.sound(0xDC, 1200);
+        f.frame(running(trad(0, 0, 0, [5, 0, 0]), 2), 112);
+        assert!(f.t.bout_in_progress());
+        f.frame(running(trad(0, 100, 100, [0, 5, 0]), 2), 112);
+        assert!(!f.t.bout_in_progress());
+    }
+
+    #[test]
+    fn a_zero_board_before_a_fresh_one_is_idle_when_no_run_was_on() {
+        // 02-modes 77.475, 05-trad 20.494: choosing the mode, stale votes.
+        let mut f = Feed::new();
+        f.frame(fr(2, 0, 2), 0);
+        f.frame(trad(0, 0, 0, [0, 0, 5]), 1000);
+        assert!(!f.t.bout_in_progress());
+        assert_eq!(f.last().votes, NO_VOTES);
+    }
+
+    #[test]
+    fn leaving_traditional_after_a_run_is_idle() {
+        // 05-trad 18.047: the zeroed board gives way to another mode's idle.
+        let mut f = Feed::new();
+        f.frame(trad(74, 100, 100, [0, 5, 0]), 0);
+        f.frame(running(trad(75, 0, 100, [0, 0, 5]), 2), 1000);
+        f.tick(5000);
+        let mut team = fr(1, 0, 5);
+        team.votes = [0, 0, 5];
+        f.frame(team, 5000);
+        assert!(!f.t.bout_in_progress());
+    }
+
+    #[test]
+    fn traditional_round_is_the_attempt() {
+        let fresh = trad(0, 100, 100, [0, 5, 0]);
+        // Both out of time (05-trad 338.527): the next fresh board is the next attempt.
+        let mut f = Feed::new();
+        f.frame(fresh, 0).frame(trad(1, 100, 100, [0, 5, 0]), 1000);
+        assert_eq!(f.last().round, 1);
+        f.frame(trad(75, 100, 0, [5, 0, 0]), 1000);
+        f.frame(trad(75, 0, 0, [0, 5, 0]), 80000);
+        assert_eq!(f.last().round, 1, "the tie still belongs to its attempt");
+        f.frame(trad(0, 0, 0, [0, 5, 0]), 1000).frame(fresh, 112);
+        assert_eq!(f.last().round, 2);
+
+        // One side out of time decides: the next fresh board starts over.
+        f.frame(trad(1, 100, 100, [0, 5, 0]), 1000);
+        f.frame(trad(75, 0, 100, [0, 0, 5]), 80000);
+        assert_eq!(f.last().round, 2);
+        f.frame(fresh, 1000);
+        assert_eq!(f.last().round, 1);
+    }
+
+    #[test]
+    fn a_zero_board_with_no_run_seen_is_no_tie() {
+        // 06-team 0.017 opens on 0:75, all zero.
+        let mut f = Feed::new();
+        f.frame(trad(75, 0, 0, [0, 5, 0]), 0);
+        f.frame(trad(0, 100, 100, [0, 5, 0]), 90000);
+        assert_eq!(f.last().round, 1);
+    }
+
+    #[test]
+    fn resume_keeps_a_traditional_tie() {
+        let mut last = journal_state(Mode::TraditionalSparring, 0, 75, 1);
+        last.votes.draw = 5;
+        let mut f = Feed::new();
+        f.t = Tracker::resume(last);
+        f.frame(trad(0, 100, 100, [0, 5, 0]), 0);
+        assert_eq!(f.last().round, 2);
     }
 }
