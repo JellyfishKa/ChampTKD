@@ -30,8 +30,8 @@ pub use team_match::{
     TeamMatchStatus, TeamScore, TEAM_FORFEIT_VOTES, TEAM_REGULAR_BOUTS,
 };
 pub use tul_meeting::{
-    JudgeTulScore, TulMeetingStatus, TulPass, TulPassKind, TRADITIONAL_MAX_SECONDS,
-    TRADITIONAL_MIN_SECONDS,
+    traditional_time_ok, tul_votes, JudgeTulScore, TulMeetingStatus, TulPass, TulPassKind,
+    TRADITIONAL_MAX_SECONDS, TRADITIONAL_MIN_SECONDS,
 };
 
 /// Round 0 = champion slot; round `r` has `2^r` slots; the parent of `(r, p)` is `(r-1, p/2)`.

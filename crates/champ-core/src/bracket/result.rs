@@ -1,17 +1,17 @@
 //! Bout results: attempts checked against the votes, idempotent replay and winner advancement.
 
-use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 
 use serde::{Deserialize, Serialize};
 
+use super::tul_meeting::tul_passes;
 use super::{
-    is_played, BoutKey, Bracket, BracketError, Outcome, Slot, SlotRef, TeamMatch, TulPass,
-    TulPassKind,
+    is_played, tul_votes, BoutKey, Bracket, BracketError, Outcome, Slot, SlotRef, TeamMatch,
+    TulPass, TulPassKind,
 };
-use crate::votes::vote_from_points;
-use crate::{
-    DivisionEntryId, JudgeTotal, ProtestId, Side, SideStats, Vote, VoteDecision, VoteTally,
-};
+use crate::{DivisionEntryId, JudgeTotal, ProtestId, Side, SideStats, VoteDecision, VoteTally};
+
+const TUL_JUDGES: u8 = 5;
 
 /// The winner's view of how the bout ended (09 section 2.5).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -135,28 +135,35 @@ pub struct Bout {
 
 /// The votes of one tul attempt: regular passes are voted together on each judge's sum, a tie-break
 /// pass on its own.
-fn tul_tally(pass: &TulPass, earlier: &[Attempt]) -> VoteTally {
-    let earlier_regular = earlier
-        .iter()
-        .filter_map(|attempt| match &attempt.scores {
-            AttemptScores::Tul(p) if p.kind == TulPassKind::Regular => Some(p),
-            _ => None,
-        })
-        .filter(|_| pass.kind == TulPassKind::Regular);
-    let mut sums: BTreeMap<u8, (i32, i32)> = BTreeMap::new();
-    for score in earlier_regular
-        .chain(std::iter::once(pass))
-        .flat_map(|p| &p.scores)
-    {
-        let sum = sums.entry(score.seat).or_default();
-        sum.0 += i32::from(score.red.total().get());
-        sum.1 += i32::from(score.blue.total().get());
-    }
-    let votes: Vec<Vote> = sums
-        .values()
-        .map(|&(red, blue)| vote_from_points(red, blue))
+pub(super) fn tul_tally(pass: &TulPass, earlier: &[Attempt]) -> VoteTally {
+    let mut passes: Vec<&TulPass> = tul_passes(earlier)
+        .filter(|p| pass.kind == TulPassKind::Regular && p.kind == TulPassKind::Regular)
         .collect();
-    VoteTally::from_votes(&votes)
+    passes.push(pass);
+    tul_votes(&passes)
+}
+
+/// Exactly one card from each seat, so that a judge's sum is over the same seat in every pass.
+fn check_tul_cards(pass: &TulPass) -> Result<(), BracketError> {
+    let seats: BTreeSet<u8> = pass
+        .scores
+        .iter()
+        .map(|score| score.seat)
+        .filter(|&seat| seat < TUL_JUDGES)
+        .collect();
+    let got = if pass.scores.len() == usize::from(TUL_JUDGES) {
+        seats.len()
+    } else {
+        pass.scores.len()
+    };
+    if got == usize::from(TUL_JUDGES) {
+        Ok(())
+    } else {
+        Err(BracketError::WrongJudgeCount {
+            expected: TUL_JUDGES,
+            got: u8::try_from(got).unwrap_or(u8::MAX),
+        })
+    }
 }
 
 /// `AttemptScores::None` and a sparring card with no judges carry no votes to check.
@@ -173,7 +180,10 @@ fn check_votes(key: BoutKey, attempt: &Attempt, earlier: &[Attempt]) -> Result<(
                 })
             }
         },
-        AttemptScores::Tul(pass) => tul_tally(pass, earlier),
+        AttemptScores::Tul(pass) => {
+            check_tul_cards(pass)?;
+            tul_tally(pass, earlier)
+        }
     };
     let decision = tally.decision();
     let agrees = match attempt.outcome {
@@ -290,7 +300,7 @@ impl Bracket {
     }
 
     /// `NoSuchBout` out of range, `BoutNotReady` until both entrants are known.
-    fn bout_to_play(&self, key: BoutKey) -> Result<&Bout, BracketError> {
+    pub(super) fn bout_to_play(&self, key: BoutKey) -> Result<&Bout, BracketError> {
         if self.pair_slots(key).is_none() {
             return Err(BracketError::NoSuchBout(key));
         }
