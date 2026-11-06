@@ -517,6 +517,12 @@ dependencies = [
 [[package]]
 name = "champ-bout"
 version = "0.1.0"
+dependencies = [
+ "proptest",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+]
 
 [[package]]
 name = "champ-core"
@@ -535,7 +541,9 @@ dependencies = [
 name = "champ-store"
 version = "0.1.0"
 dependencies = [
+ "champ-bout",
  "champ-core",
+ "crc32fast",
  "encoding_rs",
  "rusqlite",
  "serde",

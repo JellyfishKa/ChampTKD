@@ -11,6 +11,8 @@ mod store;
 pub use migrations::SCHEMA_VERSION;
 pub use store::{Store, StoreError};
 
+pub mod bout_journal;
+
 pub const CRATE_NAME: &str = env!("CARGO_PKG_NAME");
 
 #[cfg(test)]
