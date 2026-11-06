@@ -302,7 +302,7 @@ pub(crate) fn zero_board(e: &mut Engine) {
 
 /// Rulings T6c, T6d: a snapshot of a concluded bout comes back concluded, silently. The idle frame
 /// is not one, nor a board nobody has scored on that shows no votes (T6e). Both sides over the
-/// penalty limit cannot arise in a bout (`OPPONENT_CAN_LOSE_AFTER_LOSS`); Red is then checked first.
+/// penalty limit cannot arise in a bout (`penalties::penalty`); Red is then checked first.
 pub(crate) fn conclude_restored(e: &mut Engine, was_running: bool) {
     if e.state.mode.is_tul_like() {
         tul::conclude_restored(e, was_running);

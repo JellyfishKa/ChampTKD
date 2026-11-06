@@ -132,7 +132,7 @@ fn the_fifth_cell_shows_the_tally_at_every_moment_of_a_match() {
     let mut e = missing_red_member();
     assert_cell_five_is_the_tally(e.state());
     let mut all = Vec::new();
-    for _ in 0..4 {
+    for _ in 0..5 {
         all.extend(tk(&mut e, TkButton::Start));
         all.extend(pt(&mut e, 1, Side::Blue));
         all.extend(pt(&mut e, 2, Side::Blue));
@@ -141,7 +141,7 @@ fn the_fifth_cell_shows_the_tally_at_every_moment_of_a_match() {
         all.extend(tk(&mut e, TkButton::Start));
         all.extend(run_for(&mut e, 30));
     }
-    // Blue has 5 + 8. `Stop` sounds, the next clears: the idle board keeps the penalty.
+    // Blue has 5 + 10. `Stop` sounds, the next clears: the idle board keeps the penalty.
     assert_eq!(e.phase(), Phase::Finished);
     all.extend(tk(&mut e, TkButton::Stop));
     all.extend(tk(&mut e, TkButton::Stop));
