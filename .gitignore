@@ -17,3 +17,9 @@ judge/
 Thumbs.db
 ~$*
 desktop.ini
+
+# Cargo / Node
+target/
+node_modules/
+dist/
+apps/desktop/src-tauri/gen/
