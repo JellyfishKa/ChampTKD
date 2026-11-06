@@ -9,10 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::decision::decide;
 use crate::engine::{next_after, Awaiting, Engine, Outcome, Phase, Resume, WinBy};
-use crate::guesses::{
-    INDIVIDUAL_TUL_LEVELS_CHANGE_SCORING, TEAM_GROSS_ZEROES_WHOLE_SCORE, TUL_BUTTON_EFFECTS,
-    TUL_TIEBREAK_COUNTS_ALONE,
-};
+use crate::guesses::{INDIVIDUAL_TUL_LEVELS_CHANGE_SCORING, TUL_BUTTON_EFFECTS};
 use crate::input::{IgnoreReason, JudgeButton, Output, TkButton, TulButton};
 use crate::penalties::{disqualification_winner, disqualify};
 use crate::timer;
@@ -82,18 +79,14 @@ impl JudgeTulScore {
             .any(|(presses, effect)| *presses > 0 && *effect == TulEffect::Gross)
     }
 
+    /// A gross error zeroes the whole score in all three modes, level-two deductions or not (ответ
+    /// заказчика, 09-judging-rules 5.3 left it open).
     pub fn value(&self, mode: Mode) -> u8 {
-        let gross = self.is_gross();
-        if gross && (mode == Mode::Tul || TEAM_GROSS_ZEROES_WHOLE_SCORE) {
+        if self.is_gross() {
             return 0;
         }
-        let level_one = if gross {
-            LEVEL_ONE_CAP_TENTHS
-        } else {
-            self.level_one_deduction(mode)
-        };
         TUL_START_TENTHS
-            .saturating_sub(level_one)
+            .saturating_sub(self.level_one_deduction(mode))
             .saturating_sub(self.level_two_deduction(mode))
             .saturating_sub(self.restored_deduction)
     }
@@ -119,6 +112,9 @@ pub struct TulPerformance {
     pub scores: [[JudgeTulScore; JUDGE_COUNT]; 2],
     pub time_zeroed: [bool; 2],
     pub stopwatch: [u16; 2],
+    /// The time zero of this performer was lifted by a typed score: `time_zeroed` is clear by then,
+    /// and the remaining cards must still be typable after the decision.
+    time_zero_lifted: [bool; 2],
 }
 
 impl TulPerformance {
@@ -128,6 +124,7 @@ impl TulPerformance {
             scores: [[JudgeTulScore::default(); JUDGE_COUNT]; 2],
             time_zeroed: [false; 2],
             stopwatch: [0; 2],
+            time_zero_lifted: [false; 2],
         }
     }
 
@@ -135,11 +132,17 @@ impl TulPerformance {
     /// performer. The cards not typed stay at the 0 they show, whatever their presses were.
     pub(crate) fn lift_time_zero(&mut self, side: Side) {
         if std::mem::take(&mut self.time_zeroed[side.index()]) {
+            self.time_zero_lifted[side.index()] = true;
             self.scores[side.index()] = [JudgeTulScore {
                 presses: [[0; 3]; 2],
                 restored_deduction: TUL_START_TENTHS,
             }; JUDGE_COUNT];
         }
+    }
+
+    /// Time zeroed this performer here, whether or not a typed score has lifted it since.
+    pub(crate) fn out_of_time(&self, side: Side) -> bool {
+        self.time_zeroed[side.index()] || self.time_zero_lifted[side.index()]
     }
 
     pub fn value(&self, mode: Mode, side: Side, judge: JudgeId) -> u8 {
@@ -385,7 +388,8 @@ fn clear_stage(e: &mut Engine) {
 }
 
 /// 04-tul-1 102.9: the votes follow the board. In the wait for another tul they are the result's, and
-/// a typed cell does not reopen it.
+/// a typed cell of a side not out of time does not reopen it; one of a side out of time decides again
+/// (`traditional::redecides_on_typed_score`).
 pub(crate) fn votes_follow_the_board(e: &mut Engine) {
     if e.phase != Phase::Awaiting(Awaiting::AnotherTul) {
         e.state.votes = tul_votes(
@@ -425,12 +429,9 @@ pub(crate) fn rebuild_from_state(e: &mut Engine, was_running: bool) {
     if round <= tuls {
         run.counted_from = 0;
         run.tuls_to_count = tuls;
-    } else if TUL_TIEBREAK_COUNTS_ALONE {
+    } else {
         run.counted_from = run.memory.len();
         run.tuls_to_count = 1;
-    } else {
-        run.counted_from = 0;
-        run.tuls_to_count = round;
     }
     run.current = TulPerformance::new(round);
     for side in Side::BOTH {
@@ -463,8 +464,12 @@ pub(crate) fn conclude_restored(e: &mut Engine, was_running: bool) {
     }
     match disqualified {
         Some(winner) => disqualify(e, winner.other(), WinBy::Disqualification),
-        // A traditional board at zero on both sides is the tie itself, whatever its votes say.
+        // A traditional board at zero on both sides is the tie by time itself, whatever its votes say,
+        // so typed cards go on deciding as they do on the engine that saw the runs.
         None if e.state.mode == Mode::TraditionalSparring => {
+            if let Some(run) = e.tul.as_mut() {
+                run.current.time_zeroed = [true; 2];
+            }
             conclude(e, tul_votes(&[0; JUDGE_COUNT], &[0; JUDGE_COUNT]));
         }
         None => conclude(e, e.state.votes),
@@ -519,7 +524,11 @@ fn conclude(e: &mut Engine, votes: Votes) {
                 by: WinBy::Votes,
             });
         }
-        None => e.phase = Phase::Awaiting(Awaiting::AnotherTul),
+        None => {
+            e.phase = Phase::Awaiting(Awaiting::AnotherTul);
+            // A typed score can take a decided traditional bout back to a tie.
+            e.outcome = None;
+        }
     }
 }
 
@@ -571,17 +580,14 @@ pub(crate) fn conclude_on_sums(e: &mut Engine) {
     conclude(e, current);
 }
 
-/// After a tie, by `Start` or `Stop`: the next attempt waits at 0:00, the board at 10.0. Which tul is
-/// performed is drawn outside the engine (09 3.2).
+/// After a tie, by `Start` or `Stop`: the next attempt waits at 0:00, the board at 10.0, and counts
+/// alone: its votes are not added to the earlier sums (ответ заказчика). Which tul is performed is
+/// drawn outside the engine (09 3.2).
 fn prepare_another_tul(e: &mut Engine) {
     next_performance(e);
     if let Some(run) = e.tul.as_mut() {
-        if TUL_TIEBREAK_COUNTS_ALONE {
-            run.tuls_to_count = 1;
-            run.counted_from = run.memory.len();
-        } else {
-            run.tuls_to_count = run.tuls_to_count.saturating_add(1);
-        }
+        run.tuls_to_count = 1;
+        run.counted_from = run.memory.len();
     }
     e.state.votes = Votes {
         red: 0,
@@ -1254,10 +1260,8 @@ mod tests {
         assert_eq!(e.state().round, 3);
         let run = e.tul().unwrap();
         assert_eq!(run.memory.len(), 2);
-        if TUL_TIEBREAK_COUNTS_ALONE {
-            assert_eq!(run.tuls_to_count, 1);
-            assert_eq!(run.counted_from, 2);
-        }
+        assert_eq!(run.tuls_to_count, 1);
+        assert_eq!(run.counted_from, 2);
         for j in 1..=2 {
             td(&mut e, j, Side::Blue, TulButton::B1);
         }
@@ -1642,10 +1646,10 @@ mod tests {
         );
     }
 
-    // ---- guesses ----
+    // ---- gross error (ответ заказчика) ----
 
     #[test]
-    fn gross_zeroes_the_whole_team_score_by_default() {
+    fn gross_zeroes_the_whole_score_in_every_mode() {
         let s = JudgeTulScore {
             presses: [[1, 0, 1], [2, 0, 0]],
             restored_deduction: 0,

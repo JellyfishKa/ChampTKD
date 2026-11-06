@@ -4,7 +4,6 @@ use serde::{Deserialize, Serialize};
 
 use crate::decision;
 use crate::engine::{Engine, Outcome, Phase, WinBy};
-use crate::guesses::OPPONENT_CAN_LOSE_AFTER_LOSS;
 use crate::input::{IgnoreReason, Output};
 use crate::setup::RuleSet;
 use crate::team;
@@ -27,7 +26,9 @@ pub enum PenaltyKind {
     Warning,
 }
 
-/// Points minus a point per 3 remarks minus a point per warning; may be negative.
+/// Points minus a point per 3 remarks minus a point per warning; may be negative. Ответ заказчика:
+/// «так и должны быть, так как 3 замечания дают общий минус 1б, а каждое предупреждение дает минус 1б
+/// сразу».
 pub fn effective(points: u8, remarks: u8, warnings: u8) -> i16 {
     i16::from(points) - i16::from(remarks / REMARKS_PER_POINT) - i16::from(warnings)
 }
@@ -74,7 +75,10 @@ pub(crate) fn on_panel(
 
 /// Adds (`delta > 0`) or takes back one remark or warning. In a team fight a disqualifying addition
 /// closes the fight (the third warning was not recorded there); in personal sparring it decides the
-/// bout at once and the clock runs on until `Stop` (03-sparring-5).
+/// bout at once and the clock runs on until `Stop` (03-sparring-5). While that loss holds, a penalty
+/// that would take the winner over the limit too is refused, ответ заказчика: «тут уже председатель
+/// сам останавливает, как только хотя бы 1 из них получил 3 и присуждает победу». So one side only is
+/// ever over the limit, and the rules layer reads the loss from a single frame.
 pub(crate) fn penalty(
     e: &mut Engine,
     side: Side,
@@ -101,7 +105,7 @@ pub(crate) fn penalty(
     }
     let disqualifies = delta > 0 && penalty_disqualifies(e.setup.rules, remarks, warnings);
     let the_winner = decision::loss_holds(e) && e.outcome.is_some_and(|o| o.winner == side);
-    if !OPPONENT_CAN_LOSE_AFTER_LOSS && the_winner && disqualifies {
+    if the_winner && disqualifies {
         return Err(IgnoreReason::Finished);
     }
     let s = e.state.side_mut(side);
@@ -175,6 +179,55 @@ mod tests {
     use crate::setup::{BoutSetup, ROUND_PRESETS};
     use crate::test_support::{eng, pt, reason, rk, tk, wn};
     use crate::types::{BoutState, ClockTime, RoundKind, Ticks};
+
+    /// Ответ заказчика: «так и должны быть, так как 3 замечания дают общий минус 1б, а каждое
+    /// предупреждение дает минус 1б сразу».
+    #[test]
+    fn three_remarks_take_one_point_and_each_warning_takes_one_at_once() {
+        for (remarks, warnings, taken) in [
+            (2, 0, 0),
+            (3, 0, 1),
+            (6, 0, 2),
+            (0, 1, 1),
+            (0, 2, 2),
+            (6, 2, 4),
+        ] {
+            for points in [0u8, 1, 5] {
+                assert_eq!(
+                    effective(points, remarks, warnings),
+                    i16::from(points) - taken,
+                    "{points} {remarks} {warnings}"
+                );
+            }
+        }
+        assert_eq!(effective(0, 3, 0), -1);
+        assert_eq!(effective(1, 6, 2), -3);
+
+        // On the cards: Red has 1 on the first, 0 on the others; the cells stay raw.
+        let votes = |red, draw, blue| Votes { red, draw, blue };
+        let mut e = eng();
+        tk(&mut e, TkButton::Start);
+        pt(&mut e, 1, Side::Red, 1);
+        rk(&mut e, Side::Red);
+        rk(&mut e, Side::Red);
+        assert_eq!(e.state().votes, votes(1, 3, 0));
+        rk(&mut e, Side::Red);
+        assert_eq!(e.state().votes, votes(0, 1, 3));
+        for _ in 0..3 {
+            rk(&mut e, Side::Red);
+        }
+        assert_eq!(e.state().votes, votes(0, 0, 4));
+        assert_eq!(e.state().red.points[0], 1);
+
+        let mut e = eng();
+        tk(&mut e, TkButton::Start);
+        pt(&mut e, 1, Side::Red, 1);
+        wn(&mut e, Side::Red);
+        assert_eq!(e.state().votes, votes(0, 1, 3));
+        wn(&mut e, Side::Red);
+        assert_eq!(e.state().votes, votes(0, 0, 4));
+        assert_eq!(e.state().red.points[0], 1);
+    }
 
     fn take_back(e: &mut Engine, side: Side, kind: PenaltyKind) -> Vec<Output> {
         e.apply(Input::Penalty {

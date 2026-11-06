@@ -18,7 +18,7 @@ use crate::setup::{
 };
 use crate::team::{self, FightResult, TEAM_EXTRA_BOUT_ROUND};
 use crate::timer;
-use crate::traditional::TRADITIONAL_MAX_SECONDS;
+use crate::traditional::{self, TRADITIONAL_MAX_SECONDS};
 use crate::tul::{self, TulRun, TUL_START_TENTHS};
 use crate::types::{
     BoutState, ClockTime, JudgeId, Mode, RoundKind, Side, SoundCue, Ticks, JUDGE_COUNT,
@@ -166,6 +166,8 @@ pub enum EditError {
     CellShowsTally,
     #[error("the fight on the board is closed and in the tally")]
     FightClosed,
+    #[error("the timer of tul and team tul shows the stage")]
+    TimerIsTheStage,
 }
 
 /// The highest performance number an operator may set in the tul-like modes (tie-breaks go past
@@ -303,11 +305,15 @@ impl Engine {
         out
     }
 
-    /// An operator's correction (manual mode). A finished bout refuses every edit; an edit that
-    /// fails its check changes nothing. Emits one `StateChanged` when the board changed.
-    /// `DeclareWinner` leaves the votes as they are.
+    /// An operator's correction (manual mode). A finished bout refuses every edit but a typed score
+    /// of a traditional team out of time, which decides the bout again, silently; an edit that fails
+    /// its check changes nothing. Emits one `StateChanged` when the board changed. `DeclareWinner`
+    /// leaves the votes as they are.
     pub fn edit(&mut self, edit: Edit) -> Result<Vec<Output>, EditError> {
-        if self.phase == Phase::Finished {
+        let redecides = traditional::redecides_on_typed_score(self, edit);
+        if (self.phase == Phase::Finished && !redecides)
+            || traditional::refuses_valid_side_in_the_wait(self, edit)
+        {
             return Err(EditError::Finished);
         }
         self.check_edit(edit)?;
@@ -364,6 +370,9 @@ impl Engine {
             }
             decision::recheck_after_the_horn(self);
         }
+        if redecides {
+            tul::conclude_on_sums(self);
+        }
         self.note_stop_cue(&out);
         if self.state != before {
             out.push(Output::StateChanged(self.state.clone()));
@@ -380,6 +389,10 @@ impl Engine {
             return Err(EditError::FightClosed);
         }
         match edit {
+            // `is_last_stage` reads the stage from this clock: a typed time would move it.
+            Edit::Timer(_) if matches!(self.state.mode, Mode::Tul | Mode::TeamTul) => {
+                return Err(EditError::TimerIsTheStage);
+            }
             Edit::Points { judge, .. }
                 if self.state.mode == Mode::TeamSparring
                     && !decision::VOTING_JUDGES.contains(&judge) =>
@@ -400,10 +413,8 @@ impl Engine {
                 }
                 let limit = if self.state.flags.in_break {
                     self.setup.break_seconds
-                } else if self.state.mode.is_tul_like()
-                    || self.state.round_kind == RoundKind::FirstTechnical
-                {
-                    // These boards show no round length.
+                } else if self.state.round_kind == RoundKind::FirstTechnical {
+                    // This board shows no round length.
                     return Ok(());
                 } else {
                     self.round_seconds_current
