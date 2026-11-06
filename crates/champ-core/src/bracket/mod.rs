@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 use crate::{DivisionEntryId, DivisionState, Side};
 
 pub mod draw;
+pub mod festival;
 pub mod places;
 pub mod result;
 pub mod separation;
@@ -18,6 +19,9 @@ pub mod tul_meeting;
 
 pub use draw::{
     draw, legacy_layout, pair_order, seed_order, DrawEntrant, DrawReport, DrawRuleNote,
+};
+pub use festival::{
+    draw_festival, festival_part_sizes, FestivalLayout, FestivalMedal, FestivalPart,
 };
 pub use places::{places, Medal, Place};
 pub use result::{
@@ -177,6 +181,8 @@ pub struct Bracket {
     pub bouts: BTreeMap<BoutKey, Bout>,
     /// The journal of tul count changes.
     pub tul_changes: Vec<TulCountChange>,
+    /// `None` for a standard bracket.
+    pub festival: Option<FestivalLayout>,
 }
 
 /// A `BTreeMap` with enum keys fails in serde_json, so `bouts` is a sequence of pairs (ruling P10).
@@ -274,6 +280,7 @@ impl Bracket {
             third_place: None,
             bouts: BTreeMap::new(),
             tul_changes: Vec::new(),
+            festival: None,
         }
     }
 
@@ -452,9 +459,11 @@ impl Bracket {
     }
 
     /// Manual toggle per division, off by default [З]. A played third-place bout cannot be turned
-    /// off, decided or not: its record would be lost.
+    /// off, decided or not: its record would be lost. A festival bracket whose round 2 are part
+    /// finals has no semifinals to take the bout from.
     pub fn set_third_place_match(&mut self, on: bool) -> Result<(), BracketError> {
-        if self.depth < 2 {
+        let part_finals_in_round_two = self.festival.as_ref().is_some_and(|f| f.main_round == 1);
+        if self.depth < 2 || part_finals_in_round_two {
             return Err(BracketError::NoSemifinals);
         }
         if on {
@@ -485,13 +494,17 @@ impl Bracket {
     }
 
     /// Counts with the predicate of the canonical numbering (ruling P9). `NoSuchBout` out of range,
-    /// for a walkover pair, and for `ThirdPlace` unless it is enabled over two real semifinals.
+    /// for a walkover pair, and for `ThirdPlace` unless it is enabled over two real semifinals. A
+    /// bout of a festival part is positioned inside its part: its stage counts from the part's top.
     pub fn bout_position(&self, key: BoutKey) -> Result<BoutPosition, BracketError> {
         let real = self.real_pairs();
         let in_round = |wanted: u8| {
             real.iter()
                 .filter(move |k| matches!(k, BoutKey::Main { round, .. } if *round == wanted))
         };
+        let part = self.bout_part(key);
+        let in_its_group =
+            |wanted: u8| in_round(wanted).filter(move |&&k| self.bout_part(k) == part);
         let round = match key {
             BoutKey::Main { round, .. } => round,
             BoutKey::ThirdPlace if self.third_place.is_some() && in_round(2).count() == 2 => {
@@ -503,10 +516,16 @@ impl Bracket {
             }
             BoutKey::ThirdPlace => return Err(BracketError::NoSuchBout(key)),
         };
-        let index = in_round(round)
+        let index = in_its_group(round)
             .position(|&k| k == key)
             .ok_or(BracketError::NoSuchBout(key))?;
-        let stage = match round {
+        let main_round = self.festival.as_ref().map_or(0, |f| f.main_round);
+        let rounds_from_top = if part.is_some() {
+            round - main_round
+        } else {
+            round
+        };
+        let stage = match rounds_from_top {
             1 => RoundStage::Final,
             2 => RoundStage::Semifinal,
             3 => RoundStage::Quarterfinal,
@@ -517,7 +536,7 @@ impl Bracket {
         Ok(BoutPosition {
             stage,
             index: index as u32 + 1,
-            count: in_round(round).count() as u32,
+            count: in_its_group(round).count() as u32,
         })
     }
 
@@ -526,6 +545,7 @@ impl Bracket {
     fn commit_edit(&mut self, edit: impl FnOnce(&mut Bracket)) -> Result<(), BracketError> {
         let mut next = self.clone();
         edit(&mut next);
+        next.claim_festival_roots();
         next.derive_walkovers();
         if !self.played_subtrees_unchanged(&next) {
             return Err(BracketError::LaterBoutPlayed);

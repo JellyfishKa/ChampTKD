@@ -19,14 +19,15 @@ pub mod weight_tables;
 
 pub use age::{age_on, AgeRange, AgeRule, Date, TimeOfDay, Timestamp};
 pub use bracket::{
-    draw, legacy_layout, min_possible_conflicts, pair_order, places, round_one_conflicts,
-    seed_order, separation_key, traditional_time_ok, tul_votes, Attempt, AttemptOutcome,
-    AttemptScores, Bout, BoutKey, BoutPosition, Bracket, BracketError, DrawEntrant, DrawReport,
-    DrawRuleNote, ForfeitReason, JudgeTulScore, ManualSeed, Medal, Outcome, Place, PlannedTul,
-    RevertCause, RevertedResult, RoundStage, Slot, SlotRef, SparringScores, TeamBout,
-    TeamBoutResult, TeamExtraBout, TeamExtraResult, TeamMatch, TeamMatchStatus, TeamScore,
-    TulCountChange, TulCountScope, TulMeetingStatus, TulPass, TulPassKind, WinMethod,
-    TEAM_FORFEIT_VOTES, TEAM_REGULAR_BOUTS, TRADITIONAL_MAX_SECONDS, TRADITIONAL_MIN_SECONDS,
+    draw, draw_festival, festival_part_sizes, legacy_layout, min_possible_conflicts, pair_order,
+    places, round_one_conflicts, seed_order, separation_key, traditional_time_ok, tul_votes,
+    Attempt, AttemptOutcome, AttemptScores, Bout, BoutKey, BoutPosition, Bracket, BracketError,
+    DrawEntrant, DrawReport, DrawRuleNote, FestivalLayout, FestivalMedal, FestivalPart,
+    ForfeitReason, JudgeTulScore, ManualSeed, Medal, Outcome, Place, PlannedTul, RevertCause,
+    RevertedResult, RoundStage, Slot, SlotRef, SparringScores, TeamBout, TeamBoutResult,
+    TeamExtraBout, TeamExtraResult, TeamMatch, TeamMatchStatus, TeamScore, TulCountChange,
+    TulCountScope, TulMeetingStatus, TulPass, TulPassKind, WinMethod, TEAM_FORFEIT_VOTES,
+    TEAM_REGULAR_BOUTS, TRADITIONAL_MAX_SECONDS, TRADITIONAL_MIN_SECONDS,
 };
 pub use division::{
     move_entrant, Division, DivisionEntry, DivisionError, DivisionFormat, DivisionState,
@@ -48,7 +49,7 @@ pub use ids::{
 pub use qual::{QualKind, QualRange, Qualification};
 pub use scheme::{
     AgeGroup, Category, CategoryScheme, Reporting, RoundRules, SchemeError, SparringTieBreak,
-    TulsPerMeeting,
+    TulFormat, TulsPerMeeting,
 };
 pub use text::{tidy_name, MatchKey};
 pub use tournament::{

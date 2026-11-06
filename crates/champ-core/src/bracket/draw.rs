@@ -39,7 +39,7 @@ pub struct DrawReport {
 }
 
 /// The bracket, the draw numbers and the report.
-type Drawn = (Bracket, Vec<(DivisionEntryId, u16)>, DrawReport);
+pub(super) type Drawn = (Bracket, Vec<(DivisionEntryId, u16)>, DrawReport);
 
 /// Standard seeding positions (1-based seeds) for a power-of-two `size`. For the printed layout;
 /// the draw itself uses `pair_order`.
@@ -69,6 +69,15 @@ pub fn pair_order(pairs: u32) -> Vec<u32> {
 /// Same inputs and seed give an identical result. The second value holds the draw numbers `1..=n`
 /// in bracket order.
 pub fn draw(entrants: &[DrawEntrant], mode: DrawMode, seed: u64) -> Result<Drawn, BracketError> {
+    check_entrants(entrants)?;
+    match mode {
+        DrawMode::Spread => spread_draw(entrants, seed),
+        DrawMode::Legacy => legacy_draw(entrants, seed),
+    }
+}
+
+/// At least one entrant, and each manual seed on at most one of them.
+pub(super) fn check_entrants(entrants: &[DrawEntrant]) -> Result<(), BracketError> {
     if entrants.is_empty() {
         return Err(BracketError::Empty);
     }
@@ -77,10 +86,7 @@ pub fn draw(entrants: &[DrawEntrant], mode: DrawMode, seed: u64) -> Result<Drawn
             return Err(BracketError::DuplicateManualSeed(manual));
         }
     }
-    match mode {
-        DrawMode::Spread => spread_draw(entrants, seed),
-        DrawMode::Legacy => legacy_draw(entrants, seed),
-    }
+    Ok(())
 }
 
 /// Slot of draw number `i + 1` in the old program's layout (08 §3.2): the first `2F` numbers fill
@@ -170,10 +176,23 @@ fn spread_draw(entrants: &[DrawEntrant], seed: u64) -> Result<Drawn, BracketErro
             .flatten()
             .collect()
     };
+    let drawn = place_spread_layout(entrants, depth, &layout, size, seed)?;
+    debug_assert_eq!(drawn.2.actual_conflicts, drawn.2.unavoidable_conflicts);
+    Ok(drawn)
+}
 
+/// Fills the entry round from `layout`, top to bottom, and writes the report. `capacity` is the
+/// number of entry slots a draw of this kind can use, which bounds the unavoidable conflicts.
+pub(super) fn place_spread_layout(
+    entrants: &[DrawEntrant],
+    depth: u8,
+    layout: &[Option<&DrawEntrant>],
+    capacity: usize,
+    seed: u64,
+) -> Result<Drawn, BracketError> {
     // Direct placement: `draw` derives walkovers once, after every entrant is in (ruling P8).
     let mut bracket = Bracket::empty(depth);
-    for (position, entrant) in (0u32..).zip(&layout) {
+    for (position, entrant) in (0u32..).zip(layout) {
         if let Some(entrant) = entrant {
             if let Some(held) = bracket.start_slot_of(entrant.id) {
                 return Err(BracketError::Occupied(held));
@@ -197,9 +216,8 @@ fn spread_draw(entrants: &[DrawEntrant], seed: u64) -> Result<Drawn, BracketErro
     let numbers = layout.iter().flatten().map(|e| e.id).zip(1u16..).collect();
     let keys: BTreeMap<_, _> = entrants.iter().map(|e| (e.id, e.key.clone())).collect();
     let key_list: Vec<_> = entrants.iter().map(|e| e.key.clone()).collect();
-    let unavoidable_conflicts = min_possible_conflicts(&key_list, size);
+    let unavoidable_conflicts = min_possible_conflicts(&key_list, capacity);
     let actual_conflicts = round_one_conflicts(&bracket, &keys);
-    debug_assert_eq!(actual_conflicts, unavoidable_conflicts);
     let walkovers = bracket
         .slots
         .iter()
@@ -210,7 +228,7 @@ fn spread_draw(entrants: &[DrawEntrant], seed: u64) -> Result<Drawn, BracketErro
         mode: DrawMode::Spread,
         seed,
         entrants: entrants.len() as u32,
-        size: size as u32,
+        size: 1u32 << depth,
         walkovers,
         unavoidable_conflicts,
         actual_conflicts,
@@ -231,7 +249,10 @@ fn seed_rank(entrant: &DrawEntrant) -> u8 {
 /// Step 2 of the spread: the sequence `S` without its byes. Groups by key, largest first, each
 /// `None` key its own group; the seeded groups then move to the front. Shuffling before a stable
 /// sort makes the rng break the ties, so the result does not depend on the platform.
-fn grouped_order<'a>(entrants: &'a [DrawEntrant], rng: &mut ChaCha8Rng) -> Vec<&'a DrawEntrant> {
+pub(super) fn grouped_order<'a>(
+    entrants: &'a [DrawEntrant],
+    rng: &mut ChaCha8Rng,
+) -> Vec<&'a DrawEntrant> {
     let mut by_key: BTreeMap<&MatchKey, Vec<&DrawEntrant>> = BTreeMap::new();
     let mut groups = Vec::new();
     for entrant in entrants {
@@ -286,7 +307,7 @@ fn spread_pairs(
 }
 
 /// Seeds move whole pairs, which keeps every round-one pairing. `side` is 0 for red, 1 for blue.
-fn move_seeded_pair(
+pub(super) fn move_seeded_pair(
     layout: &mut [[Option<&DrawEntrant>; 2]],
     manual: ManualSeed,
     target: usize,

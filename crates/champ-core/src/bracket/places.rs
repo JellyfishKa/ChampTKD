@@ -50,9 +50,15 @@ impl Place {
 }
 
 /// Only entrants whose final place is known. The legacy program's separate place for the 1/8
-/// round is not reproduced.
+/// round is not reproduced. On a festival bracket with a main bracket, a loss inside a part wins no
+/// category place; with a single part, that part's final decides the category by the usual table.
 pub fn places(b: &Bracket) -> BTreeMap<DivisionEntryId, Place> {
     let mut out = BTreeMap::new();
+    let in_a_part_below_main = |round: usize| {
+        b.festival
+            .as_ref()
+            .is_some_and(|f| f.main_round > 0 && round > usize::from(f.main_round))
+    };
     let third_place_bout = b.third_place.is_some() && b.bout_position(BoutKey::ThirdPlace).is_ok();
     // Third-place enabled over a single real semifinal: that loser is third (ruling P15).
     let lone_semifinal_loser = b.third_place.is_some() && !third_place_bout;
@@ -67,6 +73,7 @@ pub fn places(b: &Bracket) -> BTreeMap<DivisionEntryId, Place> {
             };
             let place = match slot.outcome {
                 Outcome::Withdrawn => Place::Withdrawn,
+                Outcome::Loss if in_a_part_below_main(round) => Place::Eliminated,
                 Outcome::Loss => match round {
                     1 => Place::Exact(2),
                     2 if lone_semifinal_loser => Place::Exact(3),

@@ -286,6 +286,7 @@ fn build_divisions(
                 format: Division::format_for(c.discipline),
                 reporting: c.reporting,
                 tuls_per_meeting: c.tuls_per_meeting,
+                tul_format: c.tul_format,
                 scored_format: c.effective_format(input.settings),
                 third_place_match: false,
                 entrants,
@@ -328,7 +329,7 @@ mod tests {
     use crate::{
         Affiliation, AgeGroup, AgeGroupId, AgeRange, AgeRule, Category, Date, DelegationId,
         DivisionEntryId, DivisionFormat, QualRange, Reporting, SchemeId, ScoredFormat, Sex,
-        SparringVariant, TeamId, TulsPerMeeting, WeightClass,
+        SparringVariant, TeamId, TulFormat, TulsPerMeeting, WeightClass,
     };
 
     const SPAR: Discipline = Discipline::Sparring(SparringVariant::Standard);
@@ -911,6 +912,11 @@ mod tests {
         let g = w.assign();
         assert_eq!(g.divisions[0].reporting, Reporting::NonReporting);
         assert_eq!(g.divisions[0].tuls_per_meeting, TulsPerMeeting::Two);
+        assert_eq!(g.divisions[0].tul_format, TulFormat::Standard);
+
+        let mut w = input_with(entry(|_| {}));
+        boys(&mut w).categories[1].tul_format = TulFormat::Festival;
+        assert_eq!(w.assign().divisions[0].tul_format, TulFormat::Festival);
     }
 
     #[test]

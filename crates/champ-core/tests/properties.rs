@@ -3,9 +3,9 @@
 use std::collections::BTreeMap;
 
 use champ_core::{
-    draw, min_possible_conflicts, places, round_one_conflicts, seed_order, Attempt, AttemptOutcome,
-    AttemptScores, BoutKey, Bracket, DivisionEntryId, DrawEntrant, DrawMode, DrawReport,
-    ManualSeed, MatchKey, Outcome, Place, Side, WinMethod,
+    draw, draw_festival, min_possible_conflicts, places, round_one_conflicts, seed_order, Attempt,
+    AttemptOutcome, AttemptScores, BoutKey, Bracket, DivisionEntryId, DrawEntrant, DrawMode,
+    DrawReport, ManualSeed, MatchKey, Outcome, Place, Side, WinMethod,
 };
 use proptest::collection::vec;
 use proptest::option;
@@ -241,6 +241,41 @@ proptest! {
         let order = seed_order(entry.len() as u32);
         let at = |s: u32| order.iter().position(|&x| x == s).unwrap();
         prop_assert!(at(1) < half && at(2) >= half);
+    }
+
+    #[test]
+    fn festival_plays_out((entrants, seed) in seeded_field()) {
+        let (mut b, _, _) = draw_festival(&entrants, seed).unwrap();
+
+        let parts = b.festival_parts();
+        let sizes: Vec<usize> = parts.iter().map(|part| part.entrants.len()).collect();
+        let (smallest, largest) = (sizes.iter().min().unwrap(), sizes.iter().max().unwrap());
+        prop_assert!(*largest <= 4);
+        prop_assert!(largest - smallest <= 1);
+        let mut members: Vec<DivisionEntryId> = parts
+            .iter()
+            .flat_map(|part| part.entrants.iter().copied())
+            .collect();
+        members.sort_unstable();
+        let input: Vec<DivisionEntryId> = entrants.iter().map(|e| e.id).collect();
+        prop_assert_eq!(members, input);
+
+        let layout = b.festival.clone().unwrap();
+        if layout.main_round > 0 {
+            for pair in 0..1u32 << (layout.main_round - 1) {
+                prop_assert!(layout.roots.iter().any(|root| root.position / 2 == pair));
+            }
+        }
+
+        let mut decided = 0;
+        while let Some(&key) = b.pending_bouts().first() {
+            b.decide(key, Side::Red, WinMethod::ManualEntry).unwrap();
+            decided += 1;
+        }
+        prop_assert_eq!(decided, entrants.len() - 1);
+        let table = places(&b);
+        prop_assert_eq!(table.values().filter(|&&p| p == Place::Exact(1)).count(), 1);
+        prop_assert_eq!(b.festival_medals().len(), entrants.len());
     }
 
     #[test]

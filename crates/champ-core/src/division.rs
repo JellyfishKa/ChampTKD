@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     AgeRange, CategoryId, Discipline, DivisionEntryId, DivisionId, EntryId, Mode, QualRange,
-    Reporting, RoundRules, ScoredFormat, Sex, TeamId, TulsPerMeeting, WeightClass,
+    Reporting, RoundRules, ScoredFormat, Sex, TeamId, TulFormat, TulsPerMeeting, WeightClass,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -65,6 +65,7 @@ pub struct Division {
     pub format: DivisionFormat,
     pub reporting: Reporting,
     pub tuls_per_meeting: TulsPerMeeting,
+    pub tul_format: TulFormat,
     pub scored_format: Option<ScoredFormat>,
     pub third_place_match: bool,
     pub entrants: Vec<DivisionEntry>,
@@ -144,6 +145,7 @@ impl Division {
             format: a.format,
             reporting,
             tuls_per_meeting: a.tuls_per_meeting,
+            tul_format: a.tul_format,
             scored_format: a.scored_format.clone(),
             third_place_match: a.third_place_match || b.third_place_match,
             entrants: a.entrants.iter().chain(&b.entrants).cloned().collect(),
@@ -259,6 +261,7 @@ mod tests {
             format: DivisionFormat::Bracket,
             reporting: Reporting::NonReporting,
             tuls_per_meeting: TulsPerMeeting::One,
+            tul_format: TulFormat::Standard,
             scored_format: None,
             third_place_match: false,
             entrants: vec![],
@@ -392,6 +395,21 @@ mod tests {
         assert_eq!(m.reporting, Reporting::Reporting);
         let m = Division::merge(&b, &a, DivisionId(9)).unwrap();
         assert_eq!(m.reporting, Reporting::Reporting);
+    }
+
+    #[test]
+    fn merge_takes_the_first_tul_format_and_split_copies_it() {
+        let mut a = with_entrants(base(1), &[1, 2]);
+        a.tul_format = TulFormat::Festival;
+        let b = with_entrants(base(2), &[3]);
+        let m = Division::merge(&a, &b, DivisionId(9)).unwrap();
+        assert_eq!(m.tul_format, TulFormat::Festival);
+        let m = Division::merge(&b, &a, DivisionId(9)).unwrap();
+        assert_eq!(m.tul_format, TulFormat::Standard);
+
+        let (rest, moved) = a.split(&[DivisionEntryId(2)], DivisionId(9)).unwrap();
+        assert_eq!(rest.tul_format, TulFormat::Festival);
+        assert_eq!(moved.tul_format, TulFormat::Festival);
     }
 
     #[test]

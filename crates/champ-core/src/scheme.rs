@@ -60,6 +60,17 @@ pub enum TulsPerMeeting {
     Two,
 }
 
+/// How a tul category is fought; settable per category. A festival is one bracket with parts of up
+/// to four inside it, see `bracket::festival`.
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize,
+)]
+pub enum TulFormat {
+    #[default]
+    Standard,
+    Festival,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Category {
     pub id: CategoryId,
@@ -69,6 +80,7 @@ pub struct Category {
     pub seq: u32,
     pub reporting: Reporting,
     pub tuls_per_meeting: TulsPerMeeting,
+    pub tul_format: TulFormat,
     /// `None`: the tournament `power_format` for power events, `ScoredFormat::default_for` otherwise.
     pub scored_format: Option<ScoredFormat>,
     /// `None`: follow `settings.power_events`; `Some`: this category decides.
@@ -91,6 +103,7 @@ impl Category {
             seq,
             reporting: Reporting::Reporting,
             tuls_per_meeting: TulsPerMeeting::One,
+            tul_format: TulFormat::Standard,
             scored_format: None,
             power_event: None,
         }
@@ -139,6 +152,8 @@ pub enum SchemeError {
     BadScoredFormat(CategoryId),
     #[error("age group {0:?}: more than two power events run")]
     TooManyPowerEvents(AgeGroupId),
+    #[error("category {0:?}: festival is a tul format only")]
+    FestivalNotTul(CategoryId),
     #[error("duplicate id {0}")]
     DuplicateId(i64),
 }
@@ -230,6 +245,9 @@ fn validate_category(mode: Mode, c: &Category, errors: &mut Vec<SchemeError>) {
         if !c.discipline.is_scored() || format.strikes == 0 {
             errors.push(SchemeError::BadScoredFormat(c.id));
         }
+    }
+    if c.tul_format == TulFormat::Festival && c.discipline != Discipline::Tul {
+        errors.push(SchemeError::FestivalNotTul(c.id));
     }
 }
 
@@ -485,6 +503,31 @@ mod tests {
         assert_eq!(
             scheme(group(Mode::Individual, dup)).validate_power_events(&s),
             Ok(())
+        );
+    }
+
+    #[test]
+    fn festival_is_a_tul_format_only() {
+        let festival = |id: i64, d| {
+            let mut c = Category::new(CategoryId(id), d, open(), None, id as u32);
+            c.tul_format = TulFormat::Festival;
+            c
+        };
+        assert_eq!(
+            Category::new(CategoryId(1), Discipline::Tul, open(), None, 1).tul_format,
+            TulFormat::Standard
+        );
+        assert_eq!(TulFormat::default(), TulFormat::Standard);
+        assert_eq!(
+            scheme(group(Mode::Individual, vec![festival(1, Discipline::Tul)])).validate(),
+            Ok(())
+        );
+        let spar = Discipline::Sparring(SparringVariant::Standard);
+        assert_eq!(
+            scheme(group(Mode::Individual, vec![festival(2, spar)]))
+                .validate()
+                .unwrap_err(),
+            vec![SchemeError::FestivalNotTul(CategoryId(2))]
         );
     }
 
