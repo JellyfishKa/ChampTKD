@@ -12,7 +12,8 @@
 // apps/desktop/ui and `cargo-about` on PATH.
 
 import { execFileSync } from "node:child_process";
-import { existsSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
@@ -68,15 +69,26 @@ function npmPackages() {
 }
 
 function rustLicenses() {
-  const json = execFileSync(
-    "cargo",
-    [
-      "about", "generate", "--format", "json", "--fail",
-      "--config", join(ROOT, "about.toml"),
-      "--manifest-path", join(ROOT, "apps", "desktop", "src-tauri", "Cargo.toml"),
-    ],
-    { cwd: ROOT, encoding: "utf8", maxBuffer: 1 << 28 },
-  );
+  // cargo-about refuses to write to stdout when started from PowerShell, as on
+  // GitHub's Windows runners, so it writes to a temporary file instead.
+  const dir = mkdtempSync(join(tmpdir(), "champtkd-about-"));
+  const file = join(dir, "licenses.json");
+  let json;
+  try {
+    execFileSync(
+      "cargo",
+      [
+        "about", "generate", "--format", "json", "--fail",
+        "--output-file", file,
+        "--config", join(ROOT, "about.toml"),
+        "--manifest-path", join(ROOT, "apps", "desktop", "src-tauri", "Cargo.toml"),
+      ],
+      { cwd: ROOT, stdio: ["ignore", "ignore", "inherit"] },
+    );
+    json = readFileSync(file, "utf8");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
   // Workspace crates (source === null) are ChampTKD itself, not third parties.
   return JSON.parse(json)
     .licenses.map((l) => ({ ...l, used_by: l.used_by.filter((u) => u.crate.source !== null) }))
