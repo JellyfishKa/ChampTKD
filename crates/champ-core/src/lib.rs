@@ -3,12 +3,18 @@
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used))]
 
 pub mod age;
+pub mod entry;
 pub mod ids;
 pub mod qual;
 pub mod text;
+pub mod tournament;
 pub mod weight;
 
 pub use age::{age_on, AgeRange, AgeRule, Date, TimeOfDay, Timestamp};
+pub use entry::{
+    apply_delegation_defaults, Affiliation, AthleteDocument, AthleteEntry, Delegation, Discipline,
+    Mode, Sex, SparringVariant, Team, TeamMember, FEDERAL_DISTRICTS,
+};
 pub use ids::{
     AgeGroupId, BoutId, BrigadeId, CategoryId, CorrectionId, DelegationId, DisqualificationId,
     DivisionEntryId, DivisionId, EntryId, JudgeId, LdjFileId, MatId, MedicalId, ProtestId,
@@ -16,6 +22,12 @@ pub use ids::{
 };
 pub use qual::{QualKind, QualRange, Qualification};
 pub use text::{tidy_name, MatchKey};
+pub use tournament::{
+    DrawMode, FlRemarkDeduction, PlacePoints, ScoredFormat, SeparationLevel, StandingsOrder,
+    StandingsSettings, TiedThird, TournamentError, TournamentSettings, TournamentStatus,
+    WeightTransferRule, DEFAULT_FL_REMARK_DEDUCTION, DEFAULT_MEDAL_MIN_ENTRANTS,
+    DEFAULT_POWER_STRIKES, DEFAULT_TEAM_ABSENT_PENALTY, DEFAULT_WEIGH_IN_TOLERANCE_G,
+};
 pub use weight::{Weight, WeightClass};
 
 pub const CRATE_NAME: &str = env!("CARGO_PKG_NAME");
