@@ -1,5 +1,7 @@
 #![forbid(unsafe_code)]
 
+pub mod bout_journal;
+
 pub const CRATE_NAME: &str = env!("CARGO_PKG_NAME");
 
 #[cfg(test)]

@@ -531,6 +531,12 @@ version = "0.1.0"
 [[package]]
 name = "champ-store"
 version = "0.1.0"
+dependencies = [
+ "champ-bout",
+ "crc32fast",
+ "serde_json",
+ "tempfile",
+]
 
 [[package]]
 name = "champtkd-desktop"
