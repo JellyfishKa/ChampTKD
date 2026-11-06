@@ -173,3 +173,7 @@ pub const DEVICE_SETUP_SETS_MODE_AND_TIME: bool = false;
 
 /// `BC` counter group index for judges 1 to 5. Capture check 3. Stored raw, never used for score.
 pub const TUL_COUNTER_INDEX_TO_JUDGE: Option<[u8; 5]> = None;
+
+/// A team tul's result frame can be compared with the sums of its stages. `false`: the one recorded
+/// result holds cells nobody pressed (`06-team` 319.764, judges 4 and 5 read 98). Hardware item H11.
+pub const TEAM_TUL_RESULT_CELLS_COMPARABLE: bool = false;

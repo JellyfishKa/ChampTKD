@@ -387,9 +387,11 @@ impl Tracker {
         }
     }
 
-    /// The mode of the selected bout. Frames that prove otherwise win; see `mode_of`.
+    /// The mode of the selected bout. Frames that prove otherwise win; see `mode_of`. Selecting a bout
+    /// ends whatever meeting the attempts belonged to, a tie unresolved included.
     pub fn expect_mode(&mut self, mode: Mode) {
         self.expected = Some(mode);
+        self.attempts = AttemptMemory::default();
     }
 
     pub fn on_frame(&mut self, frame: &Frame, at_ms: u64, out: &mut Vec<DeviceEvent>) {
@@ -446,8 +448,10 @@ impl Tracker {
         self.last.as_ref()
     }
 
+    /// An idle board with a tie unresolved is still a meeting: the next attempt is due, and a new
+    /// setup must not replace it (04-tul-2 146.267 to 147.195, 05-trad after 338.527).
     pub fn bout_in_progress(&self) -> bool {
-        self.last.is_some() && !self.idle
+        self.last.is_some() && (!self.idle || self.attempts.attempt > 1)
     }
 
     /// What the device transmits regularly in this state: true while a timer runs, but a break reads as
@@ -2122,6 +2126,7 @@ mod tests {
         shown.votes = [0, 4, 1];
         let mut cleared = fr(0, 0, 0x38);
         cleared.votes = [0, 5, 0];
+        one.b.cells = [90; 5]; // Red wins on the stage: nothing is left to perform after the clear.
         let mut f = Feed::new();
         f.frame(one, 0).sound(0xDC, 100).frame(shown, 100);
         assert!(f.t.bout_in_progress());
@@ -2296,6 +2301,89 @@ mod tests {
         f.frame(trad(75, 0, 0, [0, 5, 0]), 0);
         f.frame(trad(0, 100, 100, [0, 5, 0]), 90000);
         assert_eq!(f.last().round, 1);
+    }
+
+    /// A tul tied at its result, then cleared with stale votes.
+    fn tul_tied_and_cleared() -> Feed {
+        let mut clear = fr(0, 0, 0x37);
+        clear.votes = [0, 5, 0];
+        let mut f = Feed::new();
+        f.frame(tul_board(1, [100; 5], [100; 5]), 0);
+        f.frame(
+            tul_board(3, [100, 100, 100, 100, 0], [100, 100, 100, 100, 0]),
+            100,
+        );
+        f.frame(clear, 100);
+        f
+    }
+
+    #[test]
+    fn the_clear_after_a_tie_keeps_the_meeting_in_progress() {
+        // 04-tul-2 146.267 to 147.195: the board is idle's, and the next attempt is due.
+        let mut f = tul_tied_and_cleared();
+        let s = f.last();
+        assert_eq!((s.timer, s.round), (ClockTime::ZERO, 2));
+        assert_eq!(s.votes, NO_VOTES);
+        assert!(!s.flags.main_timer_running);
+        assert!(f.t.bout_in_progress());
+        assert!(!f.t.expects_traffic());
+        f.tick(5000);
+        assert!(f.t.bout_in_progress());
+
+        // The next attempt decides, and the clear after it is free again.
+        f.frame(tul_board(1, [100; 5], [90; 5]), 100);
+        f.frame(
+            tul_board(3, [100, 100, 100, 100, 0], [90, 90, 90, 90, 0]),
+            100,
+        );
+        f.frame(fr(0, 0, 0x37), 100);
+        assert_eq!(f.last().round, 1);
+        assert!(!f.t.bout_in_progress());
+    }
+
+    #[test]
+    fn a_tie_stays_unresolved_through_a_power_on_board_and_a_restart() {
+        // 04-tul-2 131.023: the board is another mode's for a while.
+        let mut f = tul_tied_and_cleared();
+        f.frame(fr(2, 0, 2), 100);
+        assert!(f.t.bout_in_progress());
+        f.frame(fr(0, 0, 0x37), 6000);
+        assert_eq!(f.last().round, 2);
+        assert!(f.t.bout_in_progress());
+
+        let resumed = Tracker::resume(f.last().clone());
+        assert!(resumed.bout_in_progress(), "the same from the journal");
+    }
+
+    #[test]
+    fn a_fresh_traditional_board_after_a_tie_keeps_the_meeting_in_progress() {
+        let fresh = trad(0, 100, 100, [0, 5, 0]);
+        let mut f = Feed::new();
+        f.frame(fresh, 0).frame(trad(1, 100, 100, [0, 5, 0]), 1000);
+        f.frame(trad(75, 0, 0, [0, 5, 0]), 80000);
+        f.tick(5000);
+        f.frame(fresh, 1000);
+        let s = f.last();
+        assert_eq!((s.round, s.votes), (2, NO_VOTES));
+        assert!(f.t.bout_in_progress());
+
+        f.frame(trad(1, 100, 100, [0, 5, 0]), 1000);
+        f.frame(trad(75, 100, 0, [5, 0, 0]), 80000);
+        f.tick(5000);
+        f.frame(fresh, 1000);
+        assert_eq!(f.last().round, 1);
+        assert!(!f.t.bout_in_progress());
+    }
+
+    #[test]
+    fn expect_mode_clears_an_unresolved_tie() {
+        let mut f = tul_tied_and_cleared();
+        assert!(f.t.bout_in_progress());
+        f.t.expect_mode(Mode::Tul);
+        assert!(!f.t.bout_in_progress());
+        f.frame(fr(0, 0, 0x37), 100);
+        assert_eq!(f.last().round, 1, "the new bout's first attempt");
+        assert!(!f.t.bout_in_progress());
     }
 
     #[test]

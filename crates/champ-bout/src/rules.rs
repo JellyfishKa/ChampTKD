@@ -5,7 +5,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::decision::{decide, votes_by, VOTING_JUDGES};
 use crate::engine::{Outcome, WinBy};
-use crate::guesses::{PENALTIES_CARRY_INTO_EXTRA_TIME, TEAM_EXTRA_BOUT_VOTES_ADDED};
+use crate::guesses::{
+    PENALTIES_CARRY_INTO_EXTRA_TIME, TEAM_EXTRA_BOUT_VOTES_ADDED, TEAM_TUL_RESULT_CELLS_COMPARABLE,
+};
 use crate::penalties::{
     disqualification_reason, disqualification_winner, effective, penalty_disqualifies,
     votes_on_disqualification,
@@ -59,7 +61,7 @@ pub enum Prompt {
         computed: TeamTally,
     },
     /// Judges 1 to 4 of a tul result frame against the sum of the stages' cards. The device's total is
-    /// never believed: it has held cells nobody pressed (`06-team` 319.764).
+    /// never believed. Not raised in team tul while `TEAM_TUL_RESULT_CELLS_COMPARABLE` is false.
     TulTotalDiffersFromDevice {
         judge: JudgeId,
         device: u16,
@@ -104,6 +106,8 @@ pub struct TulAttempt {
     /// [Red, Blue] per judge over `performances`; judge 5 included.
     pub sums: [[u16; JUDGE_COUNT]; 2],
     pub votes: Votes,
+    /// A result stands on the board. In traditional it is true as soon as one side is out of time,
+    /// while the second side may still run and change it (`05-trad` 251.386 to 338.527).
     pub concluded: bool,
 }
 
@@ -745,7 +749,8 @@ pub fn derive_tul(setup: &BoutSetup, states: &[BoutState]) -> TulMeeting {
                 let performances = staged.stages.into_iter().flatten().collect();
                 let concluded = staged.device_total.is_some();
                 let attempt = tul_attempt(staged.number, performances, concluded);
-                if let Some(device) = &staged.device_total {
+                let comparable = setup.mode != Mode::TeamTul || TEAM_TUL_RESULT_CELLS_COMPARABLE;
+                if let Some(device) = staged.device_total.as_ref().filter(|_| comparable) {
                     total_prompts(&attempt, device, &mut prompts);
                 }
                 attempt
@@ -2064,8 +2069,8 @@ mod tests {
     }
 
     #[test]
-    fn team_tul_reports_cells_nobody_pressed() {
-        // 06-team 319.764: judges 4 and 5 read 98 in the result frame.
+    fn team_tul_does_not_compare_cells_nobody_pressed() {
+        // 06-team 319.764: judges 4 and 5 read 98 in the result frame. Hardware item H11.
         let setup = BoutSetup::sparring(ROUND_PRESETS[0]).with_mode(Mode::TeamTul);
         let at = |seconds, red, blue| {
             let mut s = board(seconds, 1, red, blue);
@@ -2078,13 +2083,9 @@ mod tests {
         ];
         let m = derive_tul(&setup, &states);
         assert_eq!(m.attempts[0].sums[0], [100, 94, 100, 100, 100]);
-        let judge = JudgeId::new(4).unwrap();
-        let differs = Prompt::TulTotalDiffersFromDevice {
-            judge,
-            device: 98,
-            computed: 100,
-        };
-        assert_eq!(m.prompts, vec![differs.clone(), differs]);
+        assert_eq!(m.attempts[0].sums[1], [100; 5]);
+        assert!(m.attempts[0].concluded);
+        assert!(m.prompts.is_empty(), "{:?}", m.prompts);
     }
 
     fn trad_at(seconds: u8, attempt: u8, red: [u8; 5], blue: [u8; 5]) -> BoutState {
