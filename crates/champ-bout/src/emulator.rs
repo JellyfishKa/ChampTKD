@@ -6,13 +6,13 @@ use std::collections::VecDeque;
 use serde::{Deserialize, Serialize};
 
 use crate::device::{
-    Capabilities, DeviceCommand, DeviceError, DeviceEvent, DeviceInfo, DeviceKind, JudgingDevice,
-    LinkEvent,
+    output_events, Capabilities, DeviceCommand, DeviceError, DeviceEvent, DeviceInfo, DeviceKind,
+    JudgingDevice, LinkEvent,
 };
 use crate::engine::{Engine, Phase};
 use crate::input::{Input, Output, TkButton};
 use crate::setup::{BoutSetup, SetupError, BREAK_SECONDS_FULL};
-use crate::types::{BoutState, ClockTime, Mode, SoundCue, Ticks};
+use crate::types::{BoutState, Mode, SoundCue, Ticks};
 
 /// The box on the screen: it keeps running when the link is unplugged, and queues what the
 /// program would have seen only while the link is up.
@@ -155,23 +155,11 @@ impl Emulator {
         if !self.connected {
             return;
         }
-        for output in outputs {
-            match output {
-                Output::StateChanged(state) => {
-                    self.queue.push_back(DeviceEvent::State(state.clone()))
-                }
-                Output::Sound(cue) => self.queue.push_back(DeviceEvent::Sound(*cue)),
-                Output::RuleTimerExpired { .. } | Output::Ignored { .. } => {}
-            }
-        }
+        self.queue.extend(output_events(outputs));
     }
 
-    /// The board as it lights up on power-on and after a new setup: the fresh state with the
-    /// timer at 0:00 (ruling T12a).
     fn power_on_frame(&self) -> BoutState {
-        let mut frame = self.engine.state().clone();
-        frame.timer = ClockTime::ZERO;
-        frame
+        self.engine.power_on_frame()
     }
 
     /// A new engine for `setup`, brought to `at` so that its clock stays consistent (ruling T12c).
@@ -240,6 +228,7 @@ mod tests {
     use crate::engine::{PauseCause, Resume};
     use crate::input::{JudgeButton, TkButton};
     use crate::setup::ROUND_PRESETS;
+    use crate::types::ClockTime;
     use crate::types::{JudgeId, Side};
 
     fn pt_input(judge: u8, side: Side, value: u8) -> Input {

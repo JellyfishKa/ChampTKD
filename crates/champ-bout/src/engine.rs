@@ -12,13 +12,15 @@ use crate::rule_timers::{RuleClock, RuleTimerKind};
 use crate::scoring;
 use crate::setup::{
     BoutSetup, RoundPreset, RuleSet, SetupError, BREAK_SECONDS_FULL, BREAK_SECONDS_HALF,
-    EXTRA_ROUND_SECONDS, EXTRA_TIMER_PRESETS, MAX_MISSING_MEMBERS, ROUND_PRESETS,
+    EXTRA_ROUND_SECONDS, EXTRA_TIMER_PRESETS, MAX_MISSING_MEMBERS, MAX_POINTS, ROUND_PRESETS,
     TEAM_EXTRA_BOUT_SECONDS, TEAM_ROUND_PRESETS,
 };
 use crate::team::{self, FightResult, TEAM_EXTRA_BOUT_ROUND};
 use crate::timer;
 use crate::tul::{self, TulRun, TUL_START_TENTHS};
-use crate::types::{BoutState, ClockTime, Mode, RoundKind, Side, Ticks, JUDGE_COUNT};
+use crate::types::{
+    BoutState, ClockTime, JudgeId, Mode, RoundKind, Side, SoundCue, Ticks, JUDGE_COUNT,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ExtraTimerKind {
@@ -84,11 +86,83 @@ pub enum WinBy {
     Operator,
 }
 
+impl WinBy {
+    /// The grounds the chair or the operator records by hand: the engine cannot see them (the
+    /// rule timers only prompt) or has no button for them. A decision the engine reaches itself
+    /// (votes, warnings, first technical, match score) cannot be declared.
+    pub fn is_operator_declared(self) -> bool {
+        match self {
+            WinBy::Disqualification
+            | WinBy::NoShow
+            | WinBy::EquipmentNotReplaced
+            | WinBy::CoachNotReplaced
+            | WinBy::MedicalTimeExceeded
+            | WinBy::CannotContinueOpponentAtFault
+            | WinBy::CannotContinueOwnFault
+            | WinBy::BothInjuredOnPoints
+            | WinBy::RefusedOfficials
+            | WinBy::ProtestDecision
+            | WinBy::Operator => true,
+            WinBy::Votes
+            | WinBy::ExtraRound
+            | WinBy::FirstTechnical
+            | WinBy::Warnings
+            | WinBy::PenaltySum
+            | WinBy::MatchScore => false,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Outcome {
     pub winner: Side,
     pub by: WinBy,
 }
+
+/// A correction typed in by the operator in manual mode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Edit {
+    Timer(ClockTime),
+    /// A judge's cell. In the tul-like modes the value is in tenths.
+    Points {
+        side: Side,
+        judge: JudgeId,
+        value: u8,
+    },
+    Remarks {
+        side: Side,
+        value: u8,
+    },
+    Warnings {
+        side: Side,
+        value: u8,
+    },
+    Round(u8),
+    DeclareWinner {
+        winner: Side,
+        by: WinBy,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, thiserror::Error)]
+pub enum EditError {
+    #[error("the bout is finished")]
+    Finished,
+    #[error("{0} is above the limit of a score cell")]
+    PointsAboveCap(u8),
+    #[error("round {0} is not in this bout")]
+    RoundOutOfRange(u8),
+    #[error("the timer is longer than the round")]
+    TimerAboveRoundLength(ClockTime),
+    #[error("these penalties would end the bout; use the handset button")]
+    PenaltiesWouldEndBout,
+    #[error("{0:?} is not a ground the operator declares")]
+    NotDeclarable(WinBy),
+}
+
+/// The highest performance number an operator may set in the tul-like modes (tie-breaks go past
+/// `tuls_per_meeting`, ruling T13b).
+const TUL_ROUND_LIMIT: u8 = 99;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Engine {
@@ -195,6 +269,120 @@ impl Engine {
         out
     }
 
+    /// An operator's correction (manual mode). A finished bout refuses every edit; an edit that
+    /// fails its check changes nothing. Emits one `StateChanged` when the board changed.
+    /// `DeclareWinner` leaves the votes as they are.
+    pub fn edit(&mut self, edit: Edit) -> Result<Vec<Output>, EditError> {
+        if self.phase == Phase::Finished {
+            return Err(EditError::Finished);
+        }
+        self.check_edit(edit)?;
+        let before = self.state.clone();
+        let mut out = Vec::new();
+        match edit {
+            Edit::Timer(time) => {
+                self.state.timer = time;
+                self.sub_second = 0;
+            }
+            Edit::Points { side, judge, value } => {
+                self.state.side_mut(side).points[judge.index()] = value;
+                if let Some(run) = self.tul.as_mut() {
+                    // A typed tul score replaces whatever the presses made of it (spec 5).
+                    let score = &mut run.current.scores[side.index()][judge.index()];
+                    score.presses = [[0; 3]; 2];
+                    score.restored_deduction = TUL_START_TENTHS.saturating_sub(value);
+                }
+            }
+            Edit::Remarks { side, value } => self.state.side_mut(side).remarks = value,
+            Edit::Warnings { side, value } => self.state.side_mut(side).warnings = value,
+            Edit::Round(round) => {
+                self.state.round = round;
+                if let Some(run) = self.tul.as_mut() {
+                    run.current.number = round;
+                }
+            }
+            Edit::DeclareWinner { winner, by } => {
+                self.clear_extra_timer();
+                self.state.flags.main_timer_running = false;
+                self.state.flags.in_break = false;
+                self.phase = Phase::Finished;
+                self.outcome = Some(Outcome { winner, by });
+                out.push(Output::Sound(SoundCue::Stop));
+            }
+        }
+        if !matches!(edit, Edit::DeclareWinner { .. }) {
+            decision::after_scoring_change(self, &mut out);
+        }
+        if self.state != before {
+            out.push(Output::StateChanged(self.state.clone()));
+        }
+        Ok(out)
+    }
+
+    fn check_edit(&self, edit: Edit) -> Result<(), EditError> {
+        match edit {
+            Edit::Timer(time) => {
+                let limit = if self.phase == Phase::Break {
+                    self.setup.break_seconds
+                } else if self.state.mode.is_tul_like()
+                    || self.state.round_kind == RoundKind::FirstTechnical
+                {
+                    // These boards show no round length.
+                    return Ok(());
+                } else {
+                    self.round_seconds_current
+                };
+                if time.total_seconds() > limit {
+                    return Err(EditError::TimerAboveRoundLength(time));
+                }
+            }
+            Edit::Points { value, .. } => {
+                let cap = if self.state.mode.is_tul_like() {
+                    TUL_START_TENTHS
+                } else {
+                    MAX_POINTS
+                };
+                if value > cap {
+                    return Err(EditError::PointsAboveCap(value));
+                }
+            }
+            Edit::Remarks { side, value } => {
+                self.check_penalties(value, self.state.side(side).warnings)?
+            }
+            Edit::Warnings { side, value } => {
+                self.check_penalties(self.state.side(side).remarks, value)?
+            }
+            Edit::Round(round) => {
+                let last = if self.state.mode.is_tul_like() {
+                    TUL_ROUND_LIMIT
+                } else if self.state.mode == Mode::TeamSparring {
+                    TEAM_EXTRA_BOUT_ROUND
+                } else {
+                    self.setup.rounds
+                };
+                if !(1..=last).contains(&round) {
+                    return Err(EditError::RoundOutOfRange(round));
+                }
+            }
+            Edit::DeclareWinner { by, .. } => {
+                if !by.is_operator_declared() {
+                    return Err(EditError::NotDeclarable(by));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn check_penalties(&self, remarks: u8, warnings: u8) -> Result<(), EditError> {
+        if let Some(over) = [remarks, warnings].into_iter().find(|v| *v > MAX_POINTS) {
+            return Err(EditError::PointsAboveCap(over));
+        }
+        if penalties::penalty_disqualifies(self.setup.rules, remarks, warnings) {
+            return Err(EditError::PenaltiesWouldEndBout);
+        }
+        Ok(())
+    }
+
     /// Continues from a snapshot, paused until `Start`. The running fraction of a second and
     /// any active timer are not in the snapshot and are dropped. A snapshot of a concluded bout
     /// stays concluded (ruling T6c).
@@ -239,6 +427,14 @@ impl Engine {
         team::forget_later_fights(self);
         tul::rebuild_from_state(self);
         decision::conclude_restored(self);
+    }
+
+    /// The board as it lights up on power-on and after a new setup: the state with the timer at
+    /// 0:00 (ruling T12a).
+    pub(crate) fn power_on_frame(&self) -> BoutState {
+        let mut frame = self.state.clone();
+        frame.timer = ClockTime::ZERO;
+        frame
     }
 
     /// The start-of-bout board (ruling T3c): every new-bout path comes through here.

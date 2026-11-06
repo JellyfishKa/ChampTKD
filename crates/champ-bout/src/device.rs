@@ -2,7 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::{BoutSetup, BoutState, SetupError, SoundCue};
+use crate::{BoutSetup, BoutState, Output, SetupError, SoundCue};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum DeviceKind {
@@ -55,6 +55,15 @@ pub enum DeviceError {
     BoutInProgress,
     #[error("invalid bout setup: {0}")]
     InvalidSetup(#[from] SetupError),
+}
+
+/// What a device shows or sounds for the engine's outputs; the rest is for the operator's screen.
+pub(crate) fn output_events(outputs: &[Output]) -> impl Iterator<Item = DeviceEvent> + '_ {
+    outputs.iter().filter_map(|output| match output {
+        Output::StateChanged(state) => Some(DeviceEvent::State(state.clone())),
+        Output::Sound(cue) => Some(DeviceEvent::Sound(*cue)),
+        Output::RuleTimerExpired { .. } | Output::Ignored { .. } => None,
+    })
 }
 
 /// Poll-based so that a hardware implementation can feed a queue from its own
