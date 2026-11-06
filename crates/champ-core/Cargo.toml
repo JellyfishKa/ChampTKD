@@ -7,3 +7,6 @@ license.workspace = true
 [dependencies]
 serde = { version = "1", features = ["derive"] }
 thiserror = "2"
+
+[dev-dependencies]
+encoding_rs = "0.8"

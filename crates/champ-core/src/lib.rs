@@ -6,9 +6,11 @@ pub mod age;
 pub mod entry;
 pub mod ids;
 pub mod qual;
+pub mod scheme;
 pub mod text;
 pub mod tournament;
 pub mod weight;
+pub mod weight_tables;
 
 pub use age::{age_on, AgeRange, AgeRule, Date, TimeOfDay, Timestamp};
 pub use entry::{
@@ -21,6 +23,10 @@ pub use ids::{
     SchemeId, TeamId, WeighInId,
 };
 pub use qual::{QualKind, QualRange, Qualification};
+pub use scheme::{
+    AgeGroup, Category, CategoryScheme, Reporting, RoundRules, SchemeError, SparringTieBreak,
+    TulsPerMeeting,
+};
 pub use text::{tidy_name, MatchKey};
 pub use tournament::{
     DrawMode, FlRemarkDeduction, PlacePoints, ScoredFormat, SeparationLevel, StandingsOrder,
@@ -29,6 +35,7 @@ pub use tournament::{
     DEFAULT_POWER_STRIKES, DEFAULT_TEAM_ABSENT_PENALTY, DEFAULT_WEIGH_IN_TOLERANCE_G,
 };
 pub use weight::{Weight, WeightClass};
+pub use weight_tables::{weight_table_templates, WeightAgeGroup, WeightTable};
 
 pub const CRATE_NAME: &str = env!("CARGO_PKG_NAME");
 
