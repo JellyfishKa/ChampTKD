@@ -687,4 +687,105 @@ mod tests {
         j.record_operator(UnixMillis(4), confirmed(Side::Blue));
         assert_eq!(j.protocol().outcome, Some((Side::Blue, WinBy::Votes)));
     }
+
+    /// Everything the engine reports goes into one journal, after one setup.
+    struct Recorder {
+        engine: Engine,
+        journal: Journal,
+        at: i64,
+    }
+
+    impl Recorder {
+        fn new() -> Recorder {
+            let setup = BoutSetup::sparring(ROUND_PRESETS[0]).with_mode(Mode::TraditionalSparring);
+            let mut journal = Journal::new();
+            journal.record_setup(UnixMillis(1), setup.clone());
+            Recorder {
+                engine: Engine::new(setup).unwrap(),
+                journal,
+                at: 1,
+            }
+        }
+
+        fn record(&mut self, outputs: Vec<Output>) {
+            for output in outputs {
+                if let Output::StateChanged(state) = output {
+                    self.at += 1;
+                    self.journal.record_snapshot(UnixMillis(self.at), state);
+                }
+            }
+        }
+
+        fn start(&mut self) {
+            let out = self.engine.apply(Input::Timekeeper(TkButton::Start));
+            self.record(out);
+        }
+
+        fn run_for(&mut self, seconds: u64) {
+            let out = self
+                .engine
+                .advance(Ticks(self.engine.now().0 + seconds * 100));
+            self.record(out);
+        }
+
+        fn blue_deduction(&mut self, judge: u8) {
+            let out = self.engine.apply(Input::Judge {
+                judge: JudgeId::new(judge).unwrap(),
+                button: JudgeButton::Tul {
+                    performer: Side::Blue,
+                    button: TulButton::B1,
+                },
+            });
+            self.record(out);
+        }
+    }
+
+    #[test]
+    fn double_time_out_is_kept_as_attempts_of_one_bout() {
+        let mut r = Recorder::new();
+        // Attempt 1: both teams run to the limit.
+        r.start();
+        r.run_for(75);
+        r.start();
+        r.run_for(75);
+        assert_eq!(r.engine.phase(), Phase::Awaiting(Awaiting::AnotherTul));
+        // Attempt 2: a valid run decides.
+        r.start();
+        r.start();
+        r.run_for(60);
+        r.start();
+        r.start();
+        r.blue_deduction(1);
+        r.blue_deduction(2);
+        r.run_for(60);
+        r.start();
+        assert_eq!(r.engine.phase(), Phase::Finished);
+
+        let journal = Journal::replay(r.journal.records().to_vec()).unwrap();
+        assert_eq!(journal, r.journal);
+        let rounds: Vec<u8> = journal.snapshots().iter().map(|s| s.round).collect();
+        assert_eq!(rounds.first(), Some(&1));
+        assert_eq!(rounds.last(), Some(&2));
+        assert!(rounds.windows(2).all(|w| w[0] <= w[1]));
+        assert!(rounds.iter().all(|round| (1..=2).contains(round)));
+        let protocol = journal.protocol();
+        for round in [1, 2] {
+            assert!(
+                protocol.rows.iter().any(|row| row.round == round),
+                "round {round}"
+            );
+        }
+        let last = journal.last_state().unwrap();
+        assert_eq!(last, r.engine.state());
+        assert_eq!(last.round, 2);
+        assert_eq!(
+            last.votes,
+            Votes {
+                red: 2,
+                draw: 3,
+                blue: 0
+            }
+        );
+        assert_eq!(last.blue.points, [98, 98, 100, 100, 100]);
+    }
 }

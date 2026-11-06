@@ -94,6 +94,15 @@ fn start_run(e: &mut Engine, side: Side, out: &mut Vec<Output>) {
     }
 }
 
+/// Whether both teams ran out of time: each stopwatch stopped itself at the limit, and that was
+/// not lifted by a chair's typed score. They then score 0 and perform again (owner's rule); this
+/// does not depend on the guess whether reaching the limit zeroes one team alone.
+fn both_out_of_time(stopwatch: [u16; 2], time_zeroed: [bool; 2], autostop_zeroes: bool) -> bool {
+    (0..2).all(|side| {
+        stopwatch[side] >= TRADITIONAL_MAX_SECONDS && (time_zeroed[side] || !autostop_zeroes)
+    })
+}
+
 /// The stopwatch stops, by a press or by itself at the limit. After Blue's stop the five judges
 /// vote on the sums.
 fn stop_stopwatch(e: &mut Engine, autostop: bool, out: &mut Vec<Output>) {
@@ -113,6 +122,15 @@ fn stop_stopwatch(e: &mut Engine, autostop: bool, out: &mut Vec<Output>) {
         !time_is_valid(seconds)
     };
     run.traditional = Some(next);
+    if next == TraditionalStage::Done
+        && both_out_of_time(
+            run.current.stopwatch,
+            run.current.time_zeroed,
+            TRADITIONAL_AUTOSTOP_ZEROES,
+        )
+    {
+        run.current.time_zeroed = [true; 2];
+    }
     e.state.flags.main_timer_running = false;
     e.phase = Phase::Ready;
     tul::show_current(e);
@@ -624,5 +642,207 @@ mod tests {
         let back: Engine = serde_json::from_str(&json).unwrap();
         assert_eq!(back, e);
         assert_eq!(stage(&back), TraditionalStage::RedRunning);
+    }
+
+    /// Start and let the stopwatch run to the limit: the team is out of time.
+    fn time_out(e: &mut Engine) -> Vec<Output> {
+        tk(e, TkButton::Start);
+        run_for(e, u64::from(TRADITIONAL_MAX_SECONDS))
+    }
+
+    #[test]
+    fn both_out_of_time_get_zero_and_redo() {
+        let mut e = tr();
+        time_out(&mut e);
+        let out = time_out(&mut e);
+        assert_eq!(e.state().red.points, [0; 5]);
+        assert_eq!(e.state().blue.points, [0; 5]);
+        assert_eq!(e.outcome(), None);
+        assert_eq!(e.phase(), Phase::Awaiting(Awaiting::AnotherTul));
+        assert_eq!(e.state().votes, votes(0, 5, 0));
+        assert_eq!(count_sound(&out, TUL_REPEAT_CUE), 1);
+        if let Some(cue) = TRADITIONAL_AUTOSTOP_CUE {
+            assert_eq!(count_sound(&out, cue), 1);
+        }
+        tk(&mut e, TkButton::Start);
+        assert_eq!(e.phase(), Phase::Ready);
+        assert_eq!(stage(&e), TraditionalStage::RedReady);
+        assert_eq!(e.state().round, 2);
+        assert_eq!(e.state().red.points, [100; 5]);
+        assert_eq!(e.state().blue.points, [100; 5]);
+        assert_eq!(e.tul().unwrap().memory.len(), 1);
+        assert_eq!(e.tul().unwrap().current.time_zeroed, [false, false]);
+    }
+
+    #[test]
+    fn redo_repeats_until_a_winner() {
+        let mut e = tr();
+        for attempt in 1..=2 {
+            time_out(&mut e);
+            time_out(&mut e);
+            assert_eq!(e.phase(), Phase::Awaiting(Awaiting::AnotherTul));
+            assert_eq!(e.outcome(), None, "attempt {attempt}");
+            tk(&mut e, TkButton::Start);
+        }
+        assert_eq!(e.state().round, 3);
+        assert_eq!(e.tul().unwrap().memory.len(), 2);
+        perform(&mut e, 60);
+        tk(&mut e, TkButton::Start);
+        td(&mut e, 1, Side::Blue, TulButton::B1);
+        td(&mut e, 2, Side::Blue, TulButton::B1);
+        run_for(&mut e, 60);
+        tk(&mut e, TkButton::Start);
+        assert_eq!(e.phase(), Phase::Finished);
+        assert_eq!(e.outcome(), won(Side::Red));
+        assert_eq!(e.state().votes, votes(2, 3, 0));
+    }
+
+    #[test]
+    fn both_out_of_time_helper_ignores_the_guess() {
+        let max = TRADITIONAL_MAX_SECONDS;
+        for autostop_zeroes in [true, false] {
+            assert!(
+                both_out_of_time([max, max], [true, true], autostop_zeroes),
+                "{autostop_zeroes}"
+            );
+            // A side stopped by press under the limit is not out of time.
+            assert!(!both_out_of_time([59, max], [true, true], autostop_zeroes));
+            assert!(!both_out_of_time(
+                [max - 1, max],
+                [false, true],
+                autostop_zeroes
+            ));
+        }
+        // A typed Red lifts the zero: with autostop zeroing it is not out of time.
+        assert!(!both_out_of_time([max, max], [false, true], true));
+        assert!(!both_out_of_time([max, max], [false, false], true));
+        // Without autostop zeroing, reaching the limit is out of time whatever the flag says.
+        assert!(both_out_of_time([max, max], [false, false], false));
+    }
+
+    #[test]
+    fn one_team_out_of_time_still_decides_at_once() {
+        let mut e = tr();
+        perform(&mut e, 60);
+        time_out(&mut e);
+        assert_eq!(e.phase(), Phase::Finished);
+        assert_eq!(e.outcome(), won(Side::Red));
+        assert_eq!(e.state().blue.points, [0; 5]);
+        assert_eq!(e.state().red.points, [100; 5]);
+
+        let mut e = tr();
+        time_out(&mut e);
+        perform(&mut e, 60);
+        assert_eq!(e.phase(), Phase::Finished);
+        assert_eq!(e.outcome(), won(Side::Blue));
+        assert_eq!(e.state().red.points, [0; 5]);
+        assert_eq!(e.state().blue.points, [100; 5]);
+    }
+
+    #[test]
+    fn typed_red_then_blue_out_of_time_is_not_a_redo() {
+        let mut e = tr();
+        time_out(&mut e);
+        for judge in JudgeId::ALL {
+            e.edit(Edit::Points {
+                side: Side::Red,
+                judge,
+                value: 100,
+            })
+            .unwrap();
+        }
+        assert_eq!(e.state().red.points, [100; 5]);
+        time_out(&mut e);
+        assert_eq!(e.phase(), Phase::Finished);
+        assert_eq!(e.outcome(), won(Side::Red));
+        assert_eq!(e.state().votes, votes(5, 0, 0));
+        assert_eq!(e.state().blue.points, [0; 5]);
+    }
+
+    /// The Awaiting frame after both teams ran out of time.
+    fn double_time_out() -> Engine {
+        let mut e = tr();
+        time_out(&mut e);
+        time_out(&mut e);
+        e
+    }
+
+    /// A snapshot goes to the engine it came from and to a new one.
+    fn restore_targets(e: &Engine, snapshot: &BoutState) -> [Engine; 2] {
+        let mut same = e.clone();
+        same.restore(snapshot.clone());
+        let mut fresh = tr();
+        fresh.restore(snapshot.clone());
+        [same, fresh]
+    }
+
+    #[test]
+    fn restore_at_the_redo_wait() {
+        let e = double_time_out();
+        let snapshot = e.state().clone();
+        assert_eq!(snapshot.votes, votes(0, 5, 0));
+        assert_eq!(snapshot.red.points, [0; 5]);
+        for mut target in restore_targets(&e, &snapshot) {
+            assert_eq!(target.phase(), Phase::Awaiting(Awaiting::AnotherTul));
+            assert_eq!(target.outcome(), None);
+            tk(&mut target, TkButton::Start);
+            assert_eq!(target.phase(), Phase::Ready);
+            assert_eq!(stage(&target), TraditionalStage::RedReady);
+            assert_eq!(target.state().round, 2);
+            assert_eq!(target.state().red.points, [100; 5]);
+            assert_eq!(target.state().blue.points, [100; 5]);
+        }
+    }
+
+    #[test]
+    fn restore_during_a_redo_run() {
+        let mut e = double_time_out();
+        tk(&mut e, TkButton::Start);
+        tk(&mut e, TkButton::Start);
+        run_for(&mut e, 10);
+        let snapshot = e.state().clone();
+        assert_eq!(snapshot.round, 2);
+        for mut target in restore_targets(&e, &snapshot) {
+            assert_eq!(stage(&target), TraditionalStage::RedReady);
+            assert_eq!(target.phase(), Phase::Ready);
+            assert_eq!(target.state().round, 2);
+            assert_eq!(target.state().red.points, snapshot.red.points);
+            assert_eq!(target.state().blue.points, snapshot.blue.points);
+            time_out(&mut target);
+            time_out(&mut target);
+            assert_eq!(target.phase(), Phase::Awaiting(Awaiting::AnotherTul));
+            assert_eq!(target.outcome(), None);
+            tk(&mut target, TkButton::Start);
+            assert_eq!(target.state().round, 3);
+        }
+    }
+
+    #[test]
+    fn restore_after_red_timed_out_in_a_redo() {
+        let mut e = double_time_out();
+        tk(&mut e, TkButton::Start);
+        time_out(&mut e);
+        assert_eq!(stage(&e), TraditionalStage::BlueReady);
+        let snapshot = e.state().clone();
+        assert_eq!(snapshot.round, 2);
+        assert_eq!(snapshot.red.points, [0; 5]);
+        assert_eq!(snapshot.blue.points, [100; 5]);
+        for mut target in restore_targets(&e, &snapshot) {
+            // The snapshot holds no stage: Red's run is repeated, its cards stay 0.
+            assert_eq!(stage(&target), TraditionalStage::RedReady);
+            assert_eq!(target.state().round, 2);
+            assert_eq!(target.state().red.points, [0; 5]);
+            assert_eq!(target.state().blue.points, [100; 5]);
+            perform(&mut target, 60);
+            assert_eq!(target.state().red.points, [0; 5]);
+            time_out(&mut target);
+            // Blue's zero against Red's carried zero: a tie, a further redo, no winner.
+            assert_eq!(target.outcome(), None);
+            assert_eq!(target.phase(), Phase::Awaiting(Awaiting::AnotherTul));
+            assert_eq!(target.state().votes, votes(0, 5, 0));
+            tk(&mut target, TkButton::Start);
+            assert_eq!(target.state().round, 3);
+            assert_eq!(stage(&target), TraditionalStage::RedReady);
+        }
     }
 }

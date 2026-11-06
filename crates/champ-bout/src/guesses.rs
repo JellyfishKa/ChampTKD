@@ -154,10 +154,12 @@ pub const TUL_REPEAT_CUE: SoundCue = SoundCue::TulA;
 /// Open question: T27 "ничья" and T28 e-g do not say.
 pub const TUL_TIEBREAK_COUNTS_ALONE: bool = true;
 
-/// Reaching `TRADITIONAL_MAX_SECONDS` zeroes the team's score.
-/// Open question: the manual says both that over 75 s zeroes the score and that the system stops
-/// itself at 75 s. A timekeeper who has not stopped by then means the team ran over, so reaching
-/// the limit zeroes; confirmed at hardware capture.
+/// Reaching `TRADITIONAL_MAX_SECONDS` zeroes the score of a team that ran out of time alone.
+/// The owner's rule settles the case of both teams out of time (both 0 and they perform again) and
+/// does not read this constant.
+/// Open question: one team out of time alone. The manual says both that over 75 s zeroes the score
+/// and that the system stops itself at 75 s. A timekeeper who has not stopped by then means the
+/// team ran over, so reaching the limit zeroes; confirmed at hardware capture.
 pub const TRADITIONAL_AUTOSTOP_ZEROES: bool = true;
 
 /// Cue when the stopwatch stops itself at the limit (07-firmware-analysis 4.5, `DA`-`DD`, marked
