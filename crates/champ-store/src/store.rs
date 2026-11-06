@@ -3,9 +3,11 @@
 use std::path::Path;
 
 use champ_core::{
-    AthleteEntry, Attempt, BoutKey, Bracket, CategoryScheme, Delegation, Division, DivisionEntryId,
-    DivisionId, SchemeId, ScoredList, Side, StrikeResult, Team, TournamentSettings,
-    TulMeetingStatus, TulPass,
+    apply_protest_decision, record_protest_on_scored, AthleteEntry, Attempt, BoutKey, Bracket,
+    Brigade, CategoryScheme, Correction, Delegation, Disqualification, Division, DivisionEntryId,
+    DivisionId, DqEffect, DqWorld, Judge, LdjFile, Mat, MedicalAdmission, Protest, ProtestDecision,
+    ProtestEffect, ProtestId, SchemeId, ScoredList, Side, StrikeResult, Team, Timestamp,
+    TournamentSettings, TulMeetingStatus, TulPass, WeighIn,
 };
 use rusqlite::{Connection, TransactionBehavior};
 use thiserror::Error;
@@ -36,10 +38,16 @@ pub enum StoreError {
     /// names the column, never the value: values may be personal data.
     #[error("corrupt data: {0}")]
     Corrupt(String),
+    /// SQLite answers with the mode it really took, so a file that cannot run WAL is seen here.
+    #[error("journal mode is {found}, expected {expected}")]
+    JournalMode {
+        found: String,
+        expected: &'static str,
+    },
 }
 
 /// The tables `next_id` serves (ruling P17).
-const ID_TABLES: [&str; 9] = [
+const ID_TABLES: [&str; 17] = [
     "category_scheme",
     "age_group",
     "category",
@@ -49,7 +57,23 @@ const ID_TABLES: [&str; 9] = [
     "team",
     "division",
     "division_entry",
+    "weigh_in",
+    "medical_admission",
+    "entry_correction",
+    "protest",
+    "disqualification",
+    "judge",
+    "brigade",
+    "ldj_file",
 ];
+
+/// What SQLite reports for a file opened in WAL, and for a database in memory, which has no WAL.
+const JOURNAL_MODE_FILE: &str = "wal";
+const JOURNAL_MODE_MEMORY: &str = "memory";
+
+/// The bracket a division that has neither bracket nor list stands in with: it holds nobody, so the
+/// core reports the person as `not_drawn` and changes nothing. It is never written.
+const DRAFT_BRACKET_DEPTH: u8 = 1;
 
 #[derive(Debug)]
 pub struct Store {
@@ -60,16 +84,23 @@ impl Store {
     /// Creates the file if needed, sets WAL, foreign keys and full sync, migrates. A file from a
     /// newer version is refused before anything in it changes.
     pub fn open(path: &Path) -> Result<Store, StoreError> {
-        Store::prepare(Connection::open(path)?)
+        Store::prepare(Connection::open(path)?, JOURNAL_MODE_FILE)
     }
 
     pub fn open_in_memory() -> Result<Store, StoreError> {
-        Store::prepare(Connection::open_in_memory()?)
+        Store::prepare(Connection::open_in_memory()?, JOURNAL_MODE_MEMORY)
     }
 
-    fn prepare(mut conn: Connection) -> Result<Store, StoreError> {
+    fn prepare(mut conn: Connection, expected_mode: &'static str) -> Result<Store, StoreError> {
         migrations::check_supported(&conn)?;
-        conn.pragma_update_and_check(None, "journal_mode", "WAL", |row| row.get::<_, String>(0))?;
+        let mode: String =
+            conn.pragma_update_and_check(None, "journal_mode", "WAL", |row| row.get(0))?;
+        if mode != expected_mode {
+            return Err(StoreError::JournalMode {
+                found: mode,
+                expected: expected_mode,
+            });
+        }
         conn.pragma_update(None, "foreign_keys", true)?;
         conn.pragma_update(None, "synchronous", "FULL")?;
         migrations::apply(&mut conn)?;
@@ -236,6 +267,168 @@ impl Store {
         })
     }
 
+    pub fn save_weigh_in(&mut self, w: &WeighIn) -> Result<(), StoreError> {
+        self.write(|c| mapping::write_weigh_in(c, w))
+    }
+
+    pub fn load_weigh_ins(&self) -> Result<Vec<WeighIn>, StoreError> {
+        self.read(mapping::read_weigh_ins)
+    }
+
+    pub fn save_medical(&mut self, m: &MedicalAdmission) -> Result<(), StoreError> {
+        self.write(|c| mapping::write_medical(c, m))
+    }
+
+    pub fn load_medical(&self) -> Result<Vec<MedicalAdmission>, StoreError> {
+        self.read(mapping::read_medical)
+    }
+
+    /// The journal has no update and no delete: a repeated id is refused and the first row stays.
+    pub fn append_correction(&mut self, c: &Correction) -> Result<(), StoreError> {
+        self.write(|conn| mapping::insert_correction(conn, c))
+    }
+
+    /// In id order.
+    pub fn load_corrections(&self) -> Result<Vec<Correction>, StoreError> {
+        self.read(mapping::read_corrections)
+    }
+
+    pub fn save_protest(&mut self, p: &Protest) -> Result<(), StoreError> {
+        self.write(|c| mapping::write_protest(c, p))
+    }
+
+    pub fn load_protests(&self) -> Result<Vec<Protest>, StoreError> {
+        self.read(mapping::read_protests)
+    }
+
+    /// Loads the protest and its bracket, applies the core decision and saves both, in one
+    /// transaction. A protest with no bout is a scored event and has no bracket to touch. On a core
+    /// error nothing changes.
+    pub fn decide_protest(
+        &mut self,
+        id: ProtestId,
+        decision: ProtestDecision,
+        decided_by: String,
+        decider_signed: bool,
+        at: Timestamp,
+    ) -> Result<ProtestEffect, StoreError> {
+        self.write(|c| {
+            let mut protest = mapping::read_protest(c, id)?;
+            let effect = if protest.bout.is_some() {
+                let mut bracket = existing_bracket(c, protest.division_id)?;
+                let effect = apply_protest_decision(
+                    &mut protest,
+                    &mut bracket,
+                    decision,
+                    decided_by,
+                    decider_signed,
+                    at,
+                )?;
+                mapping::write_bracket(c, protest.division_id, Some(&bracket))?;
+                effect
+            } else {
+                record_protest_on_scored(&mut protest, decision, decided_by, decider_signed, at)?
+            };
+            mapping::write_protest(c, &protest)?;
+            Ok(effect)
+        })
+    }
+
+    /// Loads every division, applies the core operation, then saves the brackets and lists it
+    /// changed and the journal row, in one transaction. A division not drawn yet stays as it is and
+    /// is reported in `not_drawn`. On any error nothing changes.
+    pub fn apply_disqualification(
+        &mut self,
+        dq: &Disqualification,
+    ) -> Result<DqEffect, StoreError> {
+        self.write(|c| {
+            let mut brackets = Vec::new();
+            let mut scored = Vec::new();
+            for id in mapping::read_division_ids(c)? {
+                let division = mapping::read_division(c, id)?;
+                let bracket = mapping::read_bracket(c, id)?;
+                let list = mapping::read_scored(c, id)?;
+                if bracket.is_none() && list.is_none() {
+                    brackets.push((division.clone(), Bracket::empty(DRAFT_BRACKET_DEPTH)));
+                }
+                if let Some(bracket) = bracket {
+                    brackets.push((division.clone(), bracket));
+                }
+                if let Some(list) = list {
+                    scored.push((division, list));
+                }
+            }
+            let teams = mapping::read_teams(c)?;
+            let brackets_before = brackets.clone();
+            let scored_before = scored.clone();
+            let effect = champ_core::apply_disqualification(
+                &mut DqWorld {
+                    brackets: &mut brackets,
+                    scored: &mut scored,
+                    teams: &teams,
+                },
+                dq,
+            )?;
+            for ((division, bracket), (_, before)) in brackets.iter().zip(&brackets_before) {
+                if bracket != before {
+                    mapping::write_bracket(c, division.id, Some(bracket))?;
+                }
+            }
+            for ((division, list), (_, before)) in scored.iter().zip(&scored_before) {
+                if list != before {
+                    mapping::write_scored(c, division.id, Some(list))?;
+                }
+            }
+            mapping::insert_disqualification(c, dq)?;
+            Ok(effect)
+        })
+    }
+
+    /// In id order.
+    pub fn load_disqualifications(&self) -> Result<Vec<Disqualification>, StoreError> {
+        self.read(mapping::read_disqualifications)
+    }
+
+    /// The whole list: a mat left out is deleted, and its divisions and brigades lose their mat.
+    pub fn save_mats(&mut self, m: &[Mat]) -> Result<(), StoreError> {
+        self.write(|c| mapping::write_mats(c, m))
+    }
+
+    /// In `seq` order.
+    pub fn load_mats(&self) -> Result<Vec<Mat>, StoreError> {
+        self.read(mapping::read_mats)
+    }
+
+    /// The whole list; a judge still in a brigade cannot be left out.
+    pub fn save_judges(&mut self, j: &[Judge]) -> Result<(), StoreError> {
+        self.write(|c| mapping::write_judges(c, j))
+    }
+
+    /// In id order.
+    pub fn load_judges(&self) -> Result<Vec<Judge>, StoreError> {
+        self.read(mapping::read_judges)
+    }
+
+    /// The whole list.
+    pub fn save_brigades(&mut self, b: &[Brigade]) -> Result<(), StoreError> {
+        self.write(|c| mapping::write_brigades(c, b))
+    }
+
+    /// In id order.
+    pub fn load_brigades(&self) -> Result<Vec<Brigade>, StoreError> {
+        self.read(mapping::read_brigades)
+    }
+
+    /// The whole list.
+    pub fn save_ldj_files(&mut self, f: &[LdjFile]) -> Result<(), StoreError> {
+        self.write(|c| mapping::write_ldj_files(c, f))
+    }
+
+    /// In id order, the rows of a file in `row_no` order.
+    pub fn load_ldj_files(&self) -> Result<Vec<LdjFile>, StoreError> {
+        self.read(mapping::read_ldj_files)
+    }
+
     /// `max(id) + 1` of a table in `ID_TABLES`; any other name is `NotFound` and never reaches SQL.
     pub fn next_id(&mut self, table: &str) -> Result<i64, StoreError> {
         let table = ID_TABLES
@@ -279,6 +472,19 @@ mod tests {
             .pragma_query_value(None, "journal_mode", |row| row.get(0))
             .unwrap();
         assert_eq!(mode, "wal");
+    }
+
+    #[test]
+    fn a_journal_mode_other_than_expected_is_refused() {
+        // A database in memory answers "memory" where a file must answer "wal".
+        let conn = Connection::open_in_memory().unwrap();
+        let err = Store::prepare(conn, JOURNAL_MODE_FILE).unwrap_err();
+        assert!(matches!(
+            &err,
+            StoreError::JournalMode { found, expected: "wal" } if found == "memory"
+        ));
+        assert_eq!(err.to_string(), "journal mode is memory, expected wal");
+        assert!(Store::open_in_memory().is_ok());
     }
 
     #[test]
