@@ -477,8 +477,9 @@ mod tests {
 
     #[test]
     fn scored_events_use_their_own_placings() {
+        // Totals 10, 9, 8, 7, 5 place 1 to 5; f scores 0 and is Eliminated; g withdrew unstarted.
         let mut f = Fixture::new();
-        let entries = athletes(7, &["a", "b", "c", "d", "e"]);
+        let entries = athletes(7, &["a", "b", "c", "d", "e", "f", "g"]);
         let mut d = athlete_division(7, &entries);
         d.discipline = Discipline::PowerMeter;
         d.format = DivisionFormat::ScoredList;
@@ -488,22 +489,40 @@ mod tests {
             TiedThird::ShareTwoBronzes,
             &ids,
         );
-        for (id, total) in ids.iter().zip([10, 9, 8, 8, 1]) {
+        for (id, total) in ids.iter().zip([10, 9, 8, 7, 5, 0]) {
             for strike_no in 1..=5u8 {
                 let points = if strike_no == 1 { total } else { 0 };
                 list.set_strike(*id, 1, strike_no, StrikeResult::Points(points))
                     .unwrap();
             }
         }
+        list.withdraw(ids[6]).unwrap();
+        let placings = list.placings();
+        assert_eq!(placings[5].place, Some(crate::Place::Eliminated));
+        assert_eq!(placings[6].place, Some(crate::Place::Withdrawn));
         f.scored.push((d, list));
         f.entries = entries;
+        let s = StandingsSettings {
+            points: vec![
+                PlacePoints {
+                    place: 4,
+                    points: 3,
+                },
+                PlacePoints {
+                    place: 5,
+                    points: 2,
+                },
+            ],
+            ..settings()
+        };
         assert_eq!(
-            f.run(&settings()),
+            f.run(&s),
             vec![
                 row("a", medals(1, 0, 0), 0),
                 row("b", medals(0, 1, 0), 0),
                 row("c", medals(0, 0, 1), 0),
-                row("d", medals(0, 0, 1), 0),
+                row("d", medals(0, 0, 0), 3),
+                row("e", medals(0, 0, 0), 2),
             ]
         );
     }
