@@ -100,6 +100,11 @@ impl TallyCells {
     }
 }
 
+/// The board of a tied final's wait: round 1 at 0:00, bit 0 clear.
+fn shows_the_wait(f: &StateFrame) -> bool {
+    clock(f) == ClockTime::ZERO && f.flags & BIT_BREAK == 0 && f.round == EXTRA_WAIT_DISPLAY_NUMBER
+}
+
 /// Puts the tally on both the fifth cells and `team`, as the engine does. `draws` has no cell.
 fn show_tally(state: &mut BoutState, [a, b]: [u8; 2]) {
     let (red, blue) = if SIDE_A_IS_RED { (a, b) } else { (b, a) };
@@ -378,7 +383,9 @@ impl Tracker {
 
     /// Moves the round machine on a frame, with `previous` still the frame before it. Returns whether
     /// an extra round began here. Rounds 9 and 0 at 0:00 occur nowhere else, so they speak for
-    /// themselves from any phase, and go on speaking after a late repeat of the sound.
+    /// themselves from any phase, and go on speaking after a late repeat of the sound. A raised cell
+    /// says little during the toggle: a tied extra round keeps its board until Start. It counts only
+    /// on a round 0 joined from outside the wait (03-sparring-5 0.006).
     fn follow_round(&mut self, f: &StateFrame, at_ms: u64) -> bool {
         self.round_zero_since = match f.round {
             TOGGLE_ZERO => self.round_zero_since.or(Some(at_ms)),
@@ -388,9 +395,12 @@ impl Tracker {
         let before = self.round_phase;
         self.round_phase = if at_zero && matches!(f.round, TOGGLE_NINE | TOGGLE_ZERO) {
             let raised = f.a.cells != [0; 5] || f.b.cells != [0; 5];
+            let joined_raised = raised && before != RoundPhase::AwaitingFirstTechnical;
             let stands_at_zero = f.round == TOGGLE_ZERO
-                && (before == RoundPhase::FirstTechnical || self.round_zero_settled(at_ms));
-            if raised || stands_at_zero {
+                && (before == RoundPhase::FirstTechnical
+                    || joined_raised
+                    || self.round_zero_settled(at_ms));
+            if stands_at_zero {
                 RoundPhase::FirstTechnical
             } else {
                 RoundPhase::AwaitingFirstTechnical
@@ -399,12 +409,19 @@ impl Tracker {
             match before {
                 RoundPhase::Regular if self.final_round_tied(f) => RoundPhase::TiedWait,
                 RoundPhase::TiedWait if self.extra_round_starts(f, at_ms) => RoundPhase::Extra,
-                RoundPhase::TiedWait if at_zero && f.round == EXTRA_WAIT_DISPLAY_NUMBER => before,
+                // A one-round bout's tie has no fall to see: only the jump out of it tells.
+                RoundPhase::Regular
+                    if self.previous.is_some_and(|(p, _)| shows_the_wait(&p))
+                        && self.extra_round_starts(f, at_ms) =>
+                {
+                    RoundPhase::Extra
+                }
+                RoundPhase::TiedWait if shows_the_wait(f) => before,
                 RoundPhase::Extra if proven_mode(f.round).is_none() => before,
                 _ => RoundPhase::Regular,
             }
         };
-        let began_extra = before == RoundPhase::TiedWait && self.round_phase == RoundPhase::Extra;
+        let began_extra = before != RoundPhase::Extra && self.round_phase == RoundPhase::Extra;
         if began_extra {
             self.round_open = true;
         }
@@ -415,9 +432,7 @@ impl Tracker {
     /// number and sets bit 0 (03-sparring-2 198.448).
     fn final_round_tied(&self, f: &StateFrame) -> bool {
         self.previous.is_some_and(|(p, _)| {
-            clock(f) == ClockTime::ZERO
-                && f.flags & BIT_BREAK == 0
-                && f.round == EXTRA_WAIT_DISPLAY_NUMBER
+            shows_the_wait(f)
                 && p.round > EXTRA_WAIT_DISPLAY_NUMBER
                 && clock(&p).total_seconds() <= 1
         })
@@ -1470,6 +1485,129 @@ mod tests {
         let mut f = in_extra(0, 40);
         assert_eq!(f.last().round_kind, RoundKind::Extra);
         f.frame(fr(2, 0, 2), 1000);
+        assert_eq!(f.last().round_kind, RoundKind::Regular);
+    }
+
+    #[test]
+    fn a_tied_extra_on_a_raised_board_waits_through_the_toggle() {
+        // The board clears only on Start (`FIRST_TECHNICAL_ZEROES_BOARD`), so 1:1 stays on every toggle frame.
+        let mut f = tied_final();
+        let mut extra = fr(1, 0, 2);
+        extra.a.cells[0] = 1;
+        extra.b.cells[0] = 1;
+        extra.votes = [0, 4, 0];
+        f.sound(0, 1000).frame(extra, 30);
+        assert_eq!(f.last().round_kind, RoundKind::Extra);
+        let mut nine = extra;
+        nine.minutes = 0;
+        nine.round = 9;
+        let mut zero = nine;
+        zero.round = 0;
+        f.sound(0, 60000);
+        for (frame, round) in [(nine, 9), (zero, 0), (nine, 9), (zero, 0)] {
+            f.frame(frame, 350);
+            assert_eq!(
+                (f.last().round, f.last().round_kind),
+                (round, RoundKind::Extra)
+            );
+        }
+        f.sound(0, 100);
+        assert_eq!(
+            (f.last().round, f.last().round_kind),
+            (0, RoundKind::FirstTechnical)
+        );
+        assert_eq!(f.last().red.points[0], 1, "until a frame clears it");
+        f.frame(zero, 50);
+        assert_eq!(f.last().round_kind, RoundKind::FirstTechnical);
+    }
+
+    #[test]
+    fn a_raised_wait_settles_like_an_empty_one() {
+        let mut nine = fr(0, 0, 9);
+        nine.a.cells[0] = 1;
+        nine.b.cells[0] = 1;
+        let mut zero = nine;
+        zero.round = 0;
+        let mut f = Feed::new();
+        f.frame(nine, 0);
+        assert_eq!(
+            f.last().round_kind,
+            RoundKind::Extra,
+            "a 9 is always the wait"
+        );
+        f.frame(zero, 350);
+        assert_eq!(f.last().round_kind, RoundKind::Extra);
+        f.tick(FIRST_TECHNICAL_SETTLED_MS);
+        assert_eq!(f.last().round_kind, RoundKind::FirstTechnical);
+    }
+
+    /// A one-round bout at 0:00 on round 1: nothing has fallen, so nothing tells a tie yet.
+    fn tied_one_round_final() -> Feed {
+        let mut end = fr(0, 1, 1);
+        end.votes = [0, 4, 0];
+        let mut wait = fr(0, 0, 1);
+        wait.votes = [0, 4, 0];
+        let mut f = Feed::new();
+        f.frame(end, 0)
+            .frame(running(end, 2), 500)
+            .frame(running(wait, 2), 500);
+        f
+    }
+
+    #[test]
+    fn a_one_round_tie_starts_its_extra_round_with_the_sound() {
+        let mut extra = fr(1, 0, 2);
+        extra.votes = [0, 4, 0];
+        let mut f = tied_one_round_final();
+        f.sound(0, 5000).frame(running(extra, 2), 30);
+        assert_eq!((f.last().round, f.last().round_kind), (2, RoundKind::Extra));
+        assert!(f.t.bout_in_progress());
+        f.frame(extra, 500);
+        assert_eq!(f.last().round_kind, RoundKind::Extra);
+    }
+
+    #[test]
+    fn a_one_round_tie_starts_its_extra_round_on_live_votes() {
+        let mut extra = fr(1, 0, 2);
+        extra.votes = [0, 4, 0];
+        let mut f = tied_one_round_final();
+        f.frame(extra, 5000);
+        assert_eq!(f.last().round_kind, RoundKind::Extra);
+        assert_eq!(f.last().votes.draw, 4);
+        assert!(f.t.bout_in_progress());
+    }
+
+    #[test]
+    fn a_clear_after_a_one_round_bout_is_no_extra_round() {
+        let mut f = tied_one_round_final();
+        f.frame(fr(1, 0, 2), 5000);
+        assert_eq!(f.last().round_kind, RoundKind::Regular);
+        assert_eq!(f.last().votes, NO_VOTES);
+        assert!(!f.t.bout_in_progress());
+    }
+
+    #[test]
+    fn the_next_round_out_of_a_break_is_no_extra_round() {
+        // 06-team 159.346: 1:00, round 2, the sound and votes, out of round 1 at 0:00 with bit 0 set.
+        let mut brk = fr(0, 0, 1);
+        brk.flags = 1;
+        brk.votes = [2, 2, 0];
+        let mut next = fr(1, 0, 2);
+        next.votes = [2, 2, 0];
+        let mut f = Feed::new();
+        f.frame(brk, 0).sound(0, 3000).frame(next, 30);
+        assert_eq!(f.last().round_kind, RoundKind::Regular);
+
+        // The same from a journal that stopped just before bit 0 came up.
+        let mut last = journal_state(Mode::Sparring, 0, 0, 1);
+        last.votes = Votes {
+            red: 2,
+            draw: 2,
+            blue: 0,
+        };
+        let mut f = Feed::new();
+        f.t = Tracker::resume(last);
+        f.frame(brk, 0).sound(0, 3000).frame(next, 30);
         assert_eq!(f.last().round_kind, RoundKind::Regular);
     }
 
