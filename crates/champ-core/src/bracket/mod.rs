@@ -15,7 +15,9 @@ pub mod separation;
 pub mod team_match;
 pub mod tul_meeting;
 
-pub use draw::{draw, pair_order, seed_order, DrawEntrant, DrawReport, DrawRuleNote};
+pub use draw::{
+    draw, legacy_layout, pair_order, seed_order, DrawEntrant, DrawReport, DrawRuleNote,
+};
 pub use result::{
     Attempt, AttemptOutcome, AttemptScores, Bout, RevertCause, RevertedResult, SparringScores,
     WinMethod,
@@ -276,6 +278,32 @@ impl Bracket {
                 },
             );
         })
+    }
+
+    /// Any round, for the legacy layout: never creates walkovers (ruling P8). The slot must be
+    /// empty with no entrant placed above or below it.
+    pub fn place_entrant_at(&mut self, r: SlotRef, e: DivisionEntryId) -> Result<(), BracketError> {
+        if self.slot(r)?.entrant.is_some() {
+            return Err(BracketError::Occupied(r));
+        }
+        if let Some(held) = self.start_slot_of(e) {
+            return Err(BracketError::Occupied(held));
+        }
+        if let Some(blocking) = self
+            .entrant_placed_above(r)
+            .or_else(|| self.entrant_placed_below(r))
+        {
+            return Err(BracketError::Occupied(blocking));
+        }
+        self.set_slot(
+            r,
+            Slot {
+                entrant: Some(e),
+                outcome: Outcome::None,
+            },
+        );
+        self.sync_bouts();
+        Ok(())
     }
 
     /// Takes the first free entry-round slot; retracts a sibling's walkover unless
@@ -603,6 +631,18 @@ impl Bracket {
     fn entrant_placed_above(&self, r: SlotRef) -> Option<SlotRef> {
         std::iter::successors(r.parent(), |above| above.parent()).find(|&above| {
             self.slot(above).is_ok_and(|s| s.entrant.is_some()) && !self.is_copy(above)
+        })
+    }
+
+    /// First slot below `r` holding an entrant.
+    fn entrant_placed_below(&self, r: SlotRef) -> Option<SlotRef> {
+        r.children().into_iter().find_map(|child| {
+            let slot = self.slot(child).ok()?;
+            if slot.entrant.is_some() {
+                Some(child)
+            } else {
+                self.entrant_placed_below(child)
+            }
         })
     }
 

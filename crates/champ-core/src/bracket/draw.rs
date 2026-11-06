@@ -79,9 +79,77 @@ pub fn draw(entrants: &[DrawEntrant], mode: DrawMode, seed: u64) -> Result<Drawn
     }
     match mode {
         DrawMode::Spread => spread_draw(entrants, seed),
-        // Task 10 replaces this arm with the legacy layout; until then there is no bracket to give.
-        DrawMode::Legacy => Err(BracketError::Empty),
+        DrawMode::Legacy => legacy_draw(entrants, seed),
     }
+}
+
+/// Slot of draw number `i + 1` in the old program's layout (08 §3.2): the first `2F` numbers fill
+/// the entry round from the top, `F = N − P/2`; the rest go straight into the round above, where
+/// they carry no outcome and no walkover.
+pub fn legacy_layout(n: u32) -> Vec<SlotRef> {
+    if n == 1 {
+        return vec![SlotRef {
+            round: 0,
+            position: 0,
+        }];
+    }
+    let depth = Bracket::size_for(n as usize);
+    let size = 1u32 << depth;
+    let first_round_bouts = n.saturating_sub(size / 2);
+    let mut out = Vec::with_capacity(n as usize);
+    for position in 0..2 * first_round_bouts {
+        out.push(SlotRef {
+            round: depth,
+            position,
+        });
+    }
+    for position in first_round_bouts..size / 2 {
+        if out.len() < n as usize {
+            out.push(SlotRef {
+                round: depth - 1,
+                position,
+            });
+        }
+    }
+    out
+}
+
+/// Draw numbers are a uniform permutation of `1..=n`; Top takes 1 and Bottom takes `n`. No
+/// separation: the old program applied none here, and the byes are not drawn, which breaks rule
+/// T24 (09 §6), so the report says so.
+fn legacy_draw(entrants: &[DrawEntrant], seed: u64) -> Result<Drawn, BracketError> {
+    let mut rng = ChaCha8Rng::seed_from_u64(seed);
+    let mut shuffled: Vec<&DrawEntrant> = entrants.iter().collect();
+    shuffled.shuffle(&mut rng);
+    let mut take = |manual| {
+        let found = shuffled.iter().position(|e| e.seed == Some(manual))?;
+        Some(shuffled.remove(found))
+    };
+    let top = take(ManualSeed::Top);
+    let bottom = take(ManualSeed::Bottom);
+    let ordered: Vec<&DrawEntrant> = top.into_iter().chain(shuffled).chain(bottom).collect();
+
+    let depth = Bracket::size_for(entrants.len());
+    let mut bracket = Bracket::empty(depth);
+    for (entrant, slot) in ordered.iter().zip(legacy_layout(entrants.len() as u32)) {
+        bracket.place_entrant_at(slot, entrant.id)?;
+    }
+
+    let numbers = ordered.iter().map(|e| e.id).zip(1u16..).collect();
+    let size = 1usize << depth;
+    let keys: BTreeMap<_, _> = entrants.iter().map(|e| (e.id, e.key.clone())).collect();
+    let key_list: Vec<_> = entrants.iter().map(|e| e.key.clone()).collect();
+    let report = DrawReport {
+        mode: DrawMode::Legacy,
+        seed,
+        entrants: entrants.len() as u32,
+        size: size as u32,
+        walkovers: 0,
+        unavoidable_conflicts: min_possible_conflicts(&key_list, size),
+        actual_conflicts: round_one_conflicts(&bracket, &keys),
+        rule_notes: vec![DrawRuleNote::ByesNotDrawnT24],
+    };
+    Ok((bracket, numbers, report))
 }
 
 fn spread_draw(entrants: &[DrawEntrant], seed: u64) -> Result<Drawn, BracketError> {
@@ -642,6 +710,161 @@ mod tests {
             draw(&e, DrawMode::Spread, 1),
             Err(BracketError::Occupied(_))
         ));
+    }
+
+    // --- Legacy ---
+
+    fn s(round: u8, position: u32) -> SlotRef {
+        SlotRef { round, position }
+    }
+
+    fn round_count(b: &Bracket, wanted: u8) -> usize {
+        b.pending_bouts()
+            .iter()
+            .filter(|key| matches!(key, BoutKey::Main { round, .. } if *round == wanted))
+            .count()
+    }
+
+    #[test]
+    fn legacy_layout_matches_old_program() {
+        assert_eq!(legacy_layout(3), vec![s(2, 0), s(2, 1), s(1, 1)]);
+        assert_eq!(
+            legacy_layout(5),
+            vec![s(3, 0), s(3, 1), s(2, 1), s(2, 2), s(2, 3)]
+        );
+        assert_eq!(
+            legacy_layout(6),
+            vec![s(3, 0), s(3, 1), s(3, 2), s(3, 3), s(2, 2), s(2, 3)]
+        );
+        assert_eq!(legacy_layout(12).iter().filter(|r| r.round == 4).count(), 8);
+        assert_eq!(
+            legacy_layout(25).iter().filter(|r| r.round == 5).count(),
+            18
+        );
+        assert_eq!(legacy_layout(1), vec![s(0, 0)]); // ruling P5
+        assert_eq!(legacy_layout(2), vec![s(1, 0), s(1, 1)]);
+        assert_eq!(legacy_layout(4).len(), 4);
+    }
+
+    #[test]
+    fn legacy_draw_has_no_walkovers_and_is_reproducible() {
+        let e: Vec<_> = (1..=5).map(|i| ent(i, None)).collect();
+        let first = draw(&e, DrawMode::Legacy, 4).unwrap();
+        let (b, _, r) = &first;
+        assert_eq!(r.walkovers, 0);
+        assert_eq!(r.mode, DrawMode::Legacy);
+        assert_eq!(r.size, 8);
+        assert_eq!(round_count(b, 3), 1);
+        assert!(b
+            .slots
+            .iter()
+            .flatten()
+            .all(|slot| slot.outcome == Outcome::None));
+        assert_eq!(draw(&e, DrawMode::Legacy, 4).unwrap(), first);
+    }
+
+    #[test]
+    fn legacy_numbers_are_a_permutation() {
+        for n in [1, 2, 3, 5, 8, 13, 33] {
+            let e: Vec<_> = (1..=n).map(|i| ent(i, None)).collect();
+            let (b, nums, _) = draw(&e, DrawMode::Legacy, 6).unwrap();
+            let mut numbers: Vec<u16> = nums.iter().map(|(_, number)| *number).collect();
+            numbers.sort_unstable();
+            assert_eq!(numbers, (1..=n as u16).collect::<Vec<_>>());
+            let mut ids: Vec<_> = nums.iter().map(|(entry, _)| *entry).collect();
+            ids.sort_unstable();
+            assert_eq!(ids, e.iter().map(|x| x.id).collect::<Vec<_>>());
+            // Draw number i + 1 sits at the i-th legacy slot.
+            for ((entry, number), slot) in nums.iter().zip(legacy_layout(n as u32)) {
+                assert_eq!(b.slot(slot).unwrap().entrant, Some(*entry));
+                assert_eq!(slot, legacy_layout(n as u32)[usize::from(*number) - 1]);
+            }
+        }
+    }
+
+    #[test]
+    fn legacy_numbers_depend_on_the_seed() {
+        let e: Vec<_> = (1..=12).map(|i| ent(i, None)).collect();
+        let first = draw(&e, DrawMode::Legacy, 1).unwrap();
+        assert!((2..20).any(|seed| draw(&e, DrawMode::Legacy, seed).unwrap().0 != first.0));
+    }
+
+    #[test]
+    fn legacy_report_flags_t24() {
+        let e: Vec<_> = (1..=5).map(|i| ent(i, None)).collect();
+        assert_eq!(
+            draw(&e, DrawMode::Legacy, 1).unwrap().2.rule_notes,
+            vec![DrawRuleNote::ByesNotDrawnT24]
+        );
+        assert!(draw(&e, DrawMode::Spread, 1)
+            .unwrap()
+            .2
+            .rule_notes
+            .is_empty());
+    }
+
+    #[test]
+    fn legacy_keeps_manual_seeds_at_the_ends() {
+        let mut e: Vec<_> = (1..=5).map(|i| ent(i, None)).collect();
+        e[2].seed = Some(ManualSeed::Top);
+        e[4].seed = Some(ManualSeed::Bottom);
+        for seed in 0..50 {
+            let (b, nums, _) = draw(&e, DrawMode::Legacy, seed).unwrap();
+            assert_eq!(b.slot(s(3, 0)).unwrap().entrant, Some(id(3)));
+            assert_eq!(b.slot(s(2, 3)).unwrap().entrant, Some(id(5)));
+            assert!(nums.contains(&(id(3), 1)) && nums.contains(&(id(5), 5)));
+        }
+    }
+
+    #[test]
+    fn legacy_refuses_a_repeated_entrant_and_duplicate_seeds() {
+        let e = [ent(1, None), ent(2, None), ent(1, None)];
+        assert!(matches!(
+            draw(&e, DrawMode::Legacy, 1),
+            Err(BracketError::Occupied(_))
+        ));
+        let e = [
+            seeded(1, None, ManualSeed::Bottom),
+            seeded(2, None, ManualSeed::Bottom),
+        ];
+        assert_eq!(
+            draw(&e, DrawMode::Legacy, 1).err(),
+            Some(BracketError::DuplicateManualSeed(ManualSeed::Bottom))
+        );
+    }
+
+    #[test]
+    fn place_entrant_at_takes_any_round_without_walkovers() {
+        let mut b = Bracket::empty(2);
+        b.place_entrant_at(s(1, 1), id(1)).unwrap();
+        b.place_entrant_at(s(2, 0), id(2)).unwrap();
+        assert_eq!(b.slot(s(1, 1)).unwrap().outcome, Outcome::None);
+        assert!(b
+            .slots
+            .iter()
+            .flatten()
+            .all(|slot| slot.outcome == Outcome::None));
+        assert_eq!(
+            b.place_entrant_at(s(2, 1), id(2)),
+            Err(BracketError::Occupied(s(2, 0)))
+        );
+        assert_eq!(
+            b.place_entrant_at(s(2, 0), id(3)),
+            Err(BracketError::Occupied(s(2, 0)))
+        );
+        // Under an entrant placed higher, or above one placed lower.
+        assert_eq!(
+            b.place_entrant_at(s(2, 3), id(3)),
+            Err(BracketError::Occupied(s(1, 1)))
+        );
+        assert_eq!(
+            b.place_entrant_at(s(1, 0), id(3)),
+            Err(BracketError::Occupied(s(2, 0)))
+        );
+        assert_eq!(
+            b.place_entrant_at(s(3, 0), id(3)),
+            Err(BracketError::NoSuchSlot(s(3, 0)))
+        );
     }
 
     // --- Report ---

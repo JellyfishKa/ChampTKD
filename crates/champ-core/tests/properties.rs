@@ -50,6 +50,10 @@ fn seeded_field() -> impl Strategy<Value = (Vec<DrawEntrant>, u64)> {
         .prop_map(|(clubs, top, bottom, seed)| (build(&clubs, top, bottom), seed))
 }
 
+fn draw_mode() -> impl Strategy<Value = DrawMode> {
+    prop_oneof![Just(DrawMode::Spread), Just(DrawMode::Legacy)]
+}
+
 fn spread(entrants: &[DrawEntrant], seed: u64) -> (Bracket, DrawReport) {
     let (bracket, _, report) = draw(entrants, DrawMode::Spread, seed).unwrap();
     (bracket, report)
@@ -78,8 +82,8 @@ proptest! {
     #![proptest_config(ProptestConfig::with_cases(256))]
 
     #[test]
-    fn every_entrant_exactly_once((entrants, seed) in seeded_field()) {
-        let (b, _) = spread(&entrants, seed);
+    fn every_entrant_exactly_once((entrants, seed) in seeded_field(), mode in draw_mode()) {
+        let (b, _, _) = draw(&entrants, mode, seed).unwrap();
         let mut starting = Vec::new();
         for (round, slots) in b.slots.iter().enumerate() {
             for (position, slot) in slots.iter().enumerate() {
@@ -100,8 +104,8 @@ proptest! {
 
     #[test]
     #[ignore = "Task 11"]
-    fn decisive_bouts_are_n_minus_one((entrants, seed) in seeded_field()) {
-        let (mut b, _) = spread(&entrants, seed);
+    fn decisive_bouts_are_n_minus_one((entrants, seed) in seeded_field(), mode in draw_mode()) {
+        let (mut b, _, _) = draw(&entrants, mode, seed).unwrap();
         let mut decided = 0;
         while let Some(&key) = b.pending_bouts().first() {
             b.decide(key, Side::Red, WinMethod::ManualEntry).unwrap();
