@@ -1,5 +1,7 @@
 //! Tournament-wide settings and their validation.
 
+use std::collections::BTreeSet;
+
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
@@ -148,6 +150,10 @@ pub enum TournamentError {
     NotAPowerEvent(Discipline),
     #[error("power format needs at least one strike")]
     BadPowerFormat,
+    #[error("{0:?} is selected twice as a power event")]
+    DuplicatePowerEvent(Discipline),
+    #[error("place {0} has points set twice")]
+    DuplicatePointsPlace(u16),
 }
 
 impl TournamentSettings {
@@ -164,6 +170,20 @@ impl TournamentSettings {
         }
         if self.power_format.strikes == 0 {
             return Err(TournamentError::BadPowerFormat);
+        }
+        if let [first, second] = self.power_events.as_slice() {
+            if first == second {
+                return Err(TournamentError::DuplicatePowerEvent(*first));
+            }
+        }
+        let mut places = BTreeSet::new();
+        if let Some(entry) = self
+            .standings
+            .points
+            .iter()
+            .find(|entry| !places.insert(entry.place))
+        {
+            return Err(TournamentError::DuplicatePointsPlace(entry.place));
         }
         Ok(())
     }
@@ -233,6 +253,24 @@ mod tests {
         assert!(!s.standings.count_festival_medals);
         assert_eq!(s.weigh_in_tolerance, Weight::grams(500));
         assert_eq!(s.fl_remark_deduction, FlRemarkDeduction::EachTime);
+        assert_eq!(s.validate(), Ok(()));
+    }
+
+    #[test]
+    fn a_repeated_power_event_or_points_place_is_refused() {
+        let mut s = TournamentSettings {
+            power_events: vec![Discipline::Breaking, Discipline::Breaking],
+            ..TournamentSettings::default()
+        };
+        assert_eq!(
+            s.validate(),
+            Err(TournamentError::DuplicatePowerEvent(Discipline::Breaking))
+        );
+        s.power_events = vec![Discipline::Breaking];
+        let row = |place, points| PlacePoints { place, points };
+        s.standings.points = vec![row(1, 5), row(2, 3), row(1, 4)];
+        assert_eq!(s.validate(), Err(TournamentError::DuplicatePointsPlace(1)));
+        s.standings.points = vec![row(1, 5), row(2, 3)];
         assert_eq!(s.validate(), Ok(()));
     }
 

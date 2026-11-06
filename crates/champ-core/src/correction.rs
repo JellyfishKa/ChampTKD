@@ -4,15 +4,14 @@
 //! correction would move the entry and never moves anyone; the transfer is a separate action.
 
 use std::collections::BTreeSet;
-use std::fmt::Debug;
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::{
-    eligible_categories, AthleteEntry, Bracket, CategoryId, CategoryScheme, CorrectionId,
-    Discipline, Division, DivisionId, EntryId, Participant, Timestamp, TournamentSettings,
-    UnassignedReason,
+    eligible_categories, AthleteDocument, AthleteEntry, Bracket, CategoryId, CategoryScheme,
+    CorrectionId, Date, Discipline, Division, DivisionId, EntryId, Participant, Qualification,
+    ScoredList, Sex, SparringVariant, Timestamp, TournamentSettings, UnassignedReason, Weight,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -48,7 +47,9 @@ pub enum EntryField {
     Document,
 }
 
-/// Structural text of both values; names and other strings are kept verbatim.
+/// Plain text of both values, empty when there is none: ISO dates, grams as an integer, a
+/// qualification by its index, disciplines by name and comma-joined, sex `male` or `female`, a
+/// document as `pending` or its number. Names and other strings are kept verbatim.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FieldChange {
     pub field: EntryField,
@@ -56,8 +57,52 @@ pub struct FieldChange {
     pub after: String,
 }
 
-fn opt_text<T: Debug>(v: &Option<T>) -> String {
-    v.as_ref().map(|v| format!("{v:?}")).unwrap_or_default()
+fn sex_text(sex: Sex) -> String {
+    match sex {
+        Sex::Male => "male",
+        Sex::Female => "female",
+    }
+    .to_string()
+}
+
+fn date_text(date: Option<Date>) -> String {
+    date.map(|d| format!("{:04}-{:02}-{:02}", d.year, d.month, d.day))
+        .unwrap_or_default()
+}
+
+fn qual_text(qual: Option<Qualification>) -> String {
+    qual.map(|q| q.index().to_string()).unwrap_or_default()
+}
+
+fn weight_text(weight: Option<Weight>) -> String {
+    weight.map(|w| w.as_grams().to_string()).unwrap_or_default()
+}
+
+fn discipline_name(discipline: Discipline) -> &'static str {
+    match discipline {
+        Discipline::Sparring(SparringVariant::Standard) => "sparring_standard",
+        Discipline::Sparring(SparringVariant::FullLight) => "sparring_full_light",
+        Discipline::Sparring(SparringVariant::LightLow) => "sparring_light_low",
+        Discipline::Tul => "tul",
+        Discipline::Traditional => "traditional",
+        Discipline::Breaking => "breaking",
+        Discipline::PowerMeter => "power_meter",
+        Discipline::ChildPower => "child_power",
+        Discipline::SpecialTechnique => "special_technique",
+    }
+}
+
+fn disciplines_text(disciplines: &BTreeSet<Discipline>) -> String {
+    let names: Vec<&str> = disciplines.iter().map(|d| discipline_name(*d)).collect();
+    names.join(",")
+}
+
+fn document_text(document: &Option<AthleteDocument>) -> String {
+    match document {
+        Some(AthleteDocument::Numbered(number)) => number.clone(),
+        Some(AthleteDocument::Pending) => "pending".to_string(),
+        None => String::new(),
+    }
 }
 
 pub fn diff_entry(before: &AthleteEntry, after: &AthleteEntry) -> Vec<FieldChange> {
@@ -77,15 +122,11 @@ pub fn diff_entry(before: &AthleteEntry, after: &AthleteEntry) -> Vec<FieldChang
         b.full_name.clone(),
         a.full_name.clone(),
     );
-    check(
-        EntryField::Sex,
-        format!("{:?}", b.sex),
-        format!("{:?}", a.sex),
-    );
+    check(EntryField::Sex, sex_text(b.sex), sex_text(a.sex));
     check(
         EntryField::BirthDate,
-        opt_text(&b.birth_date),
-        opt_text(&a.birth_date),
+        date_text(b.birth_date),
+        date_text(a.birth_date),
     );
     check(
         EntryField::SportRank,
@@ -94,15 +135,19 @@ pub fn diff_entry(before: &AthleteEntry, after: &AthleteEntry) -> Vec<FieldChang
     );
     check(
         EntryField::TechQual,
-        opt_text(&b.tech_qual),
-        opt_text(&a.tech_qual),
+        qual_text(b.tech_qual),
+        qual_text(a.tech_qual),
     );
     check(
         EntryField::TulQual,
-        opt_text(&b.tul_qual),
-        opt_text(&a.tul_qual),
+        qual_text(b.tul_qual),
+        qual_text(a.tul_qual),
     );
-    check(EntryField::Weight, opt_text(&b.weight), opt_text(&a.weight));
+    check(
+        EntryField::Weight,
+        weight_text(b.weight),
+        weight_text(a.weight),
+    );
     check(
         EntryField::WeightText,
         b.weight_text.clone(),
@@ -125,13 +170,13 @@ pub fn diff_entry(before: &AthleteEntry, after: &AthleteEntry) -> Vec<FieldChang
     check(EntryField::Coach, ba.coach.clone(), aa.coach.clone());
     check(
         EntryField::Disciplines,
-        format!("{:?}", b.disciplines),
-        format!("{:?}", a.disciplines),
+        disciplines_text(&b.disciplines),
+        disciplines_text(&a.disciplines),
     );
     check(
         EntryField::Document,
-        opt_text(&b.document),
-        opt_text(&a.document),
+        document_text(&b.document),
+        document_text(&a.document),
     );
     changes
 }
@@ -167,20 +212,50 @@ pub struct ImpactInput<'a> {
     pub settings: &'a TournamentSettings,
     pub scheme: &'a CategoryScheme,
     pub divisions: &'a [(Division, Option<Bracket>)],
+    /// Scored events; a division may be listed here, in `divisions`, or in both.
+    pub scored: &'a [(Division, ScoredList)],
 }
 
-fn holder<'a>(
-    input: &'a ImpactInput,
-    entry: EntryId,
-    d: Discipline,
-) -> Option<&'a (Division, Option<Bracket>)> {
-    input.divisions.iter().find(|(division, _)| {
+fn all_divisions<'a>(input: &'a ImpactInput) -> impl Iterator<Item = &'a Division> {
+    input
+        .divisions
+        .iter()
+        .map(|(division, _)| division)
+        .chain(input.scored.iter().map(|(division, _)| division))
+}
+
+fn holder<'a>(input: &'a ImpactInput, entry: EntryId, d: Discipline) -> Option<&'a Division> {
+    all_divisions(input).find(|division| {
         division.discipline == d
             && division
                 .entrants
                 .iter()
                 .any(|x| x.participant == Participant::Athlete(entry))
     })
+}
+
+/// A struck row counts as a played bout.
+fn stage_of(input: &ImpactInput, id: DivisionId) -> ImpactStage {
+    let bracket = input
+        .divisions
+        .iter()
+        .find(|(division, _)| division.id == id)
+        .and_then(|(_, bracket)| bracket.as_ref());
+    let list = input
+        .scored
+        .iter()
+        .find(|(division, _)| division.id == id)
+        .map(|(_, list)| list);
+    let struck = list.is_some_and(|l| l.rows.iter().any(|row| !row.strikes.is_empty()));
+    if struck || bracket.is_some_and(Bracket::has_played_bouts) {
+        ImpactStage::BoutsPlayed
+    } else if list.is_some_and(|l| !l.entrants.is_empty())
+        || bracket.is_some_and(|b| !b.entrants().is_empty())
+    {
+        ImpactStage::Drawn
+    } else {
+        ImpactStage::NotDrawn
+    }
 }
 
 /// Where the entry would land for `d`; `held` is the division it sits in now, kept when its
@@ -197,11 +272,7 @@ fn placement(
             [only] => {
                 let fits = |division: &Division| division.source_category == Some(*only);
                 let division = held.filter(|h| fits(h)).or_else(|| {
-                    input
-                        .divisions
-                        .iter()
-                        .map(|(division, _)| division)
-                        .find(|division| division.discipline == d && fits(division))
+                    all_divisions(input).find(|division| division.discipline == d && fits(division))
                 });
                 match division {
                     Some(division) => ImpactTarget::Division(division.id),
@@ -231,9 +302,8 @@ pub fn correction_impact(
     let mut items = Vec::new();
     for d in disciplines {
         let held = holder(input, before.id, d);
-        let held_division = held.map(|(division, _)| division);
         let target = if after.disciplines.contains(&d) {
-            placement(input, after, d, held_division)
+            placement(input, after, d, held)
         } else if held.is_some() {
             ImpactTarget::Removed
         } else {
@@ -249,14 +319,12 @@ pub fn correction_impact(
                 continue;
             }
         }
-        let stage = match held.and_then(|(_, bracket)| bracket.as_ref()) {
-            Some(bracket) if bracket.has_played_bouts() => ImpactStage::BoutsPlayed,
-            Some(bracket) if !bracket.entrants().is_empty() => ImpactStage::Drawn,
-            _ => ImpactStage::NotDrawn,
-        };
+        let stage = held.map_or(ImpactStage::NotDrawn, |division| {
+            stage_of(input, division.id)
+        });
         items.push(ImpactItem {
             discipline: d,
-            from: held_division.map(|division| division.id),
+            from: held.map(|division| division.id),
             target,
             stage,
             needs_confirmation: stage == ImpactStage::BoutsPlayed,
@@ -324,11 +392,10 @@ mod tests {
     use super::*;
     use crate::bracket::SlotRef;
     use crate::{
-        Affiliation, AgeGroup, AgeGroupId, AgeRange, AgeRule, Bracket, Category, CategoryScheme,
-        Date, DelegationId, Discipline, Division, DivisionEntry, DivisionEntryId, DivisionId,
-        EntryId, Mode, Participant, QualRange, Qualification, Reporting, SchemeId, Sex, Side,
-        SparringVariant, TimeOfDay, Timestamp, TournamentSettings, TulFormat, TulsPerMeeting,
-        UnassignedReason, Weight, WeightClass, WinMethod,
+        Affiliation, AgeGroup, AgeGroupId, AgeRange, AgeRule, AthleteDocument, Category,
+        DelegationId, DivisionEntry, DivisionEntryId, Mode, QualRange, Reporting, SchemeId,
+        ScoredFormat, Side, StrikeResult, TiedThird, TimeOfDay, TulFormat, TulsPerMeeting,
+        WeightClass, WinMethod,
     };
 
     const SPAR: Discipline = Discipline::Sparring(SparringVariant::Standard);
@@ -476,6 +543,7 @@ mod tests {
                 settings: &settings,
                 scheme: &scheme,
                 divisions,
+                scored: &[],
             },
         )
     }
@@ -491,6 +559,73 @@ mod tests {
         assert_eq!(changes[1].after, "37");
         assert_ne!(changes[0].before, changes[0].after);
         assert!(diff_entry(&before, &before).is_empty());
+    }
+
+    fn change_of(changes: &[FieldChange], field: EntryField) -> (String, String) {
+        let change = changes.iter().find(|c| c.field == field).unwrap();
+        (change.before.clone(), change.after.clone())
+    }
+
+    fn pair(before: &str, after: &str) -> (String, String) {
+        (before.to_string(), after.to_string())
+    }
+
+    #[test]
+    fn values_are_written_out_structurally() {
+        let before = entry();
+        let after = AthleteEntry {
+            sex: Sex::Female,
+            birth_date: Date::new(2061, 1, 1),
+            tech_qual: Qualification::gup(7),
+            tul_qual: Qualification::dan(2),
+            weight: Some(Weight::grams(54_000)),
+            disciplines: BTreeSet::from([
+                SPAR,
+                Discipline::Sparring(SparringVariant::LightLow),
+                Discipline::Tul,
+            ]),
+            document: Some(AthleteDocument::Numbered("RU-00-000000".into())),
+            ..before.clone()
+        };
+        let changes = diff_entry(&before, &after);
+        assert_eq!(change_of(&changes, EntryField::Sex), pair("male", "female"));
+        assert_eq!(
+            change_of(&changes, EntryField::BirthDate),
+            pair("2014-05-05", "2061-01-01")
+        );
+        let index = |q: Option<Qualification>| q.unwrap().index().to_string();
+        assert_eq!(
+            change_of(&changes, EntryField::TechQual),
+            (index(before.tech_qual), index(after.tech_qual))
+        );
+        assert_eq!(
+            change_of(&changes, EntryField::TulQual),
+            (String::new(), index(after.tul_qual))
+        );
+        assert_eq!(
+            change_of(&changes, EntryField::Weight),
+            pair("33000", "54000")
+        );
+        assert_eq!(
+            change_of(&changes, EntryField::Disciplines),
+            pair(
+                "sparring_standard",
+                "sparring_standard,sparring_light_low,tul"
+            )
+        );
+        assert_eq!(
+            change_of(&changes, EntryField::Document),
+            pair("", "RU-00-000000")
+        );
+
+        let pending = AthleteEntry {
+            document: Some(AthleteDocument::Pending),
+            ..before.clone()
+        };
+        assert_eq!(
+            change_of(&diff_entry(&before, &pending), EntryField::Document),
+            pair("", "pending")
+        );
     }
 
     #[test]
@@ -598,6 +733,64 @@ mod tests {
         assert!(items[0].needs_confirmation);
     }
 
+    /// The entry holds a place in a scored list of breaking, and the flag goes.
+    fn impact_on_a_list(strike: bool, listed_with_no_bracket: bool) -> ImpactItem {
+        let mut before = entry();
+        before.disciplines = BTreeSet::from([Discipline::Breaking]);
+        let after = AthleteEntry {
+            disciplines: BTreeSet::new(),
+            ..before.clone()
+        };
+        let d = division(1, 9, Discipline::Breaking, &[1, 2]);
+        let ids: Vec<DivisionEntryId> = d.entrants.iter().map(|x| x.id).collect();
+        let mut list = ScoredList::from_order(
+            ScoredFormat::five_strikes(),
+            TiedThird::ShareTwoBronzes,
+            &ids,
+        );
+        if strike {
+            list.set_strike(ids[0], 1, 1, StrikeResult::Points(5))
+                .unwrap();
+        }
+        let (settings, scheme) = (settings(), scheme());
+        let divisions = if listed_with_no_bracket {
+            vec![(d.clone(), None)]
+        } else {
+            Vec::new()
+        };
+        let scored = [(d, list)];
+        let items = correction_impact(
+            &before,
+            &after,
+            &ImpactInput {
+                settings: &settings,
+                scheme: &scheme,
+                divisions: &divisions,
+                scored: &scored,
+            },
+        );
+        assert_eq!(items.len(), 1);
+        items[0].clone()
+    }
+
+    #[test]
+    fn a_struck_row_counts_as_a_played_bout() {
+        for listed_with_no_bracket in [false, true] {
+            let item = impact_on_a_list(true, listed_with_no_bracket);
+            assert_eq!(item.from, Some(DivisionId(1)));
+            assert_eq!(item.target, ImpactTarget::Removed);
+            assert_eq!(item.stage, ImpactStage::BoutsPlayed);
+            assert!(item.needs_confirmation);
+        }
+    }
+
+    #[test]
+    fn a_list_with_no_strikes_counts_as_drawn() {
+        let item = impact_on_a_list(false, false);
+        assert_eq!(item.stage, ImpactStage::Drawn);
+        assert!(!item.needs_confirmation);
+    }
+
     #[test]
     fn dropped_flag_is_removed() {
         let mut before = entry();
@@ -630,6 +823,7 @@ mod tests {
             settings: &settings,
             scheme: &scheme,
             divisions: &divisions,
+            scored: &[],
         };
         let meta = || CorrectionMeta {
             id: CorrectionId(7),
