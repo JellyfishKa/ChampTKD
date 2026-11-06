@@ -381,3 +381,84 @@ proptest! {
         }
     }
 }
+
+fn any_side_state() -> impl Strategy<Value = SideState> {
+    (prop::array::uniform5(any::<u8>()), any::<u8>(), any::<u8>()).prop_map(
+        |(points, remarks, warnings)| SideState {
+            points,
+            remarks,
+            warnings,
+        },
+    )
+}
+
+fn any_state() -> impl Strategy<Value = BoutState> {
+    let mode = select(vec![
+        Mode::Sparring,
+        Mode::Tul,
+        Mode::TeamTul,
+        Mode::TraditionalSparring,
+        Mode::TeamSparring,
+    ]);
+    let kind = select(vec![
+        RoundKind::Regular,
+        RoundKind::Extra,
+        RoundKind::FirstTechnical,
+    ]);
+    let head = (
+        mode,
+        (any::<u8>(), any::<u8>()),
+        any_side_state(),
+        any_side_state(),
+        any::<u8>(),
+        kind,
+    );
+    let tail = (
+        (any::<u8>(), any::<u8>(), any::<u8>()),
+        (any::<bool>(), any::<bool>(), any::<bool>()),
+        prop::option::of((any::<u8>(), any::<u8>(), any::<u8>())),
+    );
+    (head, tail).prop_map(
+        |((mode, (minutes, seconds), red, blue, round, round_kind), (votes, flags, team))| {
+            BoutState {
+                mode,
+                timer: ClockTime { minutes, seconds },
+                red,
+                blue,
+                round,
+                round_kind,
+                votes: Votes {
+                    red: votes.0,
+                    draw: votes.1,
+                    blue: votes.2,
+                },
+                flags: Flags {
+                    in_break: flags.0,
+                    main_timer_running: flags.1,
+                    extra_timer_running: flags.2,
+                },
+                team: team.map(|(red, blue, draws)| TeamTally { red, blue, draws }),
+            }
+        },
+    )
+}
+
+proptest! {
+    #[test]
+    fn apply_diff_reproduces_next(a in any_state(), b in any_state()) {
+        prop_assert_eq!(apply(&a, &diff(&a, &b)), b);
+    }
+
+    #[test]
+    fn diff_is_empty_iff_equal(a in any_state(), b in any_state()) {
+        prop_assert_eq!(diff(&a, &b).is_empty(), a == b);
+    }
+
+    #[test]
+    fn diff_of_near_equal_states_applies(a in any_state(), p in any::<u8>(), t in any::<u8>()) {
+        let mut b = a.clone();
+        b.red.points[1] = p;
+        b.timer.seconds = t;
+        prop_assert_eq!(apply(&a, &diff(&a, &b)), b);
+    }
+}
