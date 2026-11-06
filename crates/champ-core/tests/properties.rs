@@ -1,0 +1,170 @@
+//! Properties of the spread draw over random fields.
+
+use std::collections::BTreeMap;
+
+use champ_core::{
+    draw, min_possible_conflicts, round_one_conflicts, seed_order, Bracket, DivisionEntryId,
+    DrawEntrant, DrawMode, DrawReport, ManualSeed, MatchKey, Outcome, Side, WinMethod,
+};
+use proptest::collection::vec;
+use proptest::option;
+use proptest::prelude::*;
+
+/// `clubs[i]` is the club of entrant `i + 1`; a Top or Bottom index picks a seeded entrant.
+fn build(clubs: &[u8], top: Option<usize>, bottom: Option<usize>) -> Vec<DrawEntrant> {
+    clubs
+        .iter()
+        .enumerate()
+        .map(|(i, club)| DrawEntrant {
+            id: DivisionEntryId(i as i64 + 1),
+            key: Some(MatchKey::of(&format!("club {club}"))),
+            seed: if top == Some(i) {
+                Some(ManualSeed::Top)
+            } else if bottom == Some(i) {
+                Some(ManualSeed::Bottom)
+            } else {
+                None
+            },
+        })
+        .collect()
+}
+
+/// n in 1..=70, keys from 1..=6 clubs, seed any u64, no manual seeds.
+fn unseeded_field() -> impl Strategy<Value = (Vec<DrawEntrant>, u64)> {
+    (1usize..=70, 1u8..=6)
+        .prop_flat_map(|(n, clubs)| (vec(0..clubs, n), any::<u64>()))
+        .prop_map(|(clubs, seed)| (build(&clubs, None, None), seed))
+}
+
+/// As `unseeded_field`, with optional Top and Bottom on random entrants.
+fn seeded_field() -> impl Strategy<Value = (Vec<DrawEntrant>, u64)> {
+    (1usize..=70, 1u8..=6)
+        .prop_flat_map(|(n, clubs)| {
+            (
+                vec(0..clubs, n),
+                option::of(0..n),
+                option::of(0..n),
+                any::<u64>(),
+            )
+        })
+        .prop_map(|(clubs, top, bottom, seed)| (build(&clubs, top, bottom), seed))
+}
+
+fn spread(entrants: &[DrawEntrant], seed: u64) -> (Bracket, DrawReport) {
+    let (bracket, _, report) = draw(entrants, DrawMode::Spread, seed).unwrap();
+    (bracket, report)
+}
+
+fn entry_round(b: &Bracket) -> &[champ_core::Slot] {
+    &b.slots[usize::from(b.depth)]
+}
+
+fn seeded_id(entrants: &[DrawEntrant], seed: ManualSeed) -> Option<DivisionEntryId> {
+    entrants.iter().find(|e| e.seed == Some(seed)).map(|e| e.id)
+}
+
+fn assert_separation_is_optimal(entrants: &[DrawEntrant], seed: u64) -> Result<(), TestCaseError> {
+    let (b, report) = spread(entrants, seed);
+    let keys: BTreeMap<_, _> = entrants.iter().map(|e| (e.id, e.key.clone())).collect();
+    let key_list: Vec<_> = entrants.iter().map(|e| e.key.clone()).collect();
+    let actual = round_one_conflicts(&b, &keys);
+    prop_assert_eq!(report.actual_conflicts, actual);
+    prop_assert_eq!(actual, min_possible_conflicts(&key_list, 1usize << b.depth));
+    prop_assert_eq!(report.unavoidable_conflicts, actual);
+    Ok(())
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(256))]
+
+    #[test]
+    fn every_entrant_exactly_once((entrants, seed) in seeded_field()) {
+        let (b, _) = spread(&entrants, seed);
+        let mut starting = Vec::new();
+        for (round, slots) in b.slots.iter().enumerate() {
+            for (position, slot) in slots.iter().enumerate() {
+                let Some(held) = slot.entrant else { continue };
+                if slot.outcome == Outcome::None {
+                    starting.push(held);
+                } else {
+                    prop_assert!(matches!(slot.outcome, Outcome::Walkover | Outcome::Win));
+                    let children = &b.slots[round + 1][position * 2..position * 2 + 2];
+                    prop_assert!(children.iter().any(|child| child.entrant == Some(held)));
+                }
+            }
+        }
+        starting.sort_unstable();
+        let input: Vec<DivisionEntryId> = entrants.iter().map(|e| e.id).collect();
+        prop_assert_eq!(starting, input);
+    }
+
+    #[test]
+    #[ignore = "Task 11"]
+    fn decisive_bouts_are_n_minus_one((entrants, seed) in seeded_field()) {
+        let (mut b, _) = spread(&entrants, seed);
+        let mut decided = 0;
+        while let Some(&key) = b.pending_bouts().first() {
+            b.decide(key, Side::Red, WinMethod::ManualEntry).unwrap();
+            decided += 1;
+        }
+        prop_assert_eq!(decided, entrants.len() - 1);
+    }
+
+    #[test]
+    fn byes_never_meet_byes((entrants, seed) in seeded_field()) {
+        let (b, _) = spread(&entrants, seed);
+        for pair in entry_round(&b).chunks(2) {
+            prop_assert!(pair.iter().any(|slot| slot.entrant.is_some()));
+        }
+    }
+
+    #[test]
+    fn separation_is_optimal((entrants, seed) in seeded_field()) {
+        assert_separation_is_optimal(&entrants, seed)?;
+    }
+
+    #[test]
+    fn separation_is_optimal_without_seeds((entrants, seed) in unseeded_field()) {
+        assert_separation_is_optimal(&entrants, seed)?;
+    }
+
+    #[test]
+    fn seeds_land_on_the_edges((entrants, seed) in seeded_field()) {
+        prop_assume!(entrants.len() >= 2);
+        let (b, _) = spread(&entrants, seed);
+        let entry = entry_round(&b);
+        if let Some(top) = seeded_id(&entrants, ManualSeed::Top) {
+            prop_assert_eq!(entry[0].entrant, Some(top));
+        }
+        if let Some(bottom) = seeded_id(&entrants, ManualSeed::Bottom) {
+            prop_assert_eq!(entry[entry.len() - 1].entrant, Some(bottom));
+        }
+    }
+
+    #[test]
+    fn seeds_one_two_opposite_halves((entrants, seed) in unseeded_field()) {
+        let mut sizes: BTreeMap<&MatchKey, usize> = BTreeMap::new();
+        for key in entrants.iter().filter_map(|e| e.key.as_ref()) {
+            *sizes.entry(key).or_default() += 1;
+        }
+        let largest = sizes.values().copied().max().unwrap_or(0);
+        prop_assume!(entrants.len() >= 2 && largest >= 2);
+
+        // S[0] is the red slot of pair position 0; S[1] the red slot of the first pair of the
+        // lower half (for one pair: its blue slot). Both come from a largest group.
+        let (b, _) = spread(&entrants, seed);
+        let entry = entry_round(&b);
+        let half = entry.len() / 2;
+        let key_at = |position: usize| {
+            let held = entry[position].entrant.unwrap();
+            entrants.iter().find(|e| e.id == held).unwrap().key.as_ref().unwrap()
+        };
+        prop_assert_eq!(key_at(0), key_at(half));
+        prop_assert_eq!(sizes[key_at(0)], largest);
+
+        // The same promise in the printed layout: seeds 1 and 2 sit in opposite halves.
+        let order = seed_order(entry.len() as u32);
+        let at = |s: u32| order.iter().position(|&x| x == s).unwrap();
+        prop_assert!(at(1) < half && at(2) >= half);
+    }
+}

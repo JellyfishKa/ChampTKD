@@ -9,14 +9,18 @@ use serde::{Deserialize, Serialize};
 
 use crate::{DivisionEntryId, DivisionState};
 
+pub mod draw;
 pub mod result;
+pub mod separation;
 pub mod team_match;
 pub mod tul_meeting;
 
+pub use draw::{draw, pair_order, seed_order, DrawEntrant, DrawReport, DrawRuleNote};
 pub use result::{
     Attempt, AttemptOutcome, AttemptScores, Bout, RevertCause, RevertedResult, SparringScores,
     WinMethod,
 };
+pub use separation::{min_possible_conflicts, round_one_conflicts, separation_key};
 pub use team_match::{
     ForfeitReason, TeamBout, TeamBoutResult, TeamExtraBout, TeamExtraResult, TeamMatch,
     TeamMatchStatus, TeamScore, TEAM_FORFEIT_VOTES, TEAM_REGULAR_BOUTS,
