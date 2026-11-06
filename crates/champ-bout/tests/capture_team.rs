@@ -960,3 +960,212 @@ fn protocol_totals_leave_the_fifth_cell_out() {
     assert_eq!(row.blue_total, 0);
     assert_eq!(row.red.points[4], 2);
 }
+
+// ---- the review of the whole range ----
+
+fn frame_of(round: u8, red: [u8; 4], blue: [u8; 4], votes: Votes, device: TeamTally) -> Frame {
+    Frame {
+        timer: time(0, 20),
+        red,
+        blue,
+        round,
+        votes,
+        running: true,
+        in_break: false,
+        device,
+    }
+}
+
+fn in_break(mut f: Frame) -> Frame {
+    f.timer = ClockTime::ZERO;
+    f.in_break = true;
+    f
+}
+
+fn fight_one_of_four_votes() -> Vec<BoutState> {
+    let cards = frame_of(1, [1; 4], [0; 4], v(4, 0, 0), tally(0, 0, 0));
+    let closed = in_break(frame_of(1, [1; 4], [0; 4], v(4, 0, 0), tally(4, 0, 0)));
+    vec![cards.state(), closed.state()]
+}
+
+#[test]
+fn a_tally_cell_dropping_and_coming_back_is_no_lost_fight() {
+    // 06-team 219.937 to 221.105: 02, 00, 02. With 4 in the cell the return reads as a jump of four.
+    let (red, blue) = ([1, 0, 0, 0], [0, 1, 1, 0]);
+    let votes = v(1, 1, 2);
+    let mut states = fight_one_of_four_votes();
+    states.push(frame_of(2, red, blue, votes, tally(4, 0, 0)).state());
+    for device in [
+        tally(4, 0, 0),
+        tally(0, 0, 0),
+        tally(4, 0, 0),
+        tally(5, 2, 2),
+    ] {
+        states.push(in_break(frame_of(2, red, blue, votes, device)).state());
+    }
+    let d = derived(&states);
+    assert_eq!(d.fight_votes, [v(4, 0, 0), votes]);
+    assert_eq!((d.tally.red, d.tally.blue), (5, 2));
+    assert!(d.prompts.is_empty(), "{:?}", d.prompts);
+}
+
+#[test]
+fn a_tally_cell_coming_back_after_start_is_no_lost_fight() {
+    // The same drop, with `Start` before the cell comes back: the pair crosses the boundary.
+    let (red, blue) = ([1, 0, 0, 0], [0, 1, 1, 0]);
+    let votes = v(1, 1, 2);
+    let mut states = fight_one_of_four_votes();
+    states.push(frame_of(2, red, blue, votes, tally(4, 0, 0)).state());
+    states.push(in_break(frame_of(2, red, blue, votes, tally(0, 0, 0))).state());
+    let mut next = frame_of(3, [0; 4], [0; 4], v(0, 4, 0), tally(4, 0, 0));
+    next.timer = time(1, 0);
+    states.push(next.state());
+    let d = derived(&states);
+    assert_eq!(d.fight_votes, [v(4, 0, 0), votes]);
+}
+
+#[test]
+fn a_new_high_of_four_is_still_a_lost_fight() {
+    let cards = ([1, 1, 0, 0], [0; 4]);
+    let mut states = fight_one_of_four_votes();
+    states.push(frame_of(2, cards.0, cards.1, v(2, 2, 0), tally(4, 0, 0)).state());
+    states.push(in_break(frame_of(2, cards.0, cards.1, v(0, 0, 4), tally(4, 4, 0))).state());
+    let d = derived(&states);
+    assert_eq!(d.fight_votes, [v(4, 0, 0), v(0, 0, 4)]);
+}
+
+#[test]
+fn the_device_has_no_draws_cell_and_they_are_not_compared() {
+    let mut states = two_fights_as_recorded();
+    let mut last = states.last().unwrap().clone();
+    last.team = Some(tally(2, 2, 0));
+    states.push(last);
+    let d = derived(&states);
+    assert_eq!(d.tally, tally(2, 2, 4));
+    assert!(d.prompts.is_empty(), "{:?}", d.prompts);
+}
+
+/// A clear as the device shows it, votes 0-0-0, whatever else the box left on the board.
+fn clear_frame(minutes: u8, round: u8, device: TeamTally) -> BoutState {
+    Frame {
+        timer: time(minutes, 0),
+        red: [0; 4],
+        blue: [0; 4],
+        round,
+        votes: v(0, 0, 0),
+        running: false,
+        in_break: false,
+        device,
+    }
+    .state()
+}
+
+#[test]
+fn a_restored_clear_of_the_device_is_the_idle_board() {
+    // 06-team 63.439 and 80.874 after a `Stop`, 252.040 after the match.
+    for frame in [
+        clear_frame(2, 2, tally(0, 0, 0)),
+        clear_frame(1, 2, tally(0, 0, 0)),
+        clear_frame(0, 3, tally(0, 0, 0)),
+    ] {
+        let mut e = team();
+        e.restore(frame);
+        assert_eq!(e.phase(), Phase::Ready);
+        assert_eq!(e.outcome(), None);
+        assert_eq!(e.state().timer, time(1, 0));
+        assert_eq!(e.state().round, 5);
+        tk(&mut e, TkButton::Start);
+        assert_eq!(e.phase(), Phase::Running);
+        assert_eq!(e.state().round, 1);
+        assert_eq!(e.state().timer, time(1, 0));
+        assert_eq!(e.state().votes, v(0, 4, 0));
+    }
+}
+
+#[test]
+fn a_restored_clear_keeps_the_missing_member_penalty() {
+    let mut e = missing_red_member();
+    e.restore(clear_frame(2, 2, tally(0, 5, 0)));
+    assert_eq!(e.phase(), Phase::Ready);
+    assert_eq!(e.state().blue.points[4], 5);
+    tk(&mut e, TkButton::Start);
+    assert_eq!(e.state().round, 1);
+}
+
+#[test]
+fn a_restored_clear_on_the_same_engine_forgets_the_match() {
+    let mut e = after_fight_one();
+    assert_eq!(e.fights().len(), 1);
+    e.restore(clear_frame(2, 2, tally(0, 0, 0)));
+    assert!(e.fights().is_empty());
+}
+
+#[test]
+fn only_a_clear_board_at_the_starting_tally_is_idle() {
+    let restored = |frame: BoutState| {
+        let mut e = team();
+        e.restore(frame);
+        e
+    };
+    // Votes in the tally: a match goes on.
+    assert!(matches!(
+        restored(clear_frame(1, 2, tally(2, 0, 2))).phase(),
+        Phase::Paused { .. }
+    ));
+    // A card on the board.
+    let mut card = clear_frame(1, 2, tally(0, 0, 0));
+    card.red.points[0] = 1;
+    assert!(matches!(restored(card).phase(), Phase::Paused { .. }));
+    // Compared votes.
+    let mut compared = clear_frame(1, 2, tally(0, 0, 0));
+    compared.votes = v(0, 4, 0);
+    assert!(matches!(restored(compared).phase(), Phase::Paused { .. }));
+    // A break and a first action are their own boards.
+    let mut a_break = clear_frame(0, 2, tally(0, 0, 0));
+    a_break.flags.in_break = true;
+    assert!(restored(a_break).state().flags.in_break);
+    let mut action = clear_frame(0, 0, tally(0, 0, 0));
+    action.round_kind = RoundKind::FirstTechnical;
+    assert_eq!(
+        restored(action).state().round_kind,
+        RoundKind::FirstTechnical
+    );
+}
+
+#[test]
+fn the_rules_layer_reads_a_clear_of_the_device_as_a_new_match() {
+    // A `Stop` after one fight, the clear at 2:00 round 2, then a new match at 1:00.
+    let mut states = two_fights_as_recorded();
+    states.truncate(7); // fight 1 closed, in its break
+    states.push(clear_frame(2, 2, tally(0, 0, 0)));
+    let d = derived(&states);
+    assert_eq!(d.tally, tally(0, 0, 0));
+    assert!(d.fight_votes.is_empty());
+    assert!(d.prompts.is_empty(), "{:?}", d.prompts);
+
+    states.push(clear_frame(2, 1, tally(0, 0, 0)));
+    let mut run = clear_frame(1, 1, tally(0, 0, 0));
+    run.votes = v(0, 4, 0);
+    run.flags.main_timer_running = true;
+    states.push(run);
+    let d = derived(&states);
+    assert_eq!(d.tally, tally(0, 0, 0));
+    assert!(d.fight_votes.is_empty());
+    assert!(d.prompts.is_empty(), "{:?}", d.prompts);
+}
+
+#[test]
+fn a_press_on_a_cleared_board_counts_for_fight_one() {
+    let mut pressed = clear_frame(2, 2, tally(0, 0, 0));
+    pressed.red.points[0] = 1;
+    pressed.votes = v(1, 3, 0);
+    let mut closed = pressed.clone();
+    closed.round = 1;
+    closed.timer = ClockTime::ZERO;
+    closed.flags.in_break = true;
+    closed.team = Some(tally(1, 0, 3));
+    closed.red.points[4] = 1;
+    let d = derived(&[clear_frame(2, 2, tally(0, 0, 0)), pressed, closed]);
+    assert_eq!(d.fight_votes, [v(1, 3, 0)]);
+    assert_eq!(d.tally, tally(1, 0, 3));
+}

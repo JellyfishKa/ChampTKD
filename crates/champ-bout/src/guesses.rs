@@ -158,6 +158,11 @@ pub const TUL_TIEBREAK_COUNTS_ALONE: bool = true;
 /// Open question: `05-trad` records only `Stop` ending a run; `false` would refuse `Start` there.
 pub const TRADITIONAL_START_STOPS_RUN: bool = true;
 
+/// Red runs first in traditional sparring, and the engine keeps it so; no code reads this.
+/// Open question for the owner: which side runs first, and can it be either? `05-trad` 101.831 and
+/// 218.053 to 251.370: a run on a fresh board zeroed Blue with Red untouched.
+pub const TRADITIONAL_RED_RUNS_FIRST: bool = true;
+
 /// The fights of absent members are not held: `fights_to_hold` is `TEAM_FIGHTS` minus the larger
 /// shortage of the two teams.
 /// Open question: 09-judging-rules 5.2 [вывод]; how a team of 3 or 4 fights is a question to the
@@ -166,8 +171,21 @@ pub const TEAM_FIGHTS_REDUCED_BY_MISSING: bool = true;
 
 /// A fight lost by a third warning or a disqualification keeps its cards through the break, as a fight
 /// closed by the time does (`06-team` 155.9 to 159.3). `false`: they clear as the fight closes.
-/// Open question: no lost fight was recorded in team sparring.
+/// Open question: no lost fight was recorded in team sparring. Unrecorded with it: the third warning
+/// keeps `Sound(Stop)` and closes the fight.
 pub const TEAM_LOST_FIGHT_KEEPS_CARDS: bool = true;
+
+/// The board after the last team fight: cleared, the tally in the fifth cells, as the decision reads
+/// it; no code reads this.
+/// Open question: not recorded, `06-team` held two fights and then `Stop`.
+pub const TEAM_LAST_FIGHT_CLEARS_BOARD: bool = true;
+
+/// The engine's clear of a team match shows the round length and the number of fights. No code reads
+/// this. The device shows 1:00 round 5 only on selecting the mode (`06-team` 8.431, 92.199, 255.959);
+/// after `Stop` its clear reads 2:00 round 2, votes 0-0-0 (63.439, 80.874), after the match 1:00 round
+/// 2 (252.040). `restore` and the rules layer read those shapes as idle (`team::is_idle_frame`).
+/// Open question: why the box shows them, and whether it depends on the preset.
+pub const TEAM_CLEAR_SHOWS_FIGHTS: bool = true;
 
 /// Presses, panel buttons and typed cards count during a team break. `false`: they are refused, as the
 /// board holds the closed fight, its votes are in the tally and `Start` wipes it. `true` would change

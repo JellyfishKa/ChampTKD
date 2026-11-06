@@ -12,7 +12,7 @@ use crate::guesses::{
 use crate::input::Output;
 use crate::penalties::votes_on_disqualification;
 use crate::rule_timers::RuleClock;
-use crate::setup::{TeamSetup, TEAM_EXTRA_BOUT_SECONDS};
+use crate::setup::{BoutSetup, TeamSetup, TEAM_EXTRA_BOUT_SECONDS};
 use crate::timer;
 use crate::types::{
     BoutState, ClockTime, Mode, RoundKind, Side, SideState, TeamTally, Votes, JUDGE_COUNT,
@@ -145,6 +145,10 @@ pub(crate) fn conclude_restored_at_zero(e: &mut Engine) {
 /// Ruling T7e for fights: the ones after the snapshot did not happen. A first action shows no fight
 /// number and comes after them all.
 pub(crate) fn forget_later_fights(e: &mut Engine) {
+    if e.idle_round {
+        e.fights.clear();
+        return;
+    }
     let first_action = e.state.round_kind == RoundKind::FirstTechnical;
     // The first action's own entry stands only on the very board it was decided on.
     let (red, blue) = (e.state.red, e.state.blue);
@@ -176,6 +180,19 @@ pub(crate) fn fighters_clear(state: &BoutState) -> bool {
             && side.warnings == 0
     };
     state.votes == blank.votes && clear(&state.red) && clear(&state.blue)
+}
+
+/// The start of a match whatever the timer and the number show: no cards, penalties or votes, the
+/// setup's starting tally, stopped, not in a break. The device's clear reads 2:00 round 2 or 1:00 round
+/// 2 (`TEAM_CLEAR_SHOWS_FIGHTS`). The votes tell it from a fight in progress: the device leaves 0-0-0
+/// only on a clear, and the engine's fights show them live.
+pub(crate) fn is_idle_frame(state: &BoutState, setup: &BoutSetup) -> bool {
+    state.mode == Mode::TeamSparring
+        && state.round_kind == RoundKind::Regular
+        && !state.flags.in_break
+        && !state.flags.main_timer_running
+        && state.team == Some(starting_tally(&setup.team))
+        && fighters_clear(state)
 }
 
 /// A team break holds the closed fight: it is in the tally, and `Start` clears it.
@@ -241,7 +258,8 @@ pub(crate) fn add_votes(tally: &mut TeamTally, given: Votes) {
 /// A normal fight is over: its votes join the tally at once (the device about 0.8 s later). Its cards
 /// and votes stay on the board through the break, in the same number, until `Start` or the end of the
 /// break clears them for the next two fighters (`06-team` 155.9 to 159.5). The last fight leaves a
-/// clear board for the decision.
+/// clear board for the decision; that board was not recorded, as `06-team` held two fights and then
+/// `Stop` (`TEAM_LAST_FIGHT_CLEARS_BOARD`).
 fn close_fight(e: &mut Engine, given: Votes, by: Option<WinBy>) {
     if e.state.flags.in_break {
         // A loss during a break is the coming fight's: the board still shows the one just held.

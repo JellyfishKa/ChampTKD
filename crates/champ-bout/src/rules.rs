@@ -4,17 +4,16 @@
 use serde::{Deserialize, Serialize};
 
 use crate::decision::{decide, votes_by, VOTING_JUDGES};
-use crate::engine::{start_of_bout_state, Outcome, WinBy};
-use crate::guesses::{
-    PENALTIES_CARRY_INTO_EXTRA_TIME, TEAM_EXTRA_BOUT_VOTES_ADDED, VOTES_UPDATED_LIVE,
-};
+use crate::engine::{Outcome, WinBy};
+use crate::guesses::{PENALTIES_CARRY_INTO_EXTRA_TIME, TEAM_EXTRA_BOUT_VOTES_ADDED};
 use crate::penalties::{
     disqualification_reason, disqualification_winner, effective, penalty_disqualifies,
     votes_on_disqualification,
 };
 use crate::setup::BoutSetup;
 use crate::team::{
-    add_votes, fighters_clear, fights_to_hold, in_extra_bout, starting_tally, TEAM_EXTRA_BOUT_ROUND,
+    add_votes, fighters_clear, fights_to_hold, in_extra_bout, is_idle_frame, starting_tally,
+    TEAM_EXTRA_BOUT_ROUND,
 };
 use crate::types::{BoutState, ClockTime, JudgeId, Mode, RoundKind, Side, TeamTally, Votes};
 
@@ -157,7 +156,14 @@ fn current_period(setup: &BoutSetup, storage: DevicePointStorage, states: &[Bout
 }
 
 fn raised_by_a_press(period: &[BoutState]) -> bool {
-    let cells = |state: &BoutState| [state.red.points, state.blue.points];
+    let cells = |state: &BoutState| {
+        VOTING_JUDGES.map(|judge| {
+            [
+                state.red.points[judge.index()],
+                state.blue.points[judge.index()],
+            ]
+        })
+    };
     period
         .windows(2)
         .rev()
@@ -248,9 +254,9 @@ pub fn derive(
         result.votes = period.votes;
         result.verdict = verdict_on_cards(last, &period);
     }
-    if compares_with_device(VOTES_UPDATED_LIVE, result.verdict)
-        && result.device_votes != result.votes
-    {
+    // Only on a concluded frame: the device floors a warning at 0 (03-sparring-2 52.686), so every live
+    // frame with a penalty would differ. `TrueScoreBelowZero` below tells that live.
+    if result.verdict != Verdict::Undecided && result.device_votes != result.votes {
         result.prompts.push(Prompt::ResultDiffersFromDevice {
             device: result.device_votes,
             computed: result.votes,
@@ -269,12 +275,6 @@ pub fn derive(
         }
     }
     result
-}
-
-/// Ruling T10d: a device that refreshes its votes only at the end of a round has nothing to compare
-/// before then.
-fn compares_with_device(votes_updated_live: bool, verdict: Verdict) -> bool {
-    votes_updated_live || verdict != Verdict::Undecided
 }
 
 fn verdict_on_cards(last: &BoutState, period: &Period) -> Verdict {
@@ -319,15 +319,28 @@ fn fight_votes(setup: &BoutSetup, storage: DevicePointStorage, frames: &[BoutSta
 
 /// The four votes of a lost fight, if the tally went up by exactly those between two frames. The cards
 /// stay through the break and cannot compute an operator's disqualification, so it shows nowhere else;
-/// a fight the cards did make 4-0-0 reads the same (ruling T10c).
-fn tally_jump(before: &BoutState, after: &BoutState) -> Option<Votes> {
-    let (before, after) = (before.team?, after.team?);
+/// a fight the cards did make 4-0-0 reads the same (ruling T10c). `seen` are the frames before `after`
+/// in its fight, the last being its neighbour. The jump must reach a new high on the side that jumped:
+/// at a fight's end the device's cell drops for a moment and comes back (`06-team` 219.937, 220.497,
+/// 221.105), and a return to a value already seen is that transient. Task 5 of the stage 2b plan holds
+/// the drop for display only; this is the one guard the rules layer needs.
+fn tally_jump(seen: &[BoutState], after: &BoutState) -> Option<Votes> {
+    let tally = after.team?;
+    let before = seen.last()?.team?;
     let jump = Votes {
-        red: after.red.checked_sub(before.red)?,
-        draw: after.draws.checked_sub(before.draws)?,
-        blue: after.blue.checked_sub(before.blue)?,
+        red: tally.red.checked_sub(before.red)?,
+        draw: tally.draws.checked_sub(before.draws)?,
+        blue: tally.blue.checked_sub(before.blue)?,
     };
-    disqualification_winner(jump).map(|_| jump)
+    let winner = disqualification_winner(jump)?;
+    let on_winner = |t: TeamTally| match winner {
+        Side::Red => t.red,
+        Side::Blue => t.blue,
+    };
+    seen.iter()
+        .filter_map(|state| state.team)
+        .all(|earlier| on_winner(earlier) < on_winner(tally))
+        .then_some(jump)
 }
 
 /// The loser of a first action lost by disqualification, or of its wait: it joins no tally, so only
@@ -337,10 +350,10 @@ fn lost_first_action(
     storage: DevicePointStorage,
     this_match: &[BoutState],
 ) -> Option<Side> {
-    let [.., before, last] = this_match else {
+    let [seen @ .., last] = this_match else {
         return None;
     };
-    if !in_extra_bout(last) || tally_jump(before, last).is_some() {
+    if seen.is_empty() || !in_extra_bout(last) || tally_jump(seen, last).is_some() {
         return None;
     }
     let shown_loser = disqualification_winner(last.votes)?.other();
@@ -357,21 +370,23 @@ fn lost_first_action(
 }
 
 /// The frames of the match on the board, with the number of the fight they count for. The
-/// start-of-match board begins a match, also after one fight, whose number it may share, and it shows
-/// the number of fights until `Start` makes 1: those frames belong to fight 1. A break keeps the fight
+/// start-of-match board, in the engine's shape or a clear of the device's (`team::is_idle_frame`),
+/// begins a match, also after one fight, whose number it may share, and its number stands until `Start`
+/// makes 1: those frames belong to fight 1. A break keeps the fight
 /// just held and its number (`06-team` 155.9 to 159.3), so its frames group with that fight. A loss in
 /// a break that closes the match level shows the extra bout's number already; it counts for the fight
 /// it closed.
 fn team_frames(setup: &BoutSetup, states: &[BoutState]) -> Vec<BoutState> {
-    let idle = start_of_bout_state(setup);
-    let from = states.iter().rposition(|s| *s == idle).unwrap_or(0);
+    let is_idle = |state: &BoutState| is_idle_frame(state, setup);
+    let from = states.iter().rposition(is_idle).unwrap_or(0);
+    let idle_number = states.get(from).map_or(0, |state| state.round);
     let mut in_idle = false;
     let mut frames = states[from..].to_vec();
     let mut held_by_a_break = None;
     for frame in &mut frames {
-        in_idle = *frame == idle
+        in_idle = is_idle(frame)
             || (in_idle
-                && frame.round == idle.round
+                && frame.round == idle_number
                 && !frame.flags.main_timer_running
                 && !frame.flags.in_break);
         if in_idle {
@@ -439,11 +454,11 @@ pub fn derive_team_match(
         let closing_pair = groups
             .get(i + 1)
             .filter(|next| !jump_opens_the_next_fight(last, &next[0]))
-            .and_then(|next| tally_jump(last, &next[0]));
+            .and_then(|next| tally_jump(group, &next[0]));
         let opening_pair = i
             .checked_sub(1)
-            .map(|before| &groups[before][groups[before].len() - 1])
-            .filter(|before| jump_opens_the_next_fight(before, &group[0]))
+            .map(|before| groups[before])
+            .filter(|before| jump_opens_the_next_fight(&before[before.len() - 1], &group[0]))
             .and_then(|before| tally_jump(before, &group[0]));
         let closed = !is_current
             || last.flags.in_break
@@ -451,7 +466,7 @@ pub fn derive_team_match(
         let round = group[0].round;
         let jump = opening_pair
             .into_iter()
-            .chain(group.windows(2).filter_map(|w| tally_jump(&w[0], &w[1])))
+            .chain((1..group.len()).filter_map(|at| tally_jump(&group[..at], &group[at])))
             .chain(closing_pair)
             .last();
         let votes = closed.then(|| {
@@ -502,8 +517,9 @@ pub fn derive_team_match(
         && tally.red == tally.blue;
 
     let mut prompts = Vec::new();
+    // The device has no cell for draws: red and blue are what it can differ on.
     if let Some(device) = states.last().and_then(|state| state.team) {
-        if device != tally {
+        if (device.red, device.blue) != (tally.red, tally.blue) {
             prompts.push(Prompt::TeamTallyDiffersFromDevice {
                 device,
                 computed: tally,
@@ -657,16 +673,48 @@ mod tests {
     }
 
     #[test]
-    fn device_votes_are_compared_only_when_concluded_if_not_updated_live() {
-        assert!(!compares_with_device(false, Verdict::Undecided));
-        assert!(compares_with_device(false, Verdict::ExtraRoundDue));
-        assert!(compares_with_device(false, Verdict::FirstTechnicalDue));
-        let won = Verdict::Winner(Outcome {
-            winner: Side::Red,
-            by: WinBy::Votes,
-        });
-        assert!(compares_with_device(false, won));
-        assert!(compares_with_device(true, Verdict::Undecided));
+    fn device_votes_are_not_compared_on_a_live_frame() {
+        // 03-sparring-2 52.686: the device floors a warning at 0, so every live frame would differ.
+        let mut s = st([0; 4], [0; 4], 0, 1, 0, 0);
+        s.votes = v(0, 4, 0);
+        let d = derive(&one_round(), DevicePointStorage::Raw, &[s]);
+        assert_eq!(d.votes, v(0, 0, 4));
+        assert_eq!(d.verdict, Verdict::Undecided);
+        assert!(!d
+            .prompts
+            .iter()
+            .any(|p| matches!(p, Prompt::ResultDiffersFromDevice { .. })));
+        // The negative score is told live all the same.
+        assert!(d
+            .prompts
+            .iter()
+            .any(|p| matches!(p, Prompt::TrueScoreBelowZero { .. })));
+    }
+
+    #[test]
+    fn a_press_is_read_on_the_voting_cells_only() {
+        // The fifth cell falling after the press says nothing of the first technical.
+        let zero = of_kind(
+            ended(st([0; 4], [0; 4], 0, 0, 0, 0)),
+            RoundKind::FirstTechnical,
+        );
+        let pressed = of_kind(
+            ended(st([1, 1, 0, 0], [0; 4], 0, 0, 0, 0)),
+            RoundKind::FirstTechnical,
+        );
+        let mut cell_five = pressed.clone();
+        cell_five.red.points[4] = 3;
+        let mut fallen = pressed.clone();
+        fallen.red.points[4] = 2;
+        let states = [zero, pressed, cell_five, fallen];
+        let d = derive(&one_round(), DevicePointStorage::Raw, &states);
+        assert_eq!(
+            d.verdict,
+            Verdict::Winner(Outcome {
+                winner: Side::Red,
+                by: WinBy::FirstTechnical
+            })
+        );
     }
 
     #[test]

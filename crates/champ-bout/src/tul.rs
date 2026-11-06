@@ -353,7 +353,8 @@ fn is_last_stage(e: &Engine) -> bool {
 
 /// `Start` at 0:00 (04-tul-2 138.9): the board keeps what stands on it, the clock is only the stage.
 /// A restored board with every cell at 00 is the device's cleared frame, and starts from 10.0
-/// (04-tul-2 146.3 to 147.3).
+/// (04-tul-2 146.3 to 147.3). So does a board really at 00 on all ten cards in `Ready`: the frame
+/// cannot tell the two apart.
 fn begin_stage(e: &mut Engine) {
     if e.state.red.points == [0; JUDGE_COUNT] && e.state.blue.points == [0; JUDGE_COUNT] {
         clear_stage(e);

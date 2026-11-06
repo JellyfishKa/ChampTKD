@@ -470,7 +470,10 @@ impl Engine {
             self.fights.clear();
         }
         let was_running = state.flags.main_timer_running;
-        self.state = state;
+        // A clear of the device reads differently from the engine's idle board (`06-team` 63.439,
+        // 252.040): the bout continues from the board the engine shows for it.
+        let team_idle = team::is_idle_frame(&state, &self.setup);
+        self.state = if team_idle { self.fresh_state() } else { state };
         self.state.show_team_tally();
         self.state.flags.main_timer_running = false;
         self.state.flags.extra_timer_running = false;
