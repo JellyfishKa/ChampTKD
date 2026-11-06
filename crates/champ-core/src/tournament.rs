@@ -51,6 +51,8 @@ pub struct StandingsSettings {
     pub points: Vec<PlacePoints>,
     pub medal_min_entrants: u16,
     pub level: SeparationLevel,
+    /// Festival medals of finished parts count in the standings; default false.
+    pub count_festival_medals: bool,
 }
 
 /// Default `ByCorrection`: a weight change is a correction, accepted any time and journaled.
@@ -199,6 +201,7 @@ impl Default for TournamentSettings {
                 points: Vec::new(),
                 medal_min_entrants: DEFAULT_MEDAL_MIN_ENTRANTS,
                 level: SeparationLevel::ClubAndRegion,
+                count_festival_medals: false,
             },
             team_absent_penalty: DEFAULT_TEAM_ABSENT_PENALTY,
             weigh_in_tolerance: Weight::grams(DEFAULT_WEIGH_IN_TOLERANCE_G),
@@ -227,6 +230,7 @@ mod tests {
         assert_eq!(s.standings.medal_min_entrants, 4);
         assert_eq!(s.standings.order, StandingsOrder::Medals);
         assert!(s.standings.points.is_empty());
+        assert!(!s.standings.count_festival_medals);
         assert_eq!(s.weigh_in_tolerance, Weight::grams(500));
         assert_eq!(s.fl_remark_deduction, FlRemarkDeduction::EachTime);
         assert_eq!(s.validate(), Ok(()));

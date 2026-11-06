@@ -11,6 +11,7 @@ pub mod ids;
 pub mod qual;
 pub mod scheme;
 pub mod scored;
+pub mod standings;
 pub mod text;
 pub mod tournament;
 pub mod tul;
@@ -56,6 +57,7 @@ pub use scored::{
     LeaderboardRow, Limb, RequiredReround, ReroundBasis, ScoredEntrant, ScoredError, ScoredList,
     ScoredPlacing, ScoredRound, ScoredRow, StrikeResult,
 };
+pub use standings::{standings, Medals, StandingRow, StandingsInput};
 pub use text::{tidy_name, MatchKey};
 pub use tournament::{
     DrawMode, FlRemarkDeduction, PlacePoints, ScoredFormat, SeparationLevel, StandingsOrder,
