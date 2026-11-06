@@ -4,6 +4,7 @@
 
 pub mod age;
 pub mod bracket;
+pub mod correction;
 pub mod discipline_action;
 pub mod division;
 pub mod entry;
@@ -33,6 +34,10 @@ pub use bracket::{
     TeamExtraBout, TeamExtraResult, TeamMatch, TeamMatchStatus, TeamScore, TulCountChange,
     TulCountScope, TulMeetingStatus, TulPass, TulPassKind, WinMethod, TEAM_FORFEIT_VOTES,
     TEAM_REGULAR_BOUTS, TRADITIONAL_MAX_SECONDS, TRADITIONAL_MIN_SECONDS,
+};
+pub use correction::{
+    build_correction, correction_impact, diff_entry, Correction, CorrectionError, CorrectionMeta,
+    CorrectionSource, EntryField, FieldChange, ImpactInput, ImpactItem, ImpactStage, ImpactTarget,
 };
 pub use discipline_action::{
     apply_disqualification, Disqualification, DqEffect, DqReason, DqScope, DqWorld,
