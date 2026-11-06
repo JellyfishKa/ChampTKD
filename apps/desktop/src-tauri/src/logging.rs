@@ -28,15 +28,19 @@ const PANIC_MAX_BYTES: u64 = 256 * 1024;
 /// restarted when it grows past `PANIC_MAX_BYTES`.
 pub fn append_panic(dir: &Path, message: &str) -> io::Result<()> {
     let path = dir.join(PANIC_FILE);
-    let too_big = fs::metadata(&path).map(|m| m.len() >= PANIC_MAX_BYTES).unwrap_or(false);
+    let too_big = fs::metadata(&path)
+        .map(|m| m.len() >= PANIC_MAX_BYTES)
+        .unwrap_or(false);
     let mut f = if too_big {
         File::create(&path)?
     } else {
         OpenOptions::new().create(true).append(true).open(&path)?
     };
     f.write_all(message.as_bytes())?;
-    f.write_all(b"
-")?;
+    f.write_all(
+        b"
+",
+    )?;
     f.sync_all()
 }
 
@@ -92,12 +96,21 @@ impl SizeRotatingWriter {
             }
             None => (0, Self::create(dir, 0)?, 0),
         };
-        Ok(Self { dir: dir.to_path_buf(), max_bytes, index, written, file })
+        Ok(Self {
+            dir: dir.to_path_buf(),
+            max_bytes,
+            index,
+            written,
+            file,
+        })
     }
 
     fn create(dir: &Path, index: u64) -> io::Result<File> {
         let name = format!("{PREFIX}.{index:06}.{SUFFIX}");
-        OpenOptions::new().create(true).append(true).open(dir.join(name))
+        OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(dir.join(name))
     }
 
     fn rotate(&mut self) -> io::Result<()> {
@@ -151,28 +164,44 @@ mod tests {
         append_panic(d.path(), "first").unwrap();
         append_panic(d.path(), "second").unwrap();
         let text = std::fs::read_to_string(d.path().join("panic.log")).unwrap();
-        assert_eq!(text, "first
+        assert_eq!(
+            text,
+            "first
 second
-");
+"
+        );
     }
     #[test]
     fn append_panic_restarts_oversized_file() {
         let d = tempfile::tempdir().unwrap();
-        std::fs::write(d.path().join("panic.log"), vec![b'x'; PANIC_MAX_BYTES as usize]).unwrap();
+        std::fs::write(
+            d.path().join("panic.log"),
+            vec![b'x'; PANIC_MAX_BYTES as usize],
+        )
+        .unwrap();
         append_panic(d.path(), "fresh").unwrap();
         let text = std::fs::read_to_string(d.path().join("panic.log")).unwrap();
-        assert_eq!(text, "fresh
-");
+        assert_eq!(
+            text,
+            "fresh
+"
+        );
     }
     #[test]
     fn written_line_is_on_disk_without_dropping_writer() {
         let d = tempfile::tempdir().unwrap();
         let mut w = SizeRotatingWriter::new(d.path(), 1024).unwrap();
-        w.write_all(b"hello
-").unwrap();
+        w.write_all(
+            b"hello
+",
+        )
+        .unwrap();
         let text = std::fs::read_to_string(d.path().join("champtkd.000000.log")).unwrap();
-        assert_eq!(text, "hello
-");
+        assert_eq!(
+            text,
+            "hello
+"
+        );
         drop(w);
     }
     #[test]

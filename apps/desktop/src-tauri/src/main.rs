@@ -25,7 +25,10 @@ fn main() {
     let guard = match logging::init(&log_dir) {
         Ok(g) => Some(g),
         Err(e) => {
-            warnings.push(format!("cannot start logging in {}: {e}", log_dir.display()));
+            warnings.push(format!(
+                "cannot start logging in {}: {e}",
+                log_dir.display()
+            ));
             None
         }
     };

@@ -14,7 +14,10 @@ pub struct AppState {
 
 impl AppState {
     pub fn new(dir: PathBuf, settings: Settings) -> Self {
-        AppState { dir, settings: Mutex::new(settings) }
+        AppState {
+            dir,
+            settings: Mutex::new(settings),
+        }
     }
 }
 
@@ -33,10 +36,7 @@ pub fn get_settings(state: tauri::State<AppState>) -> Settings {
 }
 
 #[tauri::command]
-pub fn set_language(
-    state: tauri::State<AppState>,
-    language: Language,
-) -> Result<Settings, String> {
+pub fn set_language(state: tauri::State<AppState>, language: Language) -> Result<Settings, String> {
     let s = set_language_in(&state.dir, language)?;
     *lock(&state) = s.clone();
     Ok(s)

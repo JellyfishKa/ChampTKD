@@ -97,7 +97,10 @@ mod tests {
     #[test]
     fn save_then_load_round_trips() {
         let d = tempfile::tempdir().unwrap();
-        let s = Settings { schema: SETTINGS_SCHEMA, language: Language::En };
+        let s = Settings {
+            schema: SETTINGS_SCHEMA,
+            language: Language::En,
+        };
         save(d.path(), &s).unwrap();
         assert_eq!(load(d.path()), s);
     }
@@ -105,7 +108,10 @@ mod tests {
     fn save_overwrites_existing_and_leaves_no_temp() {
         let d = tempfile::tempdir().unwrap();
         save(d.path(), &Settings::default()).unwrap();
-        let s = Settings { schema: SETTINGS_SCHEMA, language: Language::En };
+        let s = Settings {
+            schema: SETTINGS_SCHEMA,
+            language: Language::En,
+        };
         save(d.path(), &s).unwrap();
         assert_eq!(load(d.path()), s);
         assert!(!d.path().join(TMP_NAME).exists());
@@ -123,7 +129,10 @@ mod tests {
         std::fs::write(d.path().join("settings.json.bad"), b"old").unwrap();
         std::fs::write(d.path().join("settings.json"), b"{new").unwrap();
         assert_eq!(load(d.path()), Settings::default());
-        assert_eq!(std::fs::read(d.path().join("settings.json.bad")).unwrap(), b"{new");
+        assert_eq!(
+            std::fs::read(d.path().join("settings.json.bad")).unwrap(),
+            b"{new"
+        );
     }
     #[test]
     fn empty_file_gives_defaults() {
@@ -134,7 +143,11 @@ mod tests {
     #[test]
     fn newer_schema_gives_defaults_and_is_kept_as_bad() {
         let d = tempfile::tempdir().unwrap();
-        std::fs::write(d.path().join("settings.json"), br#"{"schema":999,"language":"en"}"#).unwrap();
+        std::fs::write(
+            d.path().join("settings.json"),
+            br#"{"schema":999,"language":"en"}"#,
+        )
+        .unwrap();
         assert_eq!(load(d.path()), Settings::default());
         assert!(d.path().join("settings.json.bad").exists());
     }
@@ -143,7 +156,10 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let p = d.path().join("Сергей Иванов").join("ChampTKD");
         std::fs::create_dir_all(&p).unwrap();
-        let s = Settings { schema: SETTINGS_SCHEMA, language: Language::En };
+        let s = Settings {
+            schema: SETTINGS_SCHEMA,
+            language: Language::En,
+        };
         save(&p, &s).unwrap();
         assert_eq!(load(&p), s);
     }
