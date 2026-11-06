@@ -131,7 +131,8 @@ mod tests {
     use super::*;
     use crate::engine::{Awaiting, Outcome, Phase, WinBy};
     use crate::guesses::ROUND_END_CUE;
-    use crate::input::{JudgeButton, OperatorInput, TkButton};
+    use crate::input::{JudgeButton, OperatorInput, TkButton, TulButton};
+    use crate::journal::{Journal, OperatorAction, RecordBody, UnixMillis};
     use crate::rule_timers::RuleTimerKind;
     use crate::rules::{derive, DevicePointStorage, Verdict};
     use crate::setup::{
@@ -937,6 +938,381 @@ mod tests {
                 blue: 0
             }
         );
+    }
+
+    // ---- a typed score after the decision (ответ заказчика: «Разрешить») ----
+
+    fn deduct(m: &mut ManualDevice, side: Side, judges: std::ops::RangeInclusive<u8>) {
+        for j in judges {
+            let now = m.engine().now().0;
+            press(
+                m,
+                Input::Judge {
+                    judge: judge(j),
+                    button: JudgeButton::Tul {
+                        performer: side,
+                        button: TulButton::B1,
+                    },
+                },
+                now,
+            );
+        }
+    }
+
+    fn tally_of(red: u8, draw: u8, blue: u8) -> Votes {
+        Votes { red, draw, blue }
+    }
+
+    fn assert_decided(m: &ManualDevice, winner: Side, votes: Votes) {
+        assert_eq!(m.engine().phase(), Phase::Finished);
+        assert_eq!(m.engine().outcome(), won(winner, WinBy::Votes));
+        assert_eq!(m.engine().state().votes, votes);
+    }
+
+    fn assert_tied(m: &ManualDevice, votes: Votes) {
+        assert_eq!(m.engine().phase(), Phase::Awaiting(Awaiting::AnotherTul));
+        assert_eq!(m.engine().outcome(), None);
+        assert_eq!(m.engine().state().votes, votes);
+    }
+
+    /// Accepted with no cue of its own.
+    fn type_cell(m: &mut ManualDevice, side: Side, j: u8, value: u8) {
+        let out = edit(m, cell(side, j, value)).unwrap();
+        assert!(
+            !out.iter().any(|o| matches!(o, Output::Sound(_))),
+            "{out:?}"
+        );
+        assert_eq!(
+            m.engine().state().side(side).points[usize::from(j) - 1],
+            value
+        );
+    }
+
+    /// Red valid at 9.8 on every card, Blue out of time alone.
+    fn blue_out_alone() -> ManualDevice {
+        let mut m = traditional();
+        traditional_run(&mut m, 60);
+        deduct(&mut m, Side::Red, 1..=5);
+        traditional_run(&mut m, 59);
+        assert_decided(&m, Side::Red, tally_of(5, 0, 0));
+        assert_eq!(m.engine().state().blue.points, [0; 5]);
+        m
+    }
+
+    /// Red out of time alone, Blue valid at 9.8 on every card.
+    fn red_out_alone() -> ManualDevice {
+        let mut m = traditional();
+        traditional_run(&mut m, 59);
+        deduct(&mut m, Side::Blue, 1..=5);
+        traditional_run(&mut m, 60);
+        assert_decided(&m, Side::Blue, tally_of(0, 0, 5));
+        m
+    }
+
+    fn both_out() -> ManualDevice {
+        let mut m = traditional();
+        traditional_run(&mut m, 59);
+        traditional_run(&mut m, 59);
+        assert_tied(&m, tally_of(0, 5, 0));
+        m
+    }
+
+    /// Neither team out of time, Red ahead.
+    fn both_valid() -> ManualDevice {
+        let mut m = traditional();
+        traditional_run(&mut m, 60);
+        deduct(&mut m, Side::Blue, 1..=2);
+        traditional_run(&mut m, 60);
+        assert_decided(&m, Side::Red, tally_of(2, 3, 0));
+        m
+    }
+
+    #[test]
+    fn blue_typed_after_blue_stopped_moves_the_outcome_when_a_majority_turns() {
+        let mut m = blue_out_alone();
+        type_cell(&mut m, Side::Blue, 1, 99);
+        assert_decided(&m, Side::Red, tally_of(4, 0, 1));
+        type_cell(&mut m, Side::Blue, 2, 99);
+        assert_decided(&m, Side::Red, tally_of(3, 0, 2));
+        type_cell(&mut m, Side::Blue, 3, 99);
+        assert_decided(&m, Side::Blue, tally_of(2, 0, 3));
+        type_cell(&mut m, Side::Blue, 4, 99);
+        type_cell(&mut m, Side::Blue, 5, 99);
+        assert_decided(&m, Side::Blue, tally_of(0, 0, 5));
+        assert_eq!(m.engine().state().blue.points, [99; 5]);
+        assert_eq!(m.engine().state().red.points, [98; 5]);
+    }
+
+    #[test]
+    fn a_later_card_can_turn_the_outcome_back() {
+        let mut m = blue_out_alone();
+        for j in 1..=5 {
+            type_cell(&mut m, Side::Blue, j, 99);
+        }
+        type_cell(&mut m, Side::Blue, 3, 90);
+        type_cell(&mut m, Side::Blue, 4, 90);
+        assert_decided(&m, Side::Blue, tally_of(2, 0, 3));
+        type_cell(&mut m, Side::Blue, 5, 90);
+        assert_decided(&m, Side::Red, tally_of(3, 0, 2));
+    }
+
+    #[test]
+    fn untyped_cards_of_a_zeroed_blue_stay_zero() {
+        let mut m = blue_out_alone();
+        type_cell(&mut m, Side::Blue, 2, 99);
+        assert_eq!(m.engine().state().blue.points, [0, 99, 0, 0, 0]);
+        assert_eq!(
+            m.engine().tul().unwrap().current.time_zeroed,
+            [false, false]
+        );
+    }
+
+    #[test]
+    fn red_typed_after_blue_stopped_moves_the_outcome_too() {
+        let mut m = red_out_alone();
+        type_cell(&mut m, Side::Red, 1, 99);
+        type_cell(&mut m, Side::Red, 2, 99);
+        assert_decided(&m, Side::Blue, tally_of(2, 0, 3));
+        type_cell(&mut m, Side::Red, 3, 99);
+        assert_decided(&m, Side::Red, tally_of(3, 0, 2));
+    }
+
+    #[test]
+    fn red_lifted_before_blue_stopped_stays_typable_after_it() {
+        let mut m = traditional();
+        traditional_run(&mut m, 59);
+        type_cell(&mut m, Side::Red, 1, 90);
+        traditional_run(&mut m, 59);
+        assert_tied(&m, tally_of(1, 4, 0));
+        type_cell(&mut m, Side::Red, 2, 90);
+        assert_decided(&m, Side::Red, tally_of(2, 3, 0));
+        type_cell(&mut m, Side::Red, 3, 90);
+        assert_decided(&m, Side::Red, tally_of(3, 2, 0));
+    }
+
+    #[test]
+    fn both_out_type_blue_from_the_wait_then_red_moves_it_back() {
+        let mut m = both_out();
+        type_cell(&mut m, Side::Blue, 1, 90);
+        assert_tied(&m, tally_of(0, 4, 1));
+        type_cell(&mut m, Side::Blue, 2, 90);
+        assert_decided(&m, Side::Blue, tally_of(0, 3, 2));
+        type_cell(&mut m, Side::Red, 1, 95);
+        assert_tied(&m, tally_of(1, 3, 1));
+        type_cell(&mut m, Side::Red, 2, 95);
+        assert_decided(&m, Side::Red, tally_of(2, 3, 0));
+        type_cell(&mut m, Side::Blue, 3, 90);
+        assert_decided(&m, Side::Red, tally_of(2, 2, 1));
+    }
+
+    #[test]
+    fn a_side_never_zeroed_is_refused_in_a_finished_bout() {
+        for (mut m, side) in [
+            (blue_out_alone(), Side::Red),
+            (red_out_alone(), Side::Blue),
+            (both_valid(), Side::Red),
+            (both_valid(), Side::Blue),
+        ] {
+            let before = m.engine().clone();
+            assert_eq!(edit(&mut m, cell(side, 1, 50)), Err(EditError::Finished));
+            assert_eq!(m.engine(), &before);
+        }
+    }
+
+    #[test]
+    fn every_other_edit_stays_refused_in_a_finished_bout() {
+        let mut m = blue_out_alone();
+        type_cell(&mut m, Side::Blue, 1, 99);
+        let before = m.engine().clone();
+        for refused in [
+            Edit::Round(2),
+            Edit::Timer(ClockTime::ZERO),
+            Edit::Remarks {
+                side: Side::Blue,
+                value: 1,
+            },
+            Edit::Warnings {
+                side: Side::Blue,
+                value: 1,
+            },
+            Edit::DeclareWinner {
+                winner: Side::Blue,
+                by: WinBy::Operator,
+            },
+        ] {
+            assert_eq!(
+                edit(&mut m, refused),
+                Err(EditError::Finished),
+                "{refused:?}"
+            );
+        }
+        assert_eq!(m.engine(), &before);
+    }
+
+    #[test]
+    fn a_typed_score_keeps_the_limit_of_a_cell() {
+        let mut m = blue_out_alone();
+        let before = m.engine().clone();
+        assert_eq!(
+            edit(&mut m, cell(Side::Blue, 1, TUL_START_TENTHS + 1)),
+            Err(EditError::PointsAboveCap(TUL_START_TENTHS + 1))
+        );
+        assert_eq!(m.engine(), &before);
+    }
+
+    #[test]
+    fn a_bout_finished_by_disqualification_or_operator_takes_no_typed_score() {
+        let mut disqualified = both_out();
+        press(
+            &mut disqualified,
+            Input::Operator(OperatorInput::DisqualifyFighter { side: Side::Red }),
+            0,
+        );
+        let mut declared = both_out();
+        edit(
+            &mut declared,
+            Edit::DeclareWinner {
+                winner: Side::Blue,
+                by: WinBy::Operator,
+            },
+        )
+        .unwrap();
+        for mut m in [disqualified, declared] {
+            assert_eq!(m.engine().phase(), Phase::Finished);
+            for side in Side::BOTH {
+                assert_eq!(edit(&mut m, cell(side, 1, 90)), Err(EditError::Finished));
+            }
+        }
+    }
+
+    #[test]
+    fn a_new_bout_clears_the_marker() {
+        for button in [TkButton::Start, TkButton::Stop] {
+            let mut m = blue_out_alone();
+            type_cell(&mut m, Side::Blue, 1, 99);
+            tk(&mut m, button);
+            assert_eq!(m.engine().phase(), Phase::Setup, "{button:?}");
+            traditional_run(&mut m, 60);
+            deduct(&mut m, Side::Blue, 1..=2);
+            traditional_run(&mut m, 60);
+            assert_decided(&m, Side::Red, tally_of(2, 3, 0));
+            assert_eq!(
+                edit(&mut m, cell(Side::Blue, 1, 99)),
+                Err(EditError::Finished),
+                "{button:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_next_attempt_clears_the_marker() {
+        for button in [TkButton::Start, TkButton::Stop] {
+            let mut m = both_out();
+            type_cell(&mut m, Side::Blue, 1, 99);
+            assert_tied(&m, tally_of(0, 4, 1));
+            tk(&mut m, button);
+            assert_eq!(m.engine().phase(), Phase::Ready, "{button:?}");
+            assert_eq!(m.engine().state().round, 2);
+            traditional_run(&mut m, 60);
+            deduct(&mut m, Side::Blue, 1..=2);
+            traditional_run(&mut m, 60);
+            assert_decided(&m, Side::Red, tally_of(2, 3, 0));
+            assert_eq!(
+                edit(&mut m, cell(Side::Blue, 1, 99)),
+                Err(EditError::Finished),
+                "{button:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_marker_survives_a_serde_round_trip() {
+        let mut m = blue_out_alone();
+        type_cell(&mut m, Side::Blue, 1, 99);
+        let text = serde_json::to_string(&m).unwrap();
+        let mut back: ManualDevice = serde_json::from_str(&text).unwrap();
+        assert_eq!(back, m);
+        type_cell(&mut back, Side::Blue, 2, 99);
+        assert_decided(&back, Side::Red, tally_of(3, 0, 2));
+    }
+
+    #[test]
+    fn a_journal_of_typed_scores_replays_and_drives_the_same_bout() {
+        struct Recorder {
+            device: ManualDevice,
+            journal: Journal,
+            at: u64,
+        }
+        impl Recorder {
+            fn act(&mut self, action: ManualAction, after_seconds: u64) {
+                self.at += after_seconds * TICKS_PER_SECOND;
+                let at = UnixMillis(self.at as i64);
+                self.journal
+                    .record_operator(at, OperatorAction::Manual(action.clone()));
+                let out = self.device.act(action, Ticks(self.at)).unwrap();
+                for output in out {
+                    if let Output::StateChanged(state) = output {
+                        self.journal.record_snapshot(at, state);
+                    }
+                }
+            }
+
+            fn start(&mut self, after_seconds: u64) {
+                let press = Input::Timekeeper(TkButton::Start);
+                self.act(ManualAction::Press(press), after_seconds);
+            }
+
+            fn typed(&mut self, side: Side, j: u8, value: u8) {
+                self.act(ManualAction::Edit(cell(side, j, value)), 0);
+            }
+        }
+
+        let setup = BoutSetup::sparring(ROUND_PRESETS[0]).with_mode(Mode::TraditionalSparring);
+        let mut journal = Journal::new();
+        journal.record_setup(UnixMillis(0), setup.clone());
+        let mut r = Recorder {
+            device: ManualDevice::new(setup.clone()).unwrap(),
+            journal,
+            at: 0,
+        };
+        // Both out of time; Blue's cards from the wait, then Red's.
+        r.start(0);
+        r.start(59);
+        r.start(0);
+        r.start(59);
+        assert_tied(&r.device, tally_of(0, 5, 0));
+        r.typed(Side::Blue, 1, 90);
+        r.typed(Side::Blue, 2, 90);
+        assert_decided(&r.device, Side::Blue, tally_of(0, 3, 2));
+        r.typed(Side::Red, 1, 95);
+        assert_tied(&r.device, tally_of(1, 3, 1));
+        r.typed(Side::Red, 2, 95);
+        assert_decided(&r.device, Side::Red, tally_of(2, 3, 0));
+
+        let replayed = Journal::replay(r.journal.records().to_vec()).unwrap();
+        assert_eq!(replayed, r.journal);
+        assert_eq!(replayed.last_state(), Some(r.device.engine().state()));
+        let row = replayed.protocol().rows.pop().unwrap();
+        assert_eq!(row.red.points, [95, 95, 0, 0, 0]);
+        assert_eq!(row.blue.points, [90, 90, 0, 0, 0]);
+
+        // The journalled actions drive a new device to the same frames and outcome.
+        let mut again = ManualDevice::new(setup).unwrap();
+        let mut frames = Vec::new();
+        for record in replayed.records() {
+            if let RecordBody::Operator(OperatorAction::Manual(action)) = &record.body {
+                let out = again
+                    .act(action.clone(), Ticks(record.at.0 as u64))
+                    .unwrap();
+                frames.extend(out.into_iter().filter_map(|o| match o {
+                    Output::StateChanged(state) => Some(state),
+                    _ => None,
+                }));
+            }
+        }
+        assert_eq!(frames, replayed.snapshots());
+        assert_eq!(again.engine().outcome(), r.device.engine().outcome());
+        assert_eq!(again.engine().phase(), r.device.engine().phase());
     }
 
     // ---- the limit of a typed timer ----

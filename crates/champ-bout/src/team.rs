@@ -3,14 +3,14 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::decision::{self, decide, votes};
+use crate::decision::{self, decide, votes, VOTING_JUDGES};
 use crate::engine::{Awaiting, Engine, Outcome, Phase, WinBy};
 use crate::guesses::{
-    ROUND_END_CUE, TEAM_BREAK_TAKES_SCORE, TEAM_EXTRA_BOUT_VOTES_ADDED,
-    TEAM_FIGHTS_REDUCED_BY_MISSING, TEAM_FIGHT_END_CUE, TEAM_LOST_FIGHT_KEEPS_CARDS,
+    ROUND_END_CUE, TEAM_BREAK_TAKES_SCORE, TEAM_EXTRA_BOUT_VOTES_ADDED, TEAM_FIGHT_END_CUE,
+    TEAM_LOST_FIGHT_KEEPS_CARDS,
 };
 use crate::input::Output;
-use crate::penalties::votes_on_disqualification;
+use crate::penalties::{effective, votes_on_disqualification};
 use crate::rule_timers::RuleClock;
 use crate::setup::{BoutSetup, TeamSetup, TEAM_EXTRA_BOUT_SECONDS};
 use crate::timer;
@@ -18,7 +18,8 @@ use crate::types::{
     BoutState, ClockTime, Mode, RoundKind, Side, SideState, TeamTally, Votes, JUDGE_COUNT,
 };
 
-/// T32 b.
+/// T32 b. Always five, also for a team of 3 or 4, ответ заказчика: «выходит кто-то еще раз, штраф
+/// прикладывается сверху»: another member fights again.
 pub const TEAM_FIGHTS: u8 = 5;
 /// The extra bout's number on the board (T32 b.ii, SP6 b).
 pub const TEAM_EXTRA_BOUT_ROUND: u8 = 6;
@@ -37,11 +38,16 @@ pub struct FightResult {
     pub blue: SideState,
 }
 
-pub fn fights_to_hold(team: &TeamSetup) -> u8 {
-    if TEAM_FIGHTS_REDUCED_BY_MISSING {
-        TEAM_FIGHTS.saturating_sub(team.red_missing.max(team.blue_missing))
-    } else {
-        TEAM_FIGHTS
+impl FightResult {
+    /// `effective` Red minus Blue per voting judge: the program's result after a fight, ответ
+    /// заказчика: «итоговое после боя думаю будем показывать, по разнице очков (судей)».
+    pub fn judge_differences(&self) -> [i16; 4] {
+        VOTING_JUDGES.map(|judge| {
+            let card = |side: &SideState| {
+                effective(side.points[judge.index()], side.remarks, side.warnings)
+            };
+            card(&self.red) - card(&self.blue)
+        })
     }
 }
 
@@ -51,7 +57,8 @@ impl Engine {
     }
 }
 
-/// The tally a match starts with: each member missing on one side gives the other side the penalty.
+/// The tally a match starts with: each member missing on one side gives the other side the penalty,
+/// on top of the five fights (ответ заказчика, see `TEAM_FIGHTS`).
 pub(crate) fn starting_tally(team: &TeamSetup) -> TeamTally {
     TeamTally {
         red: team
@@ -137,7 +144,7 @@ pub(crate) fn conclude_restored_at_zero(e: &mut Engine) {
         let current = votes(&e.state);
         e.state.votes = current;
         decide_extra_bout(e, current);
-    } else if e.state.round >= fights_to_hold(&e.setup.team) {
+    } else if e.state.round >= TEAM_FIGHTS {
         decide_on_tally(e);
     }
 }
@@ -183,9 +190,12 @@ pub(crate) fn fighters_clear(state: &BoutState) -> bool {
 }
 
 /// The start of a match whatever the timer and the number show: no cards, penalties or votes, the
-/// setup's starting tally, stopped, not in a break. The device's clear reads 2:00 round 2 or 1:00 round
-/// 2 (`TEAM_CLEAR_SHOWS_FIGHTS`). The votes tell it from a fight in progress: the device leaves 0-0-0
-/// only on a clear, and the engine's fights show them live.
+/// setup's starting tally, stopped, not in a break. A clear gives the fresh board each time, ответ
+/// заказчика: «после очистки каждый раз новое». The device shows 1:00 round 5 only on selecting the
+/// mode (`06-team` 8.431, 92.199, 255.959); after `Stop` its clear reads 2:00 round 2, votes 0-0-0
+/// (63.439, 80.874), after the match 1:00 round 2 (252.040). Why the box shows them, and whether it
+/// depends on the preset, is not known. The votes tell it from a fight in progress: the device leaves
+/// 0-0-0 only on a clear, and the engine's fights show them live.
 pub(crate) fn is_idle_frame(state: &BoutState, setup: &BoutSetup) -> bool {
     state.mode == Mode::TeamSparring
         && state.round_kind == RoundKind::Regular
@@ -270,9 +280,10 @@ fn close_fight(e: &mut Engine, given: Votes, by: Option<WinBy>) {
     add_to_tally(e, given);
     e.state.votes = given;
     e.clear_extra_timer();
-    // 09 §2.6: the medical allowance is per bout, and each team fight is a bout.
+    // Ответ заказчика: «на бой у каждого спортсмена (у каждого есть 3мин на врача)». Each team fight
+    // is a bout, and the next two athletes have theirs.
     e.rule_clock = RuleClock::new();
-    if e.state.round < fights_to_hold(&e.setup.team) {
+    if e.state.round < TEAM_FIGHTS {
         let lost = by.is_some_and(|by| by != WinBy::Votes);
         if lost && !TEAM_LOST_FIGHT_KEEPS_CARDS {
             clear_fighters(e);
@@ -652,6 +663,85 @@ mod tests {
         );
     }
 
+    /// Ответ заказчика: «на бой у каждого спортсмена (у каждого есть 3мин на врача)».
+    #[test]
+    fn the_medical_allowance_is_per_athlete_and_a_new_fight_restores_both() {
+        let medical = |side| {
+            Input::Operator(OperatorInput::RuleTimer {
+                kind: RuleTimerKind::Medical,
+                side,
+            })
+        };
+        let mut e = team_eng();
+        tk(&mut e, TkButton::Start);
+        e.apply(medical(Side::Red));
+        e.advance(Ticks(e.now().0 + 10 * TICKS_PER_SECOND));
+        tk(&mut e, TkButton::Start);
+        e.apply(medical(Side::Blue));
+        assert_eq!(
+            e.extra_timer(),
+            Some((
+                ExtraTimerKind::Rule(RuleTimerKind::Medical, Side::Blue),
+                RULE_MEDICAL_SECONDS
+            ))
+        );
+        e.advance(Ticks(e.now().0 + 20 * TICKS_PER_SECOND));
+        tk(&mut e, TkButton::Start);
+        assert_eq!(
+            e.rule_clock.medical_remaining(Side::Red),
+            RULE_MEDICAL_SECONDS - 10
+        );
+        assert_eq!(
+            e.rule_clock.medical_remaining(Side::Blue),
+            RULE_MEDICAL_SECONDS - 20
+        );
+
+        run_out(&mut e);
+        for side in Side::BOTH {
+            assert_eq!(e.rule_clock.medical_remaining(side), RULE_MEDICAL_SECONDS);
+        }
+        tk(&mut e, TkButton::Start);
+        assert_eq!(e.state().round, 2);
+        for side in Side::BOTH {
+            e.apply(medical(side));
+            assert_eq!(
+                e.extra_timer(),
+                Some((
+                    ExtraTimerKind::Rule(RuleTimerKind::Medical, side),
+                    RULE_MEDICAL_SECONDS
+                ))
+            );
+            tk(&mut e, TkButton::Start);
+        }
+    }
+
+    // ---- the program's result after a fight ----
+
+    #[test]
+    fn judge_differences_are_the_effective_cards_red_minus_blue() {
+        let mut e = team_eng();
+        tk(&mut e, TkButton::Start);
+        pt(&mut e, 1, Side::Red, 2);
+        pt(&mut e, 2, Side::Red, 1);
+        pt(&mut e, 3, Side::Blue, 1);
+        warn(&mut e, Side::Red);
+        warn(&mut e, Side::Red);
+        for _ in 0..3 {
+            rk(&mut e, Side::Blue);
+        }
+        run_out(&mut e);
+        // Red 0 -1 -2 -2 after two warnings, Blue -1 -1 0 -1 after three remarks.
+        assert_eq!(e.fights()[0].judge_differences(), [1, 0, -2, -1]);
+    }
+
+    #[test]
+    fn judge_differences_leave_the_tally_in_the_fifth_cell_out() {
+        let mut e = missing(0, 1);
+        play(&mut e, &[1, 1, 2], &[3]);
+        assert_eq!(e.state().team, tally(7, 1, 1));
+        assert_eq!(e.fights()[0].judge_differences(), [2, 1, -1, 0]);
+    }
+
     #[test]
     fn outside_team_sparring_disqualification_finishes_the_bout() {
         for mode in [
@@ -820,54 +910,56 @@ mod tests {
         assert_eq!(e.state().team, tally(0, 5, 0));
     }
 
+    /// Ответ заказчика: «выходит кто-то еще раз, штраф прикладывается сверху».
     #[test]
-    fn fights_to_hold_follows_the_larger_shortage() {
-        let team = |red_missing, blue_missing| TeamSetup {
-            missing_member_penalty: 4,
-            red_missing,
-            blue_missing,
-        };
-        let reduced = |n: u8| {
-            if TEAM_FIGHTS_REDUCED_BY_MISSING {
-                TEAM_FIGHTS - n
-            } else {
-                TEAM_FIGHTS
+    fn a_missing_member_takes_no_fight_away_and_the_penalty_goes_on_top() {
+        for (red, blue) in [(1, 0), (0, 1), (1, 1), (2, 0), (0, 2), (2, 1), (2, 2)] {
+            let mut e = missing(red, blue);
+            for fight in 1..=TEAM_FIGHTS - 1 {
+                play(&mut e, &[], &[]);
+                assert_eq!(e.state().round, fight, "{red} {blue}");
+                assert_eq!(e.phase(), Phase::Break, "{red} {blue}");
             }
-        };
-        assert_eq!(fights_to_hold(&team(0, 0)), TEAM_FIGHTS);
-        assert_eq!(fights_to_hold(&team(1, 0)), reduced(1));
-        assert_eq!(fights_to_hold(&team(1, 2)), reduced(2));
-        assert_eq!(fights_to_hold(&team(2, 2)), reduced(2));
+            play(&mut e, &[], &[]);
+            assert_eq!(e.fights().len(), usize::from(TEAM_FIGHTS), "{red} {blue}");
+        }
     }
 
     #[test]
-    fn fewer_fights_with_missing_members() {
-        if !TEAM_FIGHTS_REDUCED_BY_MISSING {
-            return;
-        }
+    fn the_penalty_decides_only_after_all_five_fights() {
         let mut e = missing(1, 0);
-        for fight in 1..=3 {
+        for _ in 0..TEAM_FIGHTS {
+            assert_eq!(e.outcome(), None);
+            play(&mut e, &[], &[]);
+        }
+        assert_eq!(e.state().team, tally(0, 5, 20));
+        assert_eq!(e.outcome(), outcome(Side::Blue, WinBy::MatchScore));
+    }
+
+    #[test]
+    fn level_short_teams_go_to_the_extra_bout_after_five_fights() {
+        let mut e = missing(2, 2);
+        for fight in 1..=TEAM_FIGHTS - 1 {
             play(&mut e, &[], &[]);
             assert_eq!(e.state().round, fight);
             assert_eq!(e.phase(), Phase::Break);
         }
         play(&mut e, &[], &[]);
-        assert_eq!(e.fights().len(), 4);
-        assert_eq!(e.state().team, tally(0, 5, 16));
-        assert_eq!(e.outcome(), outcome(Side::Blue, WinBy::MatchScore));
+        assert_eq!(e.state().team, tally(10, 10, 20));
+        assert_eq!(e.phase(), Phase::Awaiting(Awaiting::ExtraRound));
+        assert_eq!(e.state().round, TEAM_EXTRA_BOUT_ROUND);
     }
 
     #[test]
-    fn level_short_teams_go_to_the_extra_bout_after_their_fights() {
-        if !TEAM_FIGHTS_REDUCED_BY_MISSING {
-            return;
-        }
-        let mut e = missing(2, 2);
-        for _ in 0..3 {
-            play(&mut e, &[], &[]);
-        }
-        assert_eq!(e.phase(), Phase::Awaiting(Awaiting::ExtraRound));
-        assert_eq!(e.state().round, TEAM_EXTRA_BOUT_ROUND);
+    fn a_restored_short_team_is_not_concluded_before_the_fifth_fight() {
+        let mut e = missing(1, 0);
+        e.restore(snapshot(TEAM_FIGHTS - 1, ClockTime::ZERO, tally(0, 5, 16)));
+        assert_eq!(e.phase(), Phase::Ready);
+        assert_eq!(e.outcome(), None);
+
+        let mut e = missing(1, 0);
+        e.restore(snapshot(TEAM_FIGHTS, ClockTime::ZERO, tally(0, 5, 20)));
+        assert_eq!(e.outcome(), outcome(Side::Blue, WinBy::MatchScore));
     }
 
     // ---- extra bout ----

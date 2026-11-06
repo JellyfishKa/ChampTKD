@@ -12,8 +12,8 @@ use crate::penalties::{
 };
 use crate::setup::BoutSetup;
 use crate::team::{
-    add_votes, fighters_clear, fights_to_hold, in_extra_bout, is_idle_frame, starting_tally,
-    TEAM_EXTRA_BOUT_ROUND,
+    add_votes, fighters_clear, in_extra_bout, is_idle_frame, starting_tally, TEAM_EXTRA_BOUT_ROUND,
+    TEAM_FIGHTS,
 };
 use crate::types::{BoutState, ClockTime, JudgeId, Mode, RoundKind, Side, TeamTally, Votes};
 
@@ -34,7 +34,9 @@ pub enum Verdict {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Prompt {
-    /// The rules say so; the device does not stop by itself.
+    /// The rules say so; the device does not stop by itself, its clock runs on until `Stop`
+    /// (03-sparring-5). This is the operator's word that the bout is decided, ответ заказчика: «тут уже
+    /// председатель сам останавливает, как только хотя бы 1 из них получил 3 и присуждает победу».
     DisqualifyNow {
         side: Side,
         remarks: u8,
@@ -255,7 +257,9 @@ pub fn derive(
         result.verdict = verdict_on_cards(last, &period);
     }
     // Only on a concluded frame: the device floors a warning at 0 (03-sparring-2 52.686), so every live
-    // frame with a penalty would differ. `TrueScoreBelowZero` below tells that live.
+    // frame with a penalty would differ. `TrueScoreBelowZero` below tells that live. The program's
+    // count is the right one, ответ заказчика: «так и должны быть, так как 3 замечания дают общий
+    // минус 1б, а каждое предупреждение дает минус 1б сразу».
     if result.verdict != Verdict::Undecided && result.device_votes != result.votes {
         result.prompts.push(Prompt::ResultDiffersFromDevice {
             device: result.device_votes,
@@ -488,7 +492,7 @@ pub fn derive_team_match(
         }
     }
 
-    let all_fights_held = last_closed_fight >= fights_to_hold(&setup.team);
+    let all_fights_held = last_closed_fight >= TEAM_FIGHTS;
     let winner = if let Some(loser) = lost_action {
         Some(loser.other())
     } else if !first_action_frames.is_empty() {
@@ -1081,13 +1085,74 @@ mod tests {
         assert!(d.extra_bout_due);
     }
 
+    /// Ответ заказчика: «тут уже председатель сам останавливает, как только хотя бы 1 из них получил 3
+    /// и присуждает победу».
     #[test]
-    fn team_missing_members_add_their_penalty_and_shorten_the_match() {
+    fn the_third_warning_prompts_on_a_running_frame_and_decides_at_that_moment() {
+        let setup = BoutSetup::sparring(ROUND_PRESETS[0]);
+        assert_eq!(setup.rules, RuleSet::Standard);
+        let mut e = Engine::new(setup.clone()).unwrap();
+        let mut states = vec![e.state().clone()];
+        let mut record = |out: Vec<Output>| {
+            states.extend(out.into_iter().filter_map(|o| match o {
+                Output::StateChanged(state) => Some(state),
+                _ => None,
+            }));
+            derive(&setup, DevicePointStorage::Raw, &states)
+        };
+        record(e.apply(Input::Timekeeper(TkButton::Start)));
+        for _ in 0..2 {
+            let d = record(wn(&mut e, Side::Blue));
+            assert!(d
+                .prompts
+                .iter()
+                .all(|p| !matches!(p, Prompt::DisqualifyNow { .. })));
+            assert_eq!(e.outcome(), None);
+        }
+
+        let d = record(wn(&mut e, Side::Blue));
+        let prompt = Prompt::DisqualifyNow {
+            side: Side::Blue,
+            remarks: 0,
+            warnings: 3,
+        };
+        assert!(d.prompts.contains(&prompt));
+        let decided = Some(Outcome {
+            winner: Side::Red,
+            by: WinBy::Warnings,
+        });
+        assert_eq!(e.outcome(), decided);
+        assert_eq!(e.phase(), Phase::Running);
+        assert!(e.state().flags.main_timer_running);
+
+        // The clock runs on and the prompt stands until `Stop`.
+        let shown = e.state().timer;
+        let now = e.now().0;
+        let d = record(e.advance(Ticks(now + 5 * TICKS_PER_SECOND)));
+        assert_ne!(e.state().timer, shown);
+        assert!(d.prompts.contains(&prompt));
+        assert_eq!(e.outcome(), decided);
+        assert_eq!(e.phase(), Phase::Running);
+
+        let d = record(e.apply(Input::Timekeeper(TkButton::Stop)));
+        assert_eq!(e.phase(), Phase::Finished);
+        assert_eq!(e.outcome(), decided);
+        assert!(!d.prompts.contains(&prompt));
+    }
+
+    #[test]
+    fn team_missing_members_add_their_penalty_and_the_match_keeps_five_fights() {
         let mut setup = team_setup();
         setup.team.red_missing = 1;
-        let states: Vec<_> = (1..=4).map(|round| fight(round, "rrr-")).collect();
+        let mut states: Vec<_> = (1..=4).map(|round| fight(round, "rrr-")).collect();
         let d = derive_team_match(&setup, DevicePointStorage::Raw, &states);
         assert_eq!(d.tally, team_tally(12, 5, 4));
+        assert_eq!(d.winner, None);
+        assert!(!d.extra_bout_due);
+
+        states.push(fight(5, "rrr-"));
+        let d = derive_team_match(&setup, DevicePointStorage::Raw, &states);
+        assert_eq!(d.tally, team_tally(15, 5, 5));
         assert_eq!(d.winner, Some(Side::Red));
     }
 

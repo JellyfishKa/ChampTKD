@@ -20,7 +20,8 @@ pub enum RuleTimerKind {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RuleClock {
     active: Option<(RuleTimerKind, Side, u16)>,
-    /// Seconds of medical time spent per side (Red, Blue); cumulative per bout.
+    /// Seconds of medical time spent per side (Red, Blue); cumulative per bout, ответ заказчика: «на
+    /// бой у каждого спортсмена (у каждого есть 3мин на врача)».
     medical_used: [u16; 2],
 }
 
@@ -370,6 +371,28 @@ mod tests {
             e.extra_timer(),
             Some((ExtraTimerKind::Rule(RuleTimerKind::Medical, Side::Red), 170))
         );
+    }
+
+    #[test]
+    fn a_new_bout_restores_the_medical_allowance_of_both() {
+        let mut e = eng();
+        tk(&mut e, TkButton::Start);
+        e.apply(rule_input(RuleTimerKind::Medical, Side::Red));
+        e.advance(Ticks(10 * 100));
+        tk(&mut e, TkButton::Start);
+        e.apply(rule_input(RuleTimerKind::Medical, Side::Blue));
+        e.advance(Ticks(30 * 100));
+        tk(&mut e, TkButton::Start);
+        assert_eq!(e.rule_clock.medical_remaining(Side::Red), 170);
+        assert_eq!(e.rule_clock.medical_remaining(Side::Blue), 160);
+        e.apply(Input::Operator(OperatorInput::DisqualifyFighter {
+            side: Side::Red,
+        }));
+        tk(&mut e, TkButton::Stop);
+        assert_eq!(e.phase(), Phase::Setup);
+        for side in Side::BOTH {
+            assert_eq!(e.rule_clock.medical_remaining(side), RULE_MEDICAL_SECONDS);
+        }
     }
 
     #[test]

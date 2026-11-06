@@ -3,11 +3,11 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::engine::{Engine, Phase};
+use crate::engine::{Awaiting, Edit, Engine, Phase, WinBy};
 use crate::guesses::{TRADITIONAL_AUTOSTOP_CUE, TRADITIONAL_START_STOPS_RUN};
 use crate::input::{IgnoreReason, Output};
 use crate::tul::{self, TulPerformance};
-use crate::types::{ClockTime, Side, SoundCue, TulLevel};
+use crate::types::{ClockTime, Mode, Side, SoundCue, TulLevel};
 
 /// A stopwatch below this many whole seconds zeroes the team's score (T50 d-f, manual).
 pub const TRADITIONAL_MIN_SECONDS: u16 = 60;
@@ -15,7 +15,9 @@ pub const TRADITIONAL_MIN_SECONDS: u16 = 60;
 /// minutes stay 0: 0:00 to 0:75 (05-trad).
 pub const TRADITIONAL_MAX_SECONDS: u16 = 75;
 
-/// Red always goes first; each team has its own run.
+/// Red always goes first, ответ заказчика: «всегда выступать красная команда первой». Each team has
+/// its own run. `05-trad` 101.8 and 251.4, a run on a fresh board that zeroed Blue with Red untouched,
+/// stay a device fact and no rule here.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum TraditionalStage {
     RedReady,
@@ -39,6 +41,23 @@ pub(crate) fn is_running(e: &Engine) -> bool {
         stage(e),
         Some(TraditionalStage::RedRunning | TraditionalStage::BlueRunning)
     )
+}
+
+/// A typed score after the votes: a side zeroed by time, or already lifted this way, may be typed in
+/// a bout finished by votes and in the wait for another attempt, ответ заказчика: «Разрешить». Blue's
+/// stop decides at once, so without this Blue could never be typed. The bout then decides again from
+/// the current cards. A finish by disqualification or by the operator takes none.
+pub(crate) fn redecides_on_typed_score(e: &Engine, edit: Edit) -> bool {
+    let Edit::Points { side, .. } = edit else {
+        return false;
+    };
+    let on_the_votes = e.phase == Phase::Awaiting(Awaiting::AnotherTul)
+        || (e.phase == Phase::Finished && e.outcome.is_some_and(|o| o.by == WinBy::Votes));
+    e.state.mode == Mode::TraditionalSparring
+        && on_the_votes
+        && e.tul
+            .as_ref()
+            .is_some_and(|run| run.current.out_of_time(side))
 }
 
 /// `Start`: starts the team on the mat or stops its stopwatch. Anything else (a resume, a finished

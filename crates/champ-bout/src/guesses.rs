@@ -93,12 +93,6 @@ pub const PENALTY_CANCEL_LIFTS_LOSS: bool = true;
 /// Open question: not recorded.
 pub const POINTS_ACCEPTED_AFTER_LOSS: bool = true;
 
-/// While a loss holds, a penalty that would take the winner over the limit too. `false`: it is
-/// refused as `Finished`, so that one side is ever over the limit, the rules layer can read the loss
-/// from a single frame, and `true` would leave it reading Red first.
-/// Open question: not recorded.
-pub const OPPONENT_CAN_LOSE_AFTER_LOSS: bool = false;
-
 /// Doctor, equipment and technical pause can start during a break, freezing its countdown.
 /// Open question: not recorded; the journal only rules them out of a pause.
 pub const EXTRA_TIMERS_IN_BREAK: bool = true;
@@ -143,31 +137,9 @@ pub const TUL_BUTTON_EFFECTS: [[TulEffect; 3]; 2] = [
 /// higher levels would count for nothing until that formula changes too.
 pub const INDIVIDUAL_TUL_LEVELS_CHANGE_SCORING: bool = false;
 
-/// A gross error in team tul and traditional sparring zeroes the whole score. `false`: it takes
-/// only the level-one part to `LEVEL_ONE_CAP_TENTHS`, level-two deductions still apply. Individual
-/// tul always gives 0 on a gross error.
-/// Open question: 09-judging-rules 5.3 (SP4 b) lists under level one "до −6 с шагом 0,2 (или 0 за
-/// грубую)" and does not say whether that 0 is the level's part or the whole score.
-pub const TEAM_GROSS_ZEROES_WHOLE_SCORE: bool = true;
-
-/// After a tie, votes come from the new tul only, not added to the earlier sums.
-/// Open question: T27 "ничья" and T28 e-g do not say.
-pub const TUL_TIEBREAK_COUNTS_ALONE: bool = true;
-
 /// `Start` during a traditional run stops its stopwatch, as `Stop` does.
 /// Open question: `05-trad` records only `Stop` ending a run; `false` would refuse `Start` there.
 pub const TRADITIONAL_START_STOPS_RUN: bool = true;
-
-/// Red runs first in traditional sparring, and the engine keeps it so; no code reads this.
-/// Open question for the owner: which side runs first, and can it be either? `05-trad` 101.831 and
-/// 218.053 to 251.370: a run on a fresh board zeroed Blue with Red untouched.
-pub const TRADITIONAL_RED_RUNS_FIRST: bool = true;
-
-/// The fights of absent members are not held: `fights_to_hold` is `TEAM_FIGHTS` minus the larger
-/// shortage of the two teams.
-/// Open question: 09-judging-rules 5.2 [вывод]; how a team of 3 or 4 fights is a question to the
-/// owner.
-pub const TEAM_FIGHTS_REDUCED_BY_MISSING: bool = true;
 
 /// A fight lost by a third warning or a disqualification keeps its cards through the break, as a fight
 /// closed by the time does (`06-team` 155.9 to 159.3). `false`: they clear as the fight closes.
@@ -175,17 +147,11 @@ pub const TEAM_FIGHTS_REDUCED_BY_MISSING: bool = true;
 /// keeps `Sound(Stop)` and closes the fight.
 pub const TEAM_LOST_FIGHT_KEEPS_CARDS: bool = true;
 
-/// The board after the last team fight: cleared, the tally in the fifth cells, as the decision reads
-/// it; no code reads this.
+/// The device's board after the last team fight: cleared, the tally in the fifth cells, as the
+/// decision reads it; no code reads this. It is about the device's frame, not the program's display,
+/// which shows `FightResult::judge_differences` after a fight (ответ заказчика).
 /// Open question: not recorded, `06-team` held two fights and then `Stop`.
 pub const TEAM_LAST_FIGHT_CLEARS_BOARD: bool = true;
-
-/// The engine's clear of a team match shows the round length and the number of fights. No code reads
-/// this. The device shows 1:00 round 5 only on selecting the mode (`06-team` 8.431, 92.199, 255.959);
-/// after `Stop` its clear reads 2:00 round 2, votes 0-0-0 (63.439, 80.874), after the match 1:00 round
-/// 2 (252.040). `restore` and the rules layer read those shapes as idle (`team::is_idle_frame`).
-/// Open question: why the box shows them, and whether it depends on the preset.
-pub const TEAM_CLEAR_SHOWS_FIGHTS: bool = true;
 
 /// Presses, panel buttons and typed cards count during a team break. `false`: they are refused, as the
 /// board holds the closed fight, its votes are in the tally and `Start` wipes it. `true` would change
