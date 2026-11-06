@@ -10,6 +10,7 @@ pub mod division;
 pub mod entry;
 pub mod grouping;
 pub mod ids;
+pub mod judges;
 pub mod mandate;
 pub mod protest;
 pub mod qual;
@@ -59,6 +60,10 @@ pub use ids::{
     AgeGroupId, BoutId, BrigadeId, CategoryId, CorrectionId, DelegationId, DisqualificationId,
     DivisionEntryId, DivisionId, EntryId, JudgeId, LdjFileId, MatId, MedicalId, ProtestId,
     SchemeId, TeamId, WeighInId,
+};
+pub use judges::{
+    brigade_warnings, required_brigade, Brigade, BrigadeMember, BrigadeWarning, DisciplineRole,
+    Judge, JudgeCategory, JudgeRole, Mat,
 };
 pub use mandate::{
     check_medical, default_term_months, remove_from_category, transfer_allowed, MandateError,
