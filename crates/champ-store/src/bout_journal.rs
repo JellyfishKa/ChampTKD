@@ -20,20 +20,39 @@ pub fn journal_file_name(bout_number: u16, started: UnixMillis) -> String {
     format!("bout-{bout_number:05}-{}.jnl", started.0)
 }
 
+#[derive(Debug)]
 pub struct JournalWriter {
     file: File,
+    /// Length of the file up to the last fully written and synced record.
+    good_len: u64,
+    /// Set after a failed append; the writer refuses further appends until the file is
+    /// reopened with `open_append`.
+    poisoned: bool,
+    #[cfg(test)]
+    fail_next_write: bool,
 }
 
 impl JournalWriter {
+    fn new(file: File, good_len: u64) -> JournalWriter {
+        JournalWriter {
+            file,
+            good_len,
+            poisoned: false,
+            #[cfg(test)]
+            fail_next_write: false,
+        }
+    }
+
     /// Fails with `AlreadyExists` when the file is there.
     pub fn create(path: &Path) -> io::Result<JournalWriter> {
         let mut file = OpenOptions::new().write(true).create_new(true).open(path)?;
         file.write_all(JOURNAL_MAGIC)?;
         file.sync_all()?;
-        Ok(JournalWriter { file })
+        Ok(JournalWriter::new(file, JOURNAL_MAGIC.len() as u64))
     }
 
-    /// Validates the file, cuts off a torn tail and positions at the end.
+    /// Validates the file, cuts off a torn tail and positions at the end. The cut is silent:
+    /// call `read` first to learn whether there was a torn tail.
     pub fn open_append(path: &Path) -> io::Result<JournalWriter> {
         let mut file = OpenOptions::new().read(true).write(true).open(path)?;
         let mut bytes = Vec::new();
@@ -48,11 +67,18 @@ impl JournalWriter {
             file.set_len(scan.valid_len as u64)?;
             file.sync_all()?;
         }
-        file.seek(SeekFrom::End(0))?;
-        Ok(JournalWriter { file })
+        let end = file.seek(SeekFrom::End(0))?;
+        Ok(JournalWriter::new(file, end))
     }
 
+    /// On a failed write or sync the file is cut back to the last good record and the writer
+    /// is poisoned: later appends fail until the file is reopened with `open_append`.
     pub fn append(&mut self, rec: &JournalRecord) -> io::Result<()> {
+        if self.poisoned {
+            return Err(io::Error::other(
+                "journal writer failed earlier; reopen the file",
+            ));
+        }
         let json = serde_json::to_vec(rec).map_err(io::Error::other)?;
         let len = u32::try_from(json.len())
             .ok()
@@ -62,7 +88,29 @@ impl JournalWriter {
         buf.extend_from_slice(&len.to_le_bytes());
         buf.extend_from_slice(&crc32fast::hash(&json).to_le_bytes());
         buf.extend_from_slice(&json);
-        self.file.write_all(&buf)?;
+        match self.write_frame(&buf) {
+            Ok(()) => {
+                self.good_len += buf.len() as u64;
+                Ok(())
+            }
+            Err(e) => {
+                self.poisoned = true;
+                // Best effort: the error being returned is the one that matters.
+                if self.file.set_len(self.good_len).is_ok() {
+                    let _ = self.file.seek(SeekFrom::Start(self.good_len));
+                }
+                Err(e)
+            }
+        }
+    }
+
+    fn write_frame(&mut self, buf: &[u8]) -> io::Result<()> {
+        #[cfg(test)]
+        if self.fail_next_write {
+            self.file.write_all(&buf[..buf.len() / 2])?;
+            return Err(io::Error::other("injected write failure"));
+        }
+        self.file.write_all(buf)?;
         self.file.sync_data()
     }
 }
@@ -89,8 +137,27 @@ struct Scan {
     torn_tail: bool,
 }
 
-fn invalid(msg: &'static str) -> io::Error {
-    io::Error::new(io::ErrorKind::InvalidData, msg)
+fn invalid(msg: impl Into<String>) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, msg.into())
+}
+
+/// True when `bytes` holds, at any offset, a complete frame with a plausible length and a
+/// matching checksum. Used to tell a damaged length field in the middle of the file from a
+/// record that power loss cut short at the end.
+fn contains_valid_frame(bytes: &[u8]) -> bool {
+    (0..bytes.len()).any(|at| {
+        let rest = &bytes[at..];
+        if rest.len() < HEADER_LEN {
+            return false;
+        }
+        let len = u32::from_le_bytes([rest[0], rest[1], rest[2], rest[3]]);
+        let crc = u32::from_le_bytes([rest[4], rest[5], rest[6], rest[7]]);
+        if len == 0 || len > MAX_RECORD_LEN {
+            return false;
+        }
+        let end = HEADER_LEN + len as usize;
+        rest.len() >= end && crc32fast::hash(&rest[HEADER_LEN..end]) == crc
+    })
 }
 
 fn scan(bytes: &[u8]) -> io::Result<Scan> {
@@ -132,18 +199,26 @@ fn scan(bytes: &[u8]) -> io::Result<Scan> {
         }
         let end = HEADER_LEN + len as usize;
         if rest.len() < end {
+            if contains_valid_frame(&rest[HEADER_LEN..]) {
+                return Err(invalid(format!(
+                    "record at byte {pos} claims {len} bytes but a valid record follows inside them"
+                )));
+            }
             torn_tail = true;
             break;
         }
         let body = &rest[HEADER_LEN..end];
         if crc32fast::hash(body) != crc {
-            if rest.len() == end {
+            if rest[end..].iter().all(|b| *b == 0) {
                 torn_tail = true;
                 break;
             }
-            return Err(invalid("checksum mismatch inside the journal"));
+            return Err(invalid(format!(
+                "checksum mismatch in the record at byte {pos}"
+            )));
         }
-        let rec = serde_json::from_slice(body).map_err(|_| invalid("unreadable record"))?;
+        let rec = serde_json::from_slice(body)
+            .map_err(|e| invalid(format!("unreadable record at byte {pos}: {e}")))?;
         records.push(rec);
         pos += end;
     }
@@ -273,7 +348,7 @@ mod tests {
         std::fs::write(&p, &bytes).unwrap();
         assert_eq!(kind(read(&p)), ErrorKind::InvalidData);
         assert_eq!(
-            JournalWriter::open_append(&p).err().unwrap().kind(),
+            JournalWriter::open_append(&p).unwrap_err().kind(),
             ErrorKind::InvalidData
         );
     }
@@ -286,7 +361,7 @@ mod tests {
         std::fs::write(&p, b"garbage-longer-than-magic").unwrap();
         assert_eq!(kind(read(&p)), ErrorKind::InvalidData);
         assert_eq!(
-            JournalWriter::open_append(&p).err().unwrap().kind(),
+            JournalWriter::open_append(&p).unwrap_err().kind(),
             ErrorKind::InvalidData
         );
     }
@@ -305,7 +380,7 @@ mod tests {
     fn create_refuses_existing_file() {
         let (_d, p) = written(1);
         assert_eq!(
-            JournalWriter::create(&p).err().unwrap().kind(),
+            JournalWriter::create(&p).unwrap_err().kind(),
             ErrorKind::AlreadyExists
         );
         assert_eq!(read(&p).unwrap().records.len(), 1);
@@ -365,6 +440,105 @@ mod tests {
         bytes.extend_from_slice(body);
         std::fs::write(&p, &bytes).unwrap();
         assert_eq!(kind(read(&p)), ErrorKind::InvalidData);
+    }
+
+    fn assert_refused_and_untouched(p: &Path) {
+        let before = std::fs::read(p).unwrap();
+        assert_eq!(kind(read(p)), ErrorKind::InvalidData);
+        assert_eq!(
+            JournalWriter::open_append(p).unwrap_err().kind(),
+            ErrorKind::InvalidData
+        );
+        assert_eq!(std::fs::read(p).unwrap(), before);
+    }
+
+    #[test]
+    fn raised_length_mid_file_is_an_error_and_keeps_the_file() {
+        let (_d, p) = written(3);
+        let mut bytes = std::fs::read(&p).unwrap();
+        let ends = offsets(&bytes);
+        bytes[ends[1]..ends[1] + 4].copy_from_slice(&0x0010_0000u32.to_le_bytes());
+        std::fs::write(&p, &bytes).unwrap();
+        assert_refused_and_untouched(&p);
+    }
+
+    #[test]
+    fn flipped_high_length_bit_in_record_2_of_100_is_an_error() {
+        let (_d, p) = written(100);
+        let mut bytes = std::fs::read(&p).unwrap();
+        let ends = offsets(&bytes);
+        bytes[ends[1] + 2] ^= 0x01;
+        std::fs::write(&p, &bytes).unwrap();
+        assert_refused_and_untouched(&p);
+    }
+
+    #[test]
+    fn crc_mismatch_followed_only_by_zeros_is_a_torn_tail() {
+        let (_d, p) = written(3);
+        let mut bytes = std::fs::read(&p).unwrap();
+        let ends = offsets(&bytes);
+        bytes[ends[2] + 8 + 3] ^= 0x01;
+        bytes.extend_from_slice(&[0u8; 9]);
+        std::fs::write(&p, &bytes).unwrap();
+        let rep = read(&p).unwrap();
+        assert_eq!(rep.records.len(), 2);
+        assert!(rep.torn_tail);
+    }
+
+    #[test]
+    fn zero_byte_file_is_a_torn_tail_and_is_repaired() {
+        let (_d, p) = written(0);
+        std::fs::write(&p, b"").unwrap();
+        let rep = read(&p).unwrap();
+        assert!(rep.records.is_empty());
+        assert!(rep.torn_tail);
+        let mut w = JournalWriter::open_append(&p).unwrap();
+        w.append(&recs(1)[0]).unwrap();
+        drop(w);
+        assert_eq!(read(&p).unwrap().records, recs(1));
+    }
+
+    #[test]
+    fn open_append_refuses_oversized_length_and_bad_json_and_keeps_the_file() {
+        let (_d, p) = written(1);
+        let good = std::fs::read(&p).unwrap();
+
+        let mut bytes = good.clone();
+        bytes.extend_from_slice(&(16 * 1024 * 1024 + 1u32).to_le_bytes());
+        bytes.extend_from_slice(&1u32.to_le_bytes());
+        std::fs::write(&p, &bytes).unwrap();
+        assert_refused_and_untouched(&p);
+
+        let body = b"{not json";
+        let mut bytes = good;
+        bytes.extend_from_slice(&(body.len() as u32).to_le_bytes());
+        bytes.extend_from_slice(&crc32fast::hash(body).to_le_bytes());
+        bytes.extend_from_slice(body);
+        std::fs::write(&p, &bytes).unwrap();
+        assert_refused_and_untouched(&p);
+        let msg = read(&p).unwrap_err().to_string();
+        assert!(msg.contains("at byte"), "{msg}");
+        assert!(msg.contains("key must be a string"), "{msg}");
+    }
+
+    #[test]
+    fn failed_append_cuts_back_poisons_and_recovers_after_reopen() {
+        let (_d, p) = written(2);
+        let before = std::fs::read(&p).unwrap();
+        let mut w = JournalWriter::open_append(&p).unwrap();
+        w.fail_next_write = true;
+        assert!(w.append(&recs(3)[2]).is_err());
+        assert_eq!(std::fs::read(&p).unwrap(), before);
+        w.fail_next_write = false;
+        assert!(w.append(&recs(3)[2]).is_err());
+        assert_eq!(std::fs::read(&p).unwrap(), before);
+        drop(w);
+        let mut w = JournalWriter::open_append(&p).unwrap();
+        w.append(&recs(3)[2]).unwrap();
+        drop(w);
+        let rep = read(&p).unwrap();
+        assert_eq!(rep.records, recs(3));
+        assert!(!rep.torn_tail);
     }
 
     #[test]
