@@ -1,0 +1,2191 @@
+Id	UpId	Type	Seq	Attr
+987	977	176	4	prg=2\n
+394	395	176	1	prg=1\n
+395	179	173	15	danfrom=0\ndanto=1\n
+988	977	176	5	prg=3\n
+862	840	173	4	danfrom=7\ndanto=9\n
+1108	1107	176	1	prg=1\n
+1107	509	173	7	danfrom=11\ndanto=11\n
+975	973	176	2	prg=2\n
+976	973	176	3	prg=3\n
+977	461	173	4	danfrom=4\ndanto=6\n
+1035	1034	172	1	above=0\nweight=40\n
+1036	1034	172	2	above=0\nweight=45\n
+20	2146	170	15	name=Возрастные группы по ИТФ\n
+1078	1068	176	5	prg=3\n
+1113	485	173	9	danfrom=13\ndanto=15\n
+434	559	171	14	name=юниоры\nagefrom=14\nageto=17\nsex=0\n
+1034	1009	176	2	prg=0\n
+1033	1027	172	6	above=1\nweight=60\n
+461	559	171	15	name=юниорки\nagefrom=14\nageto=17\nsex=1\n
+998	989	176	3	prg=1\n
+1032	1027	172	5	above=0\nweight=60\n
+1031	1027	172	4	above=0\nweight=55\n
+1030	1027	172	3	above=0\nweight=50\n
+1029	1027	172	2	above=0\nweight=45\n
+1028	1027	172	1	above=0\nweight=40\n
+1027	989	176	2	prg=0\n
+445	434	173	5	danfrom=0\ndanto=1\n
+446	434	173	6	danfrom=2\ndanto=3\n
+447	434	173	7	danfrom=4\ndanto=6\n
+448	434	173	8	danfrom=7\ndanto=9\n
+449	434	173	9	danfrom=10\ndanto=10\n
+450	434	173	10	danfrom=11\ndanto=11\n
+451	434	173	11	danfrom=12\ndanto=12\n
+452	434	173	12	danfrom=13\ndanto=15\n
+989	461	173	5	danfrom=7\ndanto=9\n
+919	445	176	1	prg=1\n
+920	446	176	1	prg=1\n
+455	434	173	13	name=черные пояса\ndanfrom=10\ndanto=15\n
+923	449	176	1	prg=1\n
+924	450	176	1	prg=1\n
+921	447	176	2	prg=1\n
+922	448	176	2	prg=1\n
+986	977	176	3	prg=1\n
+1040	1034	172	6	above=1\nweight=60\n
+1039	1034	172	5	above=0\nweight=60\n
+1038	1034	172	4	above=0\nweight=55\n
+1037	1034	172	3	above=0\nweight=50\n
+858	850	172	8	above=1\nweight=50\n
+859	849	176	2	prg=1\n
+860	849	176	3	prg=2\n
+1077	1068	176	4	prg=2\n
+928	446	176	2	prg=2\n
+927	445	176	2	prg=2\n
+907	862	176	2	prg=0\n
+861	849	176	4	prg=3\n
+849	840	173	3	danfrom=4\ndanto=6\n
+850	849	176	1	prg=0\n
+851	850	172	1	above=0\nweight=35\n
+396	179	173	16	danfrom=2\ndanto=3\n
+813	398	176	1	prg=0\n
+398	179	173	18	danfrom=7\ndanto=9\n
+399	179	173	20	danfrom=10\ndanto=10\n
+400	179	173	21	danfrom=11\ndanto=11\n
+401	179	173	22	danfrom=12\ndanto=12\n
+402	179	173	23	danfrom=13\ndanto=15\n
+403	395	176	2	prg=2\n
+820	813	172	7	above=0\nweight=58\n
+819	813	172	6	above=0\nweight=52\n
+406	395	176	3	prg=3\n
+818	813	172	5	above=0\nweight=48\n
+408	179	173	24	name=черные пояса\ndanfrom=10\ndanto=15\n
+853	850	172	3	above=0\nweight=40\n
+1076	1068	176	3	prg=1\n
+929	447	176	3	prg=2\n
+930	448	176	3	prg=2\n
+947	945	172	2	above=0\nweight=48\n
+485	559	171	16	name=мужчины\nagefrom=18\nsex=0\n
+1112	1111	176	1	prg=1\n
+855	850	172	5	above=0\nweight=50\n
+854	850	172	4	above=0\nweight=45\n
+841	840	173	1	danfrom=0\ndanto=1\n
+842	841	176	1	prg=1\n
+843	841	176	2	prg=2\n
+844	841	176	3	prg=3\n
+845	840	173	2	danfrom=2\ndanto=3\n
+846	845	176	1	prg=1\n
+847	845	176	2	prg=2\n
+848	845	176	3	prg=3\n
+174	559	171	1	name=мальчики младшие\nagefrom=6\nageto=7\nsex=0\n
+654	653	176	1	prg=1\n
+655	653	176	2	prg=2\n
+656	653	176	3	prg=3\n
+657	559	171	7	name=девочки\nagefrom=8\nageto=9\nsex=1\n
+178	559	171	8	name=мальчики старшие\nagefrom=10\nageto=11\nsex=0\n
+179	559	171	11	name=юноши\nagefrom=12\nageto=13\nsex=0\n
+1111	509	173	8	danfrom=12\ndanto=12\n
+734	559	171	10	name=девочки старшие\nagefrom=10\nageto=11\nsex=1\n
+840	559	171	13	name=девушки\nagefrom=12\nageto=13\nsex=1\n
+1110	1109	176	1	prg=1\n
+765	762	172	3	above=0\nweight=40\n
+764	762	172	2	above=0\nweight=35\n
+763	762	172	1	above=0\nweight=30\n
+762	761	176	1	prg=0\n
+761	734	173	3	danfrom=4\ndanto=6\n
+760	748	176	4	prg=3\n
+759	748	176	3	prg=2\n
+758	748	176	2	prg=1\n
+193	368	172	1	above=0\nweight=32\n
+194	368	172	2	above=0\nweight=36\n
+195	368	172	3	above=0\nweight=40\n
+196	368	172	4	above=0\nweight=44\n
+197	368	172	5	above=0\nweight=48\n
+198	368	172	6	above=0\nweight=52\n
+199	368	172	7	above=0\nweight=58\n
+200	368	172	8	above=1\nweight=58\n
+201	174	173	27	danfrom=0\ndanto=1\n
+202	174	173	28	danfrom=2\ndanto=3\n
+203	174	173	29	danfrom=4\ndanto=6\n
+204	174	173	30	danfrom=7\ndanto=9\n
+616	202	176	3	prg=3\n
+615	202	176	2	prg=2\n
+614	202	176	1	prg=1\n
+623	559	171	3	name=девочки младшие\nagefrom=6\nageto=7\nsex=1\n
+673	670	176	3	prg=3\n
+880	879	176	1	prg=1\n
+671	670	176	1	prg=1\n
+672	670	176	2	prg=2\n
+670	657	173	4	danfrom=7\ndanto=9\n
+669	666	176	3	prg=3\n
+668	666	176	2	prg=2\n
+667	666	176	1	prg=1\n
+658	657	173	1	danfrom=0\ndanto=1\n
+653	640	173	4	danfrom=7\ndanto=9\n
+652	649	176	3	prg=3\n
+651	649	176	2	prg=2\n
+650	649	176	1	prg=1\n
+649	640	173	3	danfrom=4\ndanto=6\n
+640	559	171	6	name=мальчики\nagefrom=8\nageto=9\nsex=0\n
+339	178	173	24	danfrom=2\ndanto=3\n
+340	178	173	25	danfrom=4\ndanto=6\n
+882	881	176	1	prg=1\n
+881	840	173	8	danfrom=13\ndanto=15\n
+617	203	176	1	prg=1\n
+609	201	176	3	prg=3\n
+666	657	173	3	danfrom=4\ndanto=6\n
+664	662	176	2	prg=2\n
+648	645	176	3	prg=3\n
+676	338	176	4	prg=3\n
+746	735	176	3	prg=2\n
+745	735	176	2	prg=1\n
+647	645	176	2	prg=2\n
+675	338	176	3	prg=2\n
+912	907	172	5	above=1\nweight=50\n
+338	178	173	23	danfrom=0\ndanto=1\n
+837	831	172	6	above=0\nweight=52\n
+836	831	172	5	above=0\nweight=48\n
+835	831	172	4	above=0\nweight=44\n
+834	831	172	3	above=0\nweight=40\n
+833	831	172	2	above=0\nweight=36\n
+832	831	172	1	above=0\nweight=32\n
+831	408	176	1	prg=0\n
+817	813	172	4	above=0\nweight=44\n
+801	396	176	1	prg=1\n
+802	396	176	2	prg=2\n
+604	201	176	2	prg=2\n
+622	204	176	3	prg=3\n
+286	201	176	1	prg=1\n
+911	907	172	4	above=0\nweight=50\n
+1160	1155	172	5	above=0\nweight=70\n
+1155	1068	176	2	prg=0\n
+1519	1501	171	2	name=девочки младшие\nagefrom=6\nageto=7\nsex=1\n
+973	461	173	3	danfrom=2\ndanto=3\n
+974	973	176	1	prg=1\n
+971	969	176	2	prg=2\n
+972	969	176	3	prg=3\n
+969	461	173	2	danfrom=0\ndanto=1\n
+970	969	176	1	prg=1\n
+368	809	176	1	prg=0\n
+812	809	176	4	prg=3\n
+821	813	172	8	above=1\nweight=58\n
+630	628	176	2	prg=2\n
+631	628	176	3	prg=3\n
+632	623	173	3	danfrom=4\ndanto=6\n
+637	636	176	1	prg=1\n
+636	623	173	4	danfrom=7\ndanto=9\n
+635	632	176	3	prg=3\n
+634	632	176	2	prg=2\n
+633	632	176	1	prg=1\n
+627	624	176	3	prg=3\n
+628	623	173	2	danfrom=2\ndanto=3\n
+629	628	176	1	prg=1\n
+624	623	173	1	danfrom=0\ndanto=1\n
+625	624	176	1	prg=1\n
+626	624	176	2	prg=2\n
+665	662	176	3	prg=3\n
+661	658	176	3	prg=3\n
+662	657	173	2	danfrom=2\ndanto=3\n
+663	662	176	1	prg=1\n
+659	658	176	1	prg=1\n
+660	658	176	2	prg=2\n
+644	641	176	3	prg=3\n
+645	640	173	2	danfrom=2\ndanto=3\n
+646	645	176	1	prg=1\n
+641	640	173	1	danfrom=0\ndanto=1\n
+642	641	176	1	prg=1\n
+643	641	176	2	prg=2\n
+674	338	176	2	prg=1\n
+803	396	176	3	prg=3\n
+814	813	172	1	above=0\nweight=32\n
+815	813	172	2	above=0\nweight=36\n
+816	813	172	3	above=0\nweight=40\n
+809	179	173	17	danfrom=4\ndanto=6\n
+748	734	173	2	danfrom=2\ndanto=3\n
+747	735	176	4	prg=3\n
+909	907	172	2	above=0\nweight=40\n
+910	907	172	3	above=0\nweight=45\n
+735	734	173	1	danfrom=0\ndanto=1\n
+838	831	172	7	above=0\nweight=58\n
+839	831	172	8	above=1\nweight=58\n
+1159	1155	172	4	above=0\nweight=63\n
+1158	1155	172	3	above=0\nweight=58\n
+1157	1155	172	2	above=0\nweight=52\n
+509	559	171	17	name=женщины\nagefrom=18\nsex=1\n
+1156	1155	172	1	above=0\nweight=48\n
+1104	1103	176	1	prg=1\n
+1105	485	173	7	danfrom=11\ndanto=11\n
+1106	1105	176	1	prg=1\n
+1079	485	173	5	danfrom=7\ndanto=9\n
+1068	509	173	4	danfrom=4\ndanto=6\n
+1067	1057	176	5	prg=3\n
+1066	1057	176	4	prg=2\n
+1065	1057	176	3	prg=1\n
+1109	485	173	8	danfrom=12\ndanto=12\n
+1087	1079	176	3	prg=1\n
+1088	1079	176	4	prg=2\n
+1089	1079	176	5	prg=3\n
+1090	509	173	5	danfrom=7\ndanto=9\n
+1101	485	173	6	danfrom=10\ndanto=10\n
+1102	1101	176	1	prg=1\n
+1524	1519	173	2	danfrom=2\ndanto=3\n
+1523	1520	176	3	prg=3\n
+1522	1520	176	2	prg=2\n
+1521	1520	176	1	prg=1\n
+1520	1519	173	1	danfrom=0\ndanto=1\n
+1047	1045	176	2	prg=2\n
+1048	1045	176	3	prg=3\n
+1049	485	173	3	danfrom=2\ndanto=3\n
+1054	1053	176	1	prg=1\n
+1053	509	173	3	danfrom=2\ndanto=3\n
+1052	1049	176	3	prg=3\n
+1051	1049	176	2	prg=2\n
+1050	1049	176	1	prg=1\n
+1044	1041	176	3	prg=3\n
+1045	509	173	2	danfrom=0\ndanto=1\n
+1046	1045	176	1	prg=1\n
+1041	485	173	2	danfrom=0\ndanto=1\n
+1042	1041	176	1	prg=1\n
+1043	1041	176	2	prg=2\n
+1055	1053	176	2	prg=2\n
+1056	1053	176	3	prg=3\n
+1057	485	173	4	danfrom=4\ndanto=6\n
+1500	2146	170	13	name=Тестовые возрастные группы по ИТФ\n
+538	178	173	27	danfrom=7\ndanto=9\n
+879	840	173	7	danfrom=12\ndanto=12\n
+908	907	172	1	above=0\nweight=35\n
+872	862	176	3	prg=1\n
+873	862	176	4	prg=2\n
+822	398	176	2	prg=1\n
+823	398	176	3	prg=2\n
+824	398	176	4	prg=3\n
+825	399	176	1	prg=1\n
+826	400	176	1	prg=1\n
+827	401	176	1	prg=1\n
+828	402	176	1	prg=1\n
+829	408	176	2	prg=2\n
+830	408	176	3	prg=3\n
+621	203	176	3	prg=3\n
+618	204	176	1	prg=1\n
+619	203	176	2	prg=2\n
+620	204	176	2	prg=2\n
+559	20	178	19	mode=0\n
+560	20	178	20	mode=1\n
+561	20	178	21	mode=2\n
+878	877	176	1	prg=1\n
+639	636	176	3	prg=3\n
+810	809	176	2	prg=1\n
+638	636	176	2	prg=2\n
+811	809	176	3	prg=2\n
+568	560	171	1	agefrom=10\nageto=11\nsex=0\nname=мальчики старшие\n
+1195	560	171	3	agefrom=12\nageto=13\nsex=0\nname=юноши\n
+570	575	176	1	prg=0\n
+1203	1201	176	2	prg=1\n
+1199	1196	176	3	prg=2\n
+575	568	173	3	danfrom=4\ndanto=6\n
+576	568	173	4	danfrom=7\ndanto=9\n
+577	1195	173	7	name=черные пояса\ndanfrom=10\ndanto=15\n
+2149	2146	171	3	name=мальчики\nagefrom=8\nageto=9\nsex=0\n
+1205	1201	176	4	prg=3\n
+1204	1201	176	3	prg=2\n
+1202	1201	176	1	prg=0\n
+1201	1195	173	2	danfrom=7\ndanto=9\n
+1200	1196	176	4	prg=3\n
+1198	1196	176	2	prg=1\n
+1197	1196	176	1	prg=0\n
+1196	1195	173	1	danfrom=4\ndanto=6\n
+877	840	173	6	danfrom=11\ndanto=11\n
+876	875	176	1	prg=1\n
+875	840	173	5	danfrom=10\ndanto=10\n
+874	862	176	5	prg=3\n
+695	339	176	2	prg=1\n
+696	339	176	3	prg=2\n
+697	339	176	4	prg=3\n
+698	340	176	1	prg=0\n
+699	698	172	1	above=0\nweight=28\n
+700	698	172	2	above=0\nweight=32\n
+701	698	172	3	above=0\nweight=36\n
+702	698	172	4	above=0\nweight=40\n
+703	698	172	5	above=0\nweight=44\n
+704	698	172	6	above=0\nweight=48\n
+705	698	172	7	above=0\nweight=52\n
+706	698	172	8	above=1\nweight=52\n
+1509	1507	176	2	prg=2\n
+1508	1507	176	1	prg=1\n
+1507	1502	173	2	danfrom=2\ndanto=4\nprgpt=2\n
+1506	1503	176	3	prg=3\n
+1505	1503	176	2	prg=2\n
+1504	1503	176	1	prg=1\n
+1503	1502	173	1	danfrom=0\ndanto=1\n
+716	538	176	1	prg=0\n
+717	716	172	1	above=0\nweight=28\n
+718	716	172	2	above=0\nweight=32\n
+719	716	172	3	above=0\nweight=36\n
+720	716	172	4	above=0\nweight=40\n
+721	716	172	5	above=0\nweight=44\n
+722	716	172	6	above=0\nweight=48\n
+723	716	172	7	above=0\nweight=52\n
+724	716	172	8	above=1\nweight=52\n
+725	340	176	2	prg=1\n
+1502	1501	171	1	name=мальчики младшие\nagefrom=6\nageto=7\nsex=0\n
+727	538	176	2	prg=1\n
+728	340	176	3	prg=2\n
+1501	1500	178	1	mode=0\n
+730	538	176	3	prg=2\n
+731	340	176	4	prg=3\n
+733	538	176	4	prg=3\n
+766	762	172	4	above=0\nweight=45\n
+939	448	176	4	prg=3\n
+938	447	176	4	prg=3\n
+937	446	176	3	prg=3\n
+770	762	172	8	above=1\nweight=45\n
+771	761	176	2	prg=1\n
+772	761	176	3	prg=2\n
+773	761	176	4	prg=3\n
+1510	1507	176	3	prg=3\n
+1511	1502	173	3	danfrom=4\ndanto=7\nprgpt=1\n
+1512	1511	176	1	prg=1\n
+902	901	172	1	above=0\nweight=30\n
+901	787	176	2	prg=0\n
+1518	1515	176	3	prg=3\n
+1517	1515	176	2	prg=2\n
+1516	1515	176	1	prg=1\n
+1515	1502	173	4	danfrom=7\ndanto=9\n
+1514	1511	176	3	prg=3\n
+1513	1511	176	2	prg=2\n
+787	734	173	5	danfrom=7\ndanto=9\n
+903	901	172	2	above=0\nweight=35\n
+936	445	176	3	prg=3\n
+935	455	176	2	prg=2\n
+949	945	172	4	above=0\nweight=58\n
+948	945	172	3	above=0\nweight=52\n
+906	901	172	5	above=1\nweight=45\n
+905	901	172	4	above=0\nweight=45\n
+904	901	172	3	above=0\nweight=40\n
+797	787	176	3	prg=1\n
+798	787	176	4	prg=2\n
+799	787	176	5	prg=3\n
+883	840	173	9	name=черные пояса\ndanfrom=10\ndanto=15\n
+913	883	176	2	prg=0\n
+914	913	172	1	above=0\nweight=35\n
+926	452	176	1	prg=1\n
+925	451	176	1	prg=1\n
+918	913	172	5	above=1\nweight=50\n
+917	913	172	4	above=0\nweight=50\n
+916	913	172	3	above=0\nweight=45\n
+915	913	172	2	above=0\nweight=40\n
+893	883	176	3	prg=2\n
+894	883	176	4	prg=3\n
+945	447	176	1	prg=0\n
+946	945	172	1	above=0\nweight=44\n
+944	455	176	3	prg=3\n
+950	945	172	5	above=0\nweight=63\n
+951	945	172	6	above=0\nweight=70\n
+952	945	172	7	above=1\nweight=70\n
+953	448	176	1	prg=0\n
+954	953	172	1	above=0\nweight=44\n
+955	953	172	2	above=0\nweight=48\n
+956	953	172	3	above=0\nweight=52\n
+957	953	172	4	above=0\nweight=58\n
+958	953	172	5	above=0\nweight=63\n
+959	953	172	6	above=0\nweight=70\n
+960	953	172	7	above=1\nweight=70\n
+961	455	176	1	prg=0\n
+962	961	172	1	above=0\nweight=44\n
+963	961	172	2	above=0\nweight=48\n
+964	961	172	3	above=0\nweight=52\n
+965	961	172	4	above=0\nweight=58\n
+966	961	172	5	above=0\nweight=63\n
+967	961	172	6	above=0\nweight=70\n
+968	961	172	7	above=1\nweight=70\n
+999	989	176	4	prg=2\n
+1000	989	176	5	prg=3\n
+1001	461	173	6	danfrom=10\ndanto=10\n
+1002	1001	176	1	prg=1\n
+1003	461	173	7	danfrom=11\ndanto=11\n
+1004	1003	176	1	prg=1\n
+1005	461	173	8	danfrom=12\ndanto=12\n
+1006	1005	176	1	prg=1\n
+1007	461	173	9	danfrom=13\ndanto=15\n
+1008	1007	176	1	prg=1\n
+1009	461	173	10	name=черные пояса\ndanfrom=10\ndanto=15\n
+1020	977	176	2	prg=0\n
+1021	1020	172	1	above=0\nweight=40\n
+1026	1020	172	6	above=1\nweight=60\n
+1025	1020	172	5	above=0\nweight=60\n
+1024	1020	172	4	above=0\nweight=55\n
+1023	1020	172	3	above=0\nweight=50\n
+1022	1020	172	2	above=0\nweight=45\n
+1018	1009	176	3	prg=2\n
+1019	1009	176	4	prg=3\n
+1103	509	173	6	danfrom=10\ndanto=10\n
+1098	1090	176	3	prg=1\n
+1099	1090	176	4	prg=2\n
+1100	1090	176	5	prg=3\n
+1114	1113	176	1	prg=1\n
+1115	509	173	9	danfrom=13\ndanto=15\n
+1116	1115	176	1	prg=1\n
+1117	485	173	10	name=черные пояса\ndanfrom=10\ndanto=15\n
+1143	1079	176	2	prg=0\n
+1144	1143	172	1	above=0\nweight=54\n
+1148	1143	172	5	above=1\nweight=80\n
+1147	1143	172	4	above=0\nweight=80\n
+1146	1143	172	3	above=0\nweight=71\n
+1145	1143	172	2	above=0\nweight=63\n
+1125	1117	176	3	prg=2\n
+1126	1117	176	4	prg=3\n
+1127	509	173	10	name=черные пояса\ndanfrom=10\ndanto=15\n
+1137	1057	176	2	prg=0\n
+1138	1137	172	1	above=0\nweight=54\n
+1142	1137	172	5	above=1\nweight=80\n
+1141	1137	172	4	above=0\nweight=80\n
+1140	1137	172	3	above=0\nweight=71\n
+1139	1137	172	2	above=0\nweight=63\n
+1135	1127	176	3	prg=2\n
+1136	1127	176	4	prg=3\n
+1149	1117	176	2	prg=0\n
+1150	1149	172	1	above=0\nweight=54\n
+1151	1149	172	2	above=0\nweight=63\n
+1152	1149	172	3	above=0\nweight=71\n
+1153	1149	172	4	above=0\nweight=80\n
+1154	1149	172	5	above=1\nweight=80\n
+1161	1155	172	6	above=1\nweight=70\n
+1162	1090	176	2	prg=0\n
+1163	1162	172	1	above=0\nweight=48\n
+1164	1162	172	2	above=0\nweight=52\n
+1165	1162	172	3	above=0\nweight=58\n
+1166	1162	172	4	above=0\nweight=63\n
+1167	1162	172	5	above=0\nweight=70\n
+1168	1162	172	6	above=1\nweight=70\n
+1169	1127	176	2	prg=0\n
+1170	1169	172	1	above=0\nweight=48\n
+1171	1169	172	2	above=0\nweight=52\n
+1172	1169	172	3	above=0\nweight=58\n
+1173	1169	172	4	above=0\nweight=63\n
+1174	1169	172	5	above=0\nweight=70\n
+1175	1169	172	6	above=1\nweight=70\n
+1184	575	176	2	prg=1\n
+1185	575	176	3	prg=2\n
+1186	575	176	4	prg=3\n
+1187	576	176	1	prg=0\n
+1188	576	176	2	prg=1\n
+1189	576	176	3	prg=2\n
+1190	576	176	4	prg=3\n
+1191	577	176	1	prg=0\n
+1214	560	171	5	agefrom=14\nageto=17\nsex=0\nname=юниоры\n
+1193	577	176	4	prg=2\n
+1194	577	176	5	prg=3\n
+2148	2146	171	2	name=девочки младшие\nagefrom=6\nageto=7\nsex=1\n
+2123	577	176	3	prg=1\n
+1215	1214	173	1	danfrom=4\ndanto=6\n
+1216	1215	176	1	prg=0\n
+1217	1215	176	2	prg=1\n
+1218	1215	176	3	prg=2\n
+1219	1215	176	4	prg=3\n
+1220	1214	173	2	danfrom=7\ndanto=9\n
+1221	1220	176	1	prg=0\n
+1222	1220	176	2	prg=1\n
+1223	1220	176	3	prg=2\n
+1224	1220	176	4	prg=3\n
+2143	2130	171	10	name=юниорки\nagefrom=14\nageto=17\nsex=1\n
+2142	2130	171	9	name=юниоры\nagefrom=14\nageto=17\nsex=0\n
+2125	1233	176	2	prg=1\n
+2141	2130	171	8	name=девушки\nagefrom=12\nageto=13\nsex=1\n
+1233	1214	173	7	name=черные пояса\ndanfrom=10\ndanto=15\n
+1234	1233	176	1	prg=0\n
+1235	1233	176	3	prg=2\n
+1236	1233	176	4	prg=3\n
+1237	560	171	7	agefrom=18\nsex=0\nname=мужчины\n
+1238	1237	173	1	danfrom=4\ndanto=6\n
+1239	1238	176	1	prg=0\n
+1240	1238	176	2	prg=1\n
+1241	1238	176	3	prg=2\n
+1242	1238	176	4	prg=3\n
+1243	1237	173	2	danfrom=7\ndanto=9\n
+1244	1243	176	1	prg=0\n
+1245	1243	176	2	prg=1\n
+1246	1243	176	3	prg=2\n
+1247	1243	176	4	prg=3\n
+2137	2130	171	4	name=девочки\nagefrom=8\nageto=9\nsex=1\n
+2136	2130	171	3	name=мальчики\nagefrom=8\nageto=9\nsex=0\n
+2127	1256	176	2	prg=1\n
+2135	2130	171	2	name=девочки младшие\nagefrom=6\nageto=7\nsex=1\n
+1256	1237	173	7	name=черные пояса\ndanfrom=10\ndanto=15\n
+1257	1256	176	1	prg=0\n
+1258	1256	176	3	prg=2\n
+1259	1256	176	4	prg=3\n
+1260	560	171	2	agefrom=10\nageto=11\nsex=1\nname=девочки старшие\n
+1261	1260	173	1	danfrom=4\ndanto=6\n
+1262	1261	176	1	prg=0\n
+1263	1261	176	2	prg=1\n
+1264	1261	176	3	prg=2\n
+1265	1261	176	4	prg=3\n
+1266	1260	173	2	danfrom=7\ndanto=9\n
+1267	1266	176	1	prg=0\n
+1268	1266	176	2	prg=1\n
+1269	1266	176	3	prg=2\n
+1270	1266	176	4	prg=3\n
+1271	560	171	4	agefrom=12\nageto=13\nsex=1\nname=девушки\n
+1272	1271	173	1	danfrom=4\ndanto=6\n
+1273	1272	176	1	prg=0\n
+1274	1272	176	2	prg=1\n
+1275	1272	176	3	prg=2\n
+1276	1272	176	4	prg=3\n
+1277	1271	173	2	danfrom=7\ndanto=9\n
+1278	1277	176	1	prg=0\n
+1279	1277	176	2	prg=1\n
+1280	1277	176	3	prg=2\n
+1281	1277	176	4	prg=3\n
+2147	2146	171	1	agefrom=6\nageto=7\nsex=0\nname=мальчики младшие\n
+2146	0	170	6	name=Наборы категорий и дисциплин\n
+2145	2130	171	12	name=женщины\nagefrom=18\nsex=1\n
+2124	1290	176	2	prg=1\n
+2144	2130	171	11	name=мужчины\nagefrom=18\nsex=0\n
+1290	1271	173	7	name=черные пояса\ndanfrom=10\ndanto=15\n
+1291	1290	176	1	prg=0\n
+1292	1290	176	3	prg=2\n
+1293	1290	176	4	prg=3\n
+1294	560	171	6	agefrom=14\nageto=17\nsex=1\nname=юниорки\n
+1295	1294	173	1	danfrom=4\ndanto=6\n
+1296	1295	176	1	prg=0\n
+1297	1295	176	2	prg=1\n
+1298	1295	176	3	prg=2\n
+1299	1295	176	4	prg=3\n
+1300	1294	173	2	danfrom=7\ndanto=9\n
+1301	1300	176	1	prg=0\n
+1302	1300	176	2	prg=1\n
+1303	1300	176	3	prg=2\n
+1304	1300	176	4	prg=3\n
+2140	2130	171	7	name=юноши\nagefrom=12\nageto=13\nsex=0\n
+2139	2130	171	6	name=девочки старшие\nagefrom=10\nageto=11\nsex=1\n
+2126	1313	176	2	prg=1\n
+2138	2130	171	5	name=мальчики старшие\nagefrom=10\nageto=11\nsex=0\n
+1313	1294	173	7	name=черные пояса\ndanfrom=10\ndanto=15\n
+1314	1313	176	1	prg=0\n
+1315	1313	176	3	prg=2\n
+1316	1313	176	4	prg=3\n
+1317	560	171	8	agefrom=18\nsex=1\nname=женщины\n
+1318	1317	173	1	danfrom=4\ndanto=6\n
+1319	1318	176	1	prg=0\n
+1320	1318	176	2	prg=1\n
+1321	1318	176	3	prg=2\n
+1322	1318	176	4	prg=3\n
+1323	1317	173	2	danfrom=7\ndanto=9\n
+1324	1323	176	1	prg=0\n
+1325	1323	176	2	prg=1\n
+1326	1323	176	3	prg=2\n
+1327	1323	176	4	prg=3\n
+2134	2130	171	1	agefrom=6\nageto=7\nsex=0\nname=мальчики младшие\n
+2201	0	170	1	name=Чемпионат и первенство России\n
+2130	2129	178	1	mode=0\n
+2128	1336	176	2	prg=1\n
+2129	2146	170	14	name=Клубные соревнования\n
+1336	1317	173	7	name=черные пояса\ndanfrom=10\ndanto=15\n
+1337	1336	176	1	prg=0\n
+1338	1336	176	3	prg=2\n
+1339	1336	176	4	prg=3\n
+1340	561	171	1	agefrom=10\nageto=11\nsex=0\nname=мальчики старшие\n
+1341	1340	173	1	danfrom=4\ndanto=6\n
+1614	1605	173	3	danfrom=4\ndanto=6\n
+1613	1610	176	3	prg=3\n
+1612	1610	176	2	prg=2\n
+1611	1610	176	1	prg=1\n
+1346	1340	173	2	danfrom=7\ndanto=9\n
+1610	1605	173	2	danfrom=2\ndanto=3\n
+1609	1606	176	3	prg=3\n
+1608	1606	176	2	prg=2\n
+1351	561	171	2	agefrom=10\nageto=11\nsex=1\nname=девочки старшие\n
+1352	1351	173	1	danfrom=4\ndanto=6\n
+1607	1606	176	1	prg=1\n
+1606	1605	173	1	danfrom=0\ndanto=1\n
+1357	1351	173	2	danfrom=7\ndanto=9\n
+1605	1501	171	6	name=девочки старшие\nagefrom=10\nageto=11\nsex=1\n
+1604	1592	176	4	prg=3\n
+1362	561	171	3	agefrom=12\nageto=13\nsex=0\nname=юноши\n
+1363	1362	173	1	danfrom=4\ndanto=6\n
+1603	1592	176	3	prg=2\n
+1602	1592	176	2	prg=1\n
+1601	1593	172	8	above=1\nweight=52\n
+1368	1362	173	2	danfrom=7\ndanto=9\n
+1600	1593	172	7	above=0\nweight=52\n
+1599	1593	172	6	above=0\nweight=48\n
+1598	1593	172	5	above=0\nweight=44\n
+1597	1593	172	4	above=0\nweight=40\n
+1596	1593	172	3	above=0\nweight=36\n
+1595	1593	172	2	above=0\nweight=32\n
+1381	1362	173	7	name=черные пояса\ndanfrom=10\ndanto=15\n
+1594	1593	172	1	above=0\nweight=28\n
+1593	1592	176	1	prg=0\n
+1385	561	171	4	agefrom=12\nageto=13\nsex=1\nname=девушки\n
+1386	1385	173	1	danfrom=4\ndanto=6\n
+1592	1570	173	4	danfrom=7\ndanto=9\n
+1591	1579	176	4	prg=3\n
+1590	1579	176	3	prg=2\n
+1589	1579	176	2	prg=1\n
+1391	1385	173	2	danfrom=7\ndanto=9\n
+1588	1580	172	8	above=1\nweight=52\n
+1587	1580	172	7	above=0\nweight=52\n
+1586	1580	172	6	above=0\nweight=48\n
+1585	1580	172	5	above=0\nweight=44\n
+1584	1580	172	4	above=0\nweight=40\n
+1583	1580	172	3	above=0\nweight=36\n
+1404	1385	173	7	name=черные пояса\ndanfrom=10\ndanto=15\n
+1582	1580	172	2	above=0\nweight=32\n
+1408	561	171	5	agefrom=14\nageto=17\nsex=0\nname=юниоры\n
+1409	1408	173	1	danfrom=4\ndanto=6\n
+1581	1580	172	1	above=0\nweight=28\n
+1580	1579	176	1	prg=0\n
+1579	1570	173	3	danfrom=4\ndanto=6\n
+1414	1408	173	2	danfrom=7\ndanto=9\n
+1578	1575	176	3	prg=3\n
+1577	1575	176	2	prg=2\n
+1576	1575	176	1	prg=1\n
+1574	1571	176	3	prg=3\n
+1575	1570	173	2	danfrom=2\ndanto=3\n
+1572	1571	176	1	prg=1\n
+1573	1571	176	2	prg=2\n
+1571	1570	173	1	danfrom=0\ndanto=1\n
+1427	1408	173	7	name=черные пояса\ndanfrom=10\ndanto=15\n
+1570	1501	171	5	name=мальчики старшие\nagefrom=10\nageto=11\nsex=0\n
+1569	1566	176	3	prg=3\n
+1568	1566	176	2	prg=2\n
+1431	561	171	6	agefrom=14\nageto=17\nsex=1\nname=юниорки\n
+1432	1431	173	1	danfrom=4\ndanto=6\n
+1567	1566	176	1	prg=1\n
+1566	1553	173	4	danfrom=7\ndanto=9\n
+1565	1562	176	3	prg=3\n
+1437	1431	173	2	danfrom=7\ndanto=9\n
+1564	1562	176	2	prg=2\n
+1563	1562	176	1	prg=1\n
+1562	1553	173	3	danfrom=4\ndanto=6\n
+1560	1558	176	2	prg=2\n
+1561	1558	176	3	prg=3\n
+1559	1558	176	1	prg=1\n
+1557	1554	176	3	prg=3\n
+1558	1553	173	2	danfrom=2\ndanto=3\n
+1555	1554	176	1	prg=1\n
+1556	1554	176	2	prg=2\n
+1450	1431	173	7	name=черные пояса\ndanfrom=10\ndanto=15\n
+1554	1553	173	1	danfrom=0\ndanto=1\n
+1454	561	171	7	agefrom=18\nsex=0\nname=мужчины\n
+1455	1454	173	1	danfrom=4\ndanto=6\n
+1553	1501	171	4	name=девочки\nagefrom=8\nageto=9\nsex=1\n
+1552	1549	176	3	prg=3\n
+1551	1549	176	2	prg=2\n
+1460	1454	173	2	danfrom=7\ndanto=9\n
+1550	1549	176	1	prg=1\n
+1549	1536	173	4	danfrom=7\ndanto=9\n
+1548	1545	176	3	prg=3\n
+1546	1545	176	1	prg=1\n
+1547	1545	176	2	prg=2\n
+1545	1536	173	3	danfrom=4\ndanto=6\n
+1543	1541	176	2	prg=2\n
+1544	1541	176	3	prg=3\n
+1542	1541	176	1	prg=1\n
+1473	1454	173	7	name=черные пояса\ndanfrom=10\ndanto=15\n
+1541	1536	173	2	danfrom=2\ndanto=3\n
+1540	1537	176	3	prg=3\n
+1539	1537	176	2	prg=2\n
+1477	561	171	8	agefrom=18\nsex=1\nname=женщины\n
+1478	1477	173	1	danfrom=4\ndanto=6\n
+1538	1537	176	1	prg=1\n
+1537	1536	173	1	danfrom=0\ndanto=1\n
+1483	1477	173	2	danfrom=7\ndanto=9\n
+1536	1501	171	3	name=мальчики\nagefrom=8\nageto=9\nsex=0\n
+1535	1532	176	3	prg=3\n
+1534	1532	176	2	prg=2\n
+1533	1532	176	1	prg=1\n
+1531	1528	176	3	prg=3\n
+1532	1519	173	4	danfrom=7\ndanto=9\n
+1529	1528	176	1	prg=1\n
+1530	1528	176	2	prg=2\n
+1528	1519	173	3	danfrom=4\ndanto=6\n
+1496	1477	173	7	name=черные пояса\ndanfrom=10\ndanto=15\n
+1527	1524	176	3	prg=3\n
+1526	1524	176	2	prg=2\n
+1525	1524	176	1	prg=1\n
+1615	1614	176	1	prg=0\n
+1616	1615	172	1	above=0\nweight=30\n
+1617	1615	172	2	above=0\nweight=35\n
+1618	1615	172	3	above=0\nweight=40\n
+1619	1615	172	4	above=0\nweight=45\n
+1620	1615	172	5	above=1\nweight=45\n
+1621	1614	176	2	prg=1\n
+1622	1614	176	3	prg=2\n
+1623	1614	176	4	prg=3\n
+1624	1605	173	4	danfrom=7\ndanto=9\n
+1625	1624	176	1	prg=0\n
+1626	1625	172	1	above=0\nweight=30\n
+1627	1625	172	2	above=0\nweight=35\n
+1628	1625	172	3	above=0\nweight=40\n
+1629	1625	172	4	above=0\nweight=45\n
+1630	1625	172	5	above=1\nweight=45\n
+1631	1624	176	2	prg=1\n
+1632	1624	176	3	prg=2\n
+1633	1624	176	4	prg=3\n
+1634	1501	171	7	name=юноши\nagefrom=12\nageto=13\nsex=0\n
+1635	1634	173	1	danfrom=0\ndanto=1\n
+1636	1635	176	1	prg=1\n
+1637	1635	176	2	prg=2\n
+1638	1635	176	3	prg=3\n
+1639	1634	173	2	danfrom=2\ndanto=3\n
+1640	1639	176	1	prg=1\n
+1641	1639	176	2	prg=2\n
+1642	1639	176	3	prg=3\n
+1643	1634	173	3	danfrom=4\ndanto=6\n
+1644	1643	176	1	prg=0\n
+1645	1644	172	1	above=0\nweight=32\n
+1646	1644	172	2	above=0\nweight=36\n
+1647	1644	172	3	above=0\nweight=40\n
+1648	1644	172	4	above=0\nweight=44\n
+1649	1644	172	5	above=0\nweight=48\n
+1650	1644	172	6	above=0\nweight=52\n
+1651	1644	172	7	above=0\nweight=58\n
+1652	1644	172	8	above=1\nweight=58\n
+1653	1643	176	2	prg=1\n
+1654	1643	176	3	prg=2\n
+1655	1643	176	4	prg=3\n
+1656	1634	173	4	danfrom=7\ndanto=9\n
+1657	1656	176	1	prg=0\n
+1658	1657	172	1	above=0\nweight=32\n
+1659	1657	172	2	above=0\nweight=36\n
+1660	1657	172	3	above=0\nweight=40\n
+1661	1657	172	4	above=0\nweight=44\n
+1662	1657	172	5	above=0\nweight=48\n
+1663	1657	172	6	above=0\nweight=52\n
+1664	1657	172	7	above=0\nweight=58\n
+1665	1657	172	8	above=1\nweight=58\n
+1666	1656	176	2	prg=1\n
+1667	1656	176	3	prg=2\n
+1668	1656	176	4	prg=3\n
+1669	1634	173	5	danfrom=10\ndanto=10\n
+1670	1669	176	1	prg=1\n
+1671	1634	173	6	danfrom=11\ndanto=11\n
+1672	1671	176	1	prg=1\n
+1673	1634	173	7	danfrom=12\ndanto=12\n
+1674	1673	176	1	prg=1\n
+1675	1634	173	8	danfrom=13\ndanto=15\n
+1676	1675	176	1	prg=1\n
+1677	1634	173	9	name=черные пояса\ndanfrom=10\ndanto=15\n
+1678	1677	176	1	prg=0\n
+1679	1678	172	1	above=0\nweight=32\n
+1680	1678	172	2	above=0\nweight=36\n
+1681	1678	172	3	above=0\nweight=40\n
+1682	1678	172	4	above=0\nweight=44\n
+1683	1678	172	5	above=0\nweight=48\n
+1684	1678	172	6	above=0\nweight=52\n
+1685	1678	172	7	above=0\nweight=58\n
+1686	1678	172	8	above=1\nweight=58\n
+1687	1677	176	2	prg=2\n
+1688	1677	176	3	prg=3\n
+1689	1501	171	8	name=девушки\nagefrom=12\nageto=13\nsex=1\n
+1690	1689	173	1	danfrom=0\ndanto=1\n
+1691	1690	176	1	prg=1\n
+1692	1690	176	2	prg=2\n
+1693	1690	176	3	prg=3\n
+1694	1689	173	2	danfrom=2\ndanto=3\n
+1695	1694	176	1	prg=1\n
+1696	1694	176	2	prg=2\n
+1697	1694	176	3	prg=3\n
+1698	1689	173	3	danfrom=4\ndanto=6\n
+1699	1698	176	1	prg=0\n
+1700	1699	172	1	above=0\nweight=35\n
+1701	1699	172	2	above=0\nweight=40\n
+1702	1699	172	3	above=0\nweight=45\n
+1703	1699	172	4	above=0\nweight=50\n
+1704	1699	172	5	above=1\nweight=50\n
+1705	1698	176	2	prg=1\n
+1706	1698	176	3	prg=2\n
+1707	1698	176	4	prg=3\n
+1708	1689	173	4	danfrom=7\ndanto=9\n
+1709	1708	176	1	prg=0\n
+1710	1709	172	1	above=0\nweight=35\n
+1711	1709	172	2	above=0\nweight=40\n
+1712	1709	172	3	above=0\nweight=45\n
+1713	1709	172	4	above=0\nweight=50\n
+1714	1709	172	5	above=1\nweight=50\n
+1715	1708	176	2	prg=1\n
+1716	1708	176	3	prg=2\n
+1717	1708	176	4	prg=3\n
+1718	1689	173	5	danfrom=10\ndanto=10\n
+1719	1718	176	1	prg=1\n
+1720	1689	173	6	danfrom=11\ndanto=11\n
+1721	1720	176	1	prg=1\n
+1722	1689	173	7	danfrom=12\ndanto=12\n
+1723	1722	176	1	prg=1\n
+1724	1689	173	8	danfrom=13\ndanto=15\n
+1725	1724	176	1	prg=1\n
+1726	1689	173	9	name=черные пояса\ndanfrom=10\ndanto=15\n
+1727	1726	176	1	prg=0\n
+1728	1727	172	1	above=0\nweight=35\n
+1729	1727	172	2	above=0\nweight=40\n
+1730	1727	172	3	above=0\nweight=45\n
+1731	1727	172	4	above=0\nweight=50\n
+1732	1727	172	5	above=1\nweight=50\n
+1733	1726	176	2	prg=2\n
+1734	1726	176	3	prg=3\n
+1735	1501	171	9	name=юниоры\nagefrom=14\nageto=17\nsex=0\n
+1736	1735	173	1	danfrom=0\ndanto=1\n
+1737	1736	176	1	prg=1\n
+1738	1736	176	2	prg=2\n
+1739	1736	176	3	prg=3\n
+1740	1735	173	2	danfrom=2\ndanto=3\n
+1741	1740	176	1	prg=1\n
+1742	1740	176	2	prg=2\n
+1743	1740	176	3	prg=3\n
+1744	1735	173	3	danfrom=4\ndanto=6\n
+1745	1744	176	1	prg=0\n
+1746	1745	172	1	above=0\nweight=44\n
+1747	1745	172	2	above=0\nweight=48\n
+1748	1745	172	3	above=0\nweight=52\n
+1749	1745	172	4	above=0\nweight=58\n
+1750	1745	172	5	above=0\nweight=63\n
+1751	1745	172	6	above=0\nweight=70\n
+1752	1745	172	7	above=1\nweight=70\n
+1753	1744	176	2	prg=1\n
+1754	1744	176	3	prg=2\n
+1755	1744	176	4	prg=3\n
+1756	1735	173	4	danfrom=7\ndanto=9\n
+1757	1756	176	1	prg=0\n
+1758	1757	172	1	above=0\nweight=44\n
+1759	1757	172	2	above=0\nweight=48\n
+1760	1757	172	3	above=0\nweight=52\n
+1761	1757	172	4	above=0\nweight=58\n
+1762	1757	172	5	above=0\nweight=63\n
+1763	1757	172	6	above=0\nweight=70\n
+1764	1757	172	7	above=1\nweight=70\n
+1765	1756	176	2	prg=1\n
+1766	1756	176	3	prg=2\n
+1767	1756	176	4	prg=3\n
+1768	1735	173	5	danfrom=10\ndanto=10\n
+1769	1768	176	1	prg=1\n
+1770	1735	173	6	danfrom=11\ndanto=11\n
+1771	1770	176	1	prg=1\n
+1772	1735	173	7	danfrom=12\ndanto=12\n
+1773	1772	176	1	prg=1\n
+1774	1735	173	8	danfrom=13\ndanto=15\n
+1775	1774	176	1	prg=1\n
+1776	1735	173	9	name=черные пояса\ndanfrom=10\ndanto=15\n
+1777	1776	176	1	prg=0\n
+1778	1777	172	1	above=0\nweight=44\n
+1779	1777	172	2	above=0\nweight=48\n
+1780	1777	172	3	above=0\nweight=52\n
+1781	1777	172	4	above=0\nweight=58\n
+1782	1777	172	5	above=0\nweight=63\n
+1783	1777	172	6	above=0\nweight=70\n
+1784	1777	172	7	above=1\nweight=70\n
+1785	1776	176	2	prg=2\n
+1786	1776	176	3	prg=3\n
+1787	1501	171	10	name=юниорки\nagefrom=14\nageto=17\nsex=1\n
+1788	1787	173	1	danfrom=0\ndanto=1\n
+1789	1788	176	1	prg=1\n
+1790	1788	176	2	prg=2\n
+1791	1788	176	3	prg=3\n
+1792	1787	173	2	danfrom=2\ndanto=3\n
+1793	1792	176	1	prg=1\n
+1794	1792	176	2	prg=2\n
+1795	1792	176	3	prg=3\n
+1796	1787	173	3	danfrom=4\ndanto=6\n
+1797	1796	176	1	prg=0\n
+1798	1797	172	1	above=0\nweight=40\n
+1799	1797	172	2	above=0\nweight=45\n
+1800	1797	172	3	above=0\nweight=50\n
+1801	1797	172	4	above=0\nweight=55\n
+1802	1797	172	5	above=0\nweight=60\n
+1803	1797	172	6	above=1\nweight=60\n
+1804	1796	176	2	prg=1\n
+1805	1796	176	3	prg=2\n
+1806	1796	176	4	prg=3\n
+1807	1787	173	4	danfrom=7\ndanto=9\n
+1808	1807	176	1	prg=0\n
+1809	1808	172	1	above=0\nweight=40\n
+1810	1808	172	2	above=0\nweight=45\n
+1811	1808	172	3	above=0\nweight=50\n
+1812	1808	172	4	above=0\nweight=55\n
+1813	1808	172	5	above=0\nweight=60\n
+1814	1808	172	6	above=1\nweight=60\n
+1815	1807	176	2	prg=1\n
+1816	1807	176	3	prg=2\n
+1817	1807	176	4	prg=3\n
+1818	1787	173	5	danfrom=10\ndanto=10\n
+1819	1818	176	1	prg=1\n
+1820	1787	173	6	danfrom=11\ndanto=11\n
+1821	1820	176	1	prg=1\n
+1822	1787	173	7	danfrom=12\ndanto=12\n
+1823	1822	176	1	prg=1\n
+1824	1787	173	8	danfrom=13\ndanto=15\n
+1825	1824	176	1	prg=1\n
+1826	1787	173	9	name=черные пояса\ndanfrom=10\ndanto=15\n
+1827	1826	176	1	prg=0\n
+1828	1827	172	1	above=0\nweight=40\n
+1829	1827	172	2	above=0\nweight=45\n
+1830	1827	172	3	above=0\nweight=50\n
+1831	1827	172	4	above=0\nweight=55\n
+1832	1827	172	5	above=0\nweight=60\n
+1833	1827	172	6	above=1\nweight=60\n
+1834	1826	176	2	prg=2\n
+1835	1826	176	3	prg=3\n
+1836	1501	171	11	name=мужчины\nagefrom=18\nsex=0\n
+1837	1836	173	1	danfrom=0\ndanto=1\n
+1838	1837	176	1	prg=1\n
+1839	1837	176	2	prg=2\n
+1840	1837	176	3	prg=3\n
+1841	1836	173	2	danfrom=2\ndanto=3\n
+1842	1841	176	1	prg=1\n
+1843	1841	176	2	prg=2\n
+1844	1841	176	3	prg=3\n
+1845	1836	173	3	danfrom=4\ndanto=6\n
+1846	1845	176	1	prg=0\n
+1847	1846	172	1	above=0\nweight=54\n
+1848	1846	172	2	above=0\nweight=63\n
+1849	1846	172	3	above=0\nweight=71\n
+1850	1846	172	4	above=0\nweight=80\n
+1851	1846	172	5	above=1\nweight=80\n
+1852	1845	176	2	prg=1\n
+1853	1845	176	3	prg=2\n
+1854	1845	176	4	prg=3\n
+1855	1836	173	4	danfrom=7\ndanto=9\n
+1856	1855	176	1	prg=0\n
+1857	1856	172	1	above=0\nweight=54\n
+1858	1856	172	2	above=0\nweight=63\n
+1859	1856	172	3	above=0\nweight=71\n
+1860	1856	172	4	above=0\nweight=80\n
+1861	1856	172	5	above=1\nweight=80\n
+1862	1855	176	2	prg=1\n
+1863	1855	176	3	prg=2\n
+1864	1855	176	4	prg=3\n
+1865	1836	173	5	danfrom=10\ndanto=10\n
+1866	1865	176	1	prg=1\n
+1867	1836	173	6	danfrom=11\ndanto=11\n
+1868	1867	176	1	prg=1\n
+1869	1836	173	7	danfrom=12\ndanto=12\n
+1870	1869	176	1	prg=1\n
+1871	1836	173	8	danfrom=13\ndanto=15\n
+1872	1871	176	1	prg=1\n
+1873	1836	173	9	name=черные пояса\ndanfrom=10\ndanto=15\n
+1874	1873	176	1	prg=0\n
+1875	1874	172	1	above=0\nweight=54\n
+1876	1874	172	2	above=0\nweight=63\n
+1877	1874	172	3	above=0\nweight=71\n
+1878	1874	172	4	above=0\nweight=80\n
+1879	1874	172	5	above=1\nweight=80\n
+1880	1873	176	2	prg=2\n
+1881	1873	176	3	prg=3\n
+1882	1501	171	12	name=женщины\nagefrom=18\nsex=1\n
+1883	1882	173	1	danfrom=0\ndanto=1\n
+1884	1883	176	1	prg=1\n
+1885	1883	176	2	prg=2\n
+1886	1883	176	3	prg=3\n
+1887	1882	173	2	danfrom=2\ndanto=3\n
+1888	1887	176	1	prg=1\n
+1889	1887	176	2	prg=2\n
+1890	1887	176	3	prg=3\n
+1891	1882	173	3	danfrom=4\ndanto=6\n
+1892	1891	176	1	prg=0\n
+1893	1892	172	1	above=0\nweight=48\n
+1894	1892	172	2	above=0\nweight=52\n
+1895	1892	172	3	above=0\nweight=58\n
+1896	1892	172	4	above=0\nweight=63\n
+1897	1892	172	5	above=0\nweight=70\n
+1898	1892	172	6	above=1\nweight=70\n
+1899	1891	176	2	prg=1\n
+1900	1891	176	3	prg=2\n
+1901	1891	176	4	prg=3\n
+1902	1882	173	4	danfrom=7\ndanto=9\n
+1903	1902	176	1	prg=0\n
+1904	1903	172	1	above=0\nweight=48\n
+1905	1903	172	2	above=0\nweight=52\n
+1906	1903	172	3	above=0\nweight=58\n
+1907	1903	172	4	above=0\nweight=63\n
+1908	1903	172	5	above=0\nweight=70\n
+1909	1903	172	6	above=1\nweight=70\n
+1910	1902	176	2	prg=1\n
+1911	1902	176	3	prg=2\n
+1912	1902	176	4	prg=3\n
+1913	1882	173	5	danfrom=10\ndanto=10\n
+1914	1913	176	1	prg=1\n
+1915	1882	173	6	danfrom=11\ndanto=11\n
+1916	1915	176	1	prg=1\n
+1917	1882	173	7	danfrom=12\ndanto=12\n
+1918	1917	176	1	prg=1\n
+1919	1882	173	8	danfrom=13\ndanto=15\n
+1920	1919	176	1	prg=1\n
+1921	1882	173	9	name=черные пояса\ndanfrom=10\ndanto=15\n
+1922	1921	176	1	prg=0\n
+1923	1922	172	1	above=0\nweight=48\n
+1924	1922	172	2	above=0\nweight=52\n
+1925	1922	172	3	above=0\nweight=58\n
+1926	1922	172	4	above=0\nweight=63\n
+1927	1922	172	5	above=0\nweight=70\n
+1928	1922	172	6	above=1\nweight=70\n
+1929	1921	176	2	prg=2\n
+1930	1921	176	3	prg=3\n
+1931	1500	178	2	mode=1\n
+1932	1931	171	9	agefrom=10\nageto=11\nsex=0\nname=мальчики старшие\n
+1933	1932	173	1	danfrom=4\ndanto=6\n
+1934	1933	176	1	prg=0\n
+1935	1933	176	2	prg=1\n
+1936	1933	176	3	prg=2\n
+1937	1933	176	4	prg=3\n
+1938	1932	173	2	danfrom=7\ndanto=9\n
+1939	1938	176	1	prg=0\n
+1940	1938	176	2	prg=1\n
+1941	1938	176	3	prg=2\n
+1942	1938	176	4	prg=3\n
+1943	1931	171	2	agefrom=10\nageto=11\nsex=1\nname=девочки старшие\n
+1944	1943	173	1	danfrom=4\ndanto=6\n
+1945	1944	176	1	prg=0\n
+1946	1944	176	2	prg=1\n
+1947	1944	176	3	prg=2\n
+1948	1944	176	4	prg=3\n
+1949	1943	173	2	danfrom=7\ndanto=9\n
+1950	1949	176	1	prg=0\n
+1951	1949	176	2	prg=1\n
+1952	1949	176	3	prg=2\n
+1953	1949	176	4	prg=3\n
+1954	1931	171	3	agefrom=12\nageto=13\nsex=0\nname=юноши\n
+1955	1954	173	1	danfrom=4\ndanto=6\n
+1956	1955	176	1	prg=0\n
+1957	1955	176	2	prg=1\n
+1958	1955	176	3	prg=2\n
+1959	1955	176	4	prg=3\n
+1960	1954	173	2	danfrom=7\ndanto=9\n
+1961	1960	176	1	prg=0\n
+1962	1960	176	2	prg=1\n
+1963	1960	176	3	prg=2\n
+1964	1960	176	4	prg=3\n
+1965	1954	173	3	danfrom=10\ndanto=10\n
+1966	1965	176	1	prg=1\n
+1967	1954	173	4	danfrom=11\ndanto=11\n
+1968	1967	176	1	prg=1\n
+1969	1954	173	5	danfrom=12\ndanto=12\n
+1970	1969	176	1	prg=1\n
+1971	1954	173	6	danfrom=13\ndanto=15\n
+1972	1971	176	1	prg=1\n
+1973	1954	173	7	name=черные пояса\ndanfrom=10\ndanto=15\n
+1974	1973	176	1	prg=0\n
+1975	1973	176	2	prg=2\n
+1976	1973	176	3	prg=3\n
+1977	1931	171	4	agefrom=12\nageto=13\nsex=1\nname=девушки\n
+1978	1977	173	1	danfrom=4\ndanto=6\n
+1979	1978	176	1	prg=0\n
+1980	1978	176	2	prg=1\n
+1981	1978	176	3	prg=2\n
+1982	1978	176	4	prg=3\n
+1983	1977	173	2	danfrom=7\ndanto=9\n
+1984	1983	176	1	prg=0\n
+1985	1983	176	2	prg=1\n
+1986	1983	176	3	prg=2\n
+1987	1983	176	4	prg=3\n
+1988	1977	173	3	danfrom=10\ndanto=10\n
+1989	1988	176	1	prg=1\n
+1990	1977	173	4	danfrom=11\ndanto=11\n
+1991	1990	176	1	prg=1\n
+1992	1977	173	5	danfrom=12\ndanto=12\n
+1993	1992	176	1	prg=1\n
+1994	1977	173	6	danfrom=13\ndanto=15\n
+1995	1994	176	1	prg=1\n
+1996	1977	173	7	name=черные пояса\ndanfrom=10\ndanto=15\n
+1997	1996	176	1	prg=0\n
+1998	1996	176	2	prg=2\n
+1999	1996	176	3	prg=3\n
+2000	1931	171	5	agefrom=14\nageto=17\nsex=0\nname=юниоры\n
+2001	2000	173	1	danfrom=4\ndanto=6\n
+2002	2001	176	1	prg=0\n
+2003	2001	176	2	prg=1\n
+2004	2001	176	3	prg=2\n
+2005	2001	176	4	prg=3\n
+2006	2000	173	2	danfrom=7\ndanto=9\n
+2007	2006	176	1	prg=0\n
+2008	2006	176	2	prg=1\n
+2009	2006	176	3	prg=2\n
+2010	2006	176	4	prg=3\n
+2011	2000	173	3	danfrom=10\ndanto=10\n
+2012	2011	176	1	prg=1\n
+2013	2000	173	4	danfrom=11\ndanto=11\n
+2014	2013	176	1	prg=1\n
+2015	2000	173	5	danfrom=12\ndanto=12\n
+2016	2015	176	1	prg=1\n
+2017	2000	173	6	danfrom=13\ndanto=15\n
+2018	2017	176	1	prg=1\n
+2019	2000	173	7	name=черные пояса\ndanfrom=10\ndanto=15\n
+2020	2019	176	1	prg=0\n
+2021	2019	176	2	prg=2\n
+2022	2019	176	3	prg=3\n
+2023	1931	171	6	agefrom=14\nageto=17\nsex=1\nname=юниорки\n
+2024	2023	173	1	danfrom=4\ndanto=6\n
+2025	2024	176	1	prg=0\n
+2026	2024	176	2	prg=1\n
+2027	2024	176	3	prg=2\n
+2028	2024	176	4	prg=3\n
+2029	2023	173	2	danfrom=7\ndanto=9\n
+2030	2029	176	1	prg=0\n
+2031	2029	176	2	prg=1\n
+2032	2029	176	3	prg=2\n
+2033	2029	176	4	prg=3\n
+2034	2023	173	3	danfrom=10\ndanto=10\n
+2035	2034	176	1	prg=1\n
+2036	2023	173	4	danfrom=11\ndanto=11\n
+2037	2036	176	1	prg=1\n
+2038	2023	173	5	danfrom=12\ndanto=12\n
+2039	2038	176	1	prg=1\n
+2040	2023	173	6	danfrom=13\ndanto=15\n
+2041	2040	176	1	prg=1\n
+2042	2023	173	7	name=черные пояса\ndanfrom=10\ndanto=15\n
+2043	2042	176	1	prg=0\n
+2044	2042	176	2	prg=2\n
+2045	2042	176	3	prg=3\n
+2046	1931	171	7	agefrom=18\nsex=0\nname=мужчины\n
+2047	2046	173	1	danfrom=4\ndanto=6\n
+2048	2047	176	1	prg=0\n
+2049	2047	176	2	prg=1\n
+2050	2047	176	3	prg=2\n
+2051	2047	176	4	prg=3\n
+2052	2046	173	2	danfrom=7\ndanto=9\n
+2053	2052	176	1	prg=0\n
+2054	2052	176	2	prg=1\n
+2055	2052	176	3	prg=2\n
+2056	2052	176	4	prg=3\n
+2057	2046	173	3	danfrom=10\ndanto=10\n
+2058	2057	176	1	prg=1\n
+2059	2046	173	4	danfrom=11\ndanto=11\n
+2060	2059	176	1	prg=1\n
+2061	2046	173	5	danfrom=12\ndanto=12\n
+2062	2061	176	1	prg=1\n
+2063	2046	173	6	danfrom=13\ndanto=15\n
+2064	2063	176	1	prg=1\n
+2065	2046	173	7	name=черные пояса\ndanfrom=10\ndanto=15\n
+2066	2065	176	1	prg=0\n
+2067	2065	176	2	prg=2\n
+2068	2065	176	3	prg=3\n
+2069	1931	171	8	agefrom=18\nsex=1\nname=женщины\n
+2070	2069	173	1	danfrom=4\ndanto=6\n
+2071	2070	176	1	prg=0\n
+2072	2070	176	2	prg=1\n
+2073	2070	176	3	prg=2\n
+2074	2070	176	4	prg=3\n
+2075	2069	173	2	danfrom=7\ndanto=9\n
+2076	2075	176	1	prg=0\n
+2077	2075	176	2	prg=1\n
+2078	2075	176	3	prg=2\n
+2079	2075	176	4	prg=3\n
+2080	2069	173	3	danfrom=10\ndanto=10\n
+2081	2080	176	1	prg=1\n
+2082	2069	173	4	danfrom=11\ndanto=11\n
+2083	2082	176	1	prg=1\n
+2084	2069	173	5	danfrom=12\ndanto=12\n
+2085	2084	176	1	prg=1\n
+2086	2069	173	6	danfrom=13\ndanto=15\n
+2087	2086	176	1	prg=1\n
+2088	2069	173	7	name=черные пояса\ndanfrom=10\ndanto=15\n
+2089	2088	176	1	prg=0\n
+2090	2088	176	2	prg=2\n
+2091	2088	176	3	prg=3\n
+2092	1500	178	3	mode=2\n
+2093	2092	171	1	agefrom=10\nageto=11\nsex=0\nname=мальчики старшие\n
+2094	2093	173	1	danfrom=4\ndanto=6\n
+2095	2093	173	2	danfrom=7\ndanto=9\n
+2096	2092	171	2	agefrom=10\nageto=11\nsex=1\nname=девочки старшие\n
+2097	2096	173	1	danfrom=4\ndanto=6\n
+2098	2096	173	2	danfrom=7\ndanto=9\n
+2099	2092	171	3	agefrom=12\nageto=13\nsex=0\nname=юноши\n
+2100	2099	173	1	danfrom=4\ndanto=6\n
+2101	2099	173	2	danfrom=7\ndanto=9\n
+2102	2099	173	3	name=черные пояса\ndanfrom=10\ndanto=15\n
+2103	2092	171	4	agefrom=12\nageto=13\nsex=1\nname=девушки\n
+2104	2103	173	1	danfrom=4\ndanto=6\n
+2105	2103	173	2	danfrom=7\ndanto=9\n
+2106	2103	173	3	name=черные пояса\ndanfrom=10\ndanto=15\n
+2107	2092	171	5	agefrom=14\nageto=17\nsex=0\nname=юниоры\n
+2108	2107	173	1	danfrom=4\ndanto=6\n
+2109	2107	173	2	danfrom=7\ndanto=9\n
+2110	2107	173	3	name=черные пояса\ndanfrom=10\ndanto=15\n
+2111	2092	171	6	agefrom=14\nageto=17\nsex=1\nname=юниорки\n
+2112	2111	173	1	danfrom=4\ndanto=6\n
+2113	2111	173	2	danfrom=7\ndanto=9\n
+2114	2111	173	3	name=черные пояса\ndanfrom=10\ndanto=15\n
+2115	2092	171	7	agefrom=18\nsex=0\nname=мужчины\n
+2116	2115	173	1	danfrom=4\ndanto=6\n
+2117	2115	173	2	danfrom=7\ndanto=9\n
+2118	2115	173	3	name=черные пояса\ndanfrom=10\ndanto=15\n
+2119	2092	171	8	agefrom=18\nsex=1\nname=женщины\n
+2120	2119	173	1	danfrom=4\ndanto=6\n
+2121	2119	173	2	danfrom=7\ndanto=9\n
+2122	2119	173	3	name=черные пояса\ndanfrom=10\ndanto=15\n
+2150	2146	171	4	name=девочки\nagefrom=8\nageto=9\nsex=1\n
+2151	2146	171	5	name=мальчики старшие\nagefrom=10\nageto=11\nsex=0\n
+2152	2146	171	6	name=девочки старшие\nagefrom=10\nageto=11\nsex=1\n
+2153	2146	171	7	name=юноши\nagefrom=12\nageto=13\nsex=0\n
+2154	2146	171	8	name=девушки\nagefrom=12\nageto=13\nsex=1\n
+2155	2146	171	9	name=юниоры\nagefrom=14\nageto=17\nsex=0\n
+2156	2146	171	10	name=юниорки\nagefrom=14\nageto=17\nsex=1\n
+2157	2146	171	11	name=мужчины\nagefrom=18\nsex=0\n
+2158	2146	171	12	name=женщины\nagefrom=18\nsex=1\n
+2785	2784	176	1	prg=1\n
+2784	2220	173	2	danfrom=2\ndanto=4\n
+2237	2202	171	3	name=мальчики\nagefrom=8\nageto=9\nsex=0\n
+2797	2796	176	1	prg=1\n
+2798	2254	173	3	danfrom=5\ndanto=9\n
+2799	2798	176	1	prg=1\n
+2220	2202	171	2	name=девочки младшие\nsex=1\nyagel=0\nyageh=0\nagefrom=6\nageto=7\n
+2786	2220	173	3	danfrom=5\ndanto=9\n
+2787	2786	176	1	prg=1\n
+2782	2220	173	1	danfrom=0\ndanto=1\n
+2783	2782	176	1	prg=1\n
+2202	2201	178	1	mode=0\n
+2203	2202	171	1	name=мальчики младшие\nsex=0\nyagel=0\nyageh=0\nagefrom=6\nageto=7\n
+2204	2203	173	1	danfrom=0\ndanto=1\n
+2205	2204	176	1	prg=1\n
+2208	2203	173	2	danfrom=2\ndanto=4\n
+2209	2208	176	1	prg=1\n
+2212	2203	173	3	danfrom=5\ndanto=9\n
+2213	2212	176	1	prg=1\n
+2254	2202	171	4	name=девочки\nagefrom=8\nageto=9\nsex=1\n
+2795	2794	176	1	prg=1\n
+2796	2237	173	3	danfrom=5\ndanto=9\n
+2793	2792	176	1	prg=1\n
+2794	2254	173	2	danfrom=2\ndanto=4\n
+2791	2790	176	1	prg=1\n
+2792	2237	173	2	danfrom=2\ndanto=4\n
+2788	2237	173	1	danfrom=0\ndanto=1\n
+2790	2254	173	1	danfrom=0\ndanto=1\n
+2789	2788	176	1	prg=1\n
+2271	2202	171	5	name=мальчики старшие\nagefrom=10\nageto=11\nsex=0\n
+2272	2271	173	1	danfrom=0\ndanto=1\n
+2273	2272	176	1	prg=1\n
+2276	2271	173	2	danfrom=2\ndanto=4\n
+2277	2276	176	1	prg=1\n
+2293	2271	173	4	danfrom=5\ndanto=9\n
+2294	2293	176	1	prg=0\n
+2295	2294	172	1	above=0\nweight=28\n
+2296	2294	172	2	above=0\nweight=32\n
+2297	2294	172	3	above=0\nweight=36\n
+2298	2294	172	4	above=0\nweight=40\n
+2299	2294	172	5	above=0\nweight=44\n
+2300	2294	172	6	above=0\nweight=48\n
+2301	2294	172	7	above=0\nweight=52\n
+2302	2294	172	8	above=1\nweight=52\n
+2303	2293	176	2	prg=1\n
+2304	2293	176	3	prg=2\n
+2305	2293	176	4	prg=3\n
+2306	2202	171	6	name=девочки старшие\nagefrom=10\nageto=11\nsex=1\n
+2307	2306	173	1	danfrom=0\ndanto=1\n
+2308	2307	176	1	prg=1\n
+2311	2306	173	2	danfrom=2\ndanto=4\n
+2312	2311	176	1	prg=1\n
+2325	2306	173	4	danfrom=5\ndanto=9\n
+2326	2325	176	1	prg=0\n
+2327	2326	172	1	above=0\nweight=30\n
+2328	2326	172	2	above=0\nweight=35\n
+2329	2326	172	3	above=0\nweight=40\n
+2330	2326	172	4	above=0\nweight=45\n
+2331	2326	172	5	above=1\nweight=45\n
+2332	2325	176	2	prg=1\n
+2333	2325	176	3	prg=2\n
+2334	2325	176	4	prg=3\n
+2335	2202	171	7	name=юноши\nsex=0\nyagel=1997\nyageh=1998\nagefrom=12\nageto=13\n
+2336	2335	173	1	danfrom=0\ndanto=1\n
+2337	2336	176	1	prg=1\n
+2340	2335	173	2	danfrom=2\ndanto=4\n
+2341	2340	176	1	prg=1\n
+2357	2335	173	4	danfrom=5\ndanto=9\n
+2358	2357	176	1	prg=0\n
+2359	2358	172	1	above=0\nweight=32\n
+2360	2358	172	2	above=0\nweight=36\n
+2361	2358	172	3	above=0\nweight=40\n
+2362	2358	172	4	above=0\nweight=44\n
+2363	2358	172	5	above=0\nweight=48\n
+2364	2358	172	6	above=0\nweight=52\n
+2365	2358	172	7	above=0\nweight=58\n
+2366	2358	172	8	above=1\nweight=58\n
+2367	2357	176	2	prg=1\n
+2368	2357	176	3	prg=2\n
+2369	2357	176	4	prg=3\n
+2370	2335	173	5	danfrom=10\ndanto=10\n
+2371	2370	176	1	prg=1\n
+2372	2335	173	6	danfrom=11\ndanto=11\n
+2373	2372	176	1	prg=1\n
+2374	2335	173	7	danfrom=12\ndanto=12\n
+2375	2374	176	1	prg=1\n
+2376	2335	173	8	danfrom=13\ndanto=15\n
+2377	2376	176	1	prg=1\n
+2378	2335	173	9	name=черные пояса\ndanfrom=10\ndanto=15\n
+2379	2378	176	1	prg=0\n
+2380	2379	172	1	above=0\nweight=32\n
+2381	2379	172	2	above=0\nweight=36\n
+2382	2379	172	3	above=0\nweight=40\n
+2383	2379	172	4	above=0\nweight=44\n
+2384	2379	172	5	above=0\nweight=48\n
+2385	2379	172	6	above=0\nweight=52\n
+2386	2379	172	7	above=0\nweight=58\n
+2387	2379	172	8	above=1\nweight=58\n
+2388	2378	176	2	prg=2\n
+2389	2378	176	3	prg=3\n
+2390	2202	171	8	name=девушки\nagefrom=12\nageto=13\nsex=1\n
+2391	2390	173	1	danfrom=0\ndanto=1\n
+2392	2391	176	1	prg=1\n
+2395	2390	173	2	danfrom=2\ndanto=4\n
+2396	2395	176	1	prg=1\n
+2409	2390	173	4	danfrom=5\ndanto=9\n
+2410	2409	176	1	prg=0\n
+2411	2410	172	1	above=0\nweight=35\n
+2412	2410	172	2	above=0\nweight=40\n
+2413	2410	172	3	above=0\nweight=45\n
+2414	2410	172	4	above=0\nweight=50\n
+2415	2410	172	5	above=1\nweight=50\n
+2416	2409	176	2	prg=1\n
+2417	2409	176	3	prg=2\n
+2418	2409	176	4	prg=3\n
+2419	2390	173	5	danfrom=10\ndanto=10\n
+2420	2419	176	1	prg=1\n
+2421	2390	173	6	danfrom=11\ndanto=11\n
+2422	2421	176	1	prg=1\n
+2423	2390	173	7	danfrom=12\ndanto=12\n
+2424	2423	176	1	prg=1\n
+2425	2390	173	8	danfrom=13\ndanto=15\n
+2426	2425	176	1	prg=1\n
+2427	2390	173	9	name=черные пояса\ndanfrom=10\ndanto=15\n
+2428	2427	176	1	prg=0\n
+2429	2428	172	1	above=0\nweight=35\n
+2430	2428	172	2	above=0\nweight=40\n
+2431	2428	172	3	above=0\nweight=45\n
+2432	2428	172	4	above=0\nweight=50\n
+2433	2428	172	5	above=1\nweight=50\n
+2434	2427	176	2	prg=2\n
+2435	2427	176	3	prg=3\n
+2436	2202	171	9	name=юниоры\nsex=0\nyagel=1993\nyageh=1996\nagefrom=14\nageto=17\n
+2437	2436	173	1	danfrom=0\ndanto=1\n
+2438	2437	176	1	prg=1\n
+2441	2436	173	2	danfrom=2\ndanto=4\n
+2442	2441	176	1	prg=1\n
+2800	2458	172	1	above=0\nweight=40\n
+2801	2478	172	1	above=0\nweight=40\n
+2457	2436	173	4	danfrom=5\ndanto=9\n
+2458	2457	176	1	prg=0\n
+2459	2458	172	2	above=0\nweight=44\n
+2460	2458	172	3	above=0\nweight=48\n
+2461	2458	172	4	above=0\nweight=52\n
+2462	2458	172	5	above=0\nweight=58\n
+2463	2458	172	6	above=0\nweight=63\n
+2464	2458	172	7	above=0\nweight=70\n
+2465	2458	172	8	above=1\nweight=70\n
+2466	2457	176	2	prg=1\n
+2467	2457	176	3	prg=2\n
+2468	2457	176	4	prg=3\n
+2469	2436	173	5	danfrom=10\ndanto=10\n
+2470	2469	176	1	prg=1\n
+2471	2436	173	6	danfrom=11\ndanto=11\n
+2472	2471	176	1	prg=1\n
+2473	2436	173	7	danfrom=12\ndanto=12\n
+2474	2473	176	1	prg=1\n
+2475	2436	173	8	danfrom=13\ndanto=15\n
+2476	2475	176	1	prg=1\n
+2477	2436	173	9	name=черные пояса\ndanfrom=10\ndanto=15\n
+2478	2477	176	1	prg=0\n
+2479	2478	172	2	above=0\nweight=44\n
+2480	2478	172	3	above=0\nweight=48\n
+2481	2478	172	4	above=0\nweight=52\n
+2482	2478	172	5	above=0\nweight=58\n
+2483	2478	172	6	above=0\nweight=63\n
+2484	2478	172	7	above=0\nweight=70\n
+2485	2478	172	8	above=1\nweight=70\n
+2486	2477	176	2	prg=2\n
+2487	2477	176	3	prg=3\n
+2488	2202	171	10	name=юниорки\nsex=1\nyagel=1993\nyageh=1996\nagefrom=14\nageto=17\n
+2489	2488	173	1	danfrom=0\ndanto=1\n
+2490	2489	176	1	prg=1\n
+2493	2488	173	2	danfrom=2\ndanto=4\n
+2494	2493	176	1	prg=1\n
+2508	2488	173	4	danfrom=5\ndanto=9\n
+2509	2508	176	1	prg=0\n
+2510	2509	172	1	above=0\nweight=40\n
+2511	2509	172	2	above=0\nweight=45\n
+2512	2509	172	3	above=0\nweight=50\n
+2513	2509	172	4	above=0\nweight=55\n
+2514	2509	172	5	above=0\nweight=60\n
+2515	2509	172	6	above=1\nweight=60\n
+2516	2508	176	2	prg=1\n
+2517	2508	176	3	prg=2\n
+2518	2508	176	4	prg=3\n
+2519	2488	173	5	danfrom=10\ndanto=10\n
+2520	2519	176	1	prg=1\n
+2521	2488	173	6	danfrom=11\ndanto=11\n
+2522	2521	176	1	prg=1\n
+2523	2488	173	7	danfrom=12\ndanto=12\n
+2524	2523	176	1	prg=1\n
+2525	2488	173	8	danfrom=13\ndanto=15\n
+2526	2525	176	1	prg=1\n
+2527	2488	173	9	name=черные пояса\ndanfrom=10\ndanto=15\n
+2528	2527	176	1	prg=0\n
+2529	2528	172	1	above=0\nweight=40\n
+2530	2528	172	2	above=0\nweight=45\n
+2531	2528	172	3	above=0\nweight=50\n
+2532	2528	172	4	above=0\nweight=55\n
+2533	2528	172	5	above=0\nweight=60\n
+2534	2528	172	6	above=1\nweight=60\n
+2535	2527	176	2	prg=2\n
+2536	2527	176	3	prg=3\n
+2537	2202	171	11	name=мужчины\nsex=0\nyagel=1992\nagefrom=18\n
+2538	2537	173	1	danfrom=0\ndanto=1\n
+2539	2538	176	1	prg=1\n
+2542	2537	173	2	danfrom=2\ndanto=4\n
+2543	2542	176	1	prg=1\n
+2556	2537	173	4	danfrom=5\ndanto=9\n
+2557	2556	176	1	prg=0\n
+2558	2557	172	1	above=0\nweight=54\n
+2559	2557	172	2	above=0\nweight=63\n
+2560	2557	172	3	above=0\nweight=71\n
+2561	2557	172	4	above=0\nweight=80\n
+2562	2557	172	5	above=1\nweight=80\n
+2563	2556	176	2	prg=1\n
+2564	2556	176	3	prg=2\n
+2565	2556	176	4	prg=3\n
+2566	2537	173	5	danfrom=10\ndanto=10\n
+2567	2566	176	1	prg=1\n
+2568	2537	173	6	danfrom=11\ndanto=11\n
+2569	2568	176	1	prg=1\n
+2570	2537	173	7	danfrom=12\ndanto=12\n
+2571	2570	176	1	prg=1\n
+2572	2537	173	8	danfrom=13\ndanto=15\n
+2573	2572	176	1	prg=1\n
+2574	2537	173	9	name=черные пояса\ndanfrom=10\ndanto=15\n
+2575	2574	176	1	prg=0\n
+2576	2575	172	1	above=0\nweight=54\n
+2577	2575	172	2	above=0\nweight=63\n
+2578	2575	172	3	above=0\nweight=71\n
+2579	2575	172	4	above=0\nweight=80\n
+2580	2575	172	5	above=1\nweight=80\n
+2581	2574	176	2	prg=2\n
+2582	2574	176	3	prg=3\n
+2583	2202	171	12	name=женщины\nsex=1\nyagel=1992\nagefrom=18\nrtime=120\nrout=60\nrnou=2\n
+2584	2583	173	1	danfrom=0\ndanto=1\n
+2585	2584	176	1	prg=1\n
+2588	2583	173	2	danfrom=2\ndanto=4\n
+2589	2588	176	1	prg=1\n
+2603	2583	173	4	danfrom=5\ndanto=9\n
+2604	2603	176	1	prg=0\n
+2606	2604	172	2	above=0\nweight=52\n
+2607	2604	172	3	above=0\nweight=58\n
+2608	2604	172	4	above=0\nweight=63\n
+2609	2604	172	5	above=0\nweight=70\n
+2610	2604	172	6	above=1\nweight=70\n
+2611	2603	176	2	prg=1\n
+2612	2603	176	3	prg=2\n
+2613	2603	176	4	prg=3\n
+2614	2583	173	5	danfrom=10\ndanto=10\n
+2615	2614	176	1	prg=1\n
+2616	2583	173	6	danfrom=11\ndanto=11\n
+2617	2616	176	1	prg=1\n
+2618	2583	173	7	danfrom=12\ndanto=12\n
+2619	2618	176	1	prg=1\n
+2620	2583	173	8	danfrom=13\ndanto=15\n
+2621	2620	176	1	prg=1\n
+2622	2583	173	9	name=черные пояса\ndanfrom=10\ndanto=15\n
+2623	2622	176	1	prg=0\n
+2625	2623	172	2	above=0\nweight=52\n
+2626	2623	172	3	above=0\nweight=58\n
+2627	2623	172	4	above=0\nweight=63\n
+2628	2623	172	5	above=0\nweight=70\n
+2629	2623	172	6	above=1\nweight=70\n
+2630	2622	176	2	prg=2\n
+2631	2622	176	3	prg=3\n
+2632	2201	178	2	mode=1\n
+2633	2632	171	1	agefrom=10\nageto=11\nsex=0\nname=мальчики старшие\n
+2639	2633	173	2	danfrom=5\ndanto=9\n
+2640	2639	176	1	prg=0\n
+2641	2639	176	2	prg=1\n
+2642	2639	176	3	prg=2\n
+2643	2639	176	4	prg=3\n
+2644	2632	171	2	agefrom=10\nageto=11\nsex=1\nname=девочки старшие\n
+2650	2644	173	2	danfrom=5\ndanto=9\n
+2651	2650	176	1	prg=0\n
+2652	2650	176	2	prg=1\n
+2653	2650	176	3	prg=2\n
+2654	2650	176	4	prg=3\n
+2655	2632	171	3	agefrom=12\nageto=13\nsex=0\nname=юноши\n
+2661	2655	173	2	danfrom=5\ndanto=9\n
+2662	2661	176	1	prg=0\n
+2663	2661	176	2	prg=1\n
+2664	2661	176	3	prg=2\n
+2665	2661	176	4	prg=3\n
+2666	2655	173	3	name=черные пояса\ndanfrom=10\ndanto=15\n
+2667	2666	176	1	prg=0\n
+2668	2666	176	2	prg=1\n
+2669	2666	176	3	prg=2\n
+2670	2666	176	4	prg=3\n
+2671	2632	171	4	agefrom=12\nageto=13\nsex=1\nname=девушки\n
+2677	2671	173	2	danfrom=5\ndanto=9\n
+2678	2677	176	1	prg=0\n
+2679	2677	176	2	prg=1\n
+2680	2677	176	3	prg=2\n
+2681	2677	176	4	prg=3\n
+2682	2671	173	3	name=черные пояса\ndanfrom=10\ndanto=15\n
+2683	2682	176	1	prg=0\n
+2684	2682	176	2	prg=1\n
+2685	2682	176	3	prg=2\n
+2686	2682	176	4	prg=3\n
+2687	2632	171	5	agefrom=14\nageto=17\nsex=0\nname=юниоры\n
+2693	2687	173	2	danfrom=5\ndanto=9\n
+2694	2693	176	1	prg=0\n
+2695	2693	176	2	prg=1\n
+2696	2693	176	3	prg=2\n
+2697	2693	176	4	prg=3\n
+2698	2687	173	3	name=черные пояса\ndanfrom=10\ndanto=15\n
+2699	2698	176	1	prg=0\n
+2700	2698	176	2	prg=1\n
+2701	2698	176	3	prg=2\n
+2702	2698	176	4	prg=3\n
+2703	2632	171	6	agefrom=14\nageto=17\nsex=1\nname=юниорки\n
+2709	2703	173	2	danfrom=5\ndanto=9\n
+2710	2709	176	1	prg=0\n
+2711	2709	176	2	prg=1\n
+2712	2709	176	3	prg=2\n
+2713	2709	176	4	prg=3\n
+2714	2703	173	3	name=черные пояса\ndanfrom=10\ndanto=15\n
+2715	2714	176	1	prg=0\n
+2716	2714	176	2	prg=1\n
+2717	2714	176	3	prg=2\n
+2718	2714	176	4	prg=3\n
+2719	2632	171	7	agefrom=18\nsex=0\nname=мужчины\n
+2725	2719	173	2	danfrom=5\ndanto=9\n
+2726	2725	176	1	prg=0\n
+2727	2725	176	2	prg=1\n
+2728	2725	176	3	prg=2\n
+2729	2725	176	4	prg=3\n
+2730	2719	173	3	name=черные пояса\ndanfrom=10\ndanto=15\n
+2731	2730	176	1	prg=0\n
+2732	2730	176	2	prg=1\n
+2733	2730	176	3	prg=2\n
+2734	2730	176	4	prg=3\n
+2735	2632	171	8	agefrom=18\nsex=1\nname=женщины\n
+2741	2735	173	2	danfrom=5\ndanto=9\n
+2742	2741	176	1	prg=0\n
+2743	2741	176	2	prg=1\n
+2744	2741	176	3	prg=2\n
+2745	2741	176	4	prg=3\n
+2746	2735	173	3	name=черные пояса\ndanfrom=10\ndanto=15\n
+2747	2746	176	1	prg=0\n
+2748	2746	176	2	prg=1\n
+2749	2746	176	3	prg=2\n
+2750	2746	176	4	prg=3\n
+2751	2201	178	3	mode=2\n
+2752	2751	171	1	agefrom=10\nageto=11\nsex=0\nname=мальчики старшие\n
+2754	2752	173	2	danfrom=5\ndanto=9\n
+2755	2751	171	2	agefrom=10\nageto=11\nsex=1\nname=девочки старшие\n
+2757	2755	173	2	danfrom=5\ndanto=9\n
+2758	2751	171	3	agefrom=12\nageto=13\nsex=0\nname=юноши\n
+2760	2758	173	2	danfrom=5\ndanto=9\n
+2761	2758	173	3	name=черные пояса\ndanfrom=10\ndanto=15\n
+2762	2751	171	4	agefrom=12\nageto=13\nsex=1\nname=девушки\n
+2764	2762	173	2	danfrom=5\ndanto=9\n
+2765	2762	173	3	name=черные пояса\ndanfrom=10\ndanto=15\n
+2766	2751	171	5	agefrom=14\nageto=17\nsex=0\nname=юниоры\n
+2768	2766	173	2	danfrom=5\ndanto=9\n
+2769	2766	173	3	name=черные пояса\ndanfrom=10\ndanto=15\n
+2770	2751	171	6	agefrom=14\nageto=17\nsex=1\nname=юниорки\n
+2772	2770	173	2	danfrom=5\ndanto=9\n
+2773	2770	173	3	name=черные пояса\ndanfrom=10\ndanto=15\n
+2774	2751	171	7	agefrom=18\nsex=0\nname=мужчины\n
+2776	2774	173	2	danfrom=5\ndanto=9\n
+2777	2774	173	3	name=черные пояса\ndanfrom=10\ndanto=15\n
+2778	2751	171	8	agefrom=18\nsex=1\nname=женщины\n
+2780	2778	173	2	danfrom=5\ndanto=9\n
+2781	2778	173	3	name=черные пояса\ndanfrom=10\ndanto=15\n
+2802	0	170	7	name=Тест 1\n
+2803	2802	178	1	mode=1\n
+3796	3794	172	2	above=0\nweight=50\n
+3797	3794	172	3	above=0\nweight=56\n
+3798	3794	172	4	above=0\nweight=62\n
+3799	3794	172	5	weight=68\nabove=0\n
+3701	3696	173	3	danfrom=2\ndanto=3\n
+3702	3701	176	1	prg=1\n
+3792	3696	173	14	danfrom=2\ndanto=5\n
+3794	3792	176	1	prg=0\n
+3795	3794	172	1	above=0\nweight=45\n
+3671	3627	173	12	danfrom=10\ndanto=10\n
+3672	3671	176	1	prg=1\n
+3673	3627	173	13	danfrom=11\ndanto=11\n
+3674	3673	176	1	prg=1\n
+3697	3696	173	1	danfrom=0\ndanto=0\n
+3698	3697	176	1	prg=1\n
+3699	3696	173	2	danfrom=1\ndanto=1\n
+3700	3699	176	1	prg=1\n
+3689	3662	176	2	prg=0\n
+3690	3689	172	1	above=0\nweight=30\n
+3691	3689	172	2	above=0\nweight=36\n
+3692	3689	172	3	above=0\nweight=42\n
+3693	3689	172	4	above=0\nweight=48\n
+3694	3689	172	5	above=0\nweight=54\n
+3695	3689	172	6	above=1\nweight=54\n
+2838	2803	171	5	agefrom=14\nageto=17\nsex=0\nname=юниоры\n
+2839	2838	173	1	danfrom=5\ndanto=9\n
+2840	2839	176	1	prg=0\n
+2841	2839	176	2	prg=1\n
+2843	2839	176	4	prg=3\n
+2844	2838	173	2	name=черные пояса\ndanfrom=10\ndanto=15\n
+2845	2844	176	1	prg=0\n
+2846	2844	176	2	prg=1\n
+2848	2844	176	4	prg=3\n
+2849	2803	171	6	agefrom=14\nageto=17\nsex=1\nname=юниорки\n
+2850	2849	173	1	danfrom=5\ndanto=9\n
+2851	2850	176	1	prg=0\n
+2852	2850	176	2	prg=1\n
+2854	2850	176	4	prg=3\n
+2855	2849	173	2	name=черные пояса\ndanfrom=10\ndanto=15\n
+2856	2855	176	1	prg=0\n
+2857	2855	176	2	prg=1\n
+2859	2855	176	4	prg=3\n
+3662	3627	173	11	danfrom=8\n
+3663	3662	176	1	prg=1\n
+3696	3277	171	13	name=юниоры\nagefrom=14\nageto=17\nsex=0\n
+3688	3682	172	6	above=1\nweight=54\n
+3687	3682	172	5	above=0\nweight=54\n
+3686	3682	172	4	above=0\nweight=48\n
+3685	3682	172	3	above=0\nweight=42\n
+3256	0	170	8	name=Модель ЧиП РМ 2025\n
+3298	3293	173	3	danfrom=2\ndanto=2\n
+3296	3293	173	2	danfrom=1\ndanto=1\n
+3297	3296	176	1	prg=1\n
+3292	3291	176	1	prg=1\n
+3291	3278	173	5	danfrom=4\n
+3288	3287	176	1	prg=1\n
+3287	3278	173	4	danfrom=3\ndanto=3\n
+3286	3285	176	1	prg=1\n
+3285	3278	173	3	danfrom=2\ndanto=2\n
+3284	3283	176	1	prg=1\n
+3282	3281	176	1	prg=1\n
+3283	3278	173	2	danfrom=1\ndanto=1\n
+3281	3278	173	1	danfrom=0\ndanto=0\n
+3293	3277	171	2	name=юноши\nagefrom=6\nageto=6\nsex=0\n
+3278	3277	171	1	name=юноши\nagefrom=5\nageto=5\nsex=0\n
+3294	3293	173	1	danfrom=0\ndanto=0\n
+3295	3294	176	1	prg=1\n
+3277	3256	178	17	mode=0\n
+3299	3298	176	1	prg=1\n
+3300	3293	173	4	danfrom=3\ndanto=3\n
+3301	3300	176	1	prg=1\n
+3302	3293	173	5	danfrom=4\n
+3303	3302	176	1	prg=1\n
+3304	3277	171	3	name=юноши\nagefrom=7\nageto=7\nsex=0\n
+3305	3304	173	1	danfrom=0\ndanto=0\n
+3306	3305	176	1	prg=1\n
+3307	3304	173	2	danfrom=1\ndanto=1\n
+3308	3307	176	1	prg=1\n
+3309	3304	173	3	danfrom=2\ndanto=2\n
+3310	3309	176	1	prg=1\n
+3311	3304	173	4	danfrom=3\ndanto=3\n
+3312	3311	176	1	prg=1\n
+3313	3304	173	5	danfrom=4\n
+3314	3313	176	1	prg=1\n
+3315	3277	171	4	name=девушки\nagefrom=6\nageto=6\nsex=1\n
+3316	3315	173	1	danfrom=0\ndanto=0\n
+3317	3316	176	1	prg=1\n
+3318	3315	173	2	danfrom=1\ndanto=1\n
+3319	3318	176	1	prg=1\n
+3320	3315	173	3	danfrom=2\ndanto=2\n
+3321	3320	176	1	prg=1\n
+3322	3315	173	4	danfrom=3\ndanto=3\n
+3323	3322	176	1	prg=1\n
+3324	3315	173	5	danfrom=4\n
+3325	3324	176	1	prg=1\n
+3326	3277	171	5	name=девушки\nagefrom=5\nageto=5\nsex=1\n
+3327	3326	173	1	danfrom=0\ndanto=0\n
+3328	3327	176	1	prg=1\n
+3329	3326	173	2	danfrom=1\ndanto=1\n
+3330	3329	176	1	prg=1\n
+3331	3326	173	3	danfrom=2\ndanto=2\n
+3332	3331	176	1	prg=1\n
+3333	3326	173	4	danfrom=3\ndanto=3\n
+3334	3333	176	1	prg=1\n
+3335	3326	173	5	danfrom=4\n
+3336	3335	176	1	prg=1\n
+3337	3277	171	6	name=девушки\nagefrom=7\nageto=7\nsex=1\n
+3338	3337	173	1	danfrom=0\ndanto=0\n
+3339	3338	176	1	prg=1\n
+3340	3337	173	2	danfrom=1\ndanto=1\n
+3341	3340	176	1	prg=1\n
+3342	3337	173	3	danfrom=2\ndanto=2\n
+3343	3342	176	1	prg=1\n
+3344	3337	173	4	danfrom=3\ndanto=3\n
+3345	3344	176	1	prg=1\n
+3346	3337	173	5	danfrom=4\n
+3347	3346	176	1	prg=1\n
+3348	3277	171	7	name=юноши\nagefrom=8\nageto=9\nsex=0\n
+3349	3348	173	1	danfrom=0\ndanto=0\n
+3350	3349	176	1	prg=1\n
+3351	3348	173	2	danfrom=1\ndanto=1\n
+3352	3351	176	1	prg=1\n
+3353	3348	173	3	danfrom=2\ndanto=2\n
+3354	3353	176	1	prg=1\n
+3355	3348	173	4	danfrom=3\ndanto=3\n
+3356	3355	176	1	prg=1\n
+3357	3348	173	5	danfrom=6\n
+3358	3357	176	1	prg=1\n
+3418	3411	173	4	danfrom=3\ndanto=3\n
+3419	3418	176	1	prg=1\n
+3420	3411	173	5	danfrom=7\ndanto=7\n
+3421	3420	176	1	prg=1\n
+3422	3411	173	6	danfrom=4\ndanto=4\n
+3423	3422	176	1	prg=1\n
+3424	3411	173	7	danfrom=5\ndanto=5\n
+3425	3424	176	1	prg=1\n
+3426	3411	173	8	danfrom=6\ndanto=6\n
+3427	3426	176	1	prg=1\n
+3428	3411	173	9	danfrom=4\ndanto=5\n
+3407	3396	173	6	danfrom=4\ndanto=4\n
+3408	3407	176	1	prg=1\n
+3409	3396	173	7	danfrom=5\ndanto=5\n
+3410	3409	176	1	prg=1\n
+3411	3277	171	9	name=юноши\nagefrom=10\nageto=11\nsex=0\n
+3412	3411	173	1	danfrom=0\ndanto=0\n
+3413	3412	176	1	prg=1\n
+3414	3411	173	2	danfrom=1\ndanto=1\n
+3415	3414	176	1	prg=1\n
+3416	3411	173	3	danfrom=2\ndanto=2\n
+3417	3416	176	1	prg=1\n
+3396	3277	171	8	name=девушки\nagefrom=8\nageto=9\nsex=1\n
+3397	3396	173	1	danfrom=0\ndanto=0\n
+3398	3397	176	1	prg=1\n
+3399	3396	173	2	danfrom=1\ndanto=1\n
+3400	3399	176	1	prg=1\n
+3401	3396	173	3	danfrom=2\ndanto=2\n
+3402	3401	176	1	prg=1\n
+3403	3396	173	4	danfrom=3\ndanto=3\n
+3404	3403	176	1	prg=1\n
+3405	3396	173	5	danfrom=6\n
+3406	3405	176	1	prg=1\n
+3392	3348	173	6	danfrom=4\ndanto=4\n
+3393	3392	176	1	prg=1\n
+3394	3348	173	7	danfrom=5\ndanto=5\n
+3395	3394	176	1	prg=1\n
+3432	3428	176	1	prg=0\n
+3430	3411	173	10	danfrom=6\ndanto=7\n
+3446	3277	171	10	name=девушки\nagefrom=10\nageto=11\nsex=1\n
+3433	3432	172	1	above=0\nweight=30\n
+3434	3432	172	2	above=0\nweight=36\n
+3435	3432	172	3	above=0\nweight=42\n
+3436	3432	172	4	above=0\nweight=48\n
+3437	3432	172	5	above=0\nweight=54\n
+3438	3432	172	6	above=1\nweight=54\n
+3439	3430	176	2	prg=0\n
+3440	3439	172	1	above=0\nweight=30\n
+3441	3439	172	2	above=0\nweight=36\n
+3442	3439	172	3	above=0\nweight=42\n
+3443	3439	172	4	above=0\nweight=48\n
+3444	3439	172	5	above=0\nweight=54\n
+3445	3439	172	6	above=1\nweight=54\n
+3447	3446	173	1	danfrom=0\ndanto=0\n
+3448	3447	176	1	prg=1\n
+3449	3446	173	2	danfrom=1\ndanto=1\n
+3450	3449	176	1	prg=1\n
+3451	3446	173	3	danfrom=2\ndanto=2\n
+3452	3451	176	1	prg=1\n
+3453	3446	173	4	danfrom=3\ndanto=3\n
+3454	3453	176	1	prg=1\n
+3455	3446	173	5	danfrom=7\ndanto=7\n
+3456	3455	176	1	prg=1\n
+3457	3446	173	6	danfrom=4\ndanto=4\n
+3458	3457	176	1	prg=1\n
+3459	3446	173	7	danfrom=5\ndanto=5\n
+3460	3459	176	1	prg=1\n
+3461	3446	173	8	danfrom=6\ndanto=6\n
+3462	3461	176	1	prg=1\n
+3463	3446	173	9	danfrom=4\ndanto=5\n
+3464	3463	176	1	prg=0\n
+3465	3464	172	1	above=0\nweight=30\n
+3466	3464	172	2	above=0\nweight=36\n
+3467	3464	172	3	above=0\nweight=42\n
+3468	3464	172	4	above=0\nweight=48\n
+3469	3464	172	5	above=1\nweight=48\n
+3684	3682	172	2	above=0\nweight=36\n
+3471	3446	173	10	danfrom=6\ndanto=7\n
+3479	3471	176	1	prg=0\n
+3480	3479	172	1	above=0\nweight=30\n
+3481	3479	172	2	above=0\nweight=36\n
+3482	3479	172	3	above=0\nweight=42\n
+3483	3479	172	4	above=0\nweight=48\n
+3484	3479	172	5	above=1\nweight=48\n
+3534	3411	173	11	danfrom=8\n
+3535	3534	176	1	prg=1\n
+3536	3411	173	12	danfrom=10\ndanto=10\n
+3537	3536	176	1	prg=1\n
+3538	3534	176	2	prg=0\n
+3539	3538	172	1	above=0\nweight=30\n
+3540	3538	172	2	above=0\nweight=36\n
+3541	3538	172	3	above=0\nweight=42\n
+3542	3538	172	4	above=0\nweight=48\n
+3543	3538	172	5	above=0\nweight=54\n
+3544	3538	172	6	above=1\nweight=60\n
+3553	3446	173	11	danfrom=8\n
+3554	3553	176	1	prg=1\n
+3555	3446	173	12	danfrom=10\ndanto=10\n
+3556	3555	176	1	prg=1\n
+3557	3553	176	2	prg=0\n
+3558	3557	172	1	above=0\nweight=30\n
+3559	3557	172	2	above=0\nweight=36\n
+3560	3557	172	3	above=0\nweight=42\n
+3552	3538	172	7	above=0\nweight=60\n
+3561	3557	172	4	above=0\nweight=48\n
+3562	3557	172	5	above=0\nweight=54\n
+3563	3557	172	6	above=1\nweight=54\n
+3564	3277	171	11	name=юноши\nagefrom=12\nageto=13\nsex=0\n
+3565	3564	173	1	danfrom=0\ndanto=0\n
+3566	3565	176	1	prg=1\n
+3567	3564	173	2	danfrom=1\ndanto=1\n
+3568	3567	176	1	prg=1\n
+3569	3564	173	3	danfrom=2\ndanto=2\n
+3570	3569	176	1	prg=1\n
+3571	3564	173	4	danfrom=3\ndanto=3\n
+3572	3571	176	1	prg=1\n
+3573	3564	173	5	danfrom=7\ndanto=7\n
+3574	3573	176	1	prg=1\n
+3575	3564	173	6	danfrom=4\ndanto=4\n
+3576	3575	176	1	prg=1\n
+3577	3564	173	7	danfrom=5\ndanto=5\n
+3578	3577	176	1	prg=1\n
+3579	3564	173	8	danfrom=6\ndanto=6\n
+3580	3579	176	1	prg=1\n
+3581	3564	173	9	danfrom=4\ndanto=5\n
+3609	3581	176	1	prg=0\n
+3610	3609	172	1	above=0\nweight=30\n
+3611	3609	172	2	above=0\nweight=36\n
+3612	3609	172	3	above=0\nweight=42\n
+3613	3609	172	4	above=0\nweight=48\n
+3614	3609	172	5	above=0\nweight=54\n
+3615	3609	172	6	above=1\nweight=60\n
+3589	3564	173	10	danfrom=6\ndanto=7\n
+3617	3589	176	1	prg=0\n
+3618	3617	172	1	above=0\nweight=30\n
+3619	3617	172	2	above=0\nweight=36\n
+3620	3617	172	3	above=0\nweight=42\n
+3621	3617	172	4	above=0\nweight=48\n
+3622	3617	172	5	above=0\nweight=54\n
+3623	3617	172	6	above=1\nweight=60\n
+3597	3564	173	11	danfrom=8\n
+3598	3597	176	1	prg=1\n
+3599	3597	176	2	prg=0\n
+3625	3564	173	13	danfrom=11\ndanto=11\n
+3601	3599	172	2	above=0\nweight=36\n
+3602	3599	172	3	above=0\nweight=42\n
+3603	3599	172	4	above=0\nweight=48\n
+3604	3599	172	5	above=0\nweight=54\n
+3605	3599	172	6	above=1\nweight=60\n
+3606	3599	172	7	above=0\nweight=60\n
+3607	3564	173	12	danfrom=10\ndanto=10\n
+3608	3607	176	1	prg=1\n
+3616	3609	172	7	above=0\nweight=60\n
+3624	3617	172	7	above=0\nweight=60\n
+3626	3625	176	1	prg=1\n
+3627	3277	171	12	name=девушки\nagefrom=12\nageto=13\nsex=1\n
+3628	3627	173	1	danfrom=0\ndanto=0\n
+3629	3628	176	1	prg=1\n
+3630	3627	173	2	danfrom=1\ndanto=1\n
+3631	3630	176	1	prg=1\n
+3632	3627	173	3	danfrom=2\ndanto=2\n
+3633	3632	176	1	prg=1\n
+3634	3627	173	4	danfrom=3\ndanto=3\n
+3635	3634	176	1	prg=1\n
+3636	3627	173	5	danfrom=7\ndanto=7\n
+3637	3636	176	1	prg=1\n
+3638	3627	173	6	danfrom=4\ndanto=4\n
+3639	3638	176	1	prg=1\n
+3640	3627	173	7	danfrom=5\ndanto=5\n
+3641	3640	176	1	prg=1\n
+3642	3627	173	8	danfrom=6\ndanto=6\n
+3643	3642	176	1	prg=1\n
+3644	3627	173	9	danfrom=4\ndanto=5\n
+3675	3644	176	1	prg=0\n
+3676	3675	172	1	above=0\nweight=30\n
+3677	3675	172	2	above=0\nweight=36\n
+3678	3675	172	3	above=0\nweight=42\n
+3679	3675	172	4	above=0\nweight=48\n
+3680	3675	172	5	above=0\nweight=54\n
+3681	3675	172	6	above=1\nweight=54\n
+3653	3627	173	10	danfrom=6\ndanto=7\n
+3682	3653	176	1	prg=0\n
+3683	3682	172	1	above=0\nweight=30\n
+3800	3794	172	6	above=0\nweight=75\n
+3801	3794	172	7	above=1\nweight=75\n
+3713	3696	173	9	danfrom=4\ndanto=5\n
+3802	3713	176	1	prg=1\n
+3803	3696	173	15	danfrom=6\ndanto=7\n
+3814	3696	173	17	danfrom=12\ndanto=12\n
+3813	3806	172	7	above=1\nweight=75\n
+3812	3806	172	6	above=0\nweight=75\n
+3804	3803	176	1	prg=1\n
+3805	3696	173	16	danfrom=6\ndanto=9\n
+3806	3805	176	1	prg=0\n
+3807	3806	172	1	above=0\nweight=45\n
+3808	3806	172	2	above=0\nweight=50\n
+3809	3806	172	3	above=0\nweight=56\n
+3810	3806	172	4	above=0\nweight=62\n
+3811	3806	172	5	weight=68\nabove=0\n
+3731	3696	173	11	danfrom=8\ndanto=9\n
+3732	3731	176	1	prg=1\n
+3733	3731	176	2	prg=0\n
+3734	3733	172	1	above=0\nweight=36\n
+3735	3733	172	2	above=0\nweight=42\n
+3736	3733	172	3	above=0\nweight=48\n
+3737	3733	172	4	above=0\nweight=54\n
+3738	3733	172	5	above=1\nweight=60\n
+3739	3733	172	6	above=0\nweight=60\n
+3740	3696	173	12	danfrom=10\ndanto=10\n
+3741	3740	176	1	prg=1\n
+3742	3696	173	13	danfrom=11\ndanto=11\n
+3743	3742	176	1	prg=1\n
+3827	3826	173	1	danfrom=0\ndanto=0\n
+3828	3827	176	1	prg=1\n
+3829	3826	173	2	danfrom=1\ndanto=1\n
+3830	3829	176	1	prg=1\n
+3831	3826	173	3	danfrom=2\ndanto=3\n
+3832	3831	176	1	prg=1\n
+3833	3826	173	4	danfrom=4\ndanto=5\n
+3834	3833	176	1	prg=1\n
+3835	3826	173	5	danfrom=8\ndanto=9\n
+3836	3835	176	1	prg=1\n
+3837	3835	176	2	prg=0\n
+3838	3837	172	1	above=0\nweight=36\n
+3839	3837	172	2	above=0\nweight=42\n
+3840	3837	172	3	above=0\nweight=48\n
+3841	3837	172	4	above=0\nweight=54\n
+3842	3837	172	5	above=1\nweight=60\n
+3843	3837	172	6	above=0\nweight=60\n
+3844	3826	173	6	danfrom=10\ndanto=10\n
+3845	3844	176	1	prg=1\n
+3846	3826	173	7	danfrom=11\ndanto=11\n
+3847	3846	176	1	prg=1\n
+3848	3826	173	8	danfrom=2\ndanto=5\n
+3849	3848	176	1	prg=0\n
+3850	3849	172	1	above=0\nweight=45\n
+3851	3849	172	2	above=0\nweight=50\n
+3852	3849	172	3	above=0\nweight=55\n
+3853	3849	172	4	above=0\nweight=60\n
+3854	3849	172	5	weight=65\nabove=0\n
+3893	3277	171	15	name=мужчины\nagefrom=18\nsex=0\n
+3856	3849	172	7	above=1\nweight=65\n
+3857	3826	173	9	danfrom=6\ndanto=7\n
+3858	3857	176	1	prg=1\n
+3859	3826	173	10	danfrom=6\ndanto=9\n
+3879	3859	176	1	prg=0\n
+3826	3277	171	14	name=юниорки\nagefrom=14\nageto=17\nsex=1\n
+3815	3814	176	1	prg=1\n
+3816	3696	173	18	danfrom=10\ndanto=12\n
+3817	3816	176	1	prg=1\n
+3818	3816	176	2	prg=0\n
+3892	3886	172	6	above=1\nweight=65\n
+3820	3818	172	2	above=0\nweight=50\n
+3821	3818	172	3	above=0\nweight=56\n
+3822	3818	172	4	above=0\nweight=62\n
+3823	3818	172	5	weight=68\nabove=0\n
+3824	3818	172	6	above=0\nweight=75\n
+3825	3818	172	7	above=1\nweight=75\n
+3885	3879	172	6	above=1\nweight=65\n
+3884	3879	172	5	weight=65\nabove=0\n
+3883	3879	172	4	above=0\nweight=60\n
+3882	3879	172	3	above=0\nweight=55\n
+3881	3879	172	2	above=0\nweight=50\n
+3880	3879	172	1	above=0\nweight=45\n
+3868	3826	173	11	danfrom=12\ndanto=12\n
+3869	3868	176	1	prg=1\n
+3870	3826	173	12	danfrom=10\ndanto=12\n
+3871	3870	176	1	prg=1\n
+3886	3870	176	2	prg=0\n
+3887	3886	172	1	above=0\nweight=45\n
+3891	3886	172	5	weight=65\nabove=0\n
+3890	3886	172	4	above=0\nweight=60\n
+3889	3886	172	3	above=0\nweight=55\n
+3888	3886	172	2	above=0\nweight=50\n
+3894	3893	173	1	danfrom=0\ndanto=0\n
+3895	3894	176	1	prg=1\n
+3896	3893	173	2	danfrom=1\ndanto=1\n
+3897	3896	176	1	prg=1\n
+3898	3893	173	3	danfrom=2\ndanto=3\n
+3899	3898	176	1	prg=1\n
+3900	3893	173	4	danfrom=4\ndanto=5\n
+3901	3900	176	1	prg=1\n
+3902	3893	173	5	danfrom=8\ndanto=9\n
+3903	3902	176	1	prg=1\n
+3904	3902	176	2	prg=0\n
+3905	3904	172	1	above=0\nweight=36\n
+3906	3904	172	2	above=0\nweight=42\n
+3907	3904	172	3	above=0\nweight=48\n
+3908	3904	172	4	above=0\nweight=54\n
+3909	3904	172	5	above=1\nweight=60\n
+3910	3904	172	6	above=0\nweight=60\n
+3911	3893	173	6	danfrom=10\ndanto=10\n
+3912	3911	176	1	prg=1\n
+3913	3893	173	7	danfrom=11\ndanto=11\n
+3914	3913	176	1	prg=1\n
+3915	3893	173	8	danfrom=2\ndanto=5\n
+3916	3915	176	1	prg=0\n
+3917	3916	172	1	above=0\nweight=57\n
+3918	3916	172	2	above=0\nweight=63\n
+3919	3916	172	3	above=0\nweight=70\n
+3920	3916	172	4	above=0\nweight=78\n
+3921	3916	172	5	weight=85\nabove=0\n
+3922	3916	172	6	above=1\nweight=85\n
+3953	3893	173	13	danfrom=13\ndanto=15\n
+3924	3893	173	9	danfrom=6\ndanto=7\n
+3925	3924	176	1	prg=1\n
+3926	3893	173	10	danfrom=6\ndanto=9\n
+3946	3926	176	1	prg=0\n
+3947	3946	172	1	above=0\nweight=57\n
+3952	3946	172	6	above=1\nweight=85\n
+3951	3946	172	5	weight=85\nabove=0\n
+3950	3946	172	4	above=0\nweight=78\n
+3949	3946	172	3	above=0\nweight=70\n
+3948	3946	172	2	above=0\nweight=63\n
+3935	3893	173	11	danfrom=12\ndanto=12\n
+3936	3935	176	1	prg=1\n
+3937	3893	173	12	danfrom=10\ndanto=12\n
+3938	3937	176	1	prg=1\n
+3939	3937	176	2	prg=0\n
+3940	3939	172	1	above=0\nweight=50\n
+3941	3939	172	2	above=0\nweight=56\n
+3942	3939	172	3	above=0\nweight=62\n
+3943	3939	172	4	weight=68\nabove=0\n
+3944	3939	172	5	above=0\nweight=75\n
+3945	3939	172	6	above=1\nweight=75\n
+3954	3953	176	1	prg=1\n
+3955	3893	173	14	danfrom=10\n
+3956	3955	176	1	prg=0\n
+3957	3956	172	1	above=0\nweight=57\n
+3958	3956	172	2	above=0\nweight=63\n
+3959	3956	172	3	above=0\nweight=70\n
+3960	3956	172	4	above=0\nweight=78\n
+3961	3956	172	5	weight=85\nabove=0\n
+3962	3956	172	6	above=1\nweight=85\n
+3963	3277	171	16	name=женщины\nagefrom=18\nsex=1\n
+3964	3963	173	1	danfrom=0\ndanto=0\n
+3965	3964	176	1	prg=1\n
+3966	3963	173	2	danfrom=1\ndanto=1\n
+3967	3966	176	1	prg=1\n
+3968	3963	173	3	danfrom=2\ndanto=3\n
+3969	3968	176	1	prg=1\n
+3970	3963	173	4	danfrom=4\ndanto=5\n
+3971	3970	176	1	prg=1\n
+3972	3963	173	5	danfrom=8\ndanto=9\n
+3973	3972	176	1	prg=1\n
+3974	3972	176	2	prg=0\n
+3975	3974	172	1	above=0\nweight=36\n
+3976	3974	172	2	above=0\nweight=42\n
+3977	3974	172	3	above=0\nweight=48\n
+3978	3974	172	4	above=0\nweight=54\n
+3979	3974	172	5	above=1\nweight=60\n
+3980	3974	172	6	above=0\nweight=60\n
+3981	3963	173	6	danfrom=10\ndanto=10\n
+3982	3981	176	1	prg=1\n
+3983	3963	173	7	danfrom=11\ndanto=11\n
+3984	3983	176	1	prg=1\n
+3985	3963	173	8	danfrom=2\ndanto=5\n
+4024	3985	176	1	prg=0\n
+4025	4024	172	1	above=0\nweight=45\n
+4029	4024	172	5	weight=68\nabove=0\n
+4028	4024	172	4	above=0\nweight=62\n
+4027	4024	172	3	above=0\nweight=56\n
+4026	4024	172	2	above=0\nweight=50\n
+3993	3963	173	9	danfrom=6\ndanto=7\n
+3994	3993	176	1	prg=1\n
+3995	3963	173	10	danfrom=6\ndanto=9\n
+4032	3995	176	1	prg=0\n
+4033	4032	172	1	above=0\nweight=45\n
+4037	4032	172	5	weight=68\nabove=0\n
+4036	4032	172	4	above=0\nweight=62\n
+4035	4032	172	3	above=0\nweight=56\n
+4034	4032	172	2	above=0\nweight=50\n
+4003	3963	173	11	danfrom=12\ndanto=12\n
+4004	4003	176	1	prg=1\n
+4005	3963	173	12	danfrom=10\ndanto=12\n
+4006	4005	176	1	prg=1\n
+4007	4005	176	2	prg=0\n
+4008	4007	172	1	above=0\nweight=50\n
+4009	4007	172	2	above=0\nweight=56\n
+4010	4007	172	3	above=0\nweight=62\n
+4011	4007	172	4	weight=68\nabove=0\n
+4012	4007	172	5	above=0\nweight=75\n
+4013	4007	172	6	above=1\nweight=75\n
+4014	3963	173	13	danfrom=13\ndanto=15\n
+4015	4014	176	1	prg=1\n
+4016	3963	173	14	danfrom=10\n
+4040	4016	176	1	prg=0\n
+4041	4040	172	1	above=0\nweight=45\n
+4045	4040	172	5	weight=68\nabove=0\n
+4044	4040	172	4	above=0\nweight=62\n
+4043	4040	172	3	above=0\nweight=56\n
+4042	4040	172	2	above=0\nweight=50\n
+4030	4024	172	6	above=0\nweight=75\n
+4031	4024	172	7	above=1\nweight=75\n
+4038	4032	172	6	above=0\nweight=75\n
+4039	4032	172	7	above=1\nweight=75\n
+4046	4040	172	6	above=0\nweight=75\n
+4047	4040	172	7	above=1\nweight=75\n
+4048	3277	171	17	name=юноши\nagefrom=5\nageto=6\nsex=0\n
+4049	3277	171	18	name=юноши\nagefrom=7\nageto=8\nsex=0\n
+4050	3277	171	19	name=юноши\nagefrom=9\nageto=9\nsex=0\n
+4051	3277	171	20	name=юноши\nagefrom=10\nageto=11\nsex=0\n
+4071	4070	176	1	prg=2\n
+4070	4067	173	2	danfrom=4\ndanto=7\n
+4069	4068	176	1	prg=2\n
+4068	4067	173	1	danfrom=0\ndanto=3\n
+4067	3277	171	21	name=юноши\nagefrom=12\nageto=13\nsex=0\n
+4057	4048	176	1	prg=2\n
+4058	4049	176	1	prg=2\n
+4059	4050	176	1	prg=2\n
+4060	4051	173	1	danfrom=0\ndanto=3\n
+4061	4060	176	1	prg=2\n
+4062	4051	173	2	danfrom=4\ndanto=7\n
+4063	4062	176	1	prg=2\n
+4064	4051	173	3	danfrom=8\n
+4066	4064	176	1	prg=2\n
+4072	4067	173	3	danfrom=8\n
+4073	4072	176	1	prg=2\n
+4074	3277	171	22	name=юниоры\nagefrom=14\nageto=17\nsex=0\n
+4075	4074	173	1	danfrom=0\ndanto=5\n
+4076	4075	176	1	prg=2\n
+4077	4074	173	2	danfrom=6\ndanto=9\n
+4078	4077	176	1	prg=2\n
+4081	3277	171	23	name=мужчины\nagefrom=18\nsex=0\n
+4082	4081	173	1	danfrom=0\ndanto=9\n
+4083	4082	176	1	prg=2\n
+4084	4081	173	2	danfrom=10\ndanto=15\n
+4085	4084	176	1	prg=2\n
+4086	3277	171	24	name=девушки\nagefrom=5\nageto=6\nsex=1\n
+4087	4086	176	1	prg=2\n
+4088	3277	171	25	name=девушки\nagefrom=7\nageto=8\nsex=1\n
+4089	4088	176	1	prg=2\n
+4090	3277	171	26	name=девушки\nagefrom=9\nageto=9\nsex=1\n
+4091	4090	176	1	prg=2\n
+4092	3277	171	27	name=девушки\nagefrom=10\nageto=11\nsex=1\n
+4093	4092	173	1	danfrom=0\ndanto=3\n
+4094	4093	176	1	prg=2\n
+4095	4092	173	2	danfrom=4\ndanto=7\n
+4096	4095	176	1	prg=2\n
+4097	4092	173	3	danfrom=8\n
+4098	4097	176	1	prg=2\n
+4099	3277	171	28	name=девушки\nagefrom=12\nageto=13\nsex=1\n
+4100	4099	173	1	danfrom=0\ndanto=3\n
+4101	4100	176	1	prg=2\n
+4102	4099	173	2	danfrom=4\ndanto=7\n
+4103	4102	176	1	prg=2\n
+4104	4099	173	3	danfrom=8\n
+4105	4104	176	1	prg=2\n
+4106	3277	171	29	name=юниорки\nagefrom=14\nageto=17\nsex=1\n
+4107	4106	173	1	danfrom=0\ndanto=5\n
+4108	4107	176	1	prg=2\n
+4109	4106	173	2	danfrom=6\ndanto=9\n
+4110	4109	176	1	prg=2\n
+4111	3277	171	30	name=женщины\nagefrom=18\nsex=1\n
+4112	4111	173	1	danfrom=0\ndanto=9\n
+4113	4112	176	1	prg=2\n
+4114	4111	173	2	danfrom=10\ndanto=15\n
+4115	4114	176	1	prg=2\n
