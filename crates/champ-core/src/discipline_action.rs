@@ -48,6 +48,23 @@ impl DqReason {
             | DqReason::ProtestDecision => DqScope::Bout,
         }
     }
+
+    /// How the opponent wins: a reason of its own keeps its way of winning, every other reason is
+    /// `OpponentDisqualified`.
+    pub fn win_method(self) -> WinMethod {
+        match self {
+            DqReason::AccumulatedPenalties => WinMethod::OpponentAccumulatedPenalties,
+            DqReason::NoShow => WinMethod::OpponentNoShow,
+            DqReason::EquipmentNotReplaced => WinMethod::OpponentEquipmentNotReplaced,
+            DqReason::CoachNotReplaced => WinMethod::OpponentCoachNotReplaced,
+            DqReason::RefusedMedicalOrders => WinMethod::OpponentRefusedMedicalOrders,
+            DqReason::OtherT38
+            | DqReason::InsultedOfficials
+            | DqReason::ConcussionOrUnconscious
+            | DqReason::WithdrewInProtest
+            | DqReason::ProtestDecision => WinMethod::OpponentDisqualified,
+        }
+    }
 }
 
 /// `origin` is required by `Bout` and `Discipline`.
@@ -63,7 +80,8 @@ pub struct Disqualification {
 }
 
 /// `decided` holds the bouts this decided. Under `Bout` scope it is the origin bout, and the
-/// entrant has lost it rather than left the division.
+/// entrant has lost it rather than left the division; it is empty when the bout already stood
+/// decided against the entrant with this method.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WithdrawalEffect {
     pub division: DivisionId,
@@ -89,7 +107,8 @@ pub struct DqWorld<'a> {
 }
 
 /// On any error the world is unchanged. Applying the same disqualification again changes nothing
-/// and reports nothing as newly withdrawn. A division not drawn yet is listed in `not_drawn`.
+/// and reports nothing as newly withdrawn; `Bout` scope lists the entrant with nothing decided. A
+/// division not drawn yet is listed in `not_drawn`.
 pub fn apply_disqualification(
     world: &mut DqWorld,
     dq: &Disqualification,
@@ -162,13 +181,12 @@ fn apply_to_bout(
             .find(|(candidate, _)| candidate.id == division.id)
             .map(|(_, bracket)| bracket)
             .ok_or(BracketError::NoSuchBout(key))?;
-        if decide_against(bracket, key, entrant)? {
-            withdrawn.push(WithdrawalEffect {
-                division: division.id,
-                entrant,
-                decided: vec![key],
-            });
-        }
+        let decided = decide_against(bracket, key, entrant, dq.reason.win_method())?;
+        withdrawn.push(WithdrawalEffect {
+            division: division.id,
+            entrant,
+            decided,
+        });
     }
     Ok(DqEffect {
         withdrawn,
@@ -178,20 +196,21 @@ fn apply_to_bout(
     })
 }
 
-/// `true` when this decided the bout, `false` when the same result was already there.
+/// The bouts this decided: `key`, or none when the same result was already there.
 fn decide_against(
     bracket: &mut Bracket,
     key: BoutKey,
     entrant: DivisionEntryId,
-) -> Result<bool, BracketError> {
+    method: WinMethod,
+) -> Result<Vec<BoutKey>, BracketError> {
     let winner = match bracket.bout_entrants(key)? {
         (Some(red), _) if red == entrant => Side::Blue,
         (_, Some(blue)) if blue == entrant => Side::Red,
         _ => return Err(BracketError::UnknownEntrant(entrant)),
     };
     let was_decided = bracket.bout(key).is_ok_and(|bout| bout.winner.is_some());
-    bracket.decide(key, winner, WinMethod::OpponentDisqualified)?;
-    Ok(!was_decided)
+    bracket.decide(key, winner, method)?;
+    Ok(if was_decided { Vec::new() } else { vec![key] })
 }
 
 /// `discipline`: the only one in scope; `None` for all of them.
@@ -216,7 +235,7 @@ fn withdraw_in_scope(
     };
     for (division, bracket) in world.brackets.iter_mut().filter(|(d, _)| in_scope(d)) {
         if let Some(entrant) = entry_of(division, person) {
-            withdraw_from_bracket(bracket, division.id, entrant, &mut effect);
+            withdraw_from_bracket(bracket, division.id, entrant, dq.reason, &mut effect);
         }
     }
     for (division, list) in world.scored.iter_mut().filter(|(d, _)| in_scope(d)) {
@@ -232,10 +251,11 @@ fn withdraw_from_bracket(
     bracket: &mut Bracket,
     division: DivisionId,
     entrant: DivisionEntryId,
+    reason: DqReason,
     effect: &mut DqEffect,
 ) {
     let place_before = places(bracket).get(&entrant).copied();
-    let Ok(decided) = bracket.withdraw_entrant(entrant, WinMethod::OpponentDisqualified) else {
+    let Ok(decided) = bracket.withdraw_entrant(entrant, reason.win_method()) else {
         effect.not_drawn.push((division, entrant));
         return;
     };
@@ -252,13 +272,17 @@ fn withdraw_from_bracket(
 }
 
 /// An entrant holding a place is left alone: `ScoredList::withdraw` is for those whose result is
-/// still open.
+/// still open. One the list does not hold goes to `not_drawn`, as with a bracket.
 fn withdraw_from_list(
     list: &mut ScoredList,
     division: DivisionId,
     entrant: DivisionEntryId,
     effect: &mut DqEffect,
 ) {
+    if !list.entrants.iter().any(|e| e.id == entrant) {
+        effect.not_drawn.push((division, entrant));
+        return;
+    }
     let placed = |list: &ScoredList| {
         list.placings()
             .into_iter()
@@ -797,7 +821,160 @@ mod tests {
         let once = brackets.clone();
         let second = apply(&mut brackets, &mut [], &[], &bout).unwrap();
         assert_eq!(brackets, once);
-        assert!(second.withdrawn.is_empty());
+        assert_eq!(
+            second.withdrawn,
+            vec![WithdrawalEffect {
+                division: DivisionId(1),
+                entrant: e(101),
+                decided: Vec::new(),
+            }]
+        );
+    }
+
+    // --- The reason keeps its way of winning (ruling P53) ---
+
+    fn for_reason(
+        reason: DqReason,
+        scope: DqScope,
+        origin: Option<(DivisionId, BoutKey)>,
+    ) -> Disqualification {
+        Disqualification {
+            reason,
+            ..dq(scope, origin)
+        }
+    }
+
+    #[test]
+    fn each_reason_has_its_win_method() {
+        for (reason, method) in [
+            (
+                DqReason::AccumulatedPenalties,
+                WinMethod::OpponentAccumulatedPenalties,
+            ),
+            (DqReason::NoShow, WinMethod::OpponentNoShow),
+            (
+                DqReason::EquipmentNotReplaced,
+                WinMethod::OpponentEquipmentNotReplaced,
+            ),
+            (
+                DqReason::CoachNotReplaced,
+                WinMethod::OpponentCoachNotReplaced,
+            ),
+            (
+                DqReason::RefusedMedicalOrders,
+                WinMethod::OpponentRefusedMedicalOrders,
+            ),
+            (DqReason::OtherT38, WinMethod::OpponentDisqualified),
+            (DqReason::InsultedOfficials, WinMethod::OpponentDisqualified),
+            (
+                DqReason::ConcussionOrUnconscious,
+                WinMethod::OpponentDisqualified,
+            ),
+            (DqReason::WithdrewInProtest, WinMethod::OpponentDisqualified),
+            (DqReason::ProtestDecision, WinMethod::OpponentDisqualified),
+        ] {
+            assert_eq!(reason.win_method(), method, "{reason:?}");
+        }
+    }
+
+    #[test]
+    fn the_reason_reaches_the_bout_under_every_scope() {
+        let key = pair(2, 0);
+        let origin = Some((DivisionId(1), key));
+        for scope in [DqScope::Bout, DqScope::Discipline, DqScope::Tournament] {
+            let mut brackets = [drawn(1, STANDARD, athletes(&[1, 2, 3, 4]))];
+            let origin = if scope == DqScope::Tournament {
+                None
+            } else {
+                origin
+            };
+            apply(
+                &mut brackets,
+                &mut [],
+                &[],
+                &for_reason(DqReason::NoShow, scope, origin),
+            )
+            .unwrap();
+            assert_eq!(
+                winning_method(&brackets[0].1, key),
+                won(Side::Blue, WinMethod::OpponentNoShow),
+                "{scope:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_waiting_withdrawal_keeps_the_method_of_its_reason() {
+        let mut brackets = [drawn(1, STANDARD, athletes(&[1, 2, 3, 4, 5, 6, 7, 8]))];
+        red_wins(&mut brackets[0].1, pair(3, 0));
+        apply(
+            &mut brackets,
+            &mut [],
+            &[],
+            &for_reason(DqReason::CoachNotReplaced, DqScope::Tournament, None),
+        )
+        .unwrap();
+        assert_eq!(
+            brackets[0].1.withdraw_methods.get(&e(101)),
+            Some(&WinMethod::OpponentCoachNotReplaced)
+        );
+    }
+
+    #[test]
+    fn a_no_show_recorded_on_the_bout_first_still_goes_in_the_journal() {
+        let key = pair(2, 0);
+        let mut brackets = [drawn(1, STANDARD, athletes(&[1, 2, 3, 4]))];
+        brackets[0]
+            .1
+            .decide(key, Side::Blue, WinMethod::OpponentNoShow)
+            .unwrap();
+        let once = brackets.clone();
+        let origin = Some((DivisionId(1), key));
+        let effect = apply(
+            &mut brackets,
+            &mut [],
+            &[],
+            &for_reason(DqReason::NoShow, DqScope::Bout, origin),
+        )
+        .unwrap();
+        assert_eq!(brackets, once);
+        assert_eq!(
+            effect.withdrawn,
+            vec![WithdrawalEffect {
+                division: DivisionId(1),
+                entrant: e(101),
+                decided: Vec::new(),
+            }]
+        );
+        // Another way of winning does not fit what the bout records.
+        assert_eq!(
+            apply(
+                &mut brackets,
+                &mut [],
+                &[],
+                &for_reason(DqReason::OtherT38, DqScope::Bout, origin),
+            ),
+            Err(BracketError::AlreadyDecided(key))
+        );
+    }
+
+    // --- A person the list does not hold ---
+
+    #[test]
+    fn a_person_missing_from_the_list_is_reported_as_not_drawn() {
+        let d = division(1, Discipline::Breaking, athletes(&[1, 2]));
+        let only_second = [d.entrants[1].id];
+        let list = ScoredList::from_order(
+            ScoredFormat::five_strikes(),
+            TiedThird::ShareTwoBronzes,
+            &only_second,
+        );
+        let mut lists = [(d, list)];
+        let before = lists.clone();
+        let effect = apply(&mut [], &mut lists, &[], &dq(DqScope::Tournament, None)).unwrap();
+        assert_eq!(effect.not_drawn, vec![(DivisionId(1), e(101))]);
+        assert_eq!(effect.withdrawn, vec![]);
+        assert_eq!(lists, before);
     }
 
     // --- Scope details ---
