@@ -4,14 +4,15 @@
 use serde::{Deserialize, Serialize};
 
 use crate::engine::{Engine, Phase};
-use crate::guesses::{TRADITIONAL_AUTOSTOP_CUE, TRADITIONAL_AUTOSTOP_ZEROES};
+use crate::guesses::{TRADITIONAL_AUTOSTOP_CUE, TRADITIONAL_START_STOPS_RUN};
 use crate::input::{IgnoreReason, Output};
-use crate::tul;
-use crate::types::{ClockTime, Side, TulLevel};
+use crate::tul::{self, TulPerformance};
+use crate::types::{ClockTime, Side, SoundCue, TulLevel};
 
 /// A stopwatch below this many whole seconds zeroes the team's score (T50 d-f, manual).
 pub const TRADITIONAL_MIN_SECONDS: u16 = 60;
-/// The stopwatch stops itself here (T50 d-f, manual).
+/// The stopwatch stops itself here (T50 d-f, manual). It counts in the seconds field past 59, the
+/// minutes stay 0: 0:00 to 0:75 (05-trad).
 pub const TRADITIONAL_MAX_SECONDS: u16 = 75;
 
 /// Red always goes first; each team has its own run.
@@ -40,8 +41,8 @@ pub(crate) fn is_running(e: &Engine) -> bool {
     )
 }
 
-/// `Start`: starts the team on the mat or stops its stopwatch. Anything else (a resume, a
-/// finished bout, another tul) is left to the common handling.
+/// `Start`: starts the team on the mat or stops its stopwatch. Anything else (a resume, a finished
+/// bout) is left to the common handling.
 pub(crate) fn on_start(e: &mut Engine, out: &mut Vec<Output>) -> Option<Result<(), IgnoreReason>> {
     let stage = stage(e)?;
     match (e.phase, stage) {
@@ -54,7 +55,9 @@ pub(crate) fn on_start(e: &mut Engine, out: &mut Vec<Output>) -> Option<Result<(
             Phase::Setup | Phase::Ready,
             TraditionalStage::BlueReady | TraditionalStage::BlueRunning,
         ) => start_run(e, Side::Blue, out),
-        (Phase::Running, TraditionalStage::RedRunning | TraditionalStage::BlueRunning) => {
+        (Phase::Running, TraditionalStage::RedRunning | TraditionalStage::BlueRunning)
+            if TRADITIONAL_START_STOPS_RUN =>
+        {
             stop_stopwatch(e, false, out);
         }
         (Phase::Running, _) => return Some(Err(IgnoreReason::NotInThisPhase)),
@@ -63,10 +66,36 @@ pub(crate) fn on_start(e: &mut Engine, out: &mut Vec<Output>) -> Option<Result<(
     Some(Ok(()))
 }
 
+/// `Stop` during a run: the stopwatch stops (05-trad 195.9, 250.5).
+pub(crate) fn stop_by_press(e: &mut Engine, out: &mut Vec<Output>) -> Result<(), IgnoreReason> {
+    if !is_running(e) {
+        return Err(IgnoreReason::NotInThisPhase);
+    }
+    stop_stopwatch(e, false, out);
+    Ok(())
+}
+
+/// `Stop` with no run on: the performance starts over from Red's run (05-trad 198.1).
+pub(crate) fn clear(e: &mut Engine) {
+    if let Some(run) = e.tul.as_mut() {
+        run.current = TulPerformance::new(run.current.number);
+    }
+    to_red_ready(e);
+    tul::show_current(e);
+}
+
 /// One second on the running stopwatch; at the limit it stops itself.
 pub(crate) fn on_second(e: &mut Engine, out: &mut Vec<Output>) {
-    let seconds = e.state.timer.total_seconds().saturating_add(1);
-    e.state.timer = ClockTime::from_seconds(seconds);
+    let seconds = e
+        .state
+        .timer
+        .total_seconds()
+        .saturating_add(1)
+        .min(TRADITIONAL_MAX_SECONDS);
+    e.state.timer = ClockTime {
+        minutes: 0,
+        seconds: seconds as u8,
+    };
     if seconds >= TRADITIONAL_MAX_SECONDS {
         stop_stopwatch(e, true, out);
     }
@@ -82,8 +111,11 @@ pub(crate) fn to_red_ready(e: &mut Engine) {
     e.phase = Phase::Ready;
 }
 
+/// 05-trad 22.5. The votes are live from here on, on the same board.
 fn start_run(e: &mut Engine, side: Side, out: &mut Vec<Output>) {
-    e.begin_round(out);
+    tul::run_clock(e);
+    tul::votes_follow_the_board(e);
+    out.push(Output::Sound(SoundCue::TulA));
     e.state.timer = ClockTime::ZERO;
     if let Some(run) = e.tul.as_mut() {
         run.level = TulLevel::One;
@@ -94,17 +126,9 @@ fn start_run(e: &mut Engine, side: Side, out: &mut Vec<Output>) {
     }
 }
 
-/// Whether both teams ran out of time: each stopwatch stopped itself at the limit, and that was
-/// not lifted by a chair's typed score. They then score 0 and perform again (owner's rule); this
-/// does not depend on the guess whether reaching the limit zeroes one team alone.
-fn both_out_of_time(stopwatch: [u16; 2], time_zeroed: [bool; 2], autostop_zeroes: bool) -> bool {
-    (0..2).all(|side| {
-        stopwatch[side] >= TRADITIONAL_MAX_SECONDS && (time_zeroed[side] || !autostop_zeroes)
-    })
-}
-
-/// The stopwatch stops, by a press or by itself at the limit. After Blue's stop the five judges
-/// vote on the sums.
+/// The stopwatch stops, by a press or by itself at the limit. A team out of time gets 0 at once, and
+/// both out of time tie and perform again (05-trad 7.1, 338.5). After Blue's stop the five judges
+/// vote on the sums, with no cue of their own.
 fn stop_stopwatch(e: &mut Engine, autostop: bool, out: &mut Vec<Output>) {
     let seconds = e.state.timer.total_seconds();
     let Some(run) = e.tul.as_mut() else {
@@ -116,38 +140,19 @@ fn stop_stopwatch(e: &mut Engine, autostop: bool, out: &mut Vec<Output>) {
         _ => return,
     };
     run.current.stopwatch[side.index()] = seconds;
-    run.current.time_zeroed[side.index()] = if autostop {
-        TRADITIONAL_AUTOSTOP_ZEROES
-    } else {
-        !time_is_valid(seconds)
-    };
+    run.current.time_zeroed[side.index()] = autostop || !time_is_valid(seconds);
     run.traditional = Some(next);
-    if next == TraditionalStage::Done
-        && both_out_of_time(
-            run.current.stopwatch,
-            run.current.time_zeroed,
-            TRADITIONAL_AUTOSTOP_ZEROES,
-        )
-    {
-        run.current.time_zeroed = [true; 2];
-    }
     e.state.flags.main_timer_running = false;
     e.phase = Phase::Ready;
     tul::show_current(e);
-    let autostop_cue = if autostop {
+    let cue = if autostop {
         TRADITIONAL_AUTOSTOP_CUE
     } else {
-        None
+        Some(SoundCue::TulC)
     };
-    if let Some(cue) = autostop_cue {
-        out.push(Output::Sound(cue));
-    }
+    out.extend(cue.map(Output::Sound));
     if next == TraditionalStage::Done {
-        // A decision that sounds the same cue as the automatic stop does not sound twice.
-        let cue = tul::conclude_on_sums(e);
-        if autostop_cue != Some(cue) {
-            out.push(Output::Sound(cue));
-        }
+        tul::conclude_on_sums(e);
     }
 }
 
@@ -155,7 +160,6 @@ fn stop_stopwatch(e: &mut Engine, autostop: bool, out: &mut Vec<Output>) {
 mod tests {
     use super::*;
     use crate::engine::*;
-    use crate::guesses::*;
     use crate::input::*;
     use crate::setup::*;
     use crate::test_support::{reason, tk};
@@ -214,12 +218,12 @@ mod tests {
         assert_eq!(stage(&e), TraditionalStage::RedReady);
         tk(&mut e, TkButton::Start);
         e.advance(Ticks(6_100));
-        assert_eq!(e.state().timer, time(1, 1));
+        assert_eq!(e.state().timer, time(0, 61));
         tk(&mut e, TkButton::Start);
         assert_eq!(stage(&e), TraditionalStage::BlueReady);
         assert_eq!(e.tul().unwrap().current.stopwatch, [61, 0]);
         e.advance(Ticks(7_000));
-        assert_eq!(e.state().timer, time(1, 1)); // frozen
+        assert_eq!(e.state().timer, time(0, 61)); // frozen
         tk(&mut e, TkButton::Start);
         assert_eq!(e.state().timer, ClockTime::ZERO);
         e.advance(Ticks(7_100));
@@ -303,23 +307,14 @@ mod tests {
         tk(&mut e, TkButton::Start);
         let out = e.advance(Ticks(7_500));
         assert_eq!(e.phase(), Phase::Ready);
-        assert_eq!(e.state().timer, time(1, 15));
+        assert_eq!(e.state().timer, time(0, 75));
         assert_eq!(stage(&e), TraditionalStage::BlueReady);
         assert_eq!(e.tul().unwrap().current.stopwatch, [75, 0]);
         assert!(!e.state().flags.main_timer_running);
-        assert_eq!(
-            e.state().red.points,
-            if TRADITIONAL_AUTOSTOP_ZEROES {
-                [0; 5]
-            } else {
-                [100; 5]
-            }
-        );
-        if let Some(cue) = TRADITIONAL_AUTOSTOP_CUE {
-            assert_eq!(count_sound(&out, cue), 1);
-        }
+        assert_eq!(e.state().red.points, [0; 5]);
+        assert_eq!(count_sound(&out, SoundCue::TulB), 1);
         e.advance(Ticks(8_000));
-        assert_eq!(e.state().timer, time(1, 15));
+        assert_eq!(e.state().timer, time(0, 75));
     }
 
     #[test]
@@ -328,21 +323,17 @@ mod tests {
         perform(&mut e, 60);
         tk(&mut e, TkButton::Start);
         let out = run_for(&mut e, 75);
-        assert_eq!(e.state().timer, time(1, 15));
+        assert_eq!(e.state().timer, time(0, 75));
         assert_eq!(e.tul().unwrap().current.stopwatch, [60, 75]);
         assert_eq!(stage(&e), TraditionalStage::Done);
         assert_eq!(e.state().red.points, [100; 5]);
-        if TRADITIONAL_AUTOSTOP_ZEROES {
-            assert_eq!(e.state().blue.points, [0; 5]);
-            assert_eq!(e.state().votes, votes(5, 0, 0));
-            assert_eq!(e.phase(), Phase::Finished);
-            assert_eq!(e.outcome(), won(Side::Red));
-            // The automatic stop and the decision are one cue, not two.
-            assert_eq!(count_sound(&out, SoundCue::Stop), 1);
-        } else {
-            assert_eq!(e.state().blue.points, [100; 5]);
-            assert_eq!(e.phase(), Phase::Awaiting(Awaiting::AnotherTul));
-        }
+        assert_eq!(e.state().blue.points, [0; 5]);
+        assert_eq!(e.state().votes, votes(5, 0, 0));
+        assert_eq!(e.phase(), Phase::Finished);
+        assert_eq!(e.outcome(), won(Side::Red));
+        // The automatic stop has its cue, the decision none.
+        assert_eq!(count_sound(&out, SoundCue::TulB), 1);
+        assert_eq!(count_sound(&out, SoundCue::Stop), 0);
     }
 
     #[test]
@@ -386,7 +377,8 @@ mod tests {
         assert_eq!(e.state().votes, votes(2, 3, 0));
         assert_eq!(e.phase(), Phase::Finished);
         assert_eq!(e.outcome(), won(Side::Red));
-        assert_eq!(count_sound(&out, SoundCue::Stop), 1);
+        assert_eq!(count_sound(&out, SoundCue::TulC), 1);
+        assert_eq!(count_sound(&out, SoundCue::Stop), 0);
         assert_eq!(e.state().red.points, [100; 5]);
         assert_eq!(e.state().blue.points, [98, 98, 100, 100, 100]);
     }
@@ -401,7 +393,8 @@ mod tests {
         assert_eq!(e.phase(), Phase::Awaiting(Awaiting::AnotherTul));
         assert_eq!(e.outcome(), None);
         assert_eq!(e.state().votes, votes(0, 5, 0));
-        assert_eq!(count_sound(&out, TUL_REPEAT_CUE), 1);
+        assert_eq!(count_sound(&out, SoundCue::TulC), 1);
+        assert_eq!(count_sound(&out, SoundCue::Stop), 0);
         tk(&mut e, TkButton::Start);
         assert_eq!(e.phase(), Phase::Ready);
         assert_eq!(stage(&e), TraditionalStage::RedReady);
@@ -470,17 +463,19 @@ mod tests {
     }
 
     #[test]
-    fn stop_in_a_run_stops_the_clock() {
+    fn stop_in_a_run_stops_the_stopwatch() {
         let mut e = tr();
         tk(&mut e, TkButton::Start);
         run_for(&mut e, 10);
-        tk(&mut e, TkButton::Stop);
+        let out = tk(&mut e, TkButton::Stop);
+        assert_eq!(count_sound(&out, SoundCue::TulC), 1);
         assert_eq!(e.phase(), Phase::Ready);
-        assert_eq!(stage(&e), TraditionalStage::RedReady);
+        assert_eq!(stage(&e), TraditionalStage::BlueReady);
         assert!(!e.state().flags.main_timer_running);
-        assert_eq!(e.state().timer, ClockTime::ZERO);
+        assert_eq!(e.state().timer, time(0, 10));
+        assert_eq!(e.tul().unwrap().current.stopwatch, [10, 0]);
         run_for(&mut e, 10);
-        assert_eq!(e.state().timer, ClockTime::ZERO);
+        assert_eq!(e.state().timer, time(0, 10));
     }
 
     #[test]
@@ -521,7 +516,7 @@ mod tests {
         assert_eq!(e.phase(), Phase::Running);
         assert_eq!(stage(&e), TraditionalStage::RedRunning);
         run_for(&mut e, 30);
-        assert_eq!(e.state().timer, time(1, 0));
+        assert_eq!(e.state().timer, time(0, 60));
         tk(&mut e, TkButton::Start);
         assert_eq!(e.tul().unwrap().current.time_zeroed, [false, false]);
         assert_eq!(e.tul().unwrap().current.stopwatch, [60, 0]);
@@ -595,7 +590,7 @@ mod tests {
     }
 
     #[test]
-    fn restored_decision_stays_decided_and_a_tie_awaits() {
+    fn a_restored_decision_goes_back_to_red_and_a_tie_awaits() {
         let mut won_bout = tr();
         perform(&mut won_bout, 60);
         perform(&mut won_bout, 59);
@@ -603,16 +598,20 @@ mod tests {
         perform(&mut tied, 30);
         perform(&mut tied, 30);
         let cases = [
-            (won_bout, Phase::Finished),
-            (tied, Phase::Awaiting(Awaiting::AnotherTul)),
+            (won_bout, Phase::Ready, TraditionalStage::RedReady),
+            (
+                tied,
+                Phase::Awaiting(Awaiting::AnotherTul),
+                TraditionalStage::Done,
+            ),
         ];
-        for (e, expected) in cases {
+        for (e, phase, expected) in cases {
             let snapshot = e.state().clone();
             for mut target in [e.clone(), tr()] {
                 target.restore(snapshot.clone());
-                assert_eq!(target.phase(), expected);
-                assert_eq!(target.outcome(), e.outcome());
-                assert_eq!(stage(&target), TraditionalStage::Done);
+                assert_eq!(target.phase(), phase);
+                assert_eq!(target.outcome(), None);
+                assert_eq!(stage(&target), expected);
                 assert_eq!(target.state().timer, snapshot.timer);
             }
         }
@@ -660,10 +659,8 @@ mod tests {
         assert_eq!(e.outcome(), None);
         assert_eq!(e.phase(), Phase::Awaiting(Awaiting::AnotherTul));
         assert_eq!(e.state().votes, votes(0, 5, 0));
-        assert_eq!(count_sound(&out, TUL_REPEAT_CUE), 1);
-        if let Some(cue) = TRADITIONAL_AUTOSTOP_CUE {
-            assert_eq!(count_sound(&out, cue), 1);
-        }
+        assert_eq!(count_sound(&out, SoundCue::TulB), 1);
+        assert_eq!(count_sound(&out, SoundCue::Stop), 0);
         tk(&mut e, TkButton::Start);
         assert_eq!(e.phase(), Phase::Ready);
         assert_eq!(stage(&e), TraditionalStage::RedReady);
@@ -695,29 +692,6 @@ mod tests {
         assert_eq!(e.phase(), Phase::Finished);
         assert_eq!(e.outcome(), won(Side::Red));
         assert_eq!(e.state().votes, votes(2, 3, 0));
-    }
-
-    #[test]
-    fn both_out_of_time_helper_ignores_the_guess() {
-        let max = TRADITIONAL_MAX_SECONDS;
-        for autostop_zeroes in [true, false] {
-            assert!(
-                both_out_of_time([max, max], [true, true], autostop_zeroes),
-                "{autostop_zeroes}"
-            );
-            // A side stopped by press under the limit is not out of time.
-            assert!(!both_out_of_time([59, max], [true, true], autostop_zeroes));
-            assert!(!both_out_of_time(
-                [max - 1, max],
-                [false, true],
-                autostop_zeroes
-            ));
-        }
-        // A typed Red lifts the zero: with autostop zeroing it is not out of time.
-        assert!(!both_out_of_time([max, max], [false, true], true));
-        assert!(!both_out_of_time([max, max], [false, false], true));
-        // Without autostop zeroing, reaching the limit is out of time whatever the flag says.
-        assert!(both_out_of_time([max, max], [false, false], false));
     }
 
     #[test]

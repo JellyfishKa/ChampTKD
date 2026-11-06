@@ -1,25 +1,38 @@
 //! Tul and team tul: levels, deductions, memory of performances, votes on each judge's sum.
+//!
+//! The stage shows in the timer's seconds (04-tul-1, 04-tul-2): 0:01 first tul, 0:02 second, 0:03
+//! result, 0:00 cleared. Team tul at its first stage showed 0:00 for the result on the device (06-team
+//! 319.7); the engine shows 0:03 in every case. Votes are live on the current board, and at the
+//! result on all five judges' sums from memory, while the fifth cell shows 00 (04-tul-2 144.9).
 
 use serde::{Deserialize, Serialize};
 
 use crate::decision::decide;
-use crate::engine::{next_after, Awaiting, Engine, Outcome, Phase, WinBy};
+use crate::engine::{next_after, Awaiting, Engine, Outcome, Phase, Resume, WinBy};
 use crate::guesses::{
-    INDIVIDUAL_TUL_LEVELS_CHANGE_SCORING, TEAM_GROSS_ZEROES_WHOLE_SCORE, TUL_ADVANCE_BUTTON,
-    TUL_BUTTON_EFFECTS, TUL_CLEAR_BUTTON, TUL_REPEAT_CUE, TUL_TIEBREAK_COUNTS_ALONE,
+    INDIVIDUAL_TUL_LEVELS_CHANGE_SCORING, TEAM_GROSS_ZEROES_WHOLE_SCORE, TUL_BUTTON_EFFECTS,
+    TUL_TIEBREAK_COUNTS_ALONE,
 };
 use crate::input::{IgnoreReason, JudgeButton, Output, TkButton, TulButton};
 use crate::penalties::{disqualification_winner, disqualify};
 use crate::timer;
 use crate::traditional::{self, TraditionalStage};
-use crate::types::{BoutState, JudgeId, Mode, Side, SoundCue, TulLevel, Votes, JUDGE_COUNT};
+use crate::types::{
+    BoutState, ClockTime, JudgeId, Mode, Side, SoundCue, TulLevel, Votes, JUDGE_COUNT,
+};
 
-/// 10.0: SP3 f, manual "все очки … в положение 10.0".
+/// 10.0 in all three modes: SP3 f, manual "все очки … в положение 10.0", confirmed by the capture of
+/// 2026-11-06 (`04-tul-1`, `05-trad`, `06-team`: 64h on the board).
 pub const TUL_START_TENTHS: u8 = 100;
 /// 0.2, SP3 f.
 pub const TUL_ERROR_STEP_TENTHS: u8 = 2;
 /// 0.5, SP4 b, SP9 c.
 pub const LEVEL_TWO_STEP_TENTHS: u8 = 5;
+/// The seconds of the result (04-tul-2 144.9).
+const RESULT_STAGE: ClockTime = ClockTime {
+    minutes: 0,
+    seconds: 3,
+};
 /// Team tul and traditional: up to 6, SP4 b.
 pub const LEVEL_ONE_CAP_TENTHS: u8 = 60;
 /// Team tul and traditional: up to 4, SP4 b.
@@ -224,6 +237,8 @@ pub(crate) fn on_judge(
         return Err(IgnoreReason::NotInThisMode);
     };
     let level = scoring_level(mode, run.level);
+    // 04-tul-2 162.2: this button only moves its press counter.
+    let counts_only = TUL_BUTTON_EFFECTS[level][button_index(pressed)] == TulEffect::Deduct(0);
     let score = &mut run.current.scores[performer.index()][judge.index()];
     if cancel {
         let presses = &mut score.presses[level][button_index(pressed)];
@@ -235,12 +250,14 @@ pub(crate) fn on_judge(
         let mut after = *score;
         let presses = &mut after.presses[level][button_index(pressed)];
         *presses = presses.saturating_add(1);
-        if after.value(mode) == score.value(mode) {
+        if !counts_only && after.value(mode) == score.value(mode) {
             return Err(IgnoreReason::AtCap);
         }
         *score = after;
     }
-    show_current(e);
+    if !counts_only {
+        show_current(e);
+    }
     Ok(())
 }
 
@@ -250,42 +267,137 @@ pub(crate) fn on_timekeeper(
     button: TkButton,
     out: &mut Vec<Output>,
 ) -> Option<Result<(), IgnoreReason>> {
-    if button == TkButton::F4 {
-        return Some(next_level(e));
-    }
-    if button == TkButton::Start && e.state.mode == Mode::TraditionalSparring {
-        if let Some(result) = traditional::on_start(e, out) {
-            return Some(result);
-        }
-    }
-    if button == TUL_CLEAR_BUTTON {
-        return Some(clear(e, out));
-    }
-    if button == TUL_ADVANCE_BUTTON && e.phase == Phase::Running {
-        end_performance(e, out);
-        return Some(Ok(()));
-    }
-    if button == TkButton::Start {
-        match e.phase {
-            Phase::Awaiting(Awaiting::AnotherTul) => {
-                another_tul(e);
+    match button {
+        TkButton::F4 => Some(next_level(e)),
+        TkButton::Start if e.state.mode == Mode::TraditionalSparring => {
+            if e.phase == Phase::Awaiting(Awaiting::AnotherTul) {
+                prepare_another_tul(e);
                 return Some(Ok(()));
             }
-            Phase::Setup | Phase::Ready => {
-                if let Some(run) = e.tul.as_mut() {
-                    run.level = TulLevel::One;
-                }
-            }
-            _ => {}
+            traditional::on_start(e, out)
         }
+        TkButton::Start => on_start(e, out),
+        TkButton::Stop => Some(on_stop(e, out)),
+        _ => None,
     }
-    None
+}
+
+/// `Start` of tul and team tul. A resume and a finished bout are left to the common handling.
+fn on_start(e: &mut Engine, out: &mut Vec<Output>) -> Option<Result<(), IgnoreReason>> {
+    match e.phase {
+        Phase::Setup | Phase::Ready => begin_stage(e),
+        Phase::Break => {
+            timer::end_break(e);
+            begin_stage(e);
+        }
+        Phase::Awaiting(Awaiting::AnotherTul) => {
+            prepare_another_tul(e);
+            begin_stage(e);
+        }
+        Phase::Running if is_last_stage(e) => clear_stage(e),
+        Phase::Running => {
+            next_performance(e);
+            e.state.timer = stage_time(e);
+        }
+        _ => return None,
+    }
+    out.push(Output::Sound(SoundCue::TulD));
+    Some(Ok(()))
+}
+
+/// `Stop` of all three modes (04-tul-2 144.9, 146.1; 05-trad 198.1, 250.5). No stage on the board and
+/// nothing to end: refused.
+fn on_stop(e: &mut Engine, out: &mut Vec<Output>) -> Result<(), IgnoreReason> {
+    match e.phase {
+        Phase::Finished => e.new_bout(),
+        Phase::Awaiting(Awaiting::AnotherTul) => prepare_another_tul(e),
+        Phase::Ready if e.state.mode == Mode::TraditionalSparring => traditional::clear(e),
+        Phase::Running
+        | Phase::Paused {
+            resume_to: Resume::Round,
+            ..
+        } => {
+            e.clear_extra_timer();
+            if e.state.mode == Mode::TraditionalSparring {
+                return traditional::stop_by_press(e, out);
+            }
+            conclude_on_sums(e);
+        }
+        _ => return Err(IgnoreReason::NotInThisPhase),
+    }
+    out.push(Output::Sound(SoundCue::TulC));
+    Ok(())
+}
+
+/// The stage this performance shows: its place in the meeting, and a tie-break is a first stage.
+fn stage_time(e: &Engine) -> ClockTime {
+    let number = e.state.round;
+    let seconds = if (1..=e.setup.tuls_per_meeting).contains(&number) {
+        number
+    } else {
+        1
+    };
+    ClockTime {
+        minutes: 0,
+        seconds,
+    }
+}
+
+/// Stage 2 comes from the seconds, so that a restored frame needs no memory to know it.
+fn is_last_stage(e: &Engine) -> bool {
+    e.state.timer.seconds >= 2
+        || e.tul
+            .as_ref()
+            .is_none_or(|run| run.current.number >= run.tuls_to_count)
+}
+
+/// `Start` at 0:00 (04-tul-2 138.9): the board keeps what stands on it, the clock is only the stage.
+/// A restored board with every cell at 00 is the device's cleared frame, and starts from 10.0
+/// (04-tul-2 146.3 to 147.3).
+fn begin_stage(e: &mut Engine) {
+    if e.state.red.points == [0; JUDGE_COUNT] && e.state.blue.points == [0; JUDGE_COUNT] {
+        clear_stage(e);
+    }
+    if let Some(run) = e.tul.as_mut() {
+        run.level = TulLevel::One;
+    }
+    e.state.timer = stage_time(e);
+    run_clock(e);
+    votes_follow_the_board(e);
+}
+
+/// The clock of a tul-like mode starts; what it shows is up to the mode.
+pub(crate) fn run_clock(e: &mut Engine) {
+    e.state.flags.main_timer_running = true;
+    e.sub_second = 0;
+    e.round_toggle_ticks = 0;
+    e.phase = Phase::Running;
+}
+
+/// `Start` at the last stage (04-tul-2 143.0, 144.0): this tul again from 10.0, the stage stays.
+fn clear_stage(e: &mut Engine) {
+    if let Some(run) = e.tul.as_mut() {
+        run.current = TulPerformance::new(run.current.number);
+        run.level = TulLevel::One;
+    }
+    show_current(e);
+}
+
+/// 04-tul-1 102.9: the votes follow the board. In the wait for another tul they are the result's, and
+/// a typed cell does not reopen it.
+pub(crate) fn votes_follow_the_board(e: &mut Engine) {
+    if e.phase != Phase::Awaiting(Awaiting::AnotherTul) {
+        e.state.votes = tul_votes(
+            &e.state.red.points.map(u16::from),
+            &e.state.blue.points.map(u16::from),
+        );
+    }
 }
 
 /// `restore`: the board becomes the current performance's deductions, presses zero, unless it is
 /// the board this run concluded on. The memory lives only as long as this engine, a snapshot does
 /// not hold it, and keeps only the performances before the snapshot's.
-pub(crate) fn rebuild_from_state(e: &mut Engine) {
+pub(crate) fn rebuild_from_state(e: &mut Engine, was_running: bool) {
     if !e.state.mode.is_tul_like() {
         e.tul = None;
         return;
@@ -303,7 +415,7 @@ pub(crate) fn rebuild_from_state(e: &mut Engine) {
     } else if run.traditional.is_none() {
         run.traditional = Some(TraditionalStage::RedReady);
     }
-    if is_concluded(&e.state) && shows_concluded_board(run, &e.state) {
+    if is_concluded(&e.state, was_running) && shows_concluded_board(run, &e.state) {
         return;
     }
     let round = e.state.round;
@@ -336,27 +448,40 @@ pub(crate) fn rebuild_from_state(e: &mut Engine) {
     }
 }
 
-/// Ruling T7d: votes reach the board only at a decision, so a snapshot holding them is concluded.
-/// Silent, like every restore.
-pub(crate) fn conclude_restored(e: &mut Engine) {
-    if is_concluded(&e.state) {
-        e.state.flags.in_break = false;
-        if let Some(run) = e.tul.as_mut().filter(|run| run.traditional.is_some()) {
-            run.traditional = Some(TraditionalStage::Done);
+/// A snapshot of a concluded bout comes back concluded, silently (T7d, with live votes since the
+/// capture of 2026-11-06). Five judges always sum to 5, so four votes are a disqualification (T9c),
+/// whatever the stage.
+pub(crate) fn conclude_restored(e: &mut Engine, was_running: bool) {
+    let disqualified = disqualification_winner(e.state.votes);
+    if disqualified.is_none() && !is_concluded(&e.state, was_running) {
+        return;
+    }
+    e.state.flags.in_break = false;
+    if let Some(run) = e.tul.as_mut().filter(|run| run.traditional.is_some()) {
+        run.traditional = Some(TraditionalStage::Done);
+    }
+    match disqualified {
+        Some(winner) => disqualify(e, winner.other(), WinBy::Disqualification),
+        // A traditional board at zero on both sides is the tie itself, whatever its votes say.
+        None if e.state.mode == Mode::TraditionalSparring => {
+            conclude(e, tul_votes(&[0; JUDGE_COUNT], &[0; JUDGE_COUNT]));
         }
-        // Ruling T9c: five judges always sum to 5, so four votes are a disqualification.
-        match disqualification_winner(e.state.votes) {
-            Some(winner) => disqualify(e, winner.other(), WinBy::Disqualification),
-            None => {
-                conclude(e, e.state.votes);
-            }
-        }
+        None => conclude(e, e.state.votes),
     }
 }
 
-fn is_concluded(state: &BoutState) -> bool {
-    let v = state.votes;
-    v.red > 0 || v.draw > 0 || v.blue > 0
+/// Tul and team tul: the result's stage. Traditional: a board at zero on both sides, not running, is
+/// the tie (05-trad 338.5). Any other stopped traditional frame cannot say whether Blue has stopped,
+/// so it is not concluded and goes back to Red's run; a decided traditional bout therefore needs the
+/// journal's `WinnerConfirmed`.
+fn is_concluded(state: &BoutState, was_running: bool) -> bool {
+    if state.mode == Mode::TraditionalSparring {
+        !was_running
+            && state.red.points == [0; JUDGE_COUNT]
+            && state.blue.points == [0; JUDGE_COUNT]
+    } else {
+        state.timer == RESULT_STAGE
+    }
 }
 
 /// Whether the snapshot is the very board this run concluded on: its performances then still add
@@ -367,13 +492,23 @@ fn shows_concluded_board(run: &TulRun, state: &BoutState) -> bool {
         run.sums(state.mode, Side::Blue),
     );
     run.current.number == state.round
-        && red.map(board_cell) == state.red.points
-        && blue.map(board_cell) == state.blue.points
+        && result_cells(state.mode, &red) == state.red.points
+        && result_cells(state.mode, &blue) == state.blue.points
         && tul_votes(&red, &blue) == state.votes
 }
 
-/// The decision on `votes`, shared with `restore`; returns the cue of a live end.
-fn conclude(e: &mut Engine, votes: Votes) -> SoundCue {
+/// The sums as the result shows them. Tul and team tul leave the fifth cell at 00 (04-tul-2 144.9),
+/// traditional sparring does not (05-trad 7.1).
+fn result_cells(mode: Mode, sums: &[u16; JUDGE_COUNT]) -> [u8; JUDGE_COUNT] {
+    let mut cells = sums.map(board_cell);
+    if mode != Mode::TraditionalSparring {
+        cells[JUDGE_COUNT - 1] = 0;
+    }
+    cells
+}
+
+/// The decision on `votes`, shared with `restore`. Silent: the capture has no cue of its own for it.
+fn conclude(e: &mut Engine, votes: Votes) {
     e.state.flags.main_timer_running = false;
     match decide(votes) {
         Some(winner) => {
@@ -382,12 +517,8 @@ fn conclude(e: &mut Engine, votes: Votes) -> SoundCue {
                 winner,
                 by: WinBy::Votes,
             });
-            SoundCue::Stop
         }
-        None => {
-            e.phase = Phase::Awaiting(Awaiting::AnotherTul);
-            TUL_REPEAT_CUE
-        }
+        None => e.phase = Phase::Awaiting(Awaiting::AnotherTul),
     }
 }
 
@@ -422,56 +553,26 @@ fn next_level(e: &mut Engine) -> Result<(), IgnoreReason> {
     Ok(())
 }
 
-/// 07-firmware-analysis 6, "в режимах туль — очистка"; manual "для обнуления очков".
-fn clear(e: &mut Engine, out: &mut Vec<Output>) -> Result<(), IgnoreReason> {
-    match e.phase {
-        Phase::Running | Phase::Ready => {
-            if let Some(run) = e.tul.as_mut() {
-                run.current = TulPerformance::new(run.current.number);
-            }
-            show_current(e);
-            if e.state.mode == Mode::TraditionalSparring {
-                traditional::to_red_ready(e);
-            }
-            Ok(())
-        }
-        Phase::Finished => {
-            timer::reset_bout(e, out);
-            Ok(())
-        }
-        _ => Err(IgnoreReason::NotInThisPhase),
-    }
-}
-
-/// The advance button while a tul runs: the next tul of the meeting, or the decision.
-fn end_performance(e: &mut Engine, out: &mut Vec<Output>) {
-    let Some(run) = e.tul.as_ref() else {
-        return;
-    };
-    if run.memory.len() - run.counted_from + 1 < usize::from(run.tuls_to_count) {
-        next_performance(e);
-        return;
-    }
-    let cue = conclude_on_sums(e);
-    out.push(Output::Sound(cue));
-}
-
-/// The votes of the five judges on the sums of the counted performances; returns the decision's cue.
-pub(crate) fn conclude_on_sums(e: &mut Engine) -> SoundCue {
+/// The votes of the five judges on the sums of the counted performances, taken from memory.
+pub(crate) fn conclude_on_sums(e: &mut Engine) {
     let mode = e.state.mode;
     let Some(run) = e.tul.as_ref() else {
-        return SoundCue::Stop;
+        return;
     };
     let (red, blue) = (run.sums(mode, Side::Red), run.sums(mode, Side::Blue));
-    e.state.red.points = red.map(board_cell);
-    e.state.blue.points = blue.map(board_cell);
+    e.state.red.points = result_cells(mode, &red);
+    e.state.blue.points = result_cells(mode, &blue);
+    if mode != Mode::TraditionalSparring {
+        e.state.timer = RESULT_STAGE;
+    }
     let current = tul_votes(&red, &blue);
     e.state.votes = current;
-    conclude(e, current)
+    conclude(e, current);
 }
 
-/// `Start` after a tie. Which tul is performed is drawn outside the engine (09 3.2).
-fn another_tul(e: &mut Engine) {
+/// After a tie, by `Start` or `Stop`: the next attempt waits at 0:00, the board at 10.0. Which tul is
+/// performed is drawn outside the engine (09 3.2).
+fn prepare_another_tul(e: &mut Engine) {
     next_performance(e);
     if let Some(run) = e.tul.as_mut() {
         if TUL_TIEBREAK_COUNTS_ALONE {
@@ -487,12 +588,12 @@ fn another_tul(e: &mut Engine) {
         blue: 0,
     };
     if e.state.mode == Mode::TraditionalSparring {
-        // They perform again: the new performance waits for Red's Start.
         traditional::to_red_ready(e);
-        return;
+    } else {
+        e.state.timer = ClockTime::ZERO;
+        e.state.flags.main_timer_running = false;
+        e.phase = Phase::Ready;
     }
-    e.state.flags.main_timer_running = true;
-    e.phase = Phase::Running;
 }
 
 /// The current performance goes to the memory; a new one starts on level one, board 10.0.
@@ -512,6 +613,7 @@ fn board_cell(sum: u16) -> u8 {
     u8::try_from(sum).unwrap_or(u8::MAX)
 }
 
+/// The board shows the current performance, and the votes follow.
 pub(crate) fn show_current(e: &mut Engine) {
     let mode = e.state.mode;
     let Some(run) = e.tul.as_ref() else {
@@ -522,13 +624,13 @@ pub(crate) fn show_current(e: &mut Engine) {
             e.state.side_mut(side).points[judge.index()] = run.current.value(mode, side, judge);
         }
     }
+    votes_follow_the_board(e);
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::engine::*;
-    use crate::guesses::*;
     use crate::input::*;
     use crate::setup::*;
     use crate::test_support::{reason, tk};
@@ -646,10 +748,11 @@ mod tests {
     }
 
     #[test]
-    fn second_button_is_a_double_step() {
+    fn second_button_changes_no_score_on_level_one() {
         let mut e = started(Mode::Tul, 1);
         td(&mut e, 2, Side::Blue, TulButton::B2);
-        assert_eq!(e.state().blue.points, [100, 96, 100, 100, 100]);
+        assert_eq!(e.state().blue.points, [100; 5]);
+        assert_eq!(e.tul().unwrap().current.scores[1][1].presses[0], [0, 1, 0]);
     }
 
     #[test]
@@ -692,22 +795,26 @@ mod tests {
 
     #[test]
     fn a_step_over_the_cap_floors_and_does_not_wrap() {
-        let mut e = started(Mode::Tul, 1);
-        for _ in 0..49 {
+        let mut e = started(Mode::TeamTul, 1);
+        for _ in 0..30 {
             td(&mut e, 1, Side::Red, TulButton::B1);
         }
-        assert_eq!(e.state().red.points[0], 2);
+        tk(&mut e, TkButton::F4);
+        for _ in 0..7 {
+            td(&mut e, 1, Side::Red, TulButton::B1);
+        }
+        assert_eq!(e.state().red.points[0], 5);
         td(&mut e, 1, Side::Red, TulButton::B2);
         assert_eq!(e.state().red.points[0], 0);
         tc(&mut e, 1, Side::Red, TulButton::B2);
-        assert_eq!(e.state().red.points[0], 2);
+        assert_eq!(e.state().red.points[0], 5);
     }
 
     #[test]
     fn nothing_counts_after_a_gross_error() {
         let mut e = started(Mode::Tul, 1);
         td(&mut e, 1, Side::Red, TulButton::B3);
-        for button in [TulButton::B1, TulButton::B2, TulButton::B3] {
+        for button in [TulButton::B1, TulButton::B3] {
             assert_eq!(
                 reason(&td(&mut e, 1, Side::Red, button)),
                 IgnoreReason::AtCap
@@ -769,7 +876,7 @@ mod tests {
     #[test]
     fn presses_are_refused_while_awaiting_and_when_finished() {
         let mut e = started(Mode::Tul, 1);
-        tk(&mut e, TkButton::Start);
+        tk(&mut e, TkButton::Stop);
         assert_eq!(e.phase(), Phase::Awaiting(Awaiting::AnotherTul));
         assert_eq!(
             reason(&td(&mut e, 1, Side::Red, TulButton::B1)),
@@ -784,7 +891,7 @@ mod tests {
         for j in 1..=2 {
             td(&mut e, j, Side::Blue, TulButton::B1);
         }
-        tk(&mut e, TkButton::Start);
+        tk(&mut e, TkButton::Stop);
         assert_eq!(e.phase(), Phase::Finished);
         assert_eq!(
             reason(&td(&mut e, 1, Side::Red, TulButton::B1)),
@@ -837,7 +944,7 @@ mod tests {
         );
 
         let mut e = started(Mode::TeamTul, 1);
-        tk(&mut e, TkButton::Start);
+        tk(&mut e, TkButton::Stop);
         assert_eq!(e.phase(), Phase::Awaiting(Awaiting::AnotherTul));
         assert_eq!(
             reason(&tk(&mut e, TkButton::F4)),
@@ -953,10 +1060,10 @@ mod tests {
     fn team_judges_score_both_sides_at_any_time() {
         let mut e = started(Mode::TeamTul, 1);
         td(&mut e, 1, Side::Red, TulButton::B1);
-        td(&mut e, 1, Side::Blue, TulButton::B2);
+        td(&mut e, 1, Side::Blue, TulButton::B1);
         td(&mut e, 1, Side::Red, TulButton::B1);
         assert_eq!(e.state().red.points[0], 96);
-        assert_eq!(e.state().blue.points[0], 96);
+        assert_eq!(e.state().blue.points[0], 98);
     }
 
     #[test]
@@ -1027,12 +1134,13 @@ mod tests {
         td(&mut e, 1, Side::Red, TulButton::B1);
         tk(&mut e, TkButton::Start);
         for j in 1..=2 {
-            td(&mut e, j, Side::Blue, TulButton::B2);
+            td(&mut e, j, Side::Blue, TulButton::B1);
         }
-        tk(&mut e, TkButton::Start);
+        tk(&mut e, TkButton::Stop);
         assert_eq!(e.state().red.points[0], 198);
-        assert_eq!(e.state().blue.points[0], 196);
-        assert_eq!(e.state().blue.points[4], 200);
+        assert_eq!(e.state().blue.points[0], 198);
+        assert_eq!(e.state().blue.points[3], 200);
+        assert_eq!(e.state().blue.points[4], 0);
     }
 
     #[test]
@@ -1040,7 +1148,8 @@ mod tests {
         let mut e = started(Mode::Tul, 2);
         td(&mut e, 1, Side::Red, TulButton::B1);
         tk(&mut e, TkButton::Start);
-        td(&mut e, 1, Side::Red, TulButton::B2);
+        td(&mut e, 1, Side::Red, TulButton::B1);
+        td(&mut e, 1, Side::Red, TulButton::B1);
         let sums = e.tul().unwrap().sums(Mode::Tul, Side::Red);
         assert_eq!(sums, [194, 200, 200, 200, 200]);
         assert_eq!(
@@ -1050,12 +1159,12 @@ mod tests {
     }
 
     #[test]
-    fn winner_finishes_with_a_stop_cue_and_a_stopped_clock() {
+    fn winner_finishes_with_the_stage_cue_and_a_stopped_clock() {
         let mut e = started(Mode::Tul, 1);
         for j in 1..=2 {
             td(&mut e, j, Side::Blue, TulButton::B1);
         }
-        let out = tk(&mut e, TkButton::Start);
+        let out = tk(&mut e, TkButton::Stop);
         assert_eq!(e.phase(), Phase::Finished);
         assert_eq!(
             e.outcome(),
@@ -1064,7 +1173,8 @@ mod tests {
                 by: WinBy::Votes
             })
         );
-        assert!(out.contains(&Output::Sound(SoundCue::Stop)));
+        assert!(out.contains(&Output::Sound(SoundCue::TulC)));
+        assert!(!out.contains(&Output::Sound(SoundCue::Stop)));
         assert!(!e.state().flags.main_timer_running);
     }
 
@@ -1079,7 +1189,7 @@ mod tests {
                 td(&mut e, j, Side::Red, TulButton::B1); // Red 5.0 at judges 4-5
             }
         }
-        tk(&mut e, TkButton::Start);
+        tk(&mut e, TkButton::Stop);
         assert_eq!(e.state().votes, votes(3, 0, 2));
         assert_eq!(
             e.outcome(),
@@ -1089,6 +1199,7 @@ mod tests {
             })
         );
         let t = |s: &SideState| s.points.iter().map(|p| *p as u16).sum::<u16>();
+        // The fifth cell is empty on the result, so the other judges show the lower total.
         assert!(t(&e.state().red) < t(&e.state().blue));
     }
 
@@ -1117,8 +1228,8 @@ mod tests {
     fn tie_means_another_tul() {
         let mut e = started(Mode::Tul, 1);
         td(&mut e, 1, Side::Red, TulButton::B1); // 0-4-1: one vote is not enough
-        let out = tk(&mut e, TkButton::Start);
-        assert!(out.contains(&Output::Sound(TUL_REPEAT_CUE)));
+        let out = tk(&mut e, TkButton::Stop);
+        assert!(out.contains(&Output::Sound(SoundCue::TulC)));
         assert_eq!(e.phase(), Phase::Awaiting(Awaiting::AnotherTul));
         assert_eq!(e.outcome(), None);
         assert!(!e.state().flags.main_timer_running);
@@ -1126,7 +1237,7 @@ mod tests {
         tk(&mut e, TkButton::Start);
         assert_eq!(e.state().round, 2);
         assert_eq!(e.state().red.points, [100; 5]);
-        assert_eq!(e.state().votes, votes(0, 0, 0));
+        assert_eq!(e.state().votes, votes(0, 5, 0));
         assert_eq!(e.phase(), Phase::Running);
         assert!(e.state().flags.main_timer_running);
         assert_eq!(e.tul().unwrap().memory.len(), 1);
@@ -1136,7 +1247,7 @@ mod tests {
     fn tiebreak_votes_on_the_new_tul_only() {
         let mut e = started(Mode::Tul, 2);
         tk(&mut e, TkButton::Start);
-        tk(&mut e, TkButton::Start);
+        tk(&mut e, TkButton::Stop);
         assert_eq!(e.phase(), Phase::Awaiting(Awaiting::AnotherTul));
         tk(&mut e, TkButton::Start);
         assert_eq!(e.state().round, 3);
@@ -1149,7 +1260,7 @@ mod tests {
         for j in 1..=2 {
             td(&mut e, j, Side::Blue, TulButton::B1);
         }
-        tk(&mut e, TkButton::Start);
+        tk(&mut e, TkButton::Stop);
         assert_eq!(
             e.outcome(),
             Some(Outcome {
@@ -1158,15 +1269,15 @@ mod tests {
             })
         );
         assert_eq!(e.state().votes, votes(2, 3, 0));
-        assert_eq!(e.state().red.points, [100; 5]);
-        assert_eq!(e.state().blue.points, [98, 98, 100, 100, 100]);
+        assert_eq!(e.state().red.points, [100, 100, 100, 100, 0]);
+        assert_eq!(e.state().blue.points, [98, 98, 100, 100, 0]);
     }
 
     #[test]
     fn a_second_tie_asks_for_yet_another_tul() {
         let mut e = started(Mode::TeamTul, 1);
         for _ in 0..3 {
-            tk(&mut e, TkButton::Start);
+            tk(&mut e, TkButton::Stop);
             assert_eq!(e.phase(), Phase::Awaiting(Awaiting::AnotherTul));
             tk(&mut e, TkButton::Start);
             assert_eq!(e.phase(), Phase::Running);
@@ -1178,13 +1289,13 @@ mod tests {
     // ---- clearing ----
 
     #[test]
-    fn stop_clears_current_tul_and_keeps_memory() {
+    fn start_at_the_last_stage_clears_current_tul_and_keeps_memory() {
         let mut e = started(Mode::Tul, 2);
         td(&mut e, 1, Side::Red, TulButton::B1);
         tk(&mut e, TkButton::Start);
-        td(&mut e, 2, Side::Blue, TulButton::B2);
+        td(&mut e, 2, Side::Blue, TulButton::B1);
         td(&mut e, 3, Side::Red, TulButton::B3);
-        let out = tk(&mut e, TkButton::Stop);
+        let out = tk(&mut e, TkButton::Start);
         assert!(!out.iter().any(|o| matches!(o, Output::Ignored { .. })));
         assert_eq!(e.state().red.points, [100; 5]);
         assert_eq!(e.state().blue.points, [100; 5]);
@@ -1198,20 +1309,9 @@ mod tests {
             98
         );
         assert_eq!(
-            reason(&tc(&mut e, 2, Side::Blue, TulButton::B2)),
+            reason(&tc(&mut e, 2, Side::Blue, TulButton::B1)),
             IgnoreReason::NothingToCancel
         );
-    }
-
-    #[test]
-    fn stop_clears_in_ready_too() {
-        let mut e = started(Mode::Tul, 1);
-        td(&mut e, 1, Side::Red, TulButton::B1);
-        tk(&mut e, TkButton::RoundAbort);
-        assert_eq!(e.phase(), Phase::Ready);
-        tk(&mut e, TkButton::Stop);
-        assert_eq!(e.state().red.points, [100; 5]);
-        assert_eq!(e.phase(), Phase::Ready);
     }
 
     #[test]
@@ -1221,10 +1321,10 @@ mod tests {
         for j in 1..=2 {
             td(&mut e, j, Side::Blue, TulButton::B1);
         }
-        tk(&mut e, TkButton::Start);
+        tk(&mut e, TkButton::Stop);
         assert_eq!(e.phase(), Phase::Finished);
         let out = tk(&mut e, TkButton::Stop);
-        assert!(out.contains(&Output::Sound(SoundCue::Stop)));
+        assert!(out.contains(&Output::Sound(SoundCue::TulC)));
         assert_eq!(e.phase(), Phase::Setup);
         assert_eq!(e.outcome(), None);
         assert_eq!(e.state().red.points, [100; 5]);
@@ -1237,27 +1337,13 @@ mod tests {
         assert_eq!(run.tuls_to_count, 2);
     }
 
-    #[test]
-    fn stop_is_refused_in_the_other_phases() {
-        let setup = BoutSetup::sparring(ROUND_PRESETS[0]).with_mode(Mode::Tul);
-        let mut in_setup = Engine::new(setup).unwrap();
-        let mut paused = started(Mode::Tul, 1);
-        tk(&mut paused, TkButton::Pause);
-        let mut awaiting = started(Mode::Tul, 1);
-        tk(&mut awaiting, TkButton::Start);
-        for e in [&mut in_setup, &mut paused, &mut awaiting] {
-            let phase = e.phase();
-            assert_eq!(reason(&tk(e, TkButton::Stop)), IgnoreReason::NotInThisPhase);
-            assert_eq!(e.phase(), phase);
-        }
-    }
-
     // ---- restore ----
 
     #[test]
     fn restore_keeps_the_board_as_deductions() {
         let mut e = started(Mode::Tul, 1);
         let mut s = e.state().clone();
+        s.timer = ClockTime::ZERO;
         s.red.points[0] = 98;
         s.round = 3;
         e.restore(s);
@@ -1315,6 +1401,7 @@ mod tests {
     fn restored_zero_floors_later_presses() {
         let mut e = started(Mode::Tul, 1);
         let mut s = e.state().clone();
+        s.timer = ClockTime::ZERO;
         s.red.points[0] = 0;
         e.restore(s);
         assert_eq!(
@@ -1332,7 +1419,7 @@ mod tests {
         for j in 1..=2 {
             td(&mut e, j, Side::Blue, TulButton::B1);
         }
-        tk(&mut e, TkButton::Start);
+        tk(&mut e, TkButton::Stop);
         assert_eq!(e.phase(), Phase::Finished);
         e
     }
@@ -1341,7 +1428,7 @@ mod tests {
         let mut e = started(Mode::Tul, 2);
         td(&mut e, 1, Side::Blue, TulButton::B1);
         tk(&mut e, TkButton::Start);
-        tk(&mut e, TkButton::Start);
+        tk(&mut e, TkButton::Stop);
         assert_eq!(e.phase(), Phase::Awaiting(Awaiting::AnotherTul));
         e
     }
@@ -1414,7 +1501,7 @@ mod tests {
         for j in 1..=2 {
             td(&mut e, j, Side::Red, TulButton::B1);
         }
-        tk(&mut e, TkButton::Start);
+        tk(&mut e, TkButton::Stop);
         assert_eq!(
             e.outcome(),
             Some(Outcome {
@@ -1422,7 +1509,7 @@ mod tests {
                 by: WinBy::Votes
             })
         );
-        assert_eq!(e.state().blue.points, [100; 5]);
+        assert_eq!(e.state().blue.points, [100, 100, 100, 100, 0]);
     }
 
     #[test]
@@ -1466,11 +1553,11 @@ mod tests {
         s.red.points[0] = 98;
         e.restore(s);
         assert_eq!(e.tul().unwrap().memory, vec![]);
-        tk(&mut e, TkButton::Start); // Ready to Running
+        tk(&mut e, TkButton::Start); // the first stage
         tk(&mut e, TkButton::Start); // the restored first tul ends
         assert_eq!(e.state().round, 2);
         assert_eq!(e.tul().unwrap().memory.len(), 1);
-        tk(&mut e, TkButton::Start); // the second tul ends
+        tk(&mut e, TkButton::Stop); // the second tul ends
         assert_eq!(e.state().red.points[0], 198);
         assert_eq!(e.state().red.points[1], 200);
     }
@@ -1505,7 +1592,7 @@ mod tests {
         assert_eq!(run.counted_from, 0);
         assert_eq!(run.tuls_to_count, 2);
         tk(&mut e, TkButton::Start);
-        tk(&mut e, TkButton::Start);
+        tk(&mut e, TkButton::Stop);
         assert_eq!(e.state().blue.points[0], 198); // the kept first tul is in the sum
     }
 
@@ -1522,7 +1609,7 @@ mod tests {
 
         // A later tie-break back to the first one: the earlier tie still stands.
         tk(&mut e, TkButton::Start);
-        tk(&mut e, TkButton::Start);
+        tk(&mut e, TkButton::Stop);
         assert_eq!(e.phase(), Phase::Awaiting(Awaiting::AnotherTul));
         tk(&mut e, TkButton::Start);
         assert_eq!(e.state().round, 4);
@@ -1544,7 +1631,7 @@ mod tests {
         frame.blue.points = [98, 98, 100, 100, 100];
         e.restore(frame);
         tk(&mut e, TkButton::Start);
-        tk(&mut e, TkButton::Start);
+        tk(&mut e, TkButton::Stop);
         assert_eq!(
             e.outcome(),
             Some(Outcome {
@@ -1565,12 +1652,6 @@ mod tests {
         assert_eq!(s.value(Mode::Tul), 0);
         assert_eq!(s.value(Mode::TeamTul), 0);
         assert_eq!(s.value(Mode::TraditionalSparring), 0);
-    }
-
-    #[test]
-    fn firmware_start_values_are_recorded_but_not_used() {
-        assert_eq!(TUL_FIRMWARE_START_TENTHS, [100, 150, 170]);
-        assert_eq!(TUL_START_TENTHS, 100);
     }
 
     #[test]

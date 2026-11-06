@@ -7,7 +7,6 @@
 //! nothing here may count presses), 6 `TECH_PAUSE_SECONDS`, 7 first-technical window length
 //! (`FIRST_TECHNICAL_WINDOW_TICKS`).
 
-use crate::input::TkButton;
 use crate::rules::DevicePointStorage;
 use crate::tul::TulEffect;
 use crate::types::SoundCue;
@@ -63,6 +62,9 @@ pub const PENALTIES_CARRY_INTO_EXTRA_TIME: bool = false;
 /// as an argument; stage 2b passes this. Confirmed by `03-sparring-2`.
 pub const DEVICE_POINT_STORAGE: DevicePointStorage = DevicePointStorage::Raw;
 
+/// Cue when the stopwatch stops itself at the limit: `DB`. Confirmed by `05-trad` 7.2, 101.9, 338.6.
+pub const TRADITIONAL_AUTOSTOP_CUE: Option<SoundCue> = Some(SoundCue::TulB);
+
 // ---- Open ----
 
 /// Technical pause length (07-firmware-analysis 4.5, key D0, "по умолчанию 1:00", marked [Г]).
@@ -117,13 +119,12 @@ pub const FIRST_TECHNICAL_ZEROES_BOARD: bool = true;
 /// ended the bout at 249.4 to 249.7.
 pub const FIRST_TECHNICAL_WINDOW_TICKS: u64 = 100;
 
-/// What each handset button does, by scoring level and button.
-/// Open question: the old press model read the buttons as 0.5, 1.0, 0 (03, handset labels); that
-/// matches level two (0.5 step, double step, whole level to zero). The firmware does not show
-/// increments (07-firmware-analysis 6: codes C0-C5, C6 is the cancel prefix). Level one follows
-/// the rules: 0.2, double step, gross. Resolved by the `BC` block at capture.
+/// What each handset button does, by scoring level and button. Level one is confirmed by `04-tul-1`
+/// and `04-tul-2`: 0.5 takes two tenths, 1.0 changes no score and only its press counter, 0 gives 0.
+/// Open question: level two was not recorded. The old press model read the buttons as 0.5, 1.0, 0
+/// (03, handset labels); that is this row: 0.5 step, double step, whole level to zero.
 pub const TUL_BUTTON_EFFECTS: [[TulEffect; 3]; 2] = [
-    [TulEffect::Deduct(2), TulEffect::Deduct(4), TulEffect::Gross],
+    [TulEffect::Deduct(2), TulEffect::Deduct(0), TulEffect::Gross],
     [
         TulEffect::Deduct(5),
         TulEffect::Deduct(10),
@@ -144,39 +145,13 @@ pub const INDIVIDUAL_TUL_LEVELS_CHANGE_SCORING: bool = false;
 /// грубую)" and does not say whether that 0 is the level's part or the whole score.
 pub const TEAM_GROSS_ZEROES_WHOLE_SCORE: bool = true;
 
-/// Firmware start values of the three tul modes (07-firmware-analysis 7: 64h, 96h, AAh). Read by
-/// nothing in this stage: the engine uses 10.0 in all three (manual, SP3, SP4 b).
-/// Open question: stage 2b checks them against the capture.
-pub const TUL_FIRMWARE_START_TENTHS: [u8; 3] = [100, 150, 170];
-
-/// The button that ends a tul.
-/// Open question: the manual's icon in "по окончании туля нажмите …" is lost.
-pub const TUL_ADVANCE_BUTTON: TkButton = TkButton::Start;
-
-/// The button that clears the current tul.
-/// Open question: the manual's icon in "по окончании туля нажмите …" is lost.
-pub const TUL_CLEAR_BUTTON: TkButton = TkButton::Stop;
-
-/// Cue when a tie asks for another tul (07-firmware-analysis 4.5, `DA`, marked [Г]).
-/// Open question: which of the tul cues sounds here is unconfirmed.
-pub const TUL_REPEAT_CUE: SoundCue = SoundCue::TulA;
-
 /// After a tie, votes come from the new tul only, not added to the earlier sums.
 /// Open question: T27 "ничья" and T28 e-g do not say.
 pub const TUL_TIEBREAK_COUNTS_ALONE: bool = true;
 
-/// Reaching `TRADITIONAL_MAX_SECONDS` zeroes the score of a team that ran out of time alone.
-/// The owner's rule settles the case of both teams out of time (both 0 and they perform again) and
-/// does not read this constant.
-/// Open question: one team out of time alone. The manual says both that over 75 s zeroes the score
-/// and that the system stops itself at 75 s. A timekeeper who has not stopped by then means the
-/// team ran over, so reaching the limit zeroes; confirmed at hardware capture.
-pub const TRADITIONAL_AUTOSTOP_ZEROES: bool = true;
-
-/// Cue when the stopwatch stops itself at the limit (07-firmware-analysis 4.5, `DA`-`DD`, marked
-/// [Г]).
-/// Open question: which of the tul cues, if any, sounds for the automatic stop is unconfirmed.
-pub const TRADITIONAL_AUTOSTOP_CUE: Option<SoundCue> = Some(SoundCue::Stop);
+/// `Start` during a traditional run stops its stopwatch, as `Stop` does.
+/// Open question: `05-trad` records only `Stop` ending a run; `false` would refuse `Start` there.
+pub const TRADITIONAL_START_STOPS_RUN: bool = true;
 
 /// The fights of absent members are not held: `fights_to_hold` is `TEAM_FIGHTS` minus the larger
 /// shortage of the two teams.

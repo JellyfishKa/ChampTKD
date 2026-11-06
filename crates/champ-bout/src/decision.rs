@@ -300,9 +300,9 @@ pub(crate) fn zero_board(e: &mut Engine) {
 /// Rulings T6c, T6d: a snapshot of a concluded bout comes back concluded, silently. The idle frame
 /// is not one, nor a board nobody has scored on that shows no votes (T6e). Both sides over the
 /// penalty limit cannot arise in a bout (`OPPONENT_CAN_LOSE_AFTER_LOSS`); Red is then checked first.
-pub(crate) fn conclude_restored(e: &mut Engine) {
+pub(crate) fn conclude_restored(e: &mut Engine, was_running: bool) {
     if e.state.mode.is_tul_like() {
-        tul::conclude_restored(e);
+        tul::conclude_restored(e, was_running);
         return;
     }
     if e.idle_round {
@@ -1103,7 +1103,7 @@ mod tests {
         assert_eq!(e.state().round, 9);
         assert_eq!(e.state().timer, ClockTime::ZERO);
 
-        // A tul-like board without votes is not concluded (ruling T7d).
+        // A tul-like board away from the result's stage is not concluded (ruling T7d).
         let mut e =
             Engine::new(BoutSetup::sparring(ROUND_PRESETS[5]).with_mode(Mode::Tul)).unwrap();
         e.restore(BoutState::blank(Mode::Tul));

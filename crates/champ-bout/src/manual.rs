@@ -963,13 +963,12 @@ mod tests {
     }
 
     #[test]
-    fn a_timer_with_sixty_seconds_or_more_is_refused_in_every_mode() {
+    fn a_timer_with_sixty_seconds_or_more_is_refused_outside_traditional() {
         let setups = [
             BoutSetup::sparring(ROUND_PRESETS[0]),
             BoutSetup::sparring(TEAM_ROUND_PRESETS[0]).with_mode(Mode::TeamSparring),
             BoutSetup::sparring(ROUND_PRESETS[0]).with_mode(Mode::Tul),
             BoutSetup::sparring(ROUND_PRESETS[0]).with_mode(Mode::TeamTul),
-            BoutSetup::sparring(ROUND_PRESETS[0]).with_mode(Mode::TraditionalSparring),
         ];
         for setup in setups {
             let mode = setup.mode;

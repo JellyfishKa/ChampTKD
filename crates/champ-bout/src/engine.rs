@@ -18,6 +18,7 @@ use crate::setup::{
 };
 use crate::team::{self, FightResult, TEAM_EXTRA_BOUT_ROUND};
 use crate::timer;
+use crate::traditional::TRADITIONAL_MAX_SECONDS;
 use crate::tul::{self, TulRun, TUL_START_TENTHS};
 use crate::types::{
     BoutState, ClockTime, JudgeId, Mode, RoundKind, Side, SoundCue, Ticks, JUDGE_COUNT,
@@ -331,6 +332,7 @@ impl Engine {
                     let score = &mut run.current.scores[side.index()][judge.index()];
                     score.presses = [[0; 3]; 2];
                     score.restored_deduction = TUL_START_TENTHS.saturating_sub(value);
+                    tul::votes_follow_the_board(self);
                 }
             }
             Edit::Remarks { side, value } => self.state.side_mut(side).remarks = value,
@@ -367,6 +369,14 @@ impl Engine {
 
     fn check_edit(&self, edit: Edit) -> Result<(), EditError> {
         match edit {
+            // 05-trad: the stopwatch counts in the seconds field, 0:00 to 0:75.
+            Edit::Timer(time)
+                if self.state.mode == Mode::TraditionalSparring && !self.state.flags.in_break =>
+            {
+                if time.minutes != 0 || u16::from(time.seconds) > TRADITIONAL_MAX_SECONDS {
+                    return Err(EditError::TimerAboveRoundLength(time));
+                }
+            }
             Edit::Timer(time) => {
                 if time.seconds >= 60 {
                     return Err(EditError::TimerNotNormalised(time));
@@ -442,6 +452,7 @@ impl Engine {
             self.tul = None;
             self.fights.clear();
         }
+        let was_running = state.flags.main_timer_running;
         self.state = state;
         self.state.flags.main_timer_running = false;
         self.state.flags.extra_timer_running = false;
@@ -487,8 +498,8 @@ impl Engine {
         };
         decision::rewindow_first_technical(self);
         team::forget_later_fights(self);
-        tul::rebuild_from_state(self);
-        decision::conclude_restored(self);
+        tul::rebuild_from_state(self, was_running);
+        decision::conclude_restored(self, was_running);
     }
 
     /// The start-of-bout board (ruling T3c): every new-bout path comes through here.

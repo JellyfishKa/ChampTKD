@@ -1,4 +1,4 @@
-//! Ticks, countdowns, round ends and the new-bout reset.
+//! Ticks, countdowns and round ends.
 
 use crate::decision::{self, FIRST_TECHNICAL_ROUND_NUMBERS};
 use crate::engine::{Awaiting, Engine, ExtraTimerKind, PauseCause, Phase, Resume};
@@ -200,12 +200,6 @@ pub(crate) fn to_ready(e: &mut Engine) {
     e.state.flags.in_break = false;
     e.state.flags.main_timer_running = false;
     e.phase = Phase::Ready;
-}
-
-/// New bout with the same setup, as the tul-like modes clear it. `now` keeps running.
-pub(crate) fn reset_bout(e: &mut Engine, out: &mut Vec<Output>) {
-    out.push(Output::Sound(SoundCue::Stop));
-    e.new_bout();
 }
 
 #[cfg(test)]
@@ -828,15 +822,15 @@ mod tests {
 
     // Traditional sparring counts up (Task 8, see traditional.rs).
     #[test]
-    fn tick_never_touches_a_zero_timer_in_tul_like_modes() {
+    fn tick_never_touches_the_stage_in_tul_like_modes() {
         for mode in [Mode::Tul, Mode::TeamTul] {
             let mut e = mode_engine(mode);
             tk(&mut e, TkButton::Start);
             assert_eq!(e.phase(), Phase::Running);
-            assert_eq!(e.state().timer, ClockTime::ZERO);
+            assert_eq!(e.state().timer, time(0, 1));
             let out = e.advance(Ticks(50_000));
             assert_eq!(e.phase(), Phase::Running);
-            assert_eq!(e.state().timer, ClockTime::ZERO);
+            assert_eq!(e.state().timer, time(0, 1));
             assert_eq!(out, vec![]);
             assert_eq!(e.state().round, 1);
         }
