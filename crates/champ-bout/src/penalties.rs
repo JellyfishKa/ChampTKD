@@ -1,5 +1,7 @@
 //! Referee handset: remarks and warnings, and the penalty disqualification.
 
+use serde::{Deserialize, Serialize};
+
 use crate::engine::{Engine, Outcome, Phase, WinBy};
 use crate::guesses::{REFEREE_REMARK_VALUE, REFEREE_WARNING_VALUE};
 use crate::input::{IgnoreReason, JudgeButton, Output};
@@ -17,7 +19,7 @@ pub const VOTES_ON_DISQUALIFICATION: u8 = 4;
 
 const COUNTER_CAP: u8 = 99;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum PenaltyKind {
     Remark,
     Warning,
@@ -119,6 +121,7 @@ fn disqualify(e: &mut Engine, loser: Side, remarks: u8, warnings: u8, out: &mut 
         Side::Blue => votes.blue = VOTES_ON_DISQUALIFICATION,
     }
     e.state.flags.main_timer_running = false;
+    e.state.flags.in_break = false;
     out.push(Output::Sound(SoundCue::Stop));
 }
 
@@ -323,6 +326,19 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    #[test]
+    fn disqualification_in_break_clears_in_break() {
+        let mut e = eng();
+        tk(&mut e, TkButton::Start);
+        e.state_mut().flags.in_break = true;
+        e.phase = Phase::Break;
+        for _ in 0..3 {
+            wn(&mut e, Side::Blue);
+        }
+        assert_eq!(e.phase(), Phase::Finished);
+        assert!(!e.state().flags.in_break);
     }
 
     #[test]
