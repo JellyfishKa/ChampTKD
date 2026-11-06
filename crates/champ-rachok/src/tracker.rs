@@ -16,6 +16,8 @@ pub const BLINK_WINDOW_MS: u64 = 800;
 const BIT_BREAK: u8 = 0x01;
 const BIT_MAIN: u8 = 0x02;
 const BIT_EXTRA: u8 = 0x04;
+/// Every cell of a fresh traditional board.
+const TRADITIONAL_START: u8 = 100;
 
 /// The mode a round field proves by itself: 37h, 38h, 39h, and 3 to 6 for team fights.
 fn proven_mode(round: u8) -> Option<Mode> {
@@ -35,21 +37,46 @@ fn clock(f: &StateFrame) -> ClockTime {
     }
 }
 
-fn empty_side(s: &SideCells) -> bool {
-    s.cells == [0; 5] && s.remarks == 0 && s.warnings == 0
-}
-
-fn side_state(s: &SideCells, mode: Mode) -> SideState {
-    let mut points = s.cells;
-    if mode == Mode::Sparring {
-        // The device shows round votes here in a break (03-sparring-2 199.6); the engine leaves it unused.
-        points[4] = 0;
-    }
+fn raw_side(s: &SideCells) -> SideState {
     SideState {
-        points,
+        points: s.cells,
         remarks: s.remarks,
         warnings: s.warnings,
     }
+}
+
+fn side_state(s: &SideCells, mode: Mode) -> SideState {
+    let mut side = raw_side(s);
+    if mode == Mode::Sparring {
+        // The device shows round votes here in a break (03-sparring-2 199.6); the engine leaves it unused.
+        side.points[4] = 0;
+    }
+    side
+}
+
+/// The board of an idle device: no penalties, and in sparring modes the timer above 0:00 with all cells
+/// zero. In tul-like modes the timer is 0:00, and traditional also rests with 100 on both sides (02-modes
+/// 77.587, 05-trad 20.606, 06-team 91.735). Only the kind of mode matters here.
+fn board_at_rest(mode: Mode, timer: ClockTime, a: &SideState, b: &SideState) -> bool {
+    let no_penalties = [a, b].iter().all(|s| s.remarks == 0 && s.warnings == 0);
+    let cells_all = |value: u8| a.points == [value; 5] && b.points == [value; 5];
+    let cells_fit =
+        cells_all(0) || (mode == Mode::TraditionalSparring && cells_all(TRADITIONAL_START));
+    let timer_fits = (timer == ClockTime::ZERO) == mode.is_tul_like();
+    no_penalties && cells_fit && timer_fits
+}
+
+/// Whether a frame, the first after a restart, shows another timer or round than the journal's last state.
+fn moved_since_journal(last: &BoutState, f: &StateFrame) -> bool {
+    let step = clock(f)
+        .total_seconds()
+        .abs_diff(last.timer.total_seconds());
+    let same_round = if last.mode.is_tul_like() {
+        proven_mode(f.round) == Some(last.mode)
+    } else {
+        f.round == last.round
+    };
+    step > 1 || !same_round
 }
 
 /// Follows the device's frames and says what changed. Nothing here counts presses: firmware differs
@@ -84,11 +111,14 @@ impl Tracker {
     pub fn resume(last: BoutState) -> Tracker {
         let flags = last.flags;
         let running = flags.main_timer_running || flags.extra_timer_running;
-        let empty = |s: &SideState| s.points == [0; 5] && s.remarks == 0 && s.warnings == 0;
+        // Idle always goes out 0-0-0, so votes mean a round was open: a pause on an empty board.
+        let votes = last.votes;
+        let round_open = running || votes.red != 0 || votes.draw != 0 || votes.blue != 0;
+        let at_rest = board_at_rest(last.mode, last.timer, &last.red, &last.blue);
         Tracker {
             team_latched: last.mode == Mode::TeamSparring,
-            round_open: running,
-            idle: !running && !flags.in_break && empty(&last.red) && empty(&last.blue),
+            round_open,
+            idle: !round_open && !flags.in_break && at_rest,
             last: Some(last),
             ..Tracker::default()
         }
@@ -150,16 +180,22 @@ impl Tracker {
     }
 
     fn on_state(&mut self, f: &StateFrame, at_ms: u64, out: &mut Vec<DeviceEvent>) {
-        let timer_jumped = self.follow_blinks(f, at_ms);
+        let moved = self.follow_blinks(f, at_ms)
+            || match self.previous {
+                Some((p, _)) => p.round != f.round,
+                None => self
+                    .last
+                    .as_ref()
+                    .is_some_and(|l| moved_since_journal(l, f)),
+            };
         let flags = Flags {
             in_break: f.flags & BIT_BREAK != 0,
             main_timer_running: Self::recent(self.main_changed_at, at_ms),
             extra_timer_running: Self::recent(self.extra_changed_at, at_ms),
         };
-        let round_changed = self.previous.is_some_and(|(p, _)| p.round != f.round);
         self.previous = Some((*f, at_ms));
 
-        self.idle = self.read_idle(f, flags, at_ms, timer_jumped || round_changed);
+        self.idle = self.read_idle(f, flags, at_ms, moved);
         let mode = self.mode_of(f);
         let (a, b) = (side_state(&f.a, mode), side_state(&f.b, mode));
         let (red, blue) = if SIDE_A_IS_RED { (a, b) } else { (b, a) };
@@ -214,20 +250,21 @@ impl Tracker {
         false
     }
 
-    /// Idle: not running, not in a break, timer above 0:00 in sparring modes, all cells and penalties
-    /// zero. Round 1 on a one-round preset equals its idle round, so a start is told by the sound and
-    /// the blink (03-sparring-5 42.761 to 42.841), and a pause on an empty board by the frames having
-    /// neither jumped nor changed round since.
+    /// Idle: not running, not in a break, the board at rest (`board_at_rest`). Round 1 on a one-round
+    /// preset equals its idle round, so a start is told by the sound and the blink (03-sparring-5 42.761
+    /// to 42.841), and a pause on an empty board by the frames having neither jumped nor changed round
+    /// since. A fresh traditional board at 0:00 is idle whatever came before: a stopwatch at 0:00 with
+    /// 100 on both sides is no pause (05-trad 198.314, reached without a jump).
     fn read_idle(&mut self, f: &StateFrame, flags: Flags, at_ms: u64, moved: bool) -> bool {
-        let timer_fits = if proven_mode(f.round).is_some_and(Mode::is_tul_like) {
-            f.minutes == 0 && f.seconds == 0
-        } else {
-            f.minutes != 0 || f.seconds != 0
-        };
-        let shape = !flags.in_break && timer_fits && empty_side(&f.a) && empty_side(&f.b);
+        // Only a tul-like round field says what kind of mode it is; the others rest the same way.
+        let kind = proven_mode(f.round).unwrap_or(Mode::Sparring);
+        let at_rest = board_at_rest(kind, clock(f), &raw_side(&f.a), &raw_side(&f.b));
+        let shape = !flags.in_break && at_rest;
+        let fresh_traditional =
+            shape && kind == Mode::TraditionalSparring && f.a.cells == [TRADITIONAL_START; 5];
         if flags.main_timer_running || flags.extra_timer_running {
             self.round_open = true;
-        } else if shape && moved && !Self::recent(self.silence_at, at_ms) {
+        } else if fresh_traditional || (shape && moved && !Self::recent(self.silence_at, at_ms)) {
             self.round_open = false;
         }
         shape && !self.round_open
@@ -672,6 +709,111 @@ mod tests {
         assert_eq!(f.t.state(), Some(f.last()));
         f.tick(BLINK_WINDOW_MS);
         assert!(!f.t.expects_traffic());
+    }
+
+    fn journal_state(mode: Mode, minutes: u8, seconds: u8, round: u8) -> BoutState {
+        let mut last = BoutState::blank(mode);
+        last.timer = ClockTime { minutes, seconds };
+        last.round = round;
+        last
+    }
+
+    #[test]
+    fn resume_keeps_a_pause_on_an_empty_board() {
+        let mut last = journal_state(Mode::TeamSparring, 0, 41, 1);
+        last.votes.draw = 4;
+        let mut f = Feed::new();
+        f.t = Tracker::resume(last);
+        assert!(f.t.bout_in_progress(), "stopped with time left");
+
+        let mut same = fr(0, 41, 1);
+        same.votes = [0, 4, 0];
+        f.frame(same, 0);
+        assert!(f.states().is_empty(), "the same board again");
+        let s = f.t.state().unwrap();
+        assert_eq!((s.mode, s.votes.draw), (Mode::TeamSparring, 4));
+        assert!(f.t.bout_in_progress());
+    }
+
+    #[test]
+    fn resume_of_an_idle_board_is_idle() {
+        let mut f = Feed::new();
+        f.t = Tracker::resume(journal_state(Mode::Sparring, 2, 0, 2));
+        assert!(!f.t.bout_in_progress());
+    }
+
+    #[test]
+    fn a_box_cleared_while_the_program_was_down_is_idle() {
+        let mut last = journal_state(Mode::Sparring, 0, 41, 1);
+        last.votes.draw = 4;
+        last.flags.main_timer_running = true;
+        let mut f = Feed::new();
+        f.t = Tracker::resume(last);
+        assert!(f.t.bout_in_progress());
+        f.frame(fr(2, 0, 2), 0);
+        assert!(!f.t.bout_in_progress());
+        assert_eq!(f.last().votes, NO_VOTES);
+    }
+
+    #[test]
+    fn a_fresh_traditional_board_is_idle() {
+        // 02-modes 77.587, 05-trad 20.606, 06-team 91.735
+        let mut fresh = fr(0, 0, 0x39);
+        fresh.a.cells = [100; 5];
+        fresh.b.cells = [100; 5];
+        fresh.votes = [0, 5, 0];
+        let mut f = Feed::new();
+        f.frame(fr(0, 0, 0x39), 0).frame(fresh, 112);
+        assert!(!f.t.bout_in_progress());
+        assert_eq!(f.last().votes, NO_VOTES);
+        assert_eq!(f.last().red.points, [100; 5]);
+
+        let resumed = Tracker::resume(f.last().clone());
+        assert!(!resumed.bout_in_progress(), "the same from the journal");
+    }
+
+    #[test]
+    fn a_fresh_traditional_board_after_a_run_is_idle() {
+        // 05-trad 198.202 to 198.314: back at 0:00 through a zero board, with no jump.
+        let mut one = fr(0, 1, 0x39);
+        one.a.cells = [100; 5];
+        one.votes = [5, 0, 0];
+        let mut blink = one;
+        blink.flags = 2;
+        let mut zeros = fr(0, 0, 0x39);
+        zeros.votes = [5, 0, 0];
+        let mut fresh = fr(0, 0, 0x39);
+        fresh.a.cells = [100; 5];
+        fresh.b.cells = [100; 5];
+        fresh.votes = [0, 5, 0];
+        let mut f = Feed::new();
+        f.frame(one, 0).frame(blink, 500).tick(BLINK_WINDOW_MS);
+        f.frame(zeros, 2000);
+        assert!(f.t.bout_in_progress());
+        f.frame(fresh, 112);
+        assert!(!f.t.bout_in_progress());
+        assert_eq!(f.last().votes, NO_VOTES);
+    }
+
+    #[test]
+    fn a_traditional_board_with_something_on_it_is_not_idle() {
+        let mut one_side = fr(0, 0, 0x39);
+        one_side.a.cells = [100; 5];
+        let mut scored = fr(0, 0, 0x39);
+        scored.a.cells = [100, 100, 100, 100, 98];
+        scored.b.cells = [100; 5];
+        let mut penalty = fr(0, 0, 0x39);
+        penalty.a.cells = [100; 5];
+        penalty.b.cells = [100; 5];
+        penalty.a.warnings = 1;
+        let mut in_tul = fr(0, 0, 0x37);
+        in_tul.a.cells = [100; 5];
+        in_tul.b.cells = [100; 5];
+        for frame in [one_side, scored, penalty, in_tul] {
+            let mut f = Feed::new();
+            f.frame(frame, 0);
+            assert!(f.t.bout_in_progress(), "{frame:?}");
+        }
     }
 
     #[test]
