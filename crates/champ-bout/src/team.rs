@@ -11,7 +11,7 @@ use crate::penalties::votes_on_disqualification;
 use crate::rule_timers::RuleClock;
 use crate::setup::{TeamSetup, TEAM_EXTRA_BOUT_SECONDS};
 use crate::timer;
-use crate::types::{BoutState, ClockTime, RoundKind, Side, SideState, TeamTally, Votes};
+use crate::types::{BoutState, ClockTime, Mode, RoundKind, Side, SideState, TeamTally, Votes};
 
 /// T32 b.
 pub const TEAM_FIGHTS: u8 = 5;
@@ -19,7 +19,8 @@ pub const TEAM_FIGHTS: u8 = 5;
 pub const TEAM_EXTRA_BOUT_ROUND: u8 = 6;
 
 /// One finished fight. `by` is how the fight itself was decided, `None` when it was tied; the match
-/// outcome is apart from it. `red` and `blue` are the board as the fight ended.
+/// outcome is apart from it. `red` and `blue` are the board as the fight ended. A first technical
+/// action that decided the match is listed under the extra bout's number.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FightResult {
     pub fight: u8,
@@ -134,7 +135,12 @@ pub(crate) fn conclude_restored_at_zero(e: &mut Engine) {
 /// Ruling T7e for fights: the ones after the snapshot did not happen. A first action shows no fight
 /// number and comes after them all.
 pub(crate) fn forget_later_fights(e: &mut Engine) {
-    if e.state.round_kind == RoundKind::FirstTechnical {
+    let first_action = e.state.round_kind == RoundKind::FirstTechnical;
+    // The first action's own entry stands only on a board that holds its majority.
+    if !first_action || decide(votes(&e.state)).is_none() {
+        e.fights.retain(|f| f.by != Some(WinBy::FirstTechnical));
+    }
+    if first_action {
         return;
     }
     let round = e.state.round;
@@ -152,6 +158,21 @@ fn shows_extra_bout_wait(state: &BoutState) -> bool {
         && state.votes == blank.votes
         && state.red == blank.red
         && state.blue == blank.blue
+}
+
+/// A first technical action decided the match: it joins the list and, unlike the fights, no tally.
+pub(crate) fn record_first_action(e: &mut Engine, given: Votes) {
+    if e.state.mode != Mode::TeamSparring {
+        return;
+    }
+    e.fights.push(FightResult {
+        fight: TEAM_EXTRA_BOUT_ROUND,
+        winner: decide(given),
+        by: Some(WinBy::FirstTechnical),
+        votes: given,
+        red: e.state.red,
+        blue: e.state.blue,
+    });
 }
 
 fn push_result(e: &mut Engine, given: Votes, by: Option<WinBy>) {
@@ -839,6 +860,72 @@ mod tests {
         pt(&mut e, 1, Side::Blue, 1);
         pt(&mut e, 2, Side::Blue, 1);
         assert_eq!(e.state().team, before);
+    }
+
+    fn first_action_won_by_blue() -> Engine {
+        let mut e = awaiting_first_action();
+        tk(&mut e, TkButton::Start);
+        pt(&mut e, 1, Side::Blue, 1);
+        pt(&mut e, 2, Side::Blue, 1);
+        e
+    }
+
+    #[test]
+    fn the_first_action_is_listed_after_the_extra_bout() {
+        let e = first_action_won_by_blue();
+        assert_eq!(e.fights().len(), 7);
+        let last = e.fights().last().unwrap();
+        assert_eq!(last.fight, TEAM_EXTRA_BOUT_ROUND);
+        assert_eq!(last.winner, Some(Side::Blue));
+        assert_eq!(last.by, Some(WinBy::FirstTechnical));
+        assert_eq!(last.votes, v(0, 2, 2));
+        assert_eq!(last.blue.points, [1, 1, 0, 0, 0]);
+        // The match outcome stays what it was.
+        assert_eq!(e.outcome(), outcome(Side::Blue, WinBy::MatchScore));
+    }
+
+    #[test]
+    fn a_first_action_sent_by_button_is_listed_without_an_extra_bout() {
+        let mut e = level_match();
+        tk(&mut e, TkButton::FirstTechnical);
+        tk(&mut e, TkButton::Start);
+        pt(&mut e, 1, Side::Red, 1);
+        pt(&mut e, 2, Side::Red, 1);
+        assert_eq!(e.fights().len(), 6);
+        assert_eq!(e.fights()[5].by, Some(WinBy::FirstTechnical));
+    }
+
+    #[test]
+    fn restoring_the_decided_first_action_does_not_list_it_twice() {
+        let mut e = first_action_won_by_blue();
+        let finished = e.state().clone();
+        e.restore(finished);
+        assert_eq!(e.phase(), Phase::Finished);
+        assert_eq!(e.fights().len(), 7);
+    }
+
+    #[test]
+    fn a_restore_from_before_the_decision_forgets_the_first_action() {
+        // The first action still undecided, then the extra bout's closing board.
+        let mut undecided = awaiting_first_action();
+        let before_extra_cleared = undecided.state().clone();
+        tk(&mut undecided, TkButton::Start);
+        pt(&mut undecided, 1, Side::Blue, 1);
+        let one_card = undecided.state().clone();
+
+        let mut e = undecided.clone();
+        pt(&mut e, 2, Side::Blue, 1);
+        assert_eq!(e.fights().len(), 7);
+        e.restore(one_card);
+        assert_eq!(e.fights().len(), 6);
+        assert_eq!(e.outcome(), None);
+        // The same win again is listed once.
+        tk(&mut e, TkButton::Start);
+        pt(&mut e, 2, Side::Blue, 1);
+        assert_eq!(e.fights().len(), 7);
+
+        e.restore(before_extra_cleared);
+        assert_eq!(e.phase(), Phase::Awaiting(Awaiting::FirstTechnical));
         assert_eq!(e.fights().len(), 6);
     }
 

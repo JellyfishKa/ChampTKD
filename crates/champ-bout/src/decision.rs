@@ -96,15 +96,37 @@ pub(crate) fn after_scoring_change(e: &mut Engine, out: &mut Vec<Output>) {
     if VOTES_UPDATED_LIVE {
         e.state.votes = current;
     }
+    check_first_technical(e, out);
+}
+
+/// A running first-technical round ends as soon as the cards hold a majority, however it was built:
+/// by a press, by an edit, or while the round stood still.
+pub(crate) fn check_first_technical(e: &mut Engine, out: &mut Vec<Output>) {
     if e.state.round_kind == RoundKind::FirstTechnical && e.phase == Phase::Running {
+        let current = votes(&e.state);
         if let Some(winner) = decide(current) {
             finish_first_technical(e, winner, current);
+            team::record_first_action(e, current);
             out.push(Output::Sound(SoundCue::Stop));
         }
     }
 }
 
-/// Silent, so that `restore` can use it; a live finish adds the cue.
+/// A card corrected during the wait the horn left: the decision is taken again, silently. Only a wait
+/// that came from the cards qualifies, not a first technical action sent by its button. A team match
+/// stays as it is: its tally closed with the fight, and the board no longer holds what it counted.
+pub(crate) fn recheck_after_the_horn(e: &mut Engine) {
+    let waiting_on_the_cards = matches!(
+        (e.phase, e.state.round_kind),
+        (Phase::Awaiting(Awaiting::ExtraRound), RoundKind::Regular)
+            | (Phase::Awaiting(Awaiting::FirstTechnical), RoundKind::Extra)
+    );
+    if e.state.mode == Mode::Sparring && waiting_on_the_cards && e.state.timer == ClockTime::ZERO {
+        end_of_last_round(e);
+    }
+}
+
+/// Silent, so that `restore` can use it; a live finish adds the cue and the team match's list entry.
 fn finish_first_technical(e: &mut Engine, winner: Side, current: Votes) {
     e.state.votes = current;
     e.state.flags.main_timer_running = false;

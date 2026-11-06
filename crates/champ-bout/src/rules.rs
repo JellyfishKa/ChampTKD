@@ -16,7 +16,7 @@ use crate::setup::BoutSetup;
 use crate::team::{
     add_votes, fights_to_hold, in_extra_bout, starting_tally, TEAM_EXTRA_BOUT_ROUND,
 };
-use crate::types::{BoutState, ClockTime, JudgeId, RoundKind, Side, TeamTally, Votes};
+use crate::types::{BoutState, ClockTime, JudgeId, Mode, RoundKind, Side, TeamTally, Votes};
 
 /// Are penalties already subtracted from the device's point cells?
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -173,7 +173,8 @@ fn pressed_points(
 
 /// The result of a sparring bout from its snapshots. An empty slice or a tul-like mode gives zeros,
 /// `Undecided` and no prompts: splitting real tul snapshots into performances waits for the capture
-/// (open question 11). A team match goes through `derive_team_match`.
+/// (open question 11). So does a team match, whose cards say nothing of the match: it goes through
+/// `derive_team_match`.
 pub fn derive(
     setup: &BoutSetup,
     storage: DevicePointStorage,
@@ -191,7 +192,7 @@ pub fn derive(
     let Some(last) = states.last() else {
         return result;
     };
-    if setup.mode.is_tul_like() {
+    if setup.mode.is_tul_like() || setup.mode == Mode::TeamSparring {
         return result;
     }
     let period = current_period(setup, storage, states);
@@ -1377,5 +1378,37 @@ mod tests {
         j.play(&[], &[1, 2]);
         j.assert_agrees();
         assert_eq!(j.derived().tally, team_tally(0, 2, 2));
+    }
+
+    #[test]
+    fn derive_reads_nothing_from_a_team_match() {
+        let mut states = worked_example();
+        states.push(fight(5, "rr--")); // a last fight whose cards alone would name a winner
+        let d = derive(&team_setup(), DevicePointStorage::Raw, &states);
+        assert_eq!(d.true_points, [[0; 4]; 2]);
+        assert_eq!(d.remarks, [0; 2]);
+        assert_eq!(d.warnings, [0; 2]);
+        assert_eq!(d.votes, NO_VOTES);
+        assert_eq!(d.device_votes, NO_VOTES);
+        assert_eq!(d.verdict, Verdict::Undecided);
+        assert!(d.prompts.is_empty());
+    }
+
+    #[test]
+    fn a_decided_first_action_keeps_the_engine_and_the_snapshots_in_step() {
+        let mut j = Journal::new(team_setup());
+        for _ in 0..5 {
+            j.play(&[], &[]);
+        }
+        j.press(TkButton::FirstTechnical);
+        j.press(TkButton::Start);
+        j.point(1, Side::Red);
+        j.point(2, Side::Red);
+        j.assert_agrees();
+        assert_eq!(j.derived().winner, Some(Side::Red));
+        assert_eq!(j.engine.outcome().map(|o| o.winner), Some(Side::Red));
+        assert_eq!(j.engine.fights().len(), 6);
+        // The first action is a fight of the engine's list, and of no tally.
+        assert_eq!(j.derived().fight_votes.len(), 5);
     }
 }

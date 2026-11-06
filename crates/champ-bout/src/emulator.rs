@@ -192,7 +192,8 @@ impl JudgingDevice for Emulator {
         }
         match cmd {
             DeviceCommand::SetupBout(setup) => {
-                if self.engine.phase() != Phase::Setup {
+                // 07 section 8: after the end of a bout the box takes a frame from the program again.
+                if !matches!(self.engine.phase(), Phase::Setup | Phase::Finished) {
                     return Err(DeviceError::BoutInProgress);
                 }
                 let mut engine = Engine::new(setup)?;
@@ -310,6 +311,34 @@ mod tests {
                 ROUND_PRESETS[1]
             ))),
             Err(DeviceError::BoutInProgress)
+        );
+    }
+
+    #[test]
+    fn setup_command_accepted_after_finish() {
+        let mut em = started();
+        em.press(Input::Timekeeper(TkButton::Start), Ticks(0));
+        em.press(pt_input(1, Side::Red, 1), Ticks(1));
+        em.press(pt_input(2, Side::Red, 1), Ticks(2));
+        em.advance(Ticks(120 * 100));
+        let start_of_round_two = Ticks(120 * 100 + 60 * 100);
+        em.advance(start_of_round_two);
+        em.press(Input::Timekeeper(TkButton::Start), start_of_round_two);
+        em.advance(Ticks(start_of_round_two.0 + 120 * 100));
+        assert_eq!(em.phase(), Phase::Finished);
+        drain(&mut em);
+        em.command(DeviceCommand::SetupBout(BoutSetup::sparring(
+            ROUND_PRESETS[1],
+        )))
+        .unwrap();
+        assert_eq!(em.phase(), Phase::Setup);
+        assert_eq!(em.engine().setup().round_seconds, ROUND_PRESETS[1].seconds);
+        assert_eq!(
+            drain(&mut em),
+            vec![
+                DeviceEvent::State(BoutState::blank(Mode::Sparring)),
+                DeviceEvent::Sound(SoundCue::FrameFromPc),
+            ]
         );
     }
 

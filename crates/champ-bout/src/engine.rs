@@ -154,6 +154,8 @@ pub enum EditError {
     RoundOutOfRange(u8),
     #[error("the timer is longer than the round")]
     TimerAboveRoundLength(ClockTime),
+    #[error("{0:?} has 60 seconds or more")]
+    TimerNotNormalised(ClockTime),
     #[error("these penalties would end the bout; use the handset button")]
     PenaltiesWouldEndBout,
     #[error("{0:?} is not a ground the operator declares")]
@@ -180,7 +182,8 @@ pub struct Engine {
     pub(crate) round_toggle_ticks: u64,
     /// Some exactly in the tul-like modes.
     pub(crate) tul: Option<TulRun>,
-    /// Finished fights of a team match, in order; the extra bout is the last when it was held.
+    /// Finished fights of a team match, in order: the extra bout when it was held, then the first
+    /// technical action when it decided the match.
     pub(crate) fights: Vec<FightResult>,
 }
 
@@ -283,10 +286,14 @@ impl Engine {
             Edit::Timer(time) => {
                 self.state.timer = time;
                 self.sub_second = 0;
+                if self.phase == Phase::Running && self.countdown_is_out() {
+                    timer::end_round(self, &mut out);
+                }
             }
             Edit::Points { side, judge, value } => {
                 self.state.side_mut(side).points[judge.index()] = value;
                 if let Some(run) = self.tul.as_mut() {
+                    run.current.lift_time_zero(side);
                     // A typed tul score replaces whatever the presses made of it (spec 5).
                     let score = &mut run.current.scores[side.index()][judge.index()];
                     score.presses = [[0; 3]; 2];
@@ -310,8 +317,9 @@ impl Engine {
                 out.push(Output::Sound(SoundCue::Stop));
             }
         }
-        if !matches!(edit, Edit::DeclareWinner { .. }) {
+        if !matches!(edit, Edit::Timer(_) | Edit::DeclareWinner { .. }) {
             decision::after_scoring_change(self, &mut out);
+            decision::recheck_after_the_horn(self);
         }
         if self.state != before {
             out.push(Output::StateChanged(self.state.clone()));
@@ -322,7 +330,10 @@ impl Engine {
     fn check_edit(&self, edit: Edit) -> Result<(), EditError> {
         match edit {
             Edit::Timer(time) => {
-                let limit = if self.phase == Phase::Break {
+                if time.seconds >= 60 {
+                    return Err(EditError::TimerNotNormalised(time));
+                }
+                let limit = if self.state.flags.in_break {
                     self.setup.break_seconds
                 } else if self.state.mode.is_tul_like()
                     || self.state.round_kind == RoundKind::FirstTechnical
@@ -475,6 +486,14 @@ impl Engine {
         self.state.flags.extra_timer_running = false;
     }
 
+    /// A round's countdown stands at 0:00. The clock of a tul-like mode or a first-technical round
+    /// is no countdown, and its 0:00 ends nothing.
+    fn countdown_is_out(&self) -> bool {
+        !self.state.mode.is_tul_like()
+            && self.state.round_kind != RoundKind::FirstTechnical
+            && self.state.timer == ClockTime::ZERO
+    }
+
     /// The length of the current round as shown on the board; 0:00 in tul-like modes and in a
     /// first-technical round.
     pub(crate) fn round_length(&self) -> ClockTime {
@@ -534,7 +553,7 @@ impl Engine {
                 Err(IgnoreReason::NotInThisPhase)
             }
             Phase::Paused { cause, resume_to } => {
-                self.resume(cause, resume_to);
+                self.resume(cause, resume_to, out);
                 Ok(())
             }
             Phase::Break if START_SKIPS_BREAK => {
@@ -553,7 +572,7 @@ impl Engine {
 
     /// A fresh `Start` of a round.
     pub(crate) fn begin_round(&mut self, out: &mut Vec<Output>) {
-        if self.state.round_kind == RoundKind::Regular && self.state.timer == ClockTime::ZERO {
+        if self.state.timer == ClockTime::ZERO {
             self.state.timer = self.round_length();
         }
         self.state.flags.main_timer_running = true;
@@ -563,9 +582,10 @@ impl Engine {
         if let Some(cue) = ROUND_START_CUE {
             out.push(Output::Sound(cue));
         }
+        decision::check_first_technical(self, out);
     }
 
-    fn resume(&mut self, cause: PauseCause, resume_to: Resume) {
+    fn resume(&mut self, cause: PauseCause, resume_to: Resume, out: &mut Vec<Output>) {
         if let PauseCause::Extra(_) = cause {
             // The fraction belongs to the cancelled timer, not to the one that resumes.
             self.sub_second = 0;
@@ -579,6 +599,13 @@ impl Engine {
             Resume::Break => Phase::Break,
             Resume::Ready => Phase::Ready,
         };
+        if resume_to == Resume::Round {
+            if self.countdown_is_out() {
+                timer::end_round(self, out);
+            } else {
+                decision::check_first_technical(self, out);
+            }
+        }
     }
 
     fn on_stop(&mut self, out: &mut Vec<Output>) -> Result<(), IgnoreReason> {

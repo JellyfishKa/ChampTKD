@@ -2,9 +2,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::diff::{apply, diff as diff_states};
 use crate::guesses::DEVICE_POINT_STORAGE;
-use crate::rules::{derive, DerivedResult};
+use crate::rules::{derive, derive_team_match, DerivedResult, TeamMatchResult};
 use crate::{
-    effective, BoutSetup, BoutState, Change, ClockTime, JudgeId, LinkEvent, ManualAction,
+    effective, BoutSetup, BoutState, Change, ClockTime, JudgeId, LinkEvent, ManualAction, Mode,
     RoundKind, Side, SideState, SoundCue, StateDiff, WinBy, VOTING_JUDGES,
 };
 
@@ -130,6 +130,16 @@ impl Journal {
         Some(derive(setup, DEVICE_POINT_STORAGE, &self.snapshots()))
     }
 
+    /// The match by its tally; None before a setup and outside a team match.
+    pub fn derived_team_match(&self) -> Option<TeamMatchResult> {
+        let setup = self.setup().filter(|s| s.mode == Mode::TeamSparring)?;
+        Some(derive_team_match(
+            setup,
+            DEVICE_POINT_STORAGE,
+            &self.snapshots(),
+        ))
+    }
+
     pub fn protocol(&self) -> Protocol {
         let mut rows = Vec::new();
         let mut first = true;
@@ -153,17 +163,25 @@ impl Journal {
             }
             first = false;
         }
-        let outcome = self.records.iter().rev().find_map(|r| match &r.body {
-            RecordBody::Operator(OperatorAction::WinnerConfirmed { winner, by }) => {
-                Some((*winner, *by))
-            }
-            _ => None,
-        });
+        // The later of a confirmation and a cancellation stands.
+        let outcome = self
+            .records
+            .iter()
+            .rev()
+            .find_map(|r| match &r.body {
+                RecordBody::Operator(OperatorAction::WinnerConfirmed { winner, by }) => {
+                    Some(Some((*winner, *by)))
+                }
+                RecordBody::Operator(OperatorAction::ResultCancelled) => Some(None),
+                _ => None,
+            })
+            .flatten();
         Protocol {
             setup: self.setup().cloned(),
             rows,
             outcome,
             derived: self.derived(),
+            derived_team: self.derived_team_match(),
         }
     }
 
@@ -233,13 +251,15 @@ pub struct ProtocolRow {
 }
 
 /// One row per scoring snapshot (and the first), the operator's confirmed winner, and the
-/// true result next to the device's: the winner stays whatever the operator confirmed.
+/// true result next to the device's: the winner stays whatever the operator confirmed. A team
+/// match has its true result in `derived_team`; its `derived` stays `Undecided`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Protocol {
     pub setup: Option<BoutSetup>,
     pub rows: Vec<ProtocolRow>,
     pub outcome: Option<(Side, WinBy)>,
     pub derived: Option<DerivedResult>,
+    pub derived_team: Option<TeamMatchResult>,
 }
 
 #[cfg(test)]
@@ -580,5 +600,91 @@ mod tests {
         }
         let text = serde_json::to_string(&j).unwrap();
         assert_eq!(serde_json::from_str::<Journal>(&text).unwrap(), j);
+    }
+
+    /// A closed fight's board: one card per voter, `r` for Red, `b` for Blue, else level.
+    fn team_fight(round: u8, votes: &str) -> BoutState {
+        let mut st = BoutState::blank(Mode::TeamSparring);
+        st.round = round;
+        for (i, c) in votes.chars().enumerate() {
+            match c {
+                'r' => st.red.points[i] = 1,
+                'b' => st.blue.points[i] = 1,
+                _ => {}
+            }
+        }
+        st
+    }
+
+    /// PR p. 74-75: 1-1-2, 3-1-0, 1-2-1, 1-0-3, 1-3-0 gives 7 : 6.
+    fn team_journal() -> Journal {
+        let mut j = Journal::new();
+        j.record_setup(
+            UnixMillis(1),
+            BoutSetup::sparring(TEAM_ROUND_PRESETS[0]).with_mode(Mode::TeamSparring),
+        );
+        let fights = ["r-bb", "rrr-", "r--b", "rbbb", "r---"];
+        for (i, votes) in fights.iter().enumerate() {
+            let round = i as u8 + 1;
+            j.record_snapshot(UnixMillis(i64::from(round) + 1), team_fight(round, votes));
+        }
+        j
+    }
+
+    #[test]
+    fn a_team_match_is_derived_by_its_tally_and_not_by_its_last_fight() {
+        let j = team_journal();
+        let derived = j.derived().unwrap();
+        assert_eq!(derived.verdict, Verdict::Undecided);
+        assert_eq!(
+            derived.votes,
+            Votes {
+                red: 0,
+                draw: 0,
+                blue: 0
+            }
+        );
+        assert!(derived.prompts.is_empty());
+        let team = j.derived_team_match().unwrap();
+        assert_eq!(
+            team.tally,
+            TeamTally {
+                red: 7,
+                blue: 6,
+                draws: 7
+            }
+        );
+        assert_eq!(team.winner, Some(Side::Red));
+        let p = j.protocol();
+        assert_eq!(p.derived, Some(derived));
+        assert_eq!(p.derived_team, Some(team));
+    }
+
+    #[test]
+    fn only_a_team_match_has_a_team_result() {
+        assert_eq!(Journal::new().derived_team_match(), None);
+        assert_eq!(Journal::new().protocol().derived_team, None);
+        let j = four_snapshot_journal();
+        assert_eq!(j.derived_team_match(), None);
+        assert_eq!(j.protocol().derived_team, None);
+    }
+
+    fn confirmed(winner: Side) -> OperatorAction {
+        OperatorAction::WinnerConfirmed {
+            winner,
+            by: WinBy::Votes,
+        }
+    }
+
+    #[test]
+    fn a_cancelled_result_leaves_the_protocol_without_a_winner() {
+        let mut j = Journal::new();
+        j.record_setup(UnixMillis(1), setup());
+        j.record_operator(UnixMillis(2), confirmed(Side::Red));
+        assert_eq!(j.protocol().outcome, Some((Side::Red, WinBy::Votes)));
+        j.record_operator(UnixMillis(3), OperatorAction::ResultCancelled);
+        assert_eq!(j.protocol().outcome, None);
+        j.record_operator(UnixMillis(4), confirmed(Side::Blue));
+        assert_eq!(j.protocol().outcome, Some((Side::Blue, WinBy::Votes)));
     }
 }

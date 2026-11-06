@@ -43,7 +43,7 @@ pub const JUDGE_COUNT: usize = 5;
 #[serde(try_from = "u8", into = "u8")]
 pub struct JudgeId(u8);
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, thiserror::Error)]
 #[error("judge number {0} is outside 1..=5")]
 pub struct JudgeIdOutOfRange(pub u8);
 
@@ -476,5 +476,12 @@ mod tests {
         let s = BoutState::blank(Mode::Tul);
         let j = serde_json::to_string(&s).unwrap();
         assert_eq!(serde_json::from_str::<BoutState>(&j).unwrap(), s);
+    }
+
+    #[test]
+    fn judge_id_error_serde_round_trip() {
+        let e = JudgeIdOutOfRange(9);
+        let j = serde_json::to_string(&e).unwrap();
+        assert_eq!(serde_json::from_str::<JudgeIdOutOfRange>(&j).unwrap(), e);
     }
 }

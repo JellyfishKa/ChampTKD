@@ -118,6 +118,17 @@ impl TulPerformance {
         }
     }
 
+    /// An operator's typed score is the chair's decision, and lifts the time penalty of that
+    /// performer. The cards not typed stay at the 0 they show, whatever their presses were.
+    pub(crate) fn lift_time_zero(&mut self, side: Side) {
+        if std::mem::take(&mut self.time_zeroed[side.index()]) {
+            self.scores[side.index()] = [JudgeTulScore {
+                presses: [[0; 3]; 2],
+                restored_deduction: TUL_START_TENTHS,
+            }; JUDGE_COUNT];
+        }
+    }
+
     pub fn value(&self, mode: Mode, side: Side, judge: JudgeId) -> u8 {
         if self.time_zeroed[side.index()] {
             return 0;
