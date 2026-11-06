@@ -10,6 +10,7 @@ pub mod grouping;
 pub mod ids;
 pub mod qual;
 pub mod scheme;
+pub mod scored;
 pub mod text;
 pub mod tournament;
 pub mod tul;
@@ -50,6 +51,10 @@ pub use qual::{QualKind, QualRange, Qualification};
 pub use scheme::{
     AgeGroup, Category, CategoryScheme, Reporting, RoundRules, SchemeError, SparringTieBreak,
     TulFormat, TulsPerMeeting,
+};
+pub use scored::{
+    LeaderboardRow, Limb, RequiredReround, ReroundBasis, ScoredEntrant, ScoredError, ScoredList,
+    ScoredPlacing, ScoredRound, ScoredRow, StrikeResult,
 };
 pub use text::{tidy_name, MatchKey};
 pub use tournament::{
