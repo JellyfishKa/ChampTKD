@@ -24,9 +24,19 @@ pub struct LogGuard {
 const PANIC_FILE: &str = "panic.log";
 const PANIC_MAX_BYTES: u64 = 256 * 1024;
 
-/// Appends `message` to `panic.log` in `dir`, synchronously. The file is
-/// restarted when it grows past `PANIC_MAX_BYTES`.
+/// Appends `message` to `panic.log` in `dir`, synchronously, as one entry
+/// `[UTC timestamp vVERSION] message`. The directory is created if missing.
+/// The file is restarted when it grows past `PANIC_MAX_BYTES`.
 pub fn append_panic(dir: &Path, message: &str) -> io::Result<()> {
+    fs::create_dir_all(dir)?;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    let entry = format!(
+        "[{} v{}] {message}",
+        format_utc(now),
+        env!("CARGO_PKG_VERSION")
+    );
     let path = dir.join(PANIC_FILE);
     let too_big = fs::metadata(&path)
         .map(|m| m.len() >= PANIC_MAX_BYTES)
@@ -36,12 +46,34 @@ pub fn append_panic(dir: &Path, message: &str) -> io::Result<()> {
     } else {
         OpenOptions::new().create(true).append(true).open(&path)?
     };
-    f.write_all(message.as_bytes())?;
+    f.write_all(entry.as_bytes())?;
     f.write_all(
         b"
 ",
     )?;
     f.sync_all()
+}
+
+/// Formats Unix seconds as `YYYY-MM-DDTHH:MM:SSZ` (UTC, proleptic Gregorian).
+fn format_utc(secs: u64) -> String {
+    let days = (secs / 86_400) as i64;
+    let rem = secs % 86_400;
+    // Civil-from-days (H. Hinnant's algorithm).
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    format!(
+        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}Z",
+        rem / 3_600,
+        rem % 3_600 / 60,
+        rem % 60
+    )
 }
 
 /// Parses `champtkd.<index>.log` into its numeric index.
@@ -64,14 +96,25 @@ fn log_files(dir: &Path) -> io::Result<Vec<(u64, PathBuf)>> {
     Ok(files)
 }
 
-/// Deletes the oldest log files beyond `LOG_MAX_FILES`.
+/// Deletes the oldest log files beyond `LOG_MAX_FILES`. A file that cannot be
+/// deleted (for example one held open) is skipped and the next-oldest is
+/// deleted instead; the first such error is returned after all attempts.
 pub fn prune(dir: &Path) -> io::Result<()> {
     let files = log_files(dir)?;
-    let excess = files.len().saturating_sub(LOG_MAX_FILES);
-    for (_, path) in files.into_iter().take(excess) {
-        fs::remove_file(path)?;
+    let mut excess = files.len().saturating_sub(LOG_MAX_FILES);
+    let mut first_error = None;
+    for (_, path) in files {
+        if excess == 0 {
+            break;
+        }
+        match fs::remove_file(&path) {
+            Ok(()) => excess -= 1,
+            Err(e) => {
+                first_error.get_or_insert(e);
+            }
+        }
     }
-    Ok(())
+    first_error.map_or(Ok(()), Err)
 }
 
 /// Writer that starts a new numbered file once the current one reaches `max_bytes`.
@@ -141,7 +184,8 @@ impl Write for SizeRotatingWriter {
 /// Starts logging into `dir` (created if missing) and prunes old files.
 pub fn init(dir: &Path) -> io::Result<LogGuard> {
     fs::create_dir_all(dir)?;
-    prune(dir)?;
+    // Best effort: one undeletable old file must not disable logging.
+    let _ = prune(dir);
     let writer = SizeRotatingWriter::new(dir, LOG_MAX_FILE_BYTES)?;
     // A new file may have been created; keep the count within bounds.
     let _ = prune(dir);
@@ -164,12 +208,10 @@ mod tests {
         append_panic(d.path(), "first").unwrap();
         append_panic(d.path(), "second").unwrap();
         let text = std::fs::read_to_string(d.path().join("panic.log")).unwrap();
-        assert_eq!(
-            text,
-            "first
-second
-"
-        );
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines.len(), 2);
+        assert!(lines[0].ends_with("first"));
+        assert!(lines[1].ends_with("second"));
     }
     #[test]
     fn append_panic_restarts_oversized_file() {
@@ -181,11 +223,8 @@ second
         .unwrap();
         append_panic(d.path(), "fresh").unwrap();
         let text = std::fs::read_to_string(d.path().join("panic.log")).unwrap();
-        assert_eq!(
-            text,
-            "fresh
-"
-        );
+        assert_eq!(text.lines().count(), 1);
+        assert!(text.trim_end().ends_with("fresh"));
     }
     #[test]
     fn written_line_is_on_disk_without_dropping_writer() {
@@ -224,6 +263,70 @@ second
         assert!(!d.path().join("champtkd.001.log").exists());
         assert!(d.path().join("champtkd.002.log").exists());
         assert!(d.path().join("settings.json").exists());
+    }
+    #[test]
+    fn prune_continues_past_an_undeletable_file() {
+        let d = tempfile::tempdir().unwrap();
+        // A non-empty directory with a log name cannot be removed by remove_file.
+        let stuck = d.path().join("champtkd.000.log");
+        std::fs::create_dir(&stuck).unwrap();
+        std::fs::write(stuck.join("keep"), b"x").unwrap();
+        for i in 1..13 {
+            std::fs::write(d.path().join(format!("champtkd.{i:03}.log")), b"x").unwrap();
+        }
+        assert!(prune(d.path()).is_err());
+        assert_eq!(log_files(d.path()).unwrap().len(), LOG_MAX_FILES);
+        assert!(stuck.exists());
+        assert!(!d.path().join("champtkd.001.log").exists());
+        assert!(!d.path().join("champtkd.003.log").exists());
+    }
+    #[cfg(windows)]
+    #[test]
+    fn prune_and_init_survive_a_file_held_open() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let d = tempfile::tempdir().unwrap();
+        for i in 0..14 {
+            std::fs::write(d.path().join(format!("champtkd.{i:06}.log")), b"x").unwrap();
+        }
+        // share_mode(0) forbids deleting the file while the handle is open.
+        let _held = OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(d.path().join("champtkd.000000.log"))
+            .unwrap();
+        assert!(prune(d.path()).is_err());
+        assert_eq!(log_files(d.path()).unwrap().len(), LOG_MAX_FILES);
+        assert!(init(d.path()).is_ok());
+        assert!(d.path().join("champtkd.000000.log").exists());
+    }
+    #[test]
+    fn many_rotations_keep_the_file_count_bounded() {
+        let d = tempfile::tempdir().unwrap();
+        let mut w = SizeRotatingWriter::new(d.path(), 50).unwrap();
+        for _ in 0..200 {
+            w.write_all(&[b'a'; 40]).unwrap();
+            assert!(log_files(d.path()).unwrap().len() <= LOG_MAX_FILES);
+        }
+        assert_eq!(log_files(d.path()).unwrap().len(), LOG_MAX_FILES);
+    }
+    #[test]
+    fn append_panic_creates_missing_dir_and_stamps_entry() {
+        let d = tempfile::tempdir().unwrap();
+        let dir = d.path().join("not").join("yet");
+        append_panic(&dir, "boom").unwrap();
+        let text = std::fs::read_to_string(dir.join("panic.log")).unwrap();
+        let line = text.lines().next().unwrap();
+        assert!(line.starts_with('['), "{line}");
+        assert!(
+            line.contains(concat!(" v", env!("CARGO_PKG_VERSION"), "] boom")),
+            "{line}"
+        );
+    }
+    #[test]
+    fn format_utc_known_values() {
+        assert_eq!(format_utc(0), "1970-01-01T00:00:00Z");
+        assert_eq!(format_utc(951_782_400), "2000-02-29T00:00:00Z");
+        assert_eq!(format_utc(1_767_225_599), "2025-12-31T23:59:59Z");
     }
     #[test]
     fn init_works_in_cyrillic_path() {
