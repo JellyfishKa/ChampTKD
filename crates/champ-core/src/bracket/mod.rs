@@ -123,7 +123,7 @@ pub enum Outcome {
     Walkover,
     /// Removed from this bracket (Task 17): the opponent wins when known.
     Withdrawn,
-    /// Nobody will occupy this slot: both feeders disqualified (Task 18).
+    /// Nobody will occupy this slot: no feeder can send anyone (Tasks 17, 18).
     Vacant,
 }
 
@@ -183,6 +183,9 @@ pub struct Bracket {
     pub tul_changes: Vec<TulCountChange>,
     /// `None` for a standard bracket.
     pub festival: Option<FestivalLayout>,
+    /// How the opponent of a `Withdrawn` slot wins once it is known (ruling P13); used up when the
+    /// bout decides itself.
+    pub withdraw_methods: BTreeMap<DivisionEntryId, WinMethod>,
 }
 
 /// A `BTreeMap` with enum keys fails in serde_json, so `bouts` is a sequence of pairs (ruling P10).
@@ -281,6 +284,7 @@ impl Bracket {
             bouts: BTreeMap::new(),
             tul_changes: Vec::new(),
             festival: None,
+            withdraw_methods: BTreeMap::new(),
         }
     }
 
@@ -398,6 +402,7 @@ impl Bracket {
             for r in held {
                 next.set_slot(r, Slot::EMPTY);
             }
+            next.withdraw_methods.remove(&e);
         })
     }
 
@@ -459,8 +464,9 @@ impl Bracket {
     }
 
     /// Manual toggle per division, off by default [З]. A played third-place bout cannot be turned
-    /// off, decided or not: its record would be lost. A festival bracket whose round 2 are part
-    /// finals has no semifinals to take the bout from.
+    /// off, decided or not: its record would be lost; nor one with a withdrawn side, whose
+    /// withdrawal would be. A festival bracket whose round 2 are part finals has no semifinals to
+    /// take the bout from.
     pub fn set_third_place_match(&mut self, on: bool) -> Result<(), BracketError> {
         let part_finals_in_round_two = self.festival.as_ref().is_some_and(|f| f.main_round == 1);
         if self.depth < 2 || part_finals_in_round_two {
@@ -471,7 +477,9 @@ impl Bracket {
                 self.third_place = Some([self.semifinal_loser(0), self.semifinal_loser(1)]);
             }
         } else {
-            if self.bouts.get(&BoutKey::ThirdPlace).is_some_and(is_played) {
+            if self.bouts.get(&BoutKey::ThirdPlace).is_some_and(is_played)
+                || self.third_place_has_withdrawn_side()
+            {
                 return Err(BracketError::AlreadyDecided(BoutKey::ThirdPlace));
             }
             self.third_place = None;
@@ -494,8 +502,9 @@ impl Bracket {
     }
 
     /// Counts with the predicate of the canonical numbering (ruling P9). `NoSuchBout` out of range,
-    /// for a walkover pair, and for `ThirdPlace` unless it is enabled over two real semifinals. A
-    /// bout of a festival part is positioned inside its part: its stage counts from the part's top.
+    /// for a walkover pair, and for `ThirdPlace` unless it is enabled over two real semifinals with
+    /// no `Withdrawn` side: such a semifinal gives no loser (ruling P15). A bout of a festival part
+    /// is positioned inside its part: its stage counts from the part's top.
     pub fn bout_position(&self, key: BoutKey) -> Result<BoutPosition, BracketError> {
         let real = self.real_pairs();
         let in_round = |wanted: u8| {
@@ -507,7 +516,11 @@ impl Bracket {
             |wanted: u8| in_round(wanted).filter(move |&&k| self.bout_part(k) == part);
         let round = match key {
             BoutKey::Main { round, .. } => round,
-            BoutKey::ThirdPlace if self.third_place.is_some() && in_round(2).count() == 2 => {
+            BoutKey::ThirdPlace
+                if self.third_place.is_some()
+                    && in_round(2).count() == 2
+                    && !self.semifinal_side_withdrawn() =>
+            {
                 return Ok(BoutPosition {
                     stage: RoundStage::ThirdPlace,
                     index: 1,
@@ -551,6 +564,7 @@ impl Bracket {
             return Err(BracketError::LaterBoutPlayed);
         }
         next.sync_bouts();
+        next.settle_withdrawals();
         *self = next;
         Ok(())
     }
@@ -794,6 +808,19 @@ impl Bracket {
             .into_iter()
             .flatten()
             .find(|&r| self.slot(r).is_ok_and(|s| s.outcome == Outcome::Loss))
+    }
+
+    fn semifinal_side_withdrawn(&self) -> bool {
+        self.slots
+            .get(2)
+            .is_some_and(|round| round.iter().any(|s| s.outcome == Outcome::Withdrawn))
+    }
+
+    fn third_place_has_withdrawn_side(&self) -> bool {
+        self.third_place
+            .iter()
+            .flatten()
+            .any(|s| s.outcome == Outcome::Withdrawn)
     }
 
     fn set_slot(&mut self, r: SlotRef, slot: Slot) {

@@ -4,6 +4,7 @@
 
 pub mod age;
 pub mod bracket;
+pub mod discipline_action;
 pub mod division;
 pub mod entry;
 pub mod grouping;
@@ -30,6 +31,10 @@ pub use bracket::{
     TeamExtraBout, TeamExtraResult, TeamMatch, TeamMatchStatus, TeamScore, TulCountChange,
     TulCountScope, TulMeetingStatus, TulPass, TulPassKind, WinMethod, TEAM_FORFEIT_VOTES,
     TEAM_REGULAR_BOUTS, TRADITIONAL_MAX_SECONDS, TRADITIONAL_MIN_SECONDS,
+};
+pub use discipline_action::{
+    apply_disqualification, Disqualification, DqEffect, DqReason, DqScope, DqWorld,
+    WithdrawalEffect,
 };
 pub use division::{
     move_entrant, Division, DivisionEntry, DivisionError, DivisionFormat, DivisionState,

@@ -87,6 +87,11 @@ pub fn places(b: &Bracket) -> BTreeMap<DivisionEntryId, Place> {
             }
         }
     }
+    for slot in b.third_place.iter().flatten() {
+        if let (Some(e), Outcome::Withdrawn) = (slot.entrant, slot.outcome) {
+            out.insert(e, Place::Withdrawn);
+        }
+    }
     if third_place_bout {
         for slot in b.third_place.iter().flatten() {
             let decided = match (slot.entrant, slot.outcome) {

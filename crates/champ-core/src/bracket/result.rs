@@ -339,23 +339,160 @@ impl Bracket {
         Ok(())
     }
 
-    /// `NoSuchBout` out of range, `BoutNotReady` until both entrants are known.
+    /// `NoSuchBout` out of range, `BoutNotReady` until both entrants are known. An undecided bout
+    /// with a `Withdrawn` side is not ready either: only the automatic decision plays it.
     pub(super) fn bout_to_play(&self, key: BoutKey) -> Result<&Bout, BracketError> {
-        if self.pair_slots(key).is_none() {
+        let Some(sides) = self.pair_slots(key) else {
             return Err(BracketError::NoSuchBout(key));
-        }
+        };
         if !self.pair_complete(key) {
             return Err(BracketError::BoutNotReady(key));
         }
-        self.bout(key)
+        let bout = self.bout(key)?;
+        let withdrawn = sides.iter().any(|s| s.outcome == Outcome::Withdrawn);
+        if withdrawn && bout.winner.is_none() {
+            return Err(BracketError::BoutNotReady(key));
+        }
+        Ok(bout)
+    }
+
+    /// Withdraws an entrant still alive from where it stands and returns the bouts decided now,
+    /// following any chain of decisions upward. A pending bout goes to the opponent at once with
+    /// `method`; until the opponent is known the slot stays `Withdrawn`, the method is kept, and
+    /// the bout decides itself when one arrives. If no one can arrive, a `Vacant` goes upward. A
+    /// semifinal loser with a third-place bout ahead withdraws from that bout. An entrant with a
+    /// final place, or already withdrawn, changes nothing. `UnknownEntrant` if not in the bracket.
+    pub fn withdraw_entrant(
+        &mut self,
+        e: DivisionEntryId,
+        method: WinMethod,
+    ) -> Result<Vec<BoutKey>, BracketError> {
+        let Some(top) = self.all_slots().find(|&r| self.holds(r, e)) else {
+            return Err(BracketError::UnknownEntrant(e));
+        };
+        let lost = self.all_slots().any(|r| {
+            self.holds(r, e) && self.slot(r).is_ok_and(|slot| slot.outcome == Outcome::Loss)
+        });
+        if lost {
+            let bout_ahead = self.bout_position(BoutKey::ThirdPlace).is_ok();
+            let third_place_slot = self
+                .third_place
+                .iter_mut()
+                .flatten()
+                .filter(|_| bout_ahead)
+                .find(|slot| slot.entrant == Some(e) && slot.outcome == Outcome::None);
+            match third_place_slot {
+                Some(slot) => slot.outcome = Outcome::Withdrawn,
+                None => return Ok(Vec::new()),
+            }
+        } else {
+            let already = self.slot(top)?.outcome == Outcome::Withdrawn;
+            if top.round == 0 || already {
+                return Ok(Vec::new());
+            }
+            self.set_slot(
+                top,
+                Slot {
+                    entrant: Some(e),
+                    outcome: Outcome::Withdrawn,
+                },
+            );
+        }
+        self.withdraw_methods.insert(e, method);
+        Ok(self.settle_withdrawals())
+    }
+
+    /// Plays out everything `Withdrawn` slots make due, until nothing is: returns the bouts decided.
+    pub(super) fn settle_withdrawals(&mut self) -> Vec<BoutKey> {
+        let mut decided = Vec::new();
+        loop {
+            if let Some((key, winner)) = self.forfeit_due() {
+                self.forfeit(key, winner);
+                decided.push(key);
+            } else if let Some(r) = self.vacancy_due() {
+                self.set_slot(
+                    r,
+                    Slot {
+                        entrant: None,
+                        outcome: Outcome::Vacant,
+                    },
+                );
+                self.derive_walkovers();
+                self.sync_bouts();
+            } else {
+                return decided;
+            }
+        }
+    }
+
+    /// An undecided complete pair with exactly one `Withdrawn` side, and the side that wins it.
+    fn forfeit_due(&self) -> Option<(BoutKey, Side)> {
+        self.main_pairs()
+            .chain(std::iter::once(BoutKey::ThirdPlace))
+            .filter(|&key| self.pair_complete(key))
+            .filter(|key| self.bouts.get(key).is_none_or(|b| b.winner.is_none()))
+            .find_map(|key| {
+                let [red, blue] = self.pair_slots(key)?;
+                match (red.outcome, blue.outcome) {
+                    (Outcome::Withdrawn, Outcome::Withdrawn) => None,
+                    (Outcome::Withdrawn, _) => Some((key, Side::Blue)),
+                    (_, Outcome::Withdrawn) => Some((key, Side::Red)),
+                    _ => None,
+                }
+            })
+    }
+
+    /// An empty slot both of whose children are closed, at least one by a withdrawal or a vacancy.
+    fn vacancy_due(&self) -> Option<SlotRef> {
+        let gone = |r: SlotRef| {
+            self.slot(r)
+                .is_ok_and(|slot| matches!(slot.outcome, Outcome::Withdrawn | Outcome::Vacant))
+        };
+        self.all_slots().find(|&r| {
+            let children = r.children();
+            self.slot(r) == Ok(&Slot::EMPTY)
+                && children.iter().any(|&c| gone(c))
+                && children.iter().all(|&c| gone(c) || !self.subtree_live(c))
+        })
+    }
+
+    /// The automatic decision: one more attempt with no scores, the withdrawer's slot stays as it
+    /// is.
+    fn forfeit(&mut self, key: BoutKey, winner: Side) {
+        let method = self
+            .pair_slots(key)
+            .and_then(|sides| match winner {
+                Side::Red => sides[1].entrant,
+                Side::Blue => sides[0].entrant,
+            })
+            .and_then(|e| self.withdraw_methods.remove(&e));
+        if let Some(bout) = self.bouts.get_mut(&key) {
+            let seq = bout.attempts.last().map_or(1, |a| a.seq.saturating_add(1));
+            bout.attempts.push(Attempt {
+                seq,
+                scores: AttemptScores::None,
+                outcome: AttemptOutcome::Winner {
+                    side: winner,
+                    method: method.unwrap_or(WinMethod::OpponentWithdrew),
+                },
+                duration_seconds: None,
+            });
+            bout.winner = Some(winner);
+        }
+        self.move_winner(key, winner, Outcome::Withdrawn);
     }
 
     fn advance(&mut self, key: BoutKey, winner: Side) {
+        self.move_winner(key, winner, Outcome::Loss);
+        self.settle_withdrawals();
+    }
+
+    fn move_winner(&mut self, key: BoutKey, winner: Side, loser_outcome: Outcome) {
         self.set_outcomes(
             key,
             match winner {
-                Side::Red => [Outcome::Win, Outcome::Loss],
-                Side::Blue => [Outcome::Loss, Outcome::Win],
+                Side::Red => [Outcome::Win, loser_outcome],
+                Side::Blue => [loser_outcome, Outcome::Win],
             },
         );
         if let Some([red, blue]) = key.sides() {
@@ -411,7 +548,8 @@ impl Bracket {
         }
     }
 
-    /// Follows the winner's copies up through walkovers to the bout they lead to.
+    /// Follows the winner's copies up through walkovers to the bout they lead to. A withdrawal
+    /// waiting further up counts as played: it stands on this result.
     fn later_bout_played(&self, key: BoutKey, winner: Side) -> bool {
         let Some([red, blue]) = key.sides() else {
             return false;
@@ -430,10 +568,12 @@ impl Bracket {
                         pair: r.position / 2,
                     };
                     self.bouts.get(&next).is_some_and(is_played)
+                        || self.slot(r).is_ok_and(|s| s.outcome == Outcome::Withdrawn)
                 })
         });
         let third_place_played = matches!(key, BoutKey::Main { round: 2, .. })
-            && self.bouts.get(&BoutKey::ThirdPlace).is_some_and(is_played);
+            && (self.bouts.get(&BoutKey::ThirdPlace).is_some_and(is_played)
+                || self.third_place_has_withdrawn_side());
         main_bout_played || third_place_played
     }
 

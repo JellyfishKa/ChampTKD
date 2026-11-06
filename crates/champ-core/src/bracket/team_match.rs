@@ -336,6 +336,8 @@ impl Bracket {
         self.settle_team_match(key, team)
     }
 
+    /// Read from the record of the bouts fought. A bout decided from outside the match, by a
+    /// withdrawal, keeps the status it had: its result is `Bout::winner`.
     pub fn team_match_status(&self, key: BoutKey) -> Result<TeamMatchStatus, BracketError> {
         self.bout(key)?
             .team
