@@ -30,10 +30,11 @@ fn two_thousand_entries_group_and_draw_fast() {
             teams: &[],
         },
         1,
+        1,
     );
     let grouping = t.elapsed();
     // Plan target 300 (ruling P20) is out of reach: even a grid of every age 6-40, sex, grade and
-    // weight in the 2025 scheme yields 272 unambiguous divisions, and uniform data yields 217.
+    // weight in the 2025 scheme yields 272 unambiguous divisions, and uniform data yields 215.
     assert!(g.divisions.len() >= 200, "got {}", g.divisions.len());
     let t = Instant::now();
     let brackets: Vec<_> = g

@@ -13,6 +13,8 @@ use crate::{
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum UnassignedReason {
     MissingBirthDate,
+    /// Born after the age reference date: a typing error, not an age.
+    BirthDateInFuture,
     MissingQualification,
     MissingWeight,
     NoAgeGroupForSex,
@@ -81,7 +83,10 @@ pub fn eligible_categories(
     }
 
     let birth = e.birth_date.ok_or(UnassignedReason::MissingBirthDate)?;
-    // A birth date after the reference date has no age; it fits no group.
+    if birth > settings.age_reference() {
+        return Err(UnassignedReason::BirthDateInFuture);
+    }
+    // `ItfMinusOne` gives no age in the year of birth; it fits no group.
     let age = age_on(settings.age_rule, birth, settings.age_reference()).unwrap_or(0);
     groups.retain(|g| g.age.contains(age));
     if groups.is_empty() {
@@ -182,7 +187,9 @@ fn team_categories(
         .collect()
 }
 
-pub fn assign(input: &GroupingInput, first_division_id: i64) -> Grouping {
+/// Division ids count up from `first_division_id` and division entry ids from `first_entry_id`:
+/// both keys are global to the store, so a later call starts above the earlier ones.
+pub fn assign(input: &GroupingInput, first_division_id: i64, first_entry_id: i64) -> Grouping {
     let mut members: BTreeMap<CategoryId, Vec<Participant>> = BTreeMap::new();
     let mut unassigned = Vec::new();
 
@@ -228,7 +235,7 @@ pub fn assign(input: &GroupingInput, first_division_id: i64) -> Grouping {
         }
     }
 
-    let divisions = build_divisions(input, &members, first_division_id);
+    let divisions = build_divisions(input, &members, first_division_id, first_entry_id);
     let mut warnings: Vec<DivisionWarning> = divisions
         .iter()
         .filter(|d| d.entrants.len() == 1)
@@ -247,10 +254,11 @@ fn build_divisions(
     input: &GroupingInput,
     members: &BTreeMap<CategoryId, Vec<Participant>>,
     first_division_id: i64,
+    first_entry_id: i64,
 ) -> Vec<Division> {
     let mut groups: Vec<&AgeGroup> = input.scheme.age_groups.iter().collect();
     groups.sort_by_key(|g| g.seq);
-    let mut next_entry_id = 1;
+    let mut next_entry_id = first_entry_id;
     let mut divisions = Vec::new();
     for g in groups {
         let mut categories: Vec<&Category> = g.categories.iter().collect();
@@ -464,7 +472,7 @@ mod tests {
         }
 
         fn assign(&self) -> Grouping {
-            assign(&self.input(), 1)
+            assign(&self.input(), 1, 1)
         }
     }
 
@@ -568,7 +576,7 @@ mod tests {
             e.weight_text = "нет".into();
             e.disciplines = [spar, Discipline::Tul].into();
         }));
-        let g = assign(&w.input(), 1);
+        let g = assign(&w.input(), 1, 1);
         assert_eq!(g.divisions.len(), 1);
         assert_eq!(
             g.unassigned,
@@ -928,8 +936,8 @@ mod tests {
             e.birth_date = Date::new(2014, 1, 1);
         });
         let w = world(vec![a, b]);
-        let first = assign(&w.input(), 7);
-        assert_eq!(first, assign(&w.input(), 7));
+        let first = assign(&w.input(), 7, 41);
+        assert_eq!(first, assign(&w.input(), 7, 41));
         let ids: Vec<_> = first.divisions.iter().map(|d| d.id).collect();
         assert_eq!(ids, vec![DivisionId(7), DivisionId(8), DivisionId(9)]);
         let entry_ids: Vec<_> = first
@@ -939,7 +947,28 @@ mod tests {
             .collect();
         assert_eq!(
             entry_ids,
-            vec![DivisionEntryId(1), DivisionEntryId(2), DivisionEntryId(3)]
+            vec![
+                DivisionEntryId(41),
+                DivisionEntryId(42),
+                DivisionEntryId(43)
+            ]
+        );
+    }
+
+    #[test]
+    fn a_birth_date_after_the_reference_date_is_named_as_such() {
+        let w = input_with(entry(|e| e.birth_date = Date::new(2061, 1, 1)));
+        assert_eq!(
+            reason_for(&w, Discipline::Tul),
+            UnassignedReason::BirthDateInFuture
+        );
+
+        // Born in the tournament's own year under the ITF rule is no error: no age, no group.
+        let mut w = input_with(entry(|e| e.birth_date = Date::new(2025, 1, 1)));
+        w.settings.age_rule = AgeRule::ItfMinusOne;
+        assert_eq!(
+            reason_for(&w, Discipline::Tul),
+            UnassignedReason::NoAgeGroupForAge { age: 0 }
         );
     }
 }

@@ -53,7 +53,7 @@ fn affiliation(club: u64) -> Affiliation {
 
 /// `n` entries named `Спортсмен-{i}` from 40 clubs in 8 regions, ages 6-40, qualifications
 /// uniform in 0..=18, weights 20-110 kg. Flags: standard sparring and tul 0.6 each, breaking 0.3,
-/// special technique 0.1; an entry that drew none gets sparring so that it takes part somewhere.
+/// special technique 0.1; an entry that drew none gets tul so that it takes part somewhere.
 pub fn synthetic_entries(n: usize, seed: u64) -> (Vec<Delegation>, Vec<AthleteEntry>) {
     let mut rng = Mix(seed);
     let delegations: Vec<Delegation> = (0..CLUBS)

@@ -72,6 +72,7 @@ fn grouping_matches_2025_within_known_manual_edits() {
             teams: &[],
         },
         1,
+        1,
     );
 
     let mut exact: BTreeSet<(i64, GroupKey)> = BTreeSet::new();
@@ -182,8 +183,9 @@ fn grouping_matches_2025_within_known_manual_edits() {
         "unexpected reasons: {unassigned_reasons:?}"
     );
     // The limit of 15 holds for all but `Ambiguous`. The 2025 scheme itself overlaps within one age
-    // group: tul single dans and 1-3 dan, sparring 1-3 dan and «from 1 dan», sparring 2-1 gup and
-    // 4-1 gup. The legacy program placed these without asking. Measured: 82 ambiguous, 4 others.
+    // group: tul single dans and 1-3 dan, tul «from 2 gup» and 1 or 2 dan at ages 10-13, sparring
+    // 1-3 dan and «from 1 dan», sparring 2-1 gup and 4-1 gup. The legacy program placed these
+    // without asking. Measured: 82 ambiguous, 4 others.
     assert!(ambiguous <= 82, "ambiguous {ambiguous}");
     assert!(
         grouping.unassigned.len() - ambiguous <= 15,
@@ -214,6 +216,7 @@ fn fits_group(e: &AthleteEntry, group: &Division, settings: &TournamentSettings)
 fn reason_name(r: &UnassignedReason) -> &'static str {
     match r {
         UnassignedReason::MissingBirthDate => "MissingBirthDate",
+        UnassignedReason::BirthDateInFuture => "BirthDateInFuture",
         UnassignedReason::MissingQualification => "MissingQualification",
         UnassignedReason::MissingWeight => "MissingWeight",
         UnassignedReason::NoAgeGroupForSex => "NoAgeGroupForSex",
