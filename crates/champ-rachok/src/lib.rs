@@ -4,8 +4,10 @@
 
 pub mod frame;
 pub mod parser;
+pub mod tracker;
 
 pub use frame::{
     checksum, encode_restore, SideCells, StateFrame, FRAME_END, LINE_BAUD, STATE_FRAME_LEN,
 };
 pub use parser::{Frame, Parser};
+pub use tracker::{Tracker, BLINK_WINDOW_MS};
