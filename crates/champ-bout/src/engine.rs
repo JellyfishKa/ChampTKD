@@ -7,13 +7,15 @@ use crate::guesses::{
     ROUND_START_CUE, START_AFTER_FINISH_RESETS, START_SKIPS_BREAK, TECH_PAUSE_SECONDS,
 };
 use crate::input::{IgnoreReason, Input, OperatorInput, Output, TkButton};
+use crate::penalties;
 use crate::rule_timers::{RuleClock, RuleTimerKind};
 use crate::scoring;
 use crate::setup::{
     BoutSetup, RoundPreset, RuleSet, SetupError, BREAK_SECONDS_FULL, BREAK_SECONDS_HALF,
     EXTRA_ROUND_SECONDS, EXTRA_TIMER_PRESETS, MAX_MISSING_MEMBERS, ROUND_PRESETS,
-    TEAM_ROUND_PRESETS,
+    TEAM_EXTRA_BOUT_SECONDS, TEAM_ROUND_PRESETS,
 };
+use crate::team::{self, FightResult, TEAM_EXTRA_BOUT_ROUND};
 use crate::timer;
 use crate::tul::{self, TulRun, TUL_START_TENTHS};
 use crate::types::{BoutState, ClockTime, Mode, RoundKind, Side, Ticks, JUDGE_COUNT};
@@ -104,6 +106,8 @@ pub struct Engine {
     pub(crate) round_toggle_ticks: u64,
     /// Some exactly in the tul-like modes.
     pub(crate) tul: Option<TulRun>,
+    /// Finished fights of a team match, in order; the extra bout is the last when it was held.
+    pub(crate) fights: Vec<FightResult>,
 }
 
 impl Engine {
@@ -120,6 +124,7 @@ impl Engine {
             round_seconds_current: setup.round_seconds,
             round_toggle_ticks: 0,
             tul: None,
+            fights: Vec::new(),
             setup,
         };
         engine.new_bout();
@@ -164,8 +169,8 @@ impl Engine {
             Input::Operator(OperatorInput::RuleTimer { kind, side }) => {
                 self.start_rule_timer(*kind, *side)
             }
-            Input::Operator(OperatorInput::DisqualifyFighter { .. }) => {
-                Err(IgnoreReason::NotInThisMode)
+            Input::Operator(OperatorInput::DisqualifyFighter { side }) => {
+                penalties::disqualify_fighter(self, *side, &mut out)
             }
         };
         if let Err(reason) = result {
@@ -216,9 +221,16 @@ impl Engine {
         self.sub_second = 0;
         self.round_seconds_current = match self.state.round_kind {
             RoundKind::Extra => EXTRA_ROUND_SECONDS,
+            RoundKind::Regular
+                if self.state.mode == Mode::TeamSparring
+                    && self.state.round == TEAM_EXTRA_BOUT_ROUND =>
+            {
+                TEAM_EXTRA_BOUT_SECONDS
+            }
             RoundKind::Regular | RoundKind::FirstTechnical => self.setup.round_seconds,
         };
         self.round_toggle_ticks = 0;
+        team::forget_later_fights(self);
         tul::rebuild_from_state(self);
         decision::conclude_restored(self);
     }
@@ -232,6 +244,9 @@ impl Engine {
         } else {
             state.timer = ClockTime::from_seconds(self.setup.round_seconds);
         }
+        if self.setup.mode == Mode::TeamSparring {
+            state.team = Some(team::starting_tally(&self.setup.team));
+        }
         state
     }
 
@@ -244,10 +259,18 @@ impl Engine {
         self.rule_clock = RuleClock::new();
         self.outcome = None;
         self.round_seconds_current = self.setup.round_seconds;
+        self.fights.clear();
         let mode = self.setup.mode;
         self.tul = mode
             .is_tul_like()
             .then(|| TulRun::new(mode, self.setup.tuls_per_meeting));
+    }
+
+    /// Drops an extra or rule timer; what the rule timer has counted stays.
+    pub(crate) fn clear_extra_timer(&mut self) {
+        self.extra = None;
+        self.rule_clock.stop();
+        self.state.flags.extra_timer_running = false;
     }
 
     /// The length of the current round as shown on the board; 0:00 in tul-like modes and in a
@@ -396,10 +419,11 @@ impl Engine {
         if self.phase == Phase::Finished {
             return Err(IgnoreReason::Finished);
         }
-        self.extra = None;
-        self.rule_clock.stop();
+        if self.state.mode == Mode::TeamSparring && !team::in_extra_bout(&self.state) {
+            return Err(IgnoreReason::NotInThisMode);
+        }
+        self.clear_extra_timer();
         self.state.flags.main_timer_running = false;
-        self.state.flags.extra_timer_running = false;
         self.state.flags.in_break = false;
         self.phase = Phase::Awaiting(Awaiting::FirstTechnical);
         Ok(())
@@ -457,7 +481,14 @@ impl Engine {
     /// F keys change the engine's own setup (ruling T3d); `validate()` holds after each one.
     fn on_f_key(&mut self, button: TkButton) -> Result<(), IgnoreReason> {
         if self.phase != Phase::Setup {
-            return Err(IgnoreReason::NotInThisPhase);
+            // К26 п. 3: the device's +15 keys, cancelled since 01.03.2026 and never implemented.
+            let cancelled = self.state.mode == Mode::TeamSparring
+                && matches!(button, TkButton::F1 | TkButton::F4);
+            return Err(if cancelled {
+                IgnoreReason::CancelledByRules
+            } else {
+                IgnoreReason::NotInThisPhase
+            });
         }
         match button {
             TkButton::F1 => self.next_round_preset(),

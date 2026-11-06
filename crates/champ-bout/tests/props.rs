@@ -91,6 +91,16 @@ fn short_bout() -> Engine {
     Engine::new(setup).unwrap()
 }
 
+fn short_team_match() -> Engine {
+    let mut setup = BoutSetup::sparring(RoundPreset {
+        seconds: 3,
+        rounds: TEAM_FIGHTS,
+    })
+    .with_mode(Mode::TeamSparring);
+    setup.break_seconds = 2;
+    Engine::new(setup).unwrap()
+}
+
 fn step_to(e: &Engine, dt: u64) -> Ticks {
     Ticks(e.now().0 + dt)
 }
@@ -148,15 +158,16 @@ proptest! {
     fn flags_follow_the_phase_and_apply_reports_once(
         seq in vec((any_bout_input(), small_ticks()), 0..60)
     ) {
-        let mut e = short_bout();
-        for (input, dt) in seq {
-            let before = e.state().clone();
-            let out = e.apply(input);
-            let changes = out.iter().filter(|o| matches!(o, Output::StateChanged(_))).count();
-            prop_assert_eq!(changes, usize::from(*e.state() != before));
-            assert_flags_match_phase(&e)?;
-            e.advance(step_to(&e, dt));
-            assert_flags_match_phase(&e)?;
+        for mut e in [short_bout(), short_team_match()] {
+            for (input, dt) in &seq {
+                let before = e.state().clone();
+                let out = e.apply(input.clone());
+                let changes = out.iter().filter(|o| matches!(o, Output::StateChanged(_))).count();
+                prop_assert_eq!(changes, usize::from(*e.state() != before));
+                assert_flags_match_phase(&e)?;
+                e.advance(step_to(&e, *dt));
+                assert_flags_match_phase(&e)?;
+            }
         }
     }
 
@@ -204,13 +215,19 @@ fn drive_to_the_end(e: &mut Engine) -> bool {
 proptest! {
     #[test]
     fn bout_always_terminates(seq in vec(any_bout_input(), 0..60)) {
-        let mut e = Engine::new(BoutSetup::sparring(ROUND_PRESETS[5])).unwrap();
-        for input in seq {
-            e.apply(input);
-            e.advance(step_to(&e, 50));
+        let setups = [
+            BoutSetup::sparring(ROUND_PRESETS[5]),
+            BoutSetup::sparring(TEAM_ROUND_PRESETS[0]).with_mode(Mode::TeamSparring),
+        ];
+        for setup in setups {
+            let mut e = Engine::new(setup).unwrap();
+            for input in &seq {
+                e.apply(input.clone());
+                e.advance(step_to(&e, 50));
+            }
+            prop_assert!(drive_to_the_end(&mut e));
+            prop_assert!(e.outcome().is_some());
         }
-        prop_assert!(drive_to_the_end(&mut e));
-        prop_assert!(e.outcome().is_some());
     }
 }
 

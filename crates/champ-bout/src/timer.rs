@@ -7,6 +7,7 @@ use crate::guesses::{
     ROUND_END_CUE,
 };
 use crate::input::Output;
+use crate::team;
 use crate::traditional;
 use crate::types::{ClockTime, Mode, RoundKind, SoundCue, TICKS_PER_SECOND};
 
@@ -143,18 +144,27 @@ fn extra_expired(e: &mut Engine, resume_to: Resume) {
 
 /// The main timer reached 0.
 pub(crate) fn end_round(e: &mut Engine, out: &mut Vec<Output>) {
+    if e.state.mode == Mode::TeamSparring {
+        return team::end_of_fight(e, out);
+    }
     if let Some(cue) = ROUND_END_CUE {
         out.push(Output::Sound(cue));
     }
     if e.state.round_kind == RoundKind::Regular && e.state.round < e.setup.rounds {
-        e.state.round += 1;
-        e.state.timer = ClockTime::from_seconds(e.setup.break_seconds);
-        e.state.flags.in_break = true;
-        e.sub_second = 0;
-        e.phase = Phase::Break;
+        to_break(e);
     } else {
         decision::end_of_last_round(e);
     }
+}
+
+/// The round is over and more follow: the next number and the break on the board.
+pub(crate) fn to_break(e: &mut Engine) {
+    e.state.round += 1;
+    e.state.timer = ClockTime::from_seconds(e.setup.break_seconds);
+    e.state.flags.in_break = true;
+    e.state.flags.main_timer_running = true;
+    e.sub_second = 0;
+    e.phase = Phase::Break;
 }
 
 /// Ends a break or an aborted round: wait for `Start` with the round length on the board.
@@ -1131,7 +1141,7 @@ mod tests {
     }
 
     #[test]
-    fn tul_press_and_disqualify_are_not_handled_yet() {
+    fn tul_press_is_not_in_this_mode() {
         let mut e = eng();
         tk(&mut e, TkButton::Start);
         let judge = Input::Judge {
@@ -1145,14 +1155,6 @@ mod tests {
             e.apply(judge.clone()),
             vec![Output::Ignored {
                 input: judge,
-                reason: IgnoreReason::NotInThisMode
-            }]
-        );
-        let dq = Input::Operator(OperatorInput::DisqualifyFighter { side: Side::Blue });
-        assert_eq!(
-            e.apply(dq.clone()),
-            vec![Output::Ignored {
-                input: dq,
                 reason: IgnoreReason::NotInThisMode
             }]
         );

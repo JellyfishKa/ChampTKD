@@ -7,7 +7,8 @@ use crate::engine::{Engine, Outcome, Phase, WinBy};
 use crate::guesses::{REFEREE_REMARK_VALUE, REFEREE_WARNING_VALUE};
 use crate::input::{IgnoreReason, JudgeButton, Output};
 use crate::setup::RuleSet;
-use crate::types::{Side, SoundCue};
+use crate::team;
+use crate::types::{Mode, Side, SoundCue, Votes};
 
 /// §4.3; in full-light and light-low too: every 3 remarks cost 1 point, every time (owner).
 pub const REMARKS_PER_POINT: u8 = 3;
@@ -103,7 +104,12 @@ pub(crate) fn penalty(
     }
     let (remarks, warnings) = (s.remarks, s.warnings);
     if delta > 0 && penalty_disqualifies(e.setup.rules, remarks, warnings) {
-        disqualify(e, side, remarks, warnings);
+        let by = disqualification_reason(remarks, warnings);
+        if e.state.mode == Mode::TeamSparring {
+            team::fighter_lost(e, side, by);
+        } else {
+            disqualify(e, side, by);
+        }
         out.push(Output::Sound(SoundCue::Stop));
     } else {
         decision::after_scoring_change(e, out);
@@ -111,20 +117,46 @@ pub(crate) fn penalty(
     Ok(())
 }
 
-/// Silent, so that `restore` can use it; a live disqualification adds the cue.
-pub(crate) fn disqualify(e: &mut Engine, loser: Side, remarks: u8, warnings: u8) {
-    let winner = loser.other();
-    e.phase = Phase::Finished;
-    e.outcome = Some(Outcome {
-        winner,
-        by: disqualification_reason(remarks, warnings),
-    });
-    let votes = &mut e.state.votes;
-    (votes.red, votes.draw, votes.blue) = (0, 0, 0);
+/// The operator's disqualification, also of an injured fighter who cannot continue (SP6 d). Works
+/// in a pause too, where such a decision is taken; only a finished bout refuses it.
+pub(crate) fn disqualify_fighter(
+    e: &mut Engine,
+    side: Side,
+    out: &mut Vec<Output>,
+) -> Result<(), IgnoreReason> {
+    if e.phase == Phase::Finished {
+        return Err(IgnoreReason::Finished);
+    }
+    if e.state.mode == Mode::TeamSparring {
+        team::fighter_lost(e, side, WinBy::Disqualification);
+    } else {
+        disqualify(e, side, WinBy::Disqualification);
+    }
+    out.push(Output::Sound(SoundCue::Stop));
+    Ok(())
+}
+
+/// The votes of a fight lost by penalties or disqualification.
+pub(crate) fn votes_on_disqualification(winner: Side) -> Votes {
+    let mut votes = Votes {
+        red: 0,
+        draw: 0,
+        blue: 0,
+    };
     match winner {
         Side::Red => votes.red = VOTES_ON_DISQUALIFICATION,
         Side::Blue => votes.blue = VOTES_ON_DISQUALIFICATION,
     }
+    votes
+}
+
+/// Silent, so that `restore` can use it; a live disqualification adds the cue.
+pub(crate) fn disqualify(e: &mut Engine, loser: Side, by: WinBy) {
+    let winner = loser.other();
+    e.phase = Phase::Finished;
+    e.outcome = Some(Outcome { winner, by });
+    e.state.votes = votes_on_disqualification(winner);
+    e.clear_extra_timer();
     e.state.flags.main_timer_running = false;
     e.state.flags.in_break = false;
 }
@@ -136,7 +168,7 @@ mod tests {
     use crate::input::{Input, TkButton};
     use crate::setup::{BoutSetup, ROUND_PRESETS};
     use crate::test_support::{eng, pt, reason, tk};
-    use crate::types::{JudgeId, Votes};
+    use crate::types::JudgeId;
 
     fn press(e: &mut Engine, button: JudgeButton) -> Vec<Output> {
         e.apply(Input::Judge {

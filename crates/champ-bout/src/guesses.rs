@@ -156,3 +156,14 @@ pub const TRADITIONAL_AUTOSTOP_ZEROES: bool = true;
 /// [Г]).
 /// Open question: which of the tul cues, if any, sounds for the automatic stop is unconfirmed.
 pub const TRADITIONAL_AUTOSTOP_CUE: Option<SoundCue> = Some(SoundCue::Stop);
+
+/// The fights of absent members are not held: `fights_to_hold` is `TEAM_FIGHTS` minus the larger
+/// shortage of the two teams.
+/// Open question: 09-judging-rules 5.2 [вывод]; how a team of 3 or 4 fights is a question to the
+/// owner.
+pub const TEAM_FIGHTS_REDUCED_BY_MISSING: bool = true;
+
+/// The extra bout's votes go into the match tally; the extra bout decides the match either way.
+/// Open question: T32 b.ii and SP6 b say the extra bout is won on votes, not whether those votes
+/// join the sum shown on the board (09-judging-rules 5.2).
+pub const TEAM_EXTRA_BOUT_VOTES_ADDED: bool = true;

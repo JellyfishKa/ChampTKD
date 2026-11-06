@@ -7,10 +7,13 @@ use crate::guesses::{
     VOTES_UPDATED_LIVE,
 };
 use crate::input::Output;
-use crate::penalties::{disqualify, effective, penalty_disqualifies};
+use crate::penalties::{disqualification_reason, disqualify, effective, penalty_disqualifies};
 use crate::setup::EXTRA_ROUND_SECONDS;
+use crate::team;
 use crate::tul;
-use crate::types::{BoutState, ClockTime, JudgeId, RoundKind, Side, SoundCue, Votes, JUDGE_COUNT};
+use crate::types::{
+    BoutState, ClockTime, JudgeId, Mode, RoundKind, Side, SoundCue, Votes, JUDGE_COUNT,
+};
 
 /// §8 [Ф], T4: the referee does not vote in sparring.
 pub const VOTING_JUDGES: [JudgeId; 4] = [
@@ -100,15 +103,22 @@ fn finish_first_technical(e: &mut Engine, winner: Side, current: Votes) {
     e.state.votes = current;
     e.state.flags.main_timer_running = false;
     e.phase = Phase::Finished;
-    e.outcome = Some(Outcome {
-        winner,
-        by: WinBy::FirstTechnical,
-    });
+    // In a team match the first action only ends the extra bout's tie.
+    let by = if e.state.mode == Mode::TeamSparring {
+        WinBy::MatchScore
+    } else {
+        WinBy::FirstTechnical
+    };
+    e.outcome = Some(Outcome { winner, by });
 }
 
 /// First `Start` after a tie: the board is cleared and the extra round waits for the second press
 /// (manual: "Для подготовки нажмите … (табло обнулится), для начала повторно нажмите").
 pub(crate) fn prepare_extra_round(e: &mut Engine) {
+    if e.state.mode == Mode::TeamSparring {
+        team::prepare_extra_bout(e);
+        return;
+    }
     zero_board(e);
     e.state.round_kind = RoundKind::Extra;
     e.state.round = EXTRA_ROUND_DISPLAY_NUMBER;
@@ -128,7 +138,7 @@ pub(crate) fn begin_first_technical(e: &mut Engine, out: &mut Vec<Output>) {
     e.begin_round(out);
 }
 
-fn zero_board(e: &mut Engine) {
+pub(crate) fn zero_board(e: &mut Engine) {
     for side in Side::BOTH {
         let s = e.state.side_mut(side);
         s.points = [0; JUDGE_COUNT];
@@ -161,7 +171,12 @@ pub(crate) fn conclude_restored(e: &mut Engine) {
         let s = e.state.side(side);
         let (remarks, warnings) = (s.remarks, s.warnings);
         if penalty_disqualifies(e.setup.rules, remarks, warnings) {
-            disqualify(e, side, remarks, warnings);
+            let by = disqualification_reason(remarks, warnings);
+            if e.state.mode == Mode::TeamSparring {
+                team::restored_loss(e, side, by);
+            } else {
+                disqualify(e, side, by);
+            }
             return;
         }
     }
@@ -173,6 +188,12 @@ pub(crate) fn conclude_restored(e: &mut Engine) {
         return;
     }
     let time_is_up = e.state.timer == ClockTime::ZERO && !e.state.flags.in_break;
+    if e.state.mode == Mode::TeamSparring {
+        if time_is_up {
+            team::conclude_restored_at_zero(e);
+        }
+        return;
+    }
     let last_round = e.state.round_kind == RoundKind::Extra || e.state.round >= e.setup.rounds;
     if time_is_up && last_round {
         end_of_last_round(e);
