@@ -1,0 +1,479 @@
+//! The bout state machine: phases, `apply` dispatch and the operator controls.
+
+use serde::{Deserialize, Serialize};
+
+use crate::guesses::{
+    ROUND_START_CUE, START_AFTER_FINISH_RESETS, START_SKIPS_BREAK, TECH_PAUSE_SECONDS,
+};
+use crate::input::{IgnoreReason, Input, OperatorInput, Output, TkButton};
+use crate::rule_timers::{RuleClock, RuleTimerKind};
+use crate::setup::{
+    BoutSetup, RoundPreset, RuleSet, SetupError, BREAK_SECONDS_FULL, BREAK_SECONDS_HALF,
+    EXTRA_ROUND_SECONDS, EXTRA_TIMER_PRESETS, MAX_MISSING_MEMBERS, ROUND_PRESETS,
+    TEAM_ROUND_PRESETS,
+};
+use crate::timer;
+use crate::types::{BoutState, ClockTime, Mode, RoundKind, Side, Ticks};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ExtraTimerKind {
+    Doctor,
+    Equipment,
+    TechPause,
+    Rule(RuleTimerKind, Side),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PauseCause {
+    Button,
+    Extra(ExtraTimerKind),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Resume {
+    Round,
+    Break,
+    Ready,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Awaiting {
+    ExtraRound,
+    FirstTechnical,
+    AnotherTul,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Phase {
+    Setup,
+    Ready,
+    Running,
+    Paused {
+        cause: PauseCause,
+        resume_to: Resume,
+    },
+    Break,
+    Awaiting(Awaiting),
+    Finished,
+}
+
+/// 09-judging-rules 2.5.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum WinBy {
+    Votes,
+    ExtraRound,
+    FirstTechnical,
+    Warnings,
+    PenaltySum,
+    Disqualification,
+    NoShow,
+    EquipmentNotReplaced,
+    CoachNotReplaced,
+    MedicalTimeExceeded,
+    CannotContinueOpponentAtFault,
+    CannotContinueOwnFault,
+    BothInjuredOnPoints,
+    RefusedOfficials,
+    ProtestDecision,
+    MatchScore,
+    Operator,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Outcome {
+    pub winner: Side,
+    pub by: WinBy,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Engine {
+    pub(crate) setup: BoutSetup,
+    pub(crate) state: BoutState,
+    pub(crate) phase: Phase,
+    pub(crate) now: Ticks,
+    /// Ticks into the running timer's current second, 0..100 (ruling T3a).
+    pub(crate) sub_second: u8,
+    pub(crate) extra: Option<(ExtraTimerKind, u16)>,
+    pub(crate) rule_clock: RuleClock,
+    pub(crate) outcome: Option<Outcome>,
+    pub(crate) round_seconds_current: u16,
+}
+
+impl Engine {
+    pub fn new(setup: BoutSetup) -> Result<Engine, SetupError> {
+        setup.validate()?;
+        let mut engine = Engine {
+            state: BoutState::blank(setup.mode),
+            phase: Phase::Setup,
+            now: Ticks(0),
+            sub_second: 0,
+            extra: None,
+            rule_clock: RuleClock::new(),
+            outcome: None,
+            round_seconds_current: setup.round_seconds,
+            setup,
+        };
+        engine.new_bout();
+        Ok(engine)
+    }
+
+    pub fn setup(&self) -> &BoutSetup {
+        &self.setup
+    }
+
+    pub fn state(&self) -> &BoutState {
+        &self.state
+    }
+
+    pub fn phase(&self) -> Phase {
+        self.phase
+    }
+
+    pub fn outcome(&self) -> Option<Outcome> {
+        self.outcome
+    }
+
+    pub fn now(&self) -> Ticks {
+        self.now
+    }
+
+    pub fn extra_timer(&self) -> Option<(ExtraTimerKind, u16)> {
+        self.extra
+    }
+
+    /// Emits one `StateChanged` when the input changed `state`, none otherwise.
+    pub fn apply(&mut self, input: Input) -> Vec<Output> {
+        let before = self.state.clone();
+        let mut out = Vec::new();
+        let result = match &input {
+            Input::Judge { .. } => Err(IgnoreReason::NotInThisMode),
+            Input::Timekeeper(button) => self.on_timekeeper(*button, &mut out),
+            Input::Operator(OperatorInput::RuleTimer { kind, side }) => {
+                self.start_rule_timer(*kind, *side)
+            }
+            Input::Operator(OperatorInput::DisqualifyFighter { .. }) => {
+                Err(IgnoreReason::NotInThisMode)
+            }
+        };
+        if let Err(reason) = result {
+            out.push(Output::Ignored { input, reason });
+        }
+        if self.state != before {
+            out.push(Output::StateChanged(self.state.clone()));
+        }
+        out
+    }
+
+    /// Processes ticks `now + 1..=until` one by one; `until <= now` does nothing.
+    pub fn advance(&mut self, until: Ticks) -> Vec<Output> {
+        let mut out = Vec::new();
+        while self.now < until {
+            let before = self.state.clone();
+            timer::tick(self, &mut out);
+            if self.state != before {
+                out.push(Output::StateChanged(self.state.clone()));
+            }
+        }
+        out
+    }
+
+    /// Continues from a snapshot, paused until `Start`. The running fraction of a second and
+    /// any active timer are not in the snapshot and are dropped.
+    pub fn restore(&mut self, state: BoutState) {
+        self.state = state;
+        self.state.flags.main_timer_running = false;
+        self.state.flags.extra_timer_running = false;
+        self.phase = if self.state.flags.in_break {
+            Phase::Paused {
+                cause: PauseCause::Button,
+                resume_to: Resume::Break,
+            }
+        } else if self.state.timer != ClockTime::ZERO {
+            Phase::Paused {
+                cause: PauseCause::Button,
+                resume_to: Resume::Round,
+            }
+        } else {
+            Phase::Ready
+        };
+        self.extra = None;
+        self.rule_clock.stop();
+        self.outcome = None;
+        self.sub_second = 0;
+        self.round_seconds_current = match self.state.round_kind {
+            RoundKind::Extra => EXTRA_ROUND_SECONDS,
+            RoundKind::Regular | RoundKind::FirstTechnical => self.setup.round_seconds,
+        };
+    }
+
+    /// The start-of-bout board (ruling T3c): every new-bout path comes through here.
+    pub(crate) fn fresh_state(&self) -> BoutState {
+        let mut state = BoutState::blank(self.setup.mode);
+        if !self.setup.mode.is_tul_like() {
+            state.timer = ClockTime::from_seconds(self.setup.round_seconds);
+        }
+        state
+    }
+
+    /// Everything of the running bout is forgotten; `setup` and `now` stay.
+    pub(crate) fn new_bout(&mut self) {
+        self.state = self.fresh_state();
+        self.phase = Phase::Setup;
+        self.sub_second = 0;
+        self.extra = None;
+        self.rule_clock = RuleClock::new();
+        self.outcome = None;
+        self.round_seconds_current = self.setup.round_seconds;
+    }
+
+    /// The length of the current round as shown on the board; 0:00 in tul-like modes.
+    pub(crate) fn round_length(&self) -> ClockTime {
+        if self.state.mode.is_tul_like() {
+            ClockTime::ZERO
+        } else {
+            ClockTime::from_seconds(self.round_seconds_current)
+        }
+    }
+
+    fn on_timekeeper(
+        &mut self,
+        button: TkButton,
+        out: &mut Vec<Output>,
+    ) -> Result<(), IgnoreReason> {
+        match button {
+            TkButton::Start => self.on_start(out),
+            TkButton::Stop => self.on_stop(out),
+            TkButton::Pause => self.on_pause(),
+            TkButton::RoundAbort => self.on_round_abort(),
+            TkButton::Doctor => {
+                let seconds = self.setup.extra_timers.doctor_seconds;
+                self.start_extra_button(ExtraTimerKind::Doctor, seconds)
+            }
+            TkButton::Equipment => {
+                let seconds = self.setup.extra_timers.equipment_seconds;
+                self.start_extra_button(ExtraTimerKind::Equipment, seconds)
+            }
+            TkButton::TechPause => {
+                self.start_extra_button(ExtraTimerKind::TechPause, TECH_PAUSE_SECONDS)
+            }
+            // The first-technical regulation is not built yet.
+            TkButton::FirstTechnical => Err(IgnoreReason::NotInThisMode),
+            TkButton::F1 | TkButton::F2 | TkButton::F3 | TkButton::F4 => self.on_f_key(button),
+        }
+    }
+
+    fn on_start(&mut self, out: &mut Vec<Output>) -> Result<(), IgnoreReason> {
+        match self.phase {
+            Phase::Setup | Phase::Ready => {
+                self.begin_round(out);
+                Ok(())
+            }
+            Phase::Running | Phase::Awaiting(_) => Err(IgnoreReason::NotInThisPhase),
+            Phase::Paused { cause, resume_to } => {
+                self.resume(cause, resume_to);
+                Ok(())
+            }
+            Phase::Break if START_SKIPS_BREAK => {
+                timer::to_ready(self);
+                self.begin_round(out);
+                Ok(())
+            }
+            Phase::Break => Err(IgnoreReason::NotInThisPhase),
+            Phase::Finished if START_AFTER_FINISH_RESETS => {
+                timer::reset_bout(self, out);
+                Ok(())
+            }
+            Phase::Finished => Err(IgnoreReason::Finished),
+        }
+    }
+
+    /// A fresh `Start` of a round.
+    fn begin_round(&mut self, out: &mut Vec<Output>) {
+        if self.state.round_kind == RoundKind::Regular && self.state.timer == ClockTime::ZERO {
+            self.state.timer = self.round_length();
+        }
+        self.state.flags.main_timer_running = true;
+        self.sub_second = 0;
+        self.phase = Phase::Running;
+        if let Some(cue) = ROUND_START_CUE {
+            out.push(Output::Sound(cue));
+        }
+    }
+
+    fn resume(&mut self, cause: PauseCause, resume_to: Resume) {
+        if let PauseCause::Extra(_) = cause {
+            // The fraction belongs to the cancelled timer, not to the one that resumes.
+            self.sub_second = 0;
+        }
+        self.extra = None;
+        self.rule_clock.stop();
+        self.state.flags.extra_timer_running = false;
+        self.state.flags.main_timer_running = resume_to != Resume::Ready;
+        self.phase = match resume_to {
+            Resume::Round => Phase::Running,
+            Resume::Break => Phase::Break,
+            Resume::Ready => Phase::Ready,
+        };
+    }
+
+    fn on_stop(&mut self, out: &mut Vec<Output>) -> Result<(), IgnoreReason> {
+        if self.phase == Phase::Setup {
+            return Err(IgnoreReason::NotInThisPhase);
+        }
+        timer::reset_bout(self, out);
+        Ok(())
+    }
+
+    fn on_pause(&mut self) -> Result<(), IgnoreReason> {
+        let resume_to = match self.phase {
+            Phase::Running => Resume::Round,
+            Phase::Break => Resume::Break,
+            _ => return Err(IgnoreReason::NotInThisPhase),
+        };
+        self.state.flags.main_timer_running = false;
+        self.phase = Phase::Paused {
+            cause: PauseCause::Button,
+            resume_to,
+        };
+        Ok(())
+    }
+
+    fn on_round_abort(&mut self) -> Result<(), IgnoreReason> {
+        match self.phase {
+            Phase::Running | Phase::Break => {
+                timer::to_ready(self);
+                Ok(())
+            }
+            _ => Err(IgnoreReason::NotInThisPhase),
+        }
+    }
+
+    fn start_extra_button(
+        &mut self,
+        kind: ExtraTimerKind,
+        seconds: u16,
+    ) -> Result<(), IgnoreReason> {
+        if self.setup.mode.is_tul_like() {
+            return Err(IgnoreReason::NotInThisMode);
+        }
+        let resume_to = match self.phase {
+            Phase::Running => Resume::Round,
+            Phase::Break => Resume::Break,
+            Phase::Paused {
+                cause: PauseCause::Button,
+                resume_to,
+            } => resume_to,
+            Phase::Paused { .. } => return Err(IgnoreReason::ExtraTimerActive),
+            _ => return Err(IgnoreReason::NotInThisPhase),
+        };
+        self.begin_extra(kind, seconds, resume_to);
+        Ok(())
+    }
+
+    fn start_rule_timer(&mut self, kind: RuleTimerKind, side: Side) -> Result<(), IgnoreReason> {
+        let resume_to = match self.phase {
+            Phase::Setup | Phase::Ready => Resume::Ready,
+            Phase::Running => Resume::Round,
+            Phase::Break => Resume::Break,
+            Phase::Paused {
+                cause: PauseCause::Button,
+                resume_to,
+            } => resume_to,
+            _ => return Err(IgnoreReason::NotInThisPhase),
+        };
+        let seconds = self.rule_clock.start(kind, side)?;
+        self.begin_extra(ExtraTimerKind::Rule(kind, side), seconds, resume_to);
+        Ok(())
+    }
+
+    fn begin_extra(&mut self, kind: ExtraTimerKind, seconds: u16, resume_to: Resume) {
+        self.extra = Some((kind, seconds));
+        self.sub_second = 0;
+        self.state.flags.main_timer_running = false;
+        self.state.flags.extra_timer_running = true;
+        self.phase = Phase::Paused {
+            cause: PauseCause::Extra(kind),
+            resume_to,
+        };
+    }
+
+    /// F keys change the engine's own setup (ruling T3d); `validate()` holds after each one.
+    fn on_f_key(&mut self, button: TkButton) -> Result<(), IgnoreReason> {
+        if self.phase != Phase::Setup {
+            return Err(IgnoreReason::NotInThisPhase);
+        }
+        match button {
+            TkButton::F1 => self.next_round_preset(),
+            TkButton::F2 => self.next_mode(),
+            TkButton::F3 => {
+                self.setup.extra_timers = next_after(&EXTRA_TIMER_PRESETS, self.setup.extra_timers);
+            }
+            _ => self.toggle_break()?,
+        }
+        self.new_bout();
+        Ok(())
+    }
+
+    fn next_round_preset(&mut self) {
+        let presets: &[_] = if self.setup.mode == Mode::TeamSparring {
+            &TEAM_ROUND_PRESETS
+        } else {
+            &ROUND_PRESETS
+        };
+        let current = RoundPreset {
+            seconds: self.setup.round_seconds,
+            rounds: self.setup.rounds,
+        };
+        self.set_round_preset(next_after(presets, current));
+    }
+
+    fn set_round_preset(&mut self, preset: RoundPreset) {
+        self.setup.round_seconds = preset.seconds;
+        self.setup.rounds = preset.rounds;
+    }
+
+    fn next_mode(&mut self) {
+        let old = self.setup.mode;
+        let new = old.next();
+        self.setup.mode = new;
+        if new == Mode::TeamSparring {
+            self.set_round_preset(TEAM_ROUND_PRESETS[0]);
+        }
+        if old == Mode::TeamSparring {
+            self.set_round_preset(ROUND_PRESETS[0]);
+        }
+        if old == Mode::Sparring {
+            self.setup.rules = RuleSet::Standard;
+        }
+        // Fields the previous mode did not validate.
+        self.setup.tuls_per_meeting = self.setup.tuls_per_meeting.clamp(1, 2);
+        self.setup.team.red_missing = self.setup.team.red_missing.min(MAX_MISSING_MEMBERS);
+        self.setup.team.blue_missing = self.setup.team.blue_missing.min(MAX_MISSING_MEMBERS);
+    }
+
+    fn toggle_break(&mut self) -> Result<(), IgnoreReason> {
+        if self.setup.mode != Mode::Sparring {
+            // Tul-like modes switch the level here (Task 7).
+            return Err(IgnoreReason::NotInThisMode);
+        }
+        self.setup.break_seconds = if self.setup.break_seconds == BREAK_SECONDS_FULL {
+            BREAK_SECONDS_HALF
+        } else {
+            BREAK_SECONDS_FULL
+        };
+        Ok(())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn state_mut(&mut self) -> &mut BoutState {
+        &mut self.state
+    }
+}
+
+/// The entry after `current`, wrapping; the first one when `current` is not in the list.
+fn next_after<T: Copy + PartialEq>(list: &[T], current: T) -> T {
+    match list.iter().position(|item| *item == current) {
+        Some(i) => list[(i + 1) % list.len()],
+        None => list[0],
+    }
+}

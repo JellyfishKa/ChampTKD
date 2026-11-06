@@ -1,5 +1,7 @@
 //! Every unconfirmed rule or firmware guess lives here as a `pub const`.
 
+use crate::types::SoundCue;
+
 /// Frame side A corresponds to the red competitor (07-firmware-analysis 4.3, marked [Г]).
 /// Open question: which physical side of the frame is red is unconfirmed.
 /// Used only by stage 2b; declared here so all guesses live in one file.
@@ -12,3 +14,33 @@ pub const TECH_PAUSE_SECONDS: u16 = 60;
 /// Index into `EXTRA_TIMER_PRESETS` that is active at power-on.
 /// Open question: the manual gives only the cycle, not the starting preset; the old plan's `9 11` is kept.
 pub const EXTRA_TIMER_DEFAULT_INDEX: usize = 3;
+
+/// Cue when a round starts (07-firmware-analysis 4.5, `D5`, marked [Г]).
+/// Open question: whether the device sounds this cue at every round start is unconfirmed.
+pub const ROUND_START_CUE: Option<SoundCue> = Some(SoundCue::RoundStart);
+
+/// Cue when a round ends (07-firmware-analysis 4.5, `D4`: [В] for the end of the bout, [Г] for
+/// the end of a non-final round).
+/// Open question: whether a non-final round end sounds the same cue is unconfirmed.
+pub const ROUND_END_CUE: Option<SoundCue> = Some(SoundCue::Stop);
+
+/// `LastSeconds` sounds after a decrement to a time in `1..LAST_SECONDS_BELOW` seconds
+/// (07-firmware-analysis 4.5, `D8`: [Ф] for the threshold, [Г] for the lower end).
+/// Open question: whether 0 also sounds; the default is that it does not.
+pub const LAST_SECONDS_BELOW: u16 = 12;
+
+/// The manual's Старт is firmware key 20h. Only stage 2b and the emulator's button labels read this.
+/// Open question: the manual says Старт starts the round, 07-firmware-analysis 6 tentatively put
+/// Старт on 40h and Пуск on 20h, and the older manual has Пуск start the bout and Старт clear the
+/// board; the extract lost the icons.
+pub const START_IS_FIRMWARE_20H: bool = true;
+
+/// `Start` during a break ends the break and starts the next round.
+/// Open question: for the next round the manual says "also press Старт" without saying whether
+/// the break must end first.
+pub const START_SKIPS_BREAK: bool = true;
+
+/// `Start` after the bout has finished begins a new bout (07-firmware-analysis 8,
+/// "до нажатия Пуск/Стоп, потом сброс").
+/// Open question: which of the two lost-icon buttons does this on a device is unconfirmed.
+pub const START_AFTER_FINISH_RESETS: bool = true;

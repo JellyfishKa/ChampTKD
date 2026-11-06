@@ -1,12 +1,41 @@
 #![forbid(unsafe_code)]
 
+pub mod engine;
 pub mod guesses;
+pub mod input;
+pub mod rule_timers;
 pub mod setup;
+mod timer;
 pub mod types;
+pub use engine::*;
+pub use input::*;
+pub use rule_timers::*;
 pub use setup::*;
 pub use types::*;
 
 pub const CRATE_NAME: &str = env!("CARGO_PKG_NAME");
+
+#[cfg(test)]
+pub(crate) mod test_support {
+    use crate::{BoutSetup, Engine, IgnoreReason, Input, Output, TkButton, ROUND_PRESETS};
+
+    /// 2:00 x 2 sparring.
+    pub(crate) fn eng() -> Engine {
+        Engine::new(BoutSetup::sparring(ROUND_PRESETS[0])).unwrap()
+    }
+
+    pub(crate) fn tk(e: &mut Engine, b: TkButton) -> Vec<Output> {
+        e.apply(Input::Timekeeper(b))
+    }
+
+    /// The reason of an output list that is a single `Ignored`.
+    pub(crate) fn reason(out: &[Output]) -> IgnoreReason {
+        match out {
+            [Output::Ignored { reason, .. }] => *reason,
+            other => panic!("expected one Ignored output, got {other:?}"),
+        }
+    }
+}
 
 #[cfg(test)]
 mod tests {

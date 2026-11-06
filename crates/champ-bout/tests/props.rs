@@ -1,0 +1,172 @@
+use champ_bout::*;
+use proptest::collection::vec;
+use proptest::prelude::*;
+use proptest::sample::select;
+
+fn any_side() -> impl Strategy<Value = Side> {
+    select(Side::BOTH.to_vec())
+}
+
+fn any_tk_button() -> impl Strategy<Value = TkButton> {
+    select(vec![
+        TkButton::Start,
+        TkButton::Stop,
+        TkButton::Pause,
+        TkButton::RoundAbort,
+        TkButton::TechPause,
+        TkButton::Equipment,
+        TkButton::Doctor,
+        TkButton::FirstTechnical,
+        TkButton::F1,
+        TkButton::F2,
+        TkButton::F3,
+        TkButton::F4,
+    ])
+}
+
+fn any_tul_button() -> impl Strategy<Value = TulButton> {
+    select(vec![TulButton::B1, TulButton::B2, TulButton::B3])
+}
+
+/// Judge presses, including out-of-range values so `BadValue` paths are exercised.
+fn any_judge_input() -> impl Strategy<Value = Input> {
+    let button = prop_oneof![
+        (any_side(), 0u8..=4).prop_map(|(side, value)| JudgeButton::Point { side, value }),
+        (any_side(), 0u8..=4).prop_map(|(side, value)| JudgeButton::Cancel { side, value }),
+        (any_side(), any_tul_button())
+            .prop_map(|(performer, button)| JudgeButton::Tul { performer, button }),
+        (any_side(), any_tul_button())
+            .prop_map(|(performer, button)| JudgeButton::TulCancel { performer, button }),
+    ];
+    (select(JudgeId::ALL.to_vec()), button)
+        .prop_map(|(judge, button)| Input::Judge { judge, button })
+}
+
+fn any_operator_input() -> impl Strategy<Value = OperatorInput> {
+    let kind = select(vec![
+        RuleTimerKind::NoShow,
+        RuleTimerKind::CoachReplacement,
+        RuleTimerKind::Medical,
+        RuleTimerKind::Equipment,
+    ]);
+    prop_oneof![
+        (kind, any_side()).prop_map(|(kind, side)| OperatorInput::RuleTimer { kind, side }),
+        any_side().prop_map(|side| OperatorInput::DisqualifyFighter { side }),
+    ]
+}
+
+fn any_input() -> impl Strategy<Value = Input> {
+    prop_oneof![
+        any_judge_input(),
+        any_tk_button().prop_map(Input::Timekeeper),
+        any_operator_input().prop_map(Input::Operator),
+    ]
+}
+
+/// `any_input()` without the setup keys `F1`-`F4`.
+fn any_bout_input() -> impl Strategy<Value = Input> {
+    any_input().prop_filter("no F keys", |input| {
+        !matches!(
+            input,
+            Input::Timekeeper(TkButton::F1 | TkButton::F2 | TkButton::F3 | TkButton::F4)
+        )
+    })
+}
+
+fn small_ticks() -> impl Strategy<Value = u64> {
+    1u64..=300
+}
+
+fn sparring() -> Engine {
+    Engine::new(BoutSetup::sparring(ROUND_PRESETS[0])).unwrap()
+}
+
+/// Short enough that a run of steps crosses breaks and the end of the bout.
+fn short_bout() -> Engine {
+    let mut setup = BoutSetup::sparring(RoundPreset {
+        seconds: 3,
+        rounds: 2,
+    });
+    setup.break_seconds = 2;
+    Engine::new(setup).unwrap()
+}
+
+fn step_to(e: &Engine, dt: u64) -> Ticks {
+    Ticks(e.now().0 + dt)
+}
+
+fn assert_flags_match_phase(e: &Engine) -> Result<(), TestCaseError> {
+    let flags = e.state().flags;
+    prop_assert_eq!(
+        flags.main_timer_running,
+        matches!(e.phase(), Phase::Running | Phase::Break)
+    );
+    let extra_phase = matches!(
+        e.phase(),
+        Phase::Paused {
+            cause: PauseCause::Extra(_),
+            ..
+        }
+    );
+    prop_assert_eq!(flags.extra_timer_running, extra_phase);
+    prop_assert_eq!(e.extra_timer().is_some(), extra_phase);
+    Ok(())
+}
+
+proptest! {
+    #[test]
+    fn timer_never_increases_while_running(seq in vec((any_tk_button(), small_ticks()), 0..40)) {
+        let mut e = sparring();
+        for (button, dt) in seq {
+            e.apply(Input::Timekeeper(button));
+            let (phase, timer) = (e.phase(), e.state().timer);
+            e.advance(step_to(&e, dt));
+            // Traditional sparring counts up from Task 8 on (ruling T3e).
+            if e.state().mode != Mode::TraditionalSparring
+                && phase == Phase::Running
+                && e.phase() == Phase::Running
+            {
+                prop_assert!(e.state().timer <= timer);
+            }
+        }
+    }
+
+    #[test]
+    fn timer_never_changes_while_paused(seq in vec((any_tk_button(), small_ticks()), 0..40)) {
+        let mut e = sparring();
+        for (button, dt) in seq {
+            e.apply(Input::Timekeeper(button));
+            let (phase, timer) = (e.phase(), e.state().timer);
+            e.advance(step_to(&e, dt));
+            if matches!(phase, Phase::Paused { .. }) && matches!(e.phase(), Phase::Paused { .. }) {
+                prop_assert_eq!(e.state().timer, timer);
+            }
+        }
+    }
+
+    #[test]
+    fn flags_follow_the_phase_and_apply_reports_once(
+        seq in vec((any_bout_input(), small_ticks()), 0..60)
+    ) {
+        let mut e = short_bout();
+        for (input, dt) in seq {
+            let before = e.state().clone();
+            let out = e.apply(input);
+            let changes = out.iter().filter(|o| matches!(o, Output::StateChanged(_))).count();
+            prop_assert_eq!(changes, usize::from(*e.state() != before));
+            assert_flags_match_phase(&e)?;
+            e.advance(step_to(&e, dt));
+            assert_flags_match_phase(&e)?;
+        }
+    }
+
+    #[test]
+    fn setup_stays_valid_after_any_input(seq in vec(any_input(), 0..60)) {
+        let mut e = sparring();
+        for input in seq {
+            e.apply(input);
+            prop_assert_eq!(e.setup().validate(), Ok(()));
+            prop_assert_eq!(e.state().mode, e.setup().mode);
+        }
+    }
+}
