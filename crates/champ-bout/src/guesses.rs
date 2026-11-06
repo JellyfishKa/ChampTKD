@@ -114,8 +114,16 @@ pub const TUL_BUTTON_EFFECTS: [[TulEffect; 3]; 2] = [
 
 /// `F4` cycles the indicator in individual tul, which still scores on level one.
 /// Open question: the manual gives individual tul three indicator levels, the rules one scoring
-/// level.
+/// level. `true` is not a complete switch: `level_two_deduction` is 0 in `Tul`, so presses on the
+/// higher levels would count for nothing until that formula changes too.
 pub const INDIVIDUAL_TUL_LEVELS_CHANGE_SCORING: bool = false;
+
+/// A gross error in team tul and traditional sparring zeroes the whole score. `false`: it takes
+/// only the level-one part to `LEVEL_ONE_CAP_TENTHS`, level-two deductions still apply. Individual
+/// tul always gives 0 on a gross error.
+/// Open question: 09-judging-rules 5.3 (SP4 b) lists under level one "до −6 с шагом 0,2 (или 0 за
+/// грубую)" and does not say whether that 0 is the level's part or the whole score.
+pub const TEAM_GROSS_ZEROES_WHOLE_SCORE: bool = true;
 
 /// Firmware start values of the three tul modes (07-firmware-analysis 7: 64h, 96h, AAh). Read by
 /// nothing in this stage: the engine uses 10.0 in all three (manual, SP3, SP4 b).

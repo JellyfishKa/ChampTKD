@@ -9,6 +9,7 @@ use crate::guesses::{
 use crate::input::Output;
 use crate::penalties::{disqualify, effective, penalty_disqualifies};
 use crate::setup::EXTRA_ROUND_SECONDS;
+use crate::tul;
 use crate::types::{BoutState, ClockTime, JudgeId, RoundKind, Side, SoundCue, Votes, JUDGE_COUNT};
 
 /// §8 [Ф], T4: the referee does not vote in sparring.
@@ -148,6 +149,7 @@ fn zero_board(e: &mut Engine) {
 /// in a bout, which ends at the first; Red is then checked first.
 pub(crate) fn conclude_restored(e: &mut Engine) {
     if e.state.mode.is_tul_like() {
+        tul::conclude_restored(e);
         return;
     }
     let mut power_on_frame = e.fresh_state();
@@ -914,7 +916,7 @@ mod tests {
         run_for(&mut e, FIRST_TECHNICAL_ROUND_TOGGLE_TICKS);
         assert_eq!(e.state().round, 0);
 
-        // Tul-like modes have no decision here.
+        // A tul-like board without votes is not concluded (ruling T7d).
         let mut e =
             Engine::new(BoutSetup::sparring(ROUND_PRESETS[5]).with_mode(Mode::Tul)).unwrap();
         e.restore(BoutState::blank(Mode::Tul));
