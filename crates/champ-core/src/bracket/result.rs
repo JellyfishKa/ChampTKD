@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use super::tul_meeting::tul_passes;
 use super::{
-    is_played, tul_votes, BoutKey, Bracket, BracketError, Outcome, PlannedTul, Slot, SlotRef,
+    has_result, tul_votes, BoutKey, Bracket, BracketError, Outcome, PlannedTul, Slot, SlotRef,
     TeamMatch, TulPass, TulPassKind,
 };
 use crate::{
@@ -339,6 +339,130 @@ impl Bracket {
         Ok(())
     }
 
+    /// Takes a decided bout back to pending and returns every reverted key, this one first, then
+    /// the bouts that rested on it. `BoutNotDecided` if undecided. The result moves whole into
+    /// `Bout::reverted`, nothing is deleted, and the bout number stays.
+    ///
+    /// Cascade: the nearest later bout with a result, whether reached by the winner, a walkover or
+    /// over a vacancy, is reopened first with `RevertCause::Cascade`, and so on upward; a semifinal
+    /// also reverts the third-place bout and takes its loser out of it. Everything above this bout
+    /// is derived from it, so all of it goes: the winner's copies and walkovers, and any `Vacant`.
+    ///
+    /// A side that withdrew, here or further up, comes back alive: the bout decided automatically
+    /// by a withdrawal is pending again, and the method kept for it is dropped. The bracket has no
+    /// link to the disqualification journal, so this is intended (ruling P35): the journal stays
+    /// the record and the layer above core applies it again.
+    pub fn reopen_bout(
+        &mut self,
+        key: BoutKey,
+        cause: RevertCause,
+    ) -> Result<Vec<BoutKey>, BracketError> {
+        if self.bout(key)?.winner.is_none() {
+            return Err(BracketError::BoutNotDecided(key));
+        }
+        let mut reverted = Vec::new();
+        self.revert_with_later_bouts(key, cause, &mut reverted);
+        self.drop_unused_withdraw_methods();
+        self.settle_withdrawals();
+        Ok(reverted)
+    }
+
+    /// `reopen_bout`, then both sides are `Withdrawn` and the parent slot `Vacant`, so the next
+    /// opponent gets a walkover when known. Should a later revert put someone in one of these
+    /// slots, the other side is beaten as `OpponentDisqualified`.
+    pub fn disqualify_both(
+        &mut self,
+        key: BoutKey,
+        cause: RevertCause,
+    ) -> Result<Vec<BoutKey>, BracketError> {
+        let reverted = self.reopen_bout(key, cause)?;
+        let sides = self
+            .pair_slots(key)
+            .map(|[red, blue]| [red.entrant, blue.entrant]);
+        for entrant in sides.into_iter().flatten().flatten() {
+            self.withdraw_methods
+                .insert(entrant, WinMethod::OpponentDisqualified);
+        }
+        self.set_outcomes(key, [Outcome::Withdrawn, Outcome::Withdrawn]);
+        if let Some(parent) = key.sides().and_then(|[red, _]| red.parent()) {
+            self.set_slot(
+                parent,
+                Slot {
+                    entrant: None,
+                    outcome: Outcome::Vacant,
+                },
+            );
+        }
+        self.derive_walkovers();
+        self.sync_bouts();
+        self.settle_withdrawals();
+        Ok(reverted)
+    }
+
+    fn revert_with_later_bouts(
+        &mut self,
+        key: BoutKey,
+        cause: RevertCause,
+        reverted: &mut Vec<BoutKey>,
+    ) {
+        reverted.push(key);
+        for later in self.later_bouts_with_results(key) {
+            self.revert_with_later_bouts(later, RevertCause::Cascade { from: key }, reverted);
+        }
+        self.revert_result(key, cause);
+    }
+
+    /// The nearest bout above with a result, then the third-place bout after a semifinal. The
+    /// further ones above are found from the nearest, whose own result they rest on.
+    fn later_bouts_with_results(&self, key: BoutKey) -> Vec<BoutKey> {
+        let BoutKey::Main { round, pair } = key else {
+            return Vec::new();
+        };
+        let above = (1..round).rev().map(|r| BoutKey::Main {
+            round: r,
+            pair: pair >> (round - r),
+        });
+        let third_place = std::iter::once(BoutKey::ThirdPlace).filter(|_| round == 2);
+        let with_result = |k: &BoutKey| self.bouts.get(k).is_some_and(has_result);
+        above
+            .filter(with_result)
+            .take(1)
+            .chain(third_place.filter(with_result))
+            .collect()
+    }
+
+    /// The bouts above are reverted by now, so every slot above holds only what was derived.
+    fn revert_result(&mut self, key: BoutKey, cause: RevertCause) {
+        if let Some(bout) = self.bouts.get_mut(&key) {
+            let result = RevertedResult {
+                attempts: std::mem::take(&mut bout.attempts),
+                team: bout.team.take(),
+                winner: bout.winner.take(),
+                cause,
+            };
+            bout.reverted.push(result);
+            bout.tuls_required = None;
+        }
+        let above = key.sides().and_then(|[red, _]| red.parent());
+        for r in std::iter::successors(above, |r| r.parent()) {
+            self.set_slot(r, Slot::EMPTY);
+        }
+        self.retract(key);
+    }
+
+    /// A method is kept only for an entrant still `Withdrawn` somewhere.
+    fn drop_unused_withdraw_methods(&mut self) {
+        let withdrawn: BTreeSet<DivisionEntryId> = self
+            .slots
+            .iter()
+            .flatten()
+            .chain(self.third_place.iter().flatten())
+            .filter(|slot| slot.outcome == Outcome::Withdrawn)
+            .filter_map(|slot| slot.entrant)
+            .collect();
+        self.withdraw_methods.retain(|e, _| withdrawn.contains(e));
+    }
+
     /// `NoSuchBout` out of range, `BoutNotReady` until both entrants are known. An undecided bout
     /// with a `Withdrawn` side is not ready either: only the automatic decision plays it.
     pub(super) fn bout_to_play(&self, key: BoutKey) -> Result<&Bout, BracketError> {
@@ -549,7 +673,8 @@ impl Bracket {
     }
 
     /// Follows the winner's copies up through walkovers to the bout they lead to. A withdrawal
-    /// waiting further up counts as played: it stands on this result.
+    /// waiting further up counts as played: it stands on this result. A bout with only reverted
+    /// history stands on nothing.
     fn later_bout_played(&self, key: BoutKey, winner: Side) -> bool {
         let Some([red, blue]) = key.sides() else {
             return false;
@@ -567,12 +692,12 @@ impl Bracket {
                         round: r.round,
                         pair: r.position / 2,
                     };
-                    self.bouts.get(&next).is_some_and(is_played)
+                    self.bouts.get(&next).is_some_and(has_result)
                         || self.slot(r).is_ok_and(|s| s.outcome == Outcome::Withdrawn)
                 })
         });
         let third_place_played = matches!(key, BoutKey::Main { round: 2, .. })
-            && (self.bouts.get(&BoutKey::ThirdPlace).is_some_and(is_played)
+            && (self.bouts.get(&BoutKey::ThirdPlace).is_some_and(has_result)
                 || self.third_place_has_withdrawn_side());
         main_bout_played || third_place_played
     }

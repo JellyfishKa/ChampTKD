@@ -9,6 +9,7 @@ pub mod division;
 pub mod entry;
 pub mod grouping;
 pub mod ids;
+pub mod protest;
 pub mod qual;
 pub mod scheme;
 pub mod scored;
@@ -52,6 +53,10 @@ pub use ids::{
     AgeGroupId, BoutId, BrigadeId, CategoryId, CorrectionId, DelegationId, DisqualificationId,
     DivisionEntryId, DivisionId, EntryId, JudgeId, LdjFileId, MatId, MedicalId, ProtestId,
     SchemeId, TeamId, WeighInId,
+};
+pub use protest::{
+    apply_protest_decision, record_protest_on_scored, Protest, ProtestAthlete, ProtestDecision,
+    ProtestEffect, ProtestError, ProtestRuling,
 };
 pub use qual::{QualKind, QualRange, Qualification};
 pub use scheme::{

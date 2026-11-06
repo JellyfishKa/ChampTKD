@@ -109,17 +109,19 @@ pub fn places(b: &Bracket) -> BTreeMap<DivisionEntryId, Place> {
     out
 }
 
-/// The champion slot holds an entrant and the final, if there is one, is decided.
+/// The champion slot holds an entrant and the final, if there is one, is decided. A final whose
+/// pair came apart keeps only its history and no longer stands in the way.
 fn champion(b: &Bracket) -> Option<DivisionEntryId> {
     let top = SlotRef {
         round: 0,
         position: 0,
     };
     let entrant = b.slot(top).ok()?.entrant?;
-    let final_pending = b
-        .bouts
-        .get(&BoutKey::Main { round: 1, pair: 0 })
-        .is_some_and(|bout| bout.winner.is_none());
+    let the_final = BoutKey::Main { round: 1, pair: 0 };
+    let final_pending = b.pair_complete(the_final)
+        && b.bouts
+            .get(&the_final)
+            .is_some_and(|bout| bout.winner.is_none());
     (!final_pending).then_some(entrant)
 }
 

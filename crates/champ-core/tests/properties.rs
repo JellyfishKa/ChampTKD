@@ -5,11 +5,12 @@ use std::collections::BTreeMap;
 use champ_core::{
     draw, draw_festival, min_possible_conflicts, places, round_one_conflicts, seed_order, Attempt,
     AttemptOutcome, AttemptScores, BoutKey, Bracket, DivisionEntryId, DrawEntrant, DrawMode,
-    DrawReport, ManualSeed, MatchKey, Outcome, Place, Side, WinMethod,
+    DrawReport, ManualSeed, MatchKey, Outcome, Place, ProtestId, RevertCause, Side, WinMethod,
 };
 use proptest::collection::vec;
 use proptest::option;
 use proptest::prelude::*;
+use proptest::sample::Index;
 
 /// `clubs[i]` is the club of entrant `i + 1`; a Top or Bottom index picks a seeded entrant.
 fn build(clubs: &[u8], top: Option<usize>, bottom: Option<usize>) -> Vec<DrawEntrant> {
@@ -183,6 +184,37 @@ proptest! {
             played.undo_last_attempt(*key).unwrap();
         }
         prop_assert_eq!(played, fresh);
+    }
+
+    #[test]
+    fn reopen_then_replay_restores(
+        (entrants, seed) in seeded_field(),
+        mode in draw_mode(),
+        third_place in any::<bool>(),
+        choices in vec(any::<(bool, bool)>(), 1..16),
+        pick in any::<Index>(),
+    ) {
+        prop_assume!(entrants.len() >= 2);
+        let (_, mut played, _) = play_out(&entrants, mode, seed, third_place, &choices);
+        let table = places(&played);
+        let numbers = |b: &Bracket| -> Vec<(BoutKey, u32)> {
+            b.bouts.values().map(|bout| (bout.key, bout.number)).collect()
+        };
+        let before = numbers(&played);
+
+        let keys: Vec<BoutKey> = played.bouts.keys().copied().collect();
+        let key = *pick.get(&keys);
+        let reverted = played.reopen_bout(key, RevertCause::Protest(ProtestId(1))).unwrap();
+        prop_assert_eq!(reverted[0], key);
+        prop_assert_eq!(numbers(&played), before.clone());
+
+        for key in reverted {
+            let side = played.bout(key).unwrap().reverted[0].winner.unwrap();
+            played.decide(key, side, WinMethod::ManualEntry).unwrap();
+        }
+        prop_assert_eq!(places(&played), table);
+        prop_assert_eq!(numbers(&played), before);
+        prop_assert!(played.pending_bouts().is_empty());
     }
 
     #[test]

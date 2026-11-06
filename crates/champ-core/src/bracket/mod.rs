@@ -265,12 +265,14 @@ pub enum BracketError {
     TulPassNeedsMeeting(BoutKey),
 }
 
+/// A current result, whole or in part; what a revert moves into `Bout::reverted`.
+fn has_result(bout: &Bout) -> bool {
+    !bout.attempts.is_empty() || bout.team.is_some() || bout.winner.is_some()
+}
+
 /// A bout with anything recorded on it; such a bout pins its subtree and keeps its entry.
 fn is_played(bout: &Bout) -> bool {
-    !bout.attempts.is_empty()
-        || bout.team.is_some()
-        || bout.winner.is_some()
-        || !bout.reverted.is_empty()
+    has_result(bout) || !bout.reverted.is_empty()
 }
 
 impl Bracket {
@@ -320,7 +322,7 @@ impl Bracket {
         if let Some(held) = self.start_slot_of(e) {
             return Err(BracketError::Occupied(held));
         }
-        if let Some(above) = self.entrant_placed_above(r) {
+        if let Some(above) = self.closed_above(r) {
             return Err(BracketError::Occupied(above));
         }
         self.commit_edit(|next| {
@@ -344,7 +346,7 @@ impl Bracket {
             return Err(BracketError::Occupied(held));
         }
         if let Some(blocking) = self
-            .entrant_placed_above(r)
+            .closed_above(r)
             .or_else(|| self.entrant_placed_below(r))
         {
             return Err(BracketError::Occupied(blocking));
@@ -361,8 +363,8 @@ impl Bracket {
     }
 
     /// Takes the first free entry-round slot; retracts a sibling's walkover unless
-    /// `LaterBoutPlayed`. A slot under an entrant placed in a higher round is not free: that pair
-    /// could never feed anyone.
+    /// `LaterBoutPlayed`. A slot under an entrant placed in a higher round or under a `Vacant` slot
+    /// is not free: that pair could never feed anyone.
     pub fn add_entrant(&mut self, e: DivisionEntryId) -> Result<SlotRef, BracketError> {
         if let Some(held) = self.start_slot_of(e) {
             return Err(BracketError::Occupied(held));
@@ -374,8 +376,7 @@ impl Bracket {
                 position,
             })
             .find(|&r| {
-                self.slot(r).is_ok_and(|s| s.entrant.is_none())
-                    && self.entrant_placed_above(r).is_none()
+                self.slot(r).is_ok_and(|s| s.entrant.is_none()) && self.closed_above(r).is_none()
             })
             .ok_or(BracketError::Full)?;
         self.place_entrant(free, e)?;
@@ -743,10 +744,13 @@ impl Bracket {
         })
     }
 
-    /// Nearest slot above `r` holding an entrant placed there directly (legacy layout).
-    fn entrant_placed_above(&self, r: SlotRef) -> Option<SlotRef> {
+    /// Nearest slot above `r` that nothing can pass through: it holds an entrant placed there
+    /// directly (legacy layout) or it is `Vacant`.
+    fn closed_above(&self, r: SlotRef) -> Option<SlotRef> {
         std::iter::successors(r.parent(), |above| above.parent()).find(|&above| {
-            self.slot(above).is_ok_and(|s| s.entrant.is_some()) && !self.is_copy(above)
+            self.slot(above).is_ok_and(|s| {
+                s.outcome == Outcome::Vacant || (s.entrant.is_some() && !self.is_copy(above))
+            })
         })
     }
 
@@ -780,7 +784,7 @@ impl Bracket {
             None => {
                 r.round == self.depth
                     && slot.outcome == Outcome::None
-                    && self.entrant_placed_above(r).is_none()
+                    && self.closed_above(r).is_none()
             }
         };
         if starting_position {
