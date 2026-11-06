@@ -11,6 +11,7 @@ pub mod entry;
 pub mod grouping;
 pub mod ids;
 pub mod judges;
+pub mod ldj;
 pub mod mandate;
 pub mod protest;
 pub mod qual;
@@ -64,6 +65,10 @@ pub use ids::{
 pub use judges::{
     brigade_warnings, required_brigade, Brigade, BrigadeMember, BrigadeWarning, DisciplineRole,
     Judge, JudgeCategory, JudgeRole, Mat,
+};
+pub use ldj::{
+    ldj_to_entries, parse_document, parse_ldj_date, parse_ldj_weight, parse_tech_qual,
+    validate_ldj, LdjFile, LdjIssue, LdjIssueKind, LdjRow, LDJ_MAX_ROWS_PER_FILE,
 };
 pub use mandate::{
     check_medical, default_term_months, remove_from_category, transfer_allowed, MandateError,
