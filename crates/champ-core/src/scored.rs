@@ -306,7 +306,8 @@ impl ScoredList {
     }
 
     /// Always available, best first; drives the scoreboard. A withdrawn entrant who finished the
-    /// main round keeps a rank, matching the result kept in `placings`.
+    /// main round keeps a rank, matching the result kept in `placings`; one left with
+    /// `Place::Withdrawn` by a tie nobody settled has none and sits below the ranked.
     pub fn leaderboard(&self) -> Vec<LeaderboardRow> {
         let mut rows: Vec<LeaderboardRow> = self
             .entrants
@@ -468,7 +469,8 @@ impl ScoredList {
     /// tied re-round moves on to the next one. A result struck in a re-round counts even if the
     /// striker then withdraws, so such a round leaves the whole group unplaced until the active
     /// members have struck. Otherwise a member who withdrew with no re-round result can no longer
-    /// strike, ranks below the others in the group and never holds a re-round up.
+    /// strike, ranks below the others in the group and never holds a re-round up. A contested group
+    /// with every member withdrawn and no re-round holding them gets `Place::Withdrawn`, no medal.
     fn resolve(
         &self,
         group: &[DivisionEntryId],
@@ -480,6 +482,8 @@ impl ScoredList {
             out.places.insert(*only, Place::Exact(start));
             return;
         }
+        // Exactly two tied for third under `ShareTwoBronzes` are not contested: both hold bronze
+        // whether they withdraw or not, as a result earned.
         let contested = start <= 2
             || (start == 3 && (self.tied_third == TiedThird::Reround || group.len() > 2));
         if !contested {
@@ -508,7 +512,9 @@ impl ScoredList {
             let by_result = best_first(group, |id| self.round_total(id, decided_by.round_no));
             self.resolve_groups(&by_result, start, decided_by.round_no, out);
         } else if active.is_empty() {
-            share(group, Place::Exact(start), out);
+            // Nobody is left to settle the tie: the prize stays unawarded and the group's places
+            // stay used, so the next entrant keeps the place they earned.
+            share(group, Place::Withdrawn, out);
         } else if holds_withdrawn_result {
             out.withdrawn_awaiting.extend(
                 group
@@ -1257,14 +1263,128 @@ mod tests {
         assert_eq!(place_of(&l, e(2)), Place::Exact(2));
     }
 
+    fn medal_of(l: &ScoredList, id: DivisionEntryId) -> Option<Medal> {
+        placing_of(l, id).medal
+    }
+
+    fn withdrawn_from(mut l: ScoredList, who: &[i64]) -> ScoredList {
+        for id in who {
+            l.withdraw(e(*id)).unwrap();
+        }
+        l
+    }
+
     #[test]
-    fn everyone_in_a_tie_withdrawn_shares_the_place() {
-        let mut l = totals_list(&[40, 40]);
-        l.withdraw(e(1)).unwrap();
-        l.withdraw(e(2)).unwrap();
+    fn two_withdrawn_tied_for_first_get_no_gold_and_third_keeps_bronze() {
+        let l = withdrawn_from(totals_list(&[40, 40, 30]), &[1, 2]);
         assert!(l.required_rerounds().is_empty());
+        for id in [e(1), e(2)] {
+            assert_eq!(place_of(&l, id), Place::Withdrawn);
+            assert_eq!(medal_of(&l, id), None);
+        }
+        assert_eq!(place_of(&l, e(3)), Place::Exact(3));
+        assert_eq!(medal_of(&l, e(3)), Some(Medal::Bronze));
+
+        let board = l.leaderboard();
+        assert_eq!(board[0].id, e(3));
+        assert_eq!(board[0].rank, Some(3));
+        for row in &board[1..] {
+            assert_eq!(row.rank, None);
+            assert!(row.withdrawn);
+            assert!(!row.in_reround);
+            assert_eq!(row.total, 40);
+        }
+    }
+
+    #[test]
+    fn three_withdrawn_tied_for_first_leave_the_next_at_fourth() {
+        let l = withdrawn_from(totals_list(&[40, 40, 40, 30]), &[1, 2, 3]);
+        assert!(l.required_rerounds().is_empty());
+        for id in [e(1), e(2), e(3)] {
+            assert_eq!(place_of(&l, id), Place::Withdrawn);
+        }
+        assert_eq!(place_of(&l, e(4)), Place::Exact(4));
+        assert_eq!(medal_of(&l, e(4)), None);
+    }
+
+    #[test]
+    fn two_withdrawn_tied_for_second_get_no_silver() {
+        let l = withdrawn_from(totals_list(&[50, 40, 40, 30]), &[2, 3]);
         assert_eq!(place_of(&l, e(1)), Place::Exact(1));
-        assert_eq!(place_of(&l, e(2)), Place::Exact(1));
+        assert_eq!(medal_of(&l, e(1)), Some(Medal::Gold));
+        assert_eq!(place_of(&l, e(2)), Place::Withdrawn);
+        assert_eq!(place_of(&l, e(3)), Place::Withdrawn);
+        assert_eq!(place_of(&l, e(4)), Place::Exact(4));
+    }
+
+    #[test]
+    fn three_withdrawn_tied_for_third_get_no_bronze() {
+        let l = withdrawn_from(totals_list(&[50, 45, 40, 40, 40, 30]), &[3, 4, 5]);
+        for id in [e(3), e(4), e(5)] {
+            assert_eq!(place_of(&l, id), Place::Withdrawn);
+            assert_eq!(medal_of(&l, id), None);
+        }
+        assert_eq!(place_of(&l, e(6)), Place::Exact(6));
+    }
+
+    #[test]
+    fn two_withdrawn_tied_for_third_are_decided_by_the_setting() {
+        let shared = withdrawn_from(totals_list(&[50, 45, 40, 40, 30]), &[3, 4]);
+        for id in [e(3), e(4)] {
+            assert_eq!(place_of(&shared, id), Place::SharedThird);
+            assert_eq!(medal_of(&shared, id), Some(Medal::Bronze));
+        }
+        assert_eq!(place_of(&shared, e(5)), Place::Exact(5));
+
+        let contested = withdrawn_from(reround_setting_list(&[50, 45, 40, 40, 30]), &[3, 4]);
+        assert!(contested.required_rerounds().is_empty());
+        for id in [e(3), e(4)] {
+            assert_eq!(place_of(&contested, id), Place::Withdrawn);
+            assert_eq!(medal_of(&contested, id), None);
+        }
+        assert_eq!(place_of(&contested, e(5)), Place::Exact(5));
+    }
+
+    #[test]
+    fn a_lone_active_entrant_leaves_the_withdrawn_of_a_tie_without_the_next_prize() {
+        let l = withdrawn_from(totals_list(&[40, 40, 40, 30]), &[2, 3]);
+        assert_eq!(place_of(&l, e(1)), Place::Exact(1));
+        assert_eq!(place_of(&l, e(2)), Place::Withdrawn);
+        assert_eq!(place_of(&l, e(3)), Place::Withdrawn);
+        assert_eq!(place_of(&l, e(4)), Place::Exact(4));
+    }
+
+    #[test]
+    fn a_lone_withdrawn_finisher_keeps_the_gold() {
+        let l = withdrawn_from(totals_list(&[50, 40]), &[1]);
+        assert_eq!(place_of(&l, e(1)), Place::Exact(1));
+        assert_eq!(medal_of(&l, e(1)), Some(Medal::Gold));
+        assert_eq!(l.leaderboard()[0].rank, Some(1));
+    }
+
+    #[test]
+    fn everyone_withdrawn_from_a_reround_without_striking_gets_no_medal() {
+        let mut l = totals_list(&[40, 40, 30]);
+        l.open_reround(1, ReroundBasis::DrawnStrike(1), None)
+            .unwrap();
+        let l = withdrawn_from(l, &[1, 2]);
+        assert!(l.required_rerounds().is_empty());
+        assert_eq!(place_of(&l, e(1)), Place::Withdrawn);
+        assert_eq!(place_of(&l, e(2)), Place::Withdrawn);
+        assert_eq!(place_of(&l, e(3)), Place::Exact(3));
+    }
+
+    #[test]
+    fn a_completed_reround_still_decides_a_group_that_withdraws_after_it() {
+        let mut l = totals_list(&[40, 40]);
+        let r = l
+            .open_reround(1, ReroundBasis::DrawnStrike(1), None)
+            .unwrap();
+        one(&mut l, e(1), r, 3);
+        one(&mut l, e(2), r, 1);
+        let l = withdrawn_from(l, &[1, 2]);
+        assert_eq!(place_of(&l, e(1)), Place::Exact(1));
+        assert_eq!(place_of(&l, e(2)), Place::Exact(2));
     }
 
     #[test]
