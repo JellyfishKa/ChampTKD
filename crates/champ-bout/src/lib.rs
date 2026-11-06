@@ -1,7 +1,9 @@
 #![forbid(unsafe_code)]
 
 pub mod guesses;
+pub mod setup;
 pub mod types;
+pub use setup::*;
 pub use types::*;
 
 pub const CRATE_NAME: &str = env!("CARGO_PKG_NAME");
