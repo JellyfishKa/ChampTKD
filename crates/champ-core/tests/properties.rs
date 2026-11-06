@@ -3,9 +3,9 @@
 use std::collections::BTreeMap;
 
 use champ_core::{
-    draw, min_possible_conflicts, round_one_conflicts, seed_order, Attempt, AttemptOutcome,
+    draw, min_possible_conflicts, places, round_one_conflicts, seed_order, Attempt, AttemptOutcome,
     AttemptScores, BoutKey, Bracket, DivisionEntryId, DrawEntrant, DrawMode, DrawReport,
-    ManualSeed, MatchKey, Outcome, Side, WinMethod,
+    ManualSeed, MatchKey, Outcome, Place, Side, WinMethod,
 };
 use proptest::collection::vec;
 use proptest::option;
@@ -241,5 +241,56 @@ proptest! {
         let order = seed_order(entry.len() as u32);
         let at = |s: u32| order.iter().position(|&x| x == s).unwrap();
         prop_assert!(at(1) < half && at(2) >= half);
+    }
+
+    #[test]
+    fn places_partition(
+        (entrants, seed) in seeded_field(),
+        mode in draw_mode(),
+        third_place in any::<bool>(),
+        choices in vec(any::<(bool, bool)>(), 1..16),
+    ) {
+        let n = entrants.len();
+        let (_, played, _) = play_out(&entrants, mode, seed, third_place, &choices);
+        let table = places(&played);
+        prop_assert_eq!(table.len(), n);
+        for entrant in &entrants {
+            prop_assert!(table.contains_key(&entrant.id));
+        }
+        let holders = |wanted: Place| table.values().filter(|&&p| p == wanted).count();
+        prop_assert_eq!(holders(Place::Exact(1)), 1);
+        prop_assert_eq!(holders(Place::Exact(2)), usize::from(n >= 2));
+        if n >= 4 {
+            let bronze = (holders(Place::SharedThird), holders(Place::Exact(3)), holders(Place::Exact(4)));
+            prop_assert!(bronze == (2, 0, 0) || bronze == (0, 1, 1));
+        } else if n == 3 {
+            prop_assert_eq!(holders(Place::SharedThird) + holders(Place::Exact(3)), 1);
+            prop_assert_eq!(holders(Place::Exact(4)), 0);
+        }
+
+        // Every value 1..=n is covered exactly once; SharedThird covers {3, 4}.
+        let mut covered = BTreeMap::<u32, u32>::new();
+        let mut ranges = BTreeMap::<(u16, u16), u32>::new();
+        for place in table.values() {
+            match *place {
+                Place::Exact(k) => *covered.entry(u32::from(k)).or_default() += 1,
+                Place::Range { from, to } => *ranges.entry((from, to)).or_default() += 1,
+                _ => {}
+            }
+        }
+        for ((from, to), count) in ranges {
+            prop_assert!(count <= u32::from(to - from) + 1);
+            for k in 0..count {
+                *covered.entry(u32::from(from) + k).or_default() += 1;
+            }
+        }
+        if holders(Place::SharedThird) > 0 {
+            for k in [3u32, 4] {
+                *covered.entry(k).or_default() += 1;
+            }
+        }
+        covered.retain(|&k, _| k as usize <= n);
+        let expected: BTreeMap<u32, u32> = (1..=n as u32).map(|k| (k, 1)).collect();
+        prop_assert_eq!(covered, expected);
     }
 }

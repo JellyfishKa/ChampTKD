@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 use crate::{DivisionEntryId, DivisionState};
 
 pub mod draw;
+pub mod places;
 pub mod result;
 pub mod separation;
 pub mod team_match;
@@ -18,6 +19,7 @@ pub mod tul_meeting;
 pub use draw::{
     draw, legacy_layout, pair_order, seed_order, DrawEntrant, DrawReport, DrawRuleNote,
 };
+pub use places::{places, Medal, Place};
 pub use result::{
     Attempt, AttemptOutcome, AttemptScores, Bout, RevertCause, RevertedResult, SparringScores,
     WinMethod,
