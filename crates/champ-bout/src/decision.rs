@@ -33,17 +33,21 @@ pub(crate) const FIRST_TECHNICAL_ROUND_NUMBERS: [u8; 2] = [9, 0];
 
 /// Each voting judge compares the two effective scores on his card.
 pub fn votes(state: &BoutState) -> Votes {
+    votes_by(|side, judge| {
+        let s = state.side(side);
+        effective(s.points[judge.index()], s.remarks, s.warnings)
+    })
+}
+
+/// The per-judge comparison, whoever supplies the scores (the rules layer has its own true ones).
+pub(crate) fn votes_by(score: impl Fn(Side, JudgeId) -> i16) -> Votes {
     let mut v = Votes {
         red: 0,
         draw: 0,
         blue: 0,
     };
     for judge in VOTING_JUDGES {
-        let score = |side: Side| {
-            let s = state.side(side);
-            effective(s.points[judge.index()], s.remarks, s.warnings)
-        };
-        match score(Side::Red).cmp(&score(Side::Blue)) {
+        match score(Side::Red, judge).cmp(&score(Side::Blue, judge)) {
             std::cmp::Ordering::Greater => v.red += 1,
             std::cmp::Ordering::Equal => v.draw += 1,
             std::cmp::Ordering::Less => v.blue += 1,

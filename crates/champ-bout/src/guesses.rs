@@ -1,6 +1,7 @@
 //! Every unconfirmed rule or firmware guess lives here as a `pub const`.
 
 use crate::input::TkButton;
+use crate::rules::DevicePointStorage;
 use crate::tul::TulEffect;
 use crate::types::SoundCue;
 
@@ -97,6 +98,13 @@ pub const FIRST_TECHNICAL_ROUND_TOGGLE_TICKS: u64 = 50;
 /// Open question: T40 a.v and ФЛ24 п. 10 say they are not carried; the device's behaviour is
 /// unknown (09-judging-rules 10), hardware capture decides.
 pub const PENALTIES_CARRY_INTO_EXTRA_TIME: bool = false;
+
+/// How the device keeps its point cells: `Raw` leaves penalties out of them. The rules layer takes
+/// it as an argument; stage 2b passes this.
+/// Open question: 07-firmware-analysis 8 says the firmware subtracts in the comparison and 4.3 lists
+/// points and remarks apart, but the spec's "система в минус не уходит" may mean the cells or only
+/// the comparison; hardware capture decides.
+pub const DEVICE_POINT_STORAGE: DevicePointStorage = DevicePointStorage::Raw;
 
 /// What each handset button does, by scoring level and button.
 /// Open question: the old press model read the buttons as 0.5, 1.0, 0 (03, handset labels); that

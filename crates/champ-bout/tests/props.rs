@@ -268,6 +268,65 @@ proptest! {
     }
 }
 
+fn any_rule_set() -> impl Strategy<Value = RuleSet> {
+    select(vec![
+        RuleSet::Standard,
+        RuleSet::FullLight,
+        RuleSet::LightLow,
+    ])
+}
+
+fn collect_states(outputs: Vec<Output>, states: &mut Vec<BoutState>) {
+    states.extend(outputs.into_iter().filter_map(|output| match output {
+        Output::StateChanged(state) => Some(state),
+        _ => None,
+    }));
+}
+
+/// `derive` reads the snapshots only, and must land where the engine stands.
+fn assert_derive_agrees(e: &Engine, states: &[BoutState]) -> Result<(), TestCaseError> {
+    let derived = derive(e.setup(), DevicePointStorage::Raw, states);
+    prop_assert_eq!(derived.votes, e.state().votes);
+    if let Some(outcome) = e.outcome() {
+        prop_assert_eq!(derived.verdict, Verdict::Winner(outcome));
+    }
+    Ok(())
+}
+
+proptest! {
+    #[test]
+    fn derive_agrees_with_engine(seq in vec(any_bout_input(), 0..80), rules in any_rule_set()) {
+        let setup = BoutSetup::sparring(ROUND_PRESETS[3]).with_rules(rules);
+        let mut e = Engine::new(setup).unwrap();
+        let mut states = Vec::new();
+        for input in seq.into_iter().filter(|i| !matches!(i, Input::Operator(_))) {
+            collect_states(e.apply(input), &mut states);
+            assert_derive_agrees(&e, &states)?;
+        }
+    }
+
+    /// The same with the clock running, so that rounds end and extra time is reached.
+    #[test]
+    fn derive_agrees_with_engine_as_time_passes(
+        seq in vec((any_bout_input(), small_ticks()), 0..80),
+        rules in any_rule_set(),
+        rounds in 1u8..=2,
+    ) {
+        let mut setup = BoutSetup::sparring(RoundPreset { seconds: 3, rounds }).with_rules(rules);
+        setup.break_seconds = 2;
+        let mut e = Engine::new(setup).unwrap();
+        let mut states = Vec::new();
+        for (input, dt) in seq {
+            if !matches!(input, Input::Operator(_)) {
+                collect_states(e.apply(input), &mut states);
+                assert_derive_agrees(&e, &states)?;
+            }
+            collect_states(e.advance(step_to(&e, dt)), &mut states);
+            assert_derive_agrees(&e, &states)?;
+        }
+    }
+}
+
 fn points_in_range(state: &BoutState) -> bool {
     [&state.red, &state.blue]
         .iter()

@@ -169,10 +169,14 @@ fn push_result(e: &mut Engine, given: Votes, by: Option<WinBy>) {
 /// Ruling T9a: additions saturate, the penalty being a free setting.
 fn add_to_tally(e: &mut Engine, given: Votes) {
     if let Some(tally) = e.state.team.as_mut() {
-        tally.red = tally.red.saturating_add(given.red);
-        tally.blue = tally.blue.saturating_add(given.blue);
-        tally.draws = tally.draws.saturating_add(given.draw);
+        add_votes(tally, given);
     }
+}
+
+pub(crate) fn add_votes(tally: &mut TeamTally, given: Votes) {
+    tally.red = tally.red.saturating_add(given.red);
+    tally.blue = tally.blue.saturating_add(given.blue);
+    tally.draws = tally.draws.saturating_add(given.draw);
 }
 
 /// A normal fight is over: its votes join the tally and the next two fighters get a clear board.
