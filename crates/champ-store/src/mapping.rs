@@ -1085,7 +1085,9 @@ pub(crate) fn write_bracket(
 }
 
 /// An empty slot has no row. A kept withdraw method lives on the entrant's `Withdrawn` slot (ruling
-/// P13); one with no such slot has nowhere to go and is refused rather than lost.
+/// P13); one with no such slot has nowhere to go and is refused rather than lost. An entrant the
+/// division does not hold is refused too: its medal and its disqualifications would be lost (ruling
+/// P48).
 fn write_slots(c: &Connection, id: DivisionId, b: &Bracket) -> Result<(), StoreError> {
     let main = b.slots.iter().zip(0i64..).flat_map(|(slots, round)| {
         slots
@@ -1099,10 +1101,21 @@ fn write_slots(c: &Connection, id: DivisionId, b: &Bracket) -> Result<(), StoreE
         .flatten()
         .zip(0i64..)
         .map(|(slot, position)| (THIRD_PLACE_ROUND, position, slot));
+    let entries: BTreeSet<i64> = collect(
+        c,
+        "SELECT id FROM division_entry WHERE division_id = ?1",
+        [id.0],
+        |row| Ok(row.get("id")?),
+    )?
+    .into_iter()
+    .collect();
     let mut unplaced: BTreeSet<DivisionEntryId> = b.withdraw_methods.keys().copied().collect();
     for (round, position, slot) in main.chain(third) {
         if slot.entrant.is_none() && slot.outcome == Outcome::None {
             continue;
+        }
+        if slot.entrant.is_some_and(|e| !entries.contains(&e.0)) {
+            return Err(corrupt("bracket_slot.division_entry_id"));
         }
         let method = slot
             .entrant
@@ -1872,7 +1885,8 @@ pub(crate) fn read_protest(c: &Connection, id: ProtestId) -> Result<Option<Prote
 
 // --- Disqualifications ---
 
-/// A plain insert: the journal has no update, so a repeated id fails.
+/// A plain insert: the journal has no update. The store looks for the id first, so a repeated one
+/// does not get here.
 pub(crate) fn insert_disqualification(
     c: &Connection,
     dq: &Disqualification,
@@ -1895,24 +1909,44 @@ pub(crate) fn insert_disqualification(
     Ok(())
 }
 
-pub(crate) fn read_disqualifications(c: &Connection) -> Result<Vec<Disqualification>, StoreError> {
-    collect(c, "SELECT * FROM disqualification ORDER BY id", [], |row| {
-        let division: Option<i64> = row.get("origin_division_id")?;
-        let origin = match (division, opt_bout_key_col(row, "origin_bout_key")?) {
-            (Some(division), Some(key)) => Some((DivisionId(division), key)),
-            (None, None) => None,
-            _ => return Err(corrupt("origin_division_id")),
-        };
-        Ok(Disqualification {
-            id: DisqualificationId(row.get("id")?),
-            participant: EntryId(row.get("entry_id")?),
-            reason: enum_col(row, "reason")?,
-            scope: enum_col(row, "scope")?,
-            origin,
-            at: opt_timestamp_col(row, "at")?,
-            note: row.get("note")?,
-        })
+fn disqualification_row(row: &Row) -> Result<Disqualification, StoreError> {
+    let division: Option<i64> = row.get("origin_division_id")?;
+    let origin = match (division, opt_bout_key_col(row, "origin_bout_key")?) {
+        (Some(division), Some(key)) => Some((DivisionId(division), key)),
+        (None, None) => None,
+        _ => return Err(corrupt("origin_division_id")),
+    };
+    Ok(Disqualification {
+        id: DisqualificationId(row.get("id")?),
+        participant: EntryId(row.get("entry_id")?),
+        reason: enum_col(row, "reason")?,
+        scope: enum_col(row, "scope")?,
+        origin,
+        at: opt_timestamp_col(row, "at")?,
+        note: row.get("note")?,
     })
+}
+
+pub(crate) fn read_disqualifications(c: &Connection) -> Result<Vec<Disqualification>, StoreError> {
+    collect(
+        c,
+        "SELECT * FROM disqualification ORDER BY id",
+        [],
+        disqualification_row,
+    )
+}
+
+pub(crate) fn read_disqualification(
+    c: &Connection,
+    id: DisqualificationId,
+) -> Result<Option<Disqualification>, StoreError> {
+    let rows = collect(
+        c,
+        "SELECT * FROM disqualification WHERE id = ?1",
+        [id.0],
+        disqualification_row,
+    )?;
+    Ok(rows.into_iter().next())
 }
 
 // --- Mats, judges, brigades ---
@@ -2165,6 +2199,36 @@ mod tests {
             );
         }
         assert_eq!(T::from_text("no_such_value"), None);
+    }
+
+    /// The correction journal writes disciplines by the same names as this table.
+    #[test]
+    fn correction_text_names_disciplines_as_the_store_does() {
+        for discipline in Discipline::ALL {
+            let before = AthleteEntry {
+                id: EntryId(1),
+                delegation_id: champ_core::DelegationId(1),
+                full_name: String::new(),
+                sex: Sex::Male,
+                birth_date: None,
+                sport_rank: None,
+                tech_qual: None,
+                tul_qual: None,
+                weight: None,
+                weight_text: String::new(),
+                affiliation: champ_core::Affiliation::default(),
+                is_judge: false,
+                document: None,
+                source_file: None,
+                disciplines: BTreeSet::new(),
+            };
+            let after = AthleteEntry {
+                disciplines: BTreeSet::from([*discipline]),
+                ..before.clone()
+            };
+            let changes = champ_core::diff_entry(&before, &after);
+            assert_eq!(changes[0].after, discipline.to_text());
+        }
     }
 
     #[test]

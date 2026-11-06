@@ -1,13 +1,14 @@
 //! The public store: opening, one transaction per write, core operations applied in place.
 
+use std::collections::BTreeSet;
 use std::path::Path;
 
 use champ_core::{
     apply_protest_decision, record_protest_on_scored, AthleteEntry, Attempt, BoutKey, Bracket,
     Brigade, CategoryScheme, Correction, Delegation, Disqualification, Division, DivisionEntryId,
-    DivisionId, DqEffect, DqWorld, Judge, LdjFile, Mat, MedicalAdmission, Protest, ProtestDecision,
-    ProtestEffect, ProtestError, ProtestId, SchemeId, ScoredList, Side, StrikeResult, Team,
-    Timestamp, TournamentSettings, TulMeetingStatus, TulPass, WeighIn,
+    DivisionId, DqEffect, DqScope, DqWorld, Judge, LdjFile, Mat, MedicalAdmission, Participant,
+    Protest, ProtestDecision, ProtestEffect, ProtestError, ProtestId, SchemeId, ScoredList, Side,
+    StrikeResult, Team, Timestamp, TournamentSettings, TulMeetingStatus, TulPass, WeighIn,
 };
 use rusqlite::{Connection, TransactionBehavior};
 use thiserror::Error;
@@ -38,6 +39,11 @@ pub enum StoreError {
     /// names the column, never the value: values may be personal data.
     #[error("corrupt data: {0}")]
     Corrupt(String),
+    #[error(transparent)]
+    Tournament(#[from] champ_core::TournamentError),
+    /// The journal id is taken by a row with other content; the journal never changes a row.
+    #[error("journal id {0} is taken by another record")]
+    DuplicateJournalId(i64),
     /// SQLite answers with the mode it really took, so a file that cannot run WAL is seen here.
     #[error("journal mode is {found}, expected {expected}")]
     JournalMode {
@@ -67,16 +73,28 @@ const ID_TABLES: [&str; 17] = [
     "ldj_file",
 ];
 
-/// `(table, source, column)`: `source.column` keeps ids of `table` with no foreign key, so it can
-/// outlive the row. Such an id must not be issued again, or a new row would inherit the old records
-/// (ruling P42).
-const UNKEYED_REFERENCES: [(&str, &str, &str); 6] = [
-    ("division", "protest", "division_id"),
-    ("division", "disqualification", "origin_division_id"),
-    ("athlete_entry", "medical_admission", "entry_id"),
-    ("athlete_entry", "entry_correction", "entry_id"),
-    ("athlete_entry", "disqualification", "entry_id"),
-    ("ldj_file", "athlete_entry", "source_file_id"),
+/// `(table, source, column, filter)`: `source.column` keeps ids of `table` with no foreign key, so
+/// it can outlive the row. Such an id must not be issued again, or a new row would inherit the old
+/// records (ruling P42). `filter` picks the rows whose column means this table.
+const UNKEYED_REFERENCES: [(&str, &str, &str, &str); 8] = [
+    ("division", "protest", "division_id", ""),
+    ("division", "disqualification", "origin_division_id", ""),
+    ("athlete_entry", "medical_admission", "entry_id", ""),
+    ("athlete_entry", "entry_correction", "entry_id", ""),
+    ("athlete_entry", "disqualification", "entry_id", ""),
+    (
+        "athlete_entry",
+        "division_entry",
+        "participant_id",
+        "WHERE participant_kind = 'athlete'",
+    ),
+    (
+        "team",
+        "division_entry",
+        "participant_id",
+        "WHERE participant_kind = 'team'",
+    ),
+    ("ldj_file", "athlete_entry", "source_file_id", ""),
 ];
 
 /// What SQLite reports for a file opened in WAL, and for a database in memory, which has no WAL.
@@ -147,7 +165,9 @@ impl Store {
         work(&tx)
     }
 
+    /// Settings that do not validate are refused and nothing changes.
     pub fn save_settings(&mut self, s: &TournamentSettings) -> Result<(), StoreError> {
+        s.validate()?;
         self.write(|c| mapping::write_settings(c, s))
     }
 
@@ -325,8 +345,13 @@ impl Store {
     }
 
     /// Loads the protest and its bracket, applies the core decision and saves both, in one
-    /// transaction. A protest with no bout is a scored event and has no bracket to touch. On a core
-    /// error nothing changes.
+    /// transaction. A protest with no bout is a scored event and has no bracket to touch: nobody
+    /// comes back, so `still_disqualified` stays empty. On a core error nothing changes.
+    ///
+    /// A revert brings a disqualified entrant back into the bracket (ruling P35), so every journaled
+    /// `Discipline` and `Tournament` disqualification over this division runs again, and those
+    /// entrants are listed in `still_disqualified` (ruling P50). `Bout` scope does not: the protest
+    /// is about that bout.
     pub fn decide_protest(
         &mut self,
         id: ProtestId,
@@ -340,7 +365,7 @@ impl Store {
                 .ok_or_else(|| StoreError::NotFound(format!("protest {}", id.0)))?;
             let effect = if protest.bout.is_some() {
                 let mut bracket = existing_bracket(c, protest.division_id)?;
-                let effect = apply_protest_decision(
+                let mut effect = apply_protest_decision(
                     &mut protest,
                     &mut bracket,
                     decision,
@@ -348,6 +373,8 @@ impl Store {
                     decider_signed,
                     at,
                 )?;
+                effect.still_disqualified =
+                    reapply_disqualifications(c, protest.division_id, &mut bracket)?;
                 mapping::write_bracket(c, protest.division_id, Some(&bracket))?;
                 effect
             } else {
@@ -360,12 +387,18 @@ impl Store {
 
     /// Loads every division, applies the core operation, then saves the brackets and lists it
     /// changed and the journal row, in one transaction. A division not drawn yet stays as it is and
-    /// is reported in `not_drawn`. On any error nothing changes.
+    /// is reported in `not_drawn`. The same id with equal content applies again and adds no row,
+    /// which re-applies it after a revert; with other content it is `DuplicateJournalId`. On any
+    /// error nothing changes.
     pub fn apply_disqualification(
         &mut self,
         dq: &Disqualification,
     ) -> Result<DqEffect, StoreError> {
         self.write(|c| {
+            let stored = mapping::read_disqualification(c, dq.id)?;
+            if stored.as_ref().is_some_and(|row| row != dq) {
+                return Err(StoreError::DuplicateJournalId(dq.id.0));
+            }
             let mut brackets = Vec::new();
             let mut scored = Vec::new();
             for id in mapping::read_division_ids(c)? {
@@ -403,7 +436,9 @@ impl Store {
                     mapping::write_scored(c, division.id, Some(list))?;
                 }
             }
-            mapping::insert_disqualification(c, dq)?;
+            if stored.is_none() {
+                mapping::insert_disqualification(c, dq)?;
+            }
             Ok(effect)
         })
     }
@@ -461,13 +496,15 @@ impl Store {
             .find(|known| **known == table)
             .ok_or_else(|| StoreError::NotFound(format!("table {table}")))?;
         self.read(|c| {
-            let highest = |source: &str, column: &str| -> Result<i64, StoreError> {
-                let sql = format!("SELECT COALESCE(MAX({column}), 0) FROM {source}");
+            let highest = |source: &str, column: &str, filter: &str| -> Result<i64, StoreError> {
+                let sql = format!("SELECT COALESCE(MAX({column}), 0) FROM {source} {filter}");
                 Ok(c.query_row(&sql, [], |row| row.get(0))?)
             };
-            let mut top = highest(table, "id")?;
-            for (_, source, column) in UNKEYED_REFERENCES.iter().filter(|(t, ..)| t == table) {
-                top = top.max(highest(source, column)?);
+            let mut top = highest(table, "id", "")?;
+            for (_, source, column, filter) in
+                UNKEYED_REFERENCES.iter().filter(|(t, ..)| t == table)
+            {
+                top = top.max(highest(source, column, filter)?);
             }
             Ok(top + 1)
         })
@@ -476,6 +513,55 @@ impl Store {
 
 fn division_not_found(id: DivisionId) -> StoreError {
     StoreError::NotFound(format!("division {}", id.0))
+}
+
+/// Runs through the core every journaled disqualification that reaches this division and returns
+/// the entrants they name. A `Discipline` row whose origin division is gone says nothing of its
+/// discipline and is passed over.
+fn reapply_disqualifications(
+    c: &Connection,
+    id: DivisionId,
+    bracket: &mut Bracket,
+) -> Result<Vec<DivisionEntryId>, StoreError> {
+    let division = mapping::read_division(c, id)?;
+    let divisions = mapping::read_division_ids(c)?;
+    let mut still_disqualified = BTreeSet::new();
+    for dq in mapping::read_disqualifications(c)? {
+        let held = division
+            .entrants
+            .iter()
+            .find(|entry| entry.participant == Participant::Athlete(dq.participant));
+        let Some(entrant) = held.map(|entry| entry.id) else {
+            continue;
+        };
+        let mut world = vec![(division.clone(), bracket.clone())];
+        match (dq.scope, dq.origin) {
+            (DqScope::Tournament, _) => {}
+            (DqScope::Discipline, Some((origin, _))) if origin == id => {}
+            (DqScope::Discipline, Some((origin, _))) if divisions.contains(&origin) => {
+                let origin = mapping::read_division(c, origin)?;
+                if origin.discipline != division.discipline {
+                    continue;
+                }
+                // Only names the discipline: this run touches no other division.
+                world.push((origin, Bracket::empty(DRAFT_BRACKET_DEPTH)));
+            }
+            _ => continue,
+        }
+        champ_core::apply_disqualification(
+            &mut DqWorld {
+                brackets: &mut world,
+                scored: &mut [],
+                teams: &[],
+            },
+            &dq,
+        )?;
+        if let Some((_, after)) = world.into_iter().next() {
+            *bracket = after;
+        }
+        still_disqualified.insert(entrant);
+    }
+    Ok(still_disqualified.into_iter().collect())
 }
 
 fn existing_bracket(c: &Connection, id: DivisionId) -> Result<Bracket, StoreError> {

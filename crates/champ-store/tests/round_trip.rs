@@ -565,6 +565,35 @@ fn settings_round_trip_with_every_rule_setting() {
 }
 
 #[test]
+fn settings_that_do_not_validate_are_refused_in_words() {
+    let mut store = mem();
+    let good = TournamentSettings::default();
+    store.save_settings(&good).unwrap();
+
+    let twice = TournamentSettings {
+        power_events: vec![Discipline::Breaking, Discipline::Breaking],
+        ..good.clone()
+    };
+    assert!(matches!(
+        store.save_settings(&twice),
+        Err(StoreError::Tournament(
+            TournamentError::DuplicatePowerEvent(Discipline::Breaking)
+        ))
+    ));
+
+    let mut points = good.clone();
+    let row = |place, points| PlacePoints { place, points };
+    points.standings.points = vec![row(1, 5), row(1, 3)];
+    assert!(matches!(
+        store.save_settings(&points),
+        Err(StoreError::Tournament(
+            TournamentError::DuplicatePointsPlace(1)
+        ))
+    ));
+    assert_eq!(store.load_settings().unwrap(), good);
+}
+
+#[test]
 fn settings_scheme_entries_teams_round_trip() {
     let tsv = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../legacy/reference-data/twdages.tsv");
     let text = legacy_tsv::read_cp1251_or_utf8(&tsv).unwrap();
@@ -906,11 +935,16 @@ fn a_withdraw_method_with_no_withdrawn_slot_is_refused() {
 fn a_late_entrant_beats_a_withdrawn_bye_holder_and_the_division_saves() {
     // Entrant 2 holds the bye of this draw; its walkover copy is withdrawn with the method kept.
     let (mut b, numbers, _) = draw(&draw_entrants(3), DrawMode::Spread, 3785).unwrap();
+    let mut d = drawn_division(13, Discipline::Tul, &numbers);
     let semi = BoutKey::Main { round: 2, pair: 1 };
     b.withdraw_entrant(e(2), WinMethod::OpponentRemovedAtWeighIn)
         .unwrap();
     assert!(b.withdraw_methods.contains_key(&e(2)));
-    assert_eq!(b.add_entrant(e(4)).unwrap().round, 2);
+    let late = Participant::Athlete(EntryId(4));
+    assert_eq!(
+        add_late_entrant(&mut d, &mut b, late, e(4)).unwrap().round,
+        2
+    );
 
     assert!(!b.pending_bouts().contains(&semi));
     let bout = b.bout(semi).unwrap();
@@ -930,12 +964,6 @@ fn a_late_entrant_beats_a_withdrawn_bye_holder_and_the_division_saves() {
     assert!(b.withdraw_methods.is_empty());
     assert_eq!(places(&b).get(&e(2)), Some(&Place::Withdrawn));
 
-    let mut d = drawn_division(13, Discipline::Tul, &numbers);
-    d.entrants.push(DivisionEntry {
-        id: e(4),
-        participant: Participant::Athlete(EntryId(4)),
-        draw_number: None,
-    });
     let mut store = mem();
     store.save_division(&d, Some(&b), None).unwrap();
     assert_eq!(store.load_division(d.id).unwrap().1.unwrap(), b);
@@ -948,6 +976,41 @@ fn a_late_entrant_beats_a_withdrawn_bye_holder_and_the_division_saves() {
         .record_attempt(d.id, other_semi, red_wins(1, WinMethod::FirstTechnique))
         .unwrap();
     assert_eq!(store.load_division(d.id).unwrap().1.unwrap(), b);
+}
+
+#[test]
+fn a_slot_entrant_the_division_does_not_hold_is_refused() {
+    let (mut b, numbers, _) = draw(&draw_entrants(3), DrawMode::Spread, 1).unwrap();
+    let d = drawn_division(14, Discipline::Tul, &numbers);
+    b.add_entrant(e(4)).unwrap();
+    let mut store = mem();
+    let refused = store.save_division(&d, Some(&b), None).unwrap_err();
+    assert!(matches!(&refused, StoreError::Corrupt(_)), "{refused:?}");
+    let text = refused.to_string();
+    assert!(text.contains("bracket_slot.division_entry_id"), "{text}");
+    assert!(!text.contains('4'), "{text}");
+    assert_eq!(store.list_divisions().unwrap(), vec![]);
+
+    // The other way round is fine: a removed slot leaves a bracket the division still covers.
+    let mut b = draw(&draw_entrants(3), DrawMode::Spread, 1).unwrap().0;
+    b.remove_entrant(e(3), false).unwrap();
+    store.save_division(&d, Some(&b), None).unwrap();
+}
+
+#[test]
+fn a_corrected_team_match_keeps_its_snapshot() {
+    let (d, mut b) = team_bracket();
+    let before = b.bout(FINAL).unwrap().team.clone();
+    assert!(before.is_some());
+    b.reset_team_match(FINAL).unwrap();
+    let mut store = mem();
+    store.save_division(&d, Some(&b), None).unwrap();
+    let loaded = store.load_division(d.id).unwrap().1.unwrap();
+    assert_eq!(loaded, b);
+    let bout = loaded.bout(FINAL).unwrap();
+    assert_eq!(bout.team, None);
+    assert_eq!(bout.reverted.last().unwrap().cause, RevertCause::Correction);
+    assert_eq!(bout.reverted.last().unwrap().team, before);
 }
 
 #[test]

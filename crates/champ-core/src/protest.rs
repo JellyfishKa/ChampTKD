@@ -4,8 +4,8 @@
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    Attempt, BoutKey, Bracket, BracketError, DivisionId, ProtestId, RevertCause, Timestamp,
-    WinMethod,
+    Attempt, BoutKey, Bracket, BracketError, DivisionEntryId, DivisionId, ProtestId, RevertCause,
+    Timestamp, WinMethod,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -87,6 +87,7 @@ impl Protest {
         ProtestEffect {
             reverted,
             fee_refund: self.fee_refundable(),
+            still_disqualified: Vec::new(),
         }
     }
 }
@@ -95,6 +96,9 @@ impl Protest {
 pub struct ProtestEffect {
     pub reverted: Vec<BoutKey>,
     pub fee_refund: bool,
+    /// Entrants a journaled disqualification keeps out after this decision (ruling P50). The core
+    /// has no journal and leaves it empty; `Store::decide_protest` fills it.
+    pub still_disqualified: Vec<DivisionEntryId>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, thiserror::Error)]
@@ -185,9 +189,9 @@ mod tests {
     use super::*;
     use crate::bracket::{draw_festival, places, DrawEntrant, Outcome, Place, SlotRef};
     use crate::{
-        AttemptOutcome, AttemptScores, Date, DivisionEntryId, DivisionState, JudgeTotal,
-        PlannedTul, Side, SideStats, SparringScores, TeamBout, TeamBoutResult, TimeOfDay, TulName,
-        TulSelection, TulsPerMeeting, VoteTally,
+        AttemptOutcome, AttemptScores, Date, DivisionState, JudgeTotal, PlannedTul, Side,
+        SideStats, SparringScores, TeamBout, TeamBoutResult, TimeOfDay, TulName, TulSelection,
+        TulsPerMeeting, VoteTally,
     };
 
     const FINAL: BoutKey = BoutKey::Main { round: 1, pair: 0 };
@@ -343,7 +347,8 @@ mod tests {
             effect,
             ProtestEffect {
                 reverted: Vec::new(),
-                fee_refund: false
+                fee_refund: false,
+                still_disqualified: Vec::new(),
             }
         );
         assert_eq!(

@@ -773,7 +773,7 @@ fn a_failed_disqualification_changes_nothing() {
     ));
     assert_eq!(store.load_disqualifications().unwrap(), vec![]);
 
-    // The journal row is part of the transaction: a duplicate id takes the brackets back with it.
+    // A journal id taken by another disqualification is refused before anything changes.
     store.apply_disqualification(&journal).unwrap();
     let after_first = store.load_division(DivisionId(1)).unwrap().1.unwrap();
     assert_ne!(after_first, first.1);
@@ -786,12 +786,191 @@ fn a_failed_disqualification_changes_nothing() {
     // Entry 13 holds a place in division 3 only.
     let mut other_person = journal.clone();
     other_person.participant = EntryId(13);
-    assert!(store.apply_disqualification(&other_person).is_err());
+    assert!(matches!(
+        store.apply_disqualification(&other_person),
+        Err(StoreError::DuplicateJournalId(1))
+    ));
     assert_eq!(store.load_disqualifications().unwrap(), vec![journal]);
     assert_eq!(
         store.load_division(DivisionId(3)).unwrap().1.unwrap(),
         third_before
     );
+}
+
+/// A division of four with `PERSON` through to the final, and the bout won on the way.
+fn person_won_the_semifinal(store: &mut Store) -> (Division, BoutKey) {
+    let d = division(1, STANDARD, &[1, 2, 3, 4]);
+    let mut b = drawn(&d);
+    let person = entrant_of(&d, PERSON);
+    let semifinal = *b
+        .pending_bouts()
+        .iter()
+        .find(|&&key| {
+            let (red, blue) = b.bout_entrants(key).unwrap();
+            red == Some(person) || blue == Some(person)
+        })
+        .unwrap();
+    let side = side_of(&b, semifinal, person);
+    b.decide(semifinal, side, WinMethod::JudgesVotes).unwrap();
+    store.save_division(&d, Some(&b), None).unwrap();
+    (d, semifinal)
+}
+
+fn repeat_bout(store: &mut Store) -> ProtestEffect {
+    store
+        .decide_protest(
+            ProtestId(1),
+            ProtestDecision::RepeatBout,
+            "Главный Судья".to_string(),
+            true,
+            ts(16, 0),
+        )
+        .unwrap()
+}
+
+#[test]
+fn a_protest_does_not_revive_a_person_disqualified_from_the_tournament() {
+    let mut store = mem();
+    let (d, semifinal) = person_won_the_semifinal(&mut store);
+    let person = entrant_of(&d, PERSON);
+    let dq = disqualification(1, DqScope::Tournament, None);
+    store.apply_disqualification(&dq).unwrap();
+    store.save_protest(&protest(1, 1, Some(semifinal))).unwrap();
+
+    let effect = repeat_bout(&mut store);
+    assert_eq!(effect.reverted, vec![semifinal]);
+    assert_eq!(effect.still_disqualified, vec![person]);
+
+    let b = store.load_division(d.id).unwrap().1.unwrap();
+    assert_eq!(places(&b).get(&person), Some(&Place::Withdrawn));
+    let bout = b.bout(semifinal).unwrap();
+    let winner = side_of(&b, semifinal, person).other();
+    assert_eq!(bout.winner, Some(winner));
+    assert_eq!(
+        bout.attempts.last().unwrap().outcome,
+        AttemptOutcome::Winner {
+            side: winner,
+            method: WinMethod::OpponentDisqualified
+        }
+    );
+    assert_eq!(bout.reverted.len(), 1, "the first result stays on record");
+    assert_eq!(store.load_disqualifications().unwrap(), vec![dq]);
+}
+
+#[test]
+fn a_rejected_protest_changes_nothing_and_still_names_the_person() {
+    let mut store = mem();
+    let (d, semifinal) = person_won_the_semifinal(&mut store);
+    store
+        .apply_disqualification(&disqualification(1, DqScope::Tournament, None))
+        .unwrap();
+    let before = store.load_division(d.id).unwrap().1.unwrap();
+    store.save_protest(&protest(1, 1, Some(semifinal))).unwrap();
+    let effect = store
+        .decide_protest(
+            ProtestId(1),
+            ProtestDecision::Rejected,
+            "Главный Судья".to_string(),
+            true,
+            ts(16, 0),
+        )
+        .unwrap();
+    assert_eq!(effect.still_disqualified, vec![entrant_of(&d, PERSON)]);
+    assert_eq!(store.load_division(d.id).unwrap().1.unwrap(), before);
+}
+
+#[test]
+fn a_discipline_disqualification_from_another_division_is_run_again() {
+    let mut store = mem();
+    let (d, semifinal) = person_won_the_semifinal(&mut store);
+    let elsewhere = division(2, STANDARD, &[1, 5]);
+    store
+        .save_division(&elsewhere, Some(&drawn(&elsewhere)), None)
+        .unwrap();
+    let dq = disqualification(1, DqScope::Discipline, Some((DivisionId(2), FINAL)));
+    store.apply_disqualification(&dq).unwrap();
+    store.save_protest(&protest(1, 1, Some(semifinal))).unwrap();
+
+    let effect = repeat_bout(&mut store);
+    let person = entrant_of(&d, PERSON);
+    assert_eq!(effect.still_disqualified, vec![person]);
+    let b = store.load_division(d.id).unwrap().1.unwrap();
+    assert_eq!(places(&b).get(&person), Some(&Place::Withdrawn));
+}
+
+#[test]
+fn only_what_covers_the_division_is_run_again() {
+    // Another discipline: out of scope.
+    let mut store = mem();
+    let (_, semifinal) = person_won_the_semifinal(&mut store);
+    let tul = division(2, Discipline::Tul, &[1, 5]);
+    store.save_division(&tul, Some(&drawn(&tul)), None).unwrap();
+    store
+        .apply_disqualification(&disqualification(
+            1,
+            DqScope::Discipline,
+            Some((DivisionId(2), FINAL)),
+        ))
+        .unwrap();
+    store.save_protest(&protest(1, 1, Some(semifinal))).unwrap();
+    let effect = repeat_bout(&mut store);
+    assert_eq!(effect.still_disqualified, vec![]);
+    let b = store.load_division(DivisionId(1)).unwrap().1.unwrap();
+    assert!(b.pending_bouts().contains(&semifinal));
+
+    // Bout scope: the protest is about that bout.
+    let mut store = mem();
+    let d = division(1, STANDARD, &[1, 2]);
+    store.save_division(&d, Some(&drawn(&d)), None).unwrap();
+    store
+        .apply_disqualification(&disqualification(
+            1,
+            DqScope::Bout,
+            Some((DivisionId(1), FINAL)),
+        ))
+        .unwrap();
+    store.save_protest(&protest(1, 1, Some(FINAL))).unwrap();
+    let effect = repeat_bout(&mut store);
+    assert_eq!(effect.still_disqualified, vec![]);
+    let b = store.load_division(DivisionId(1)).unwrap().1.unwrap();
+    assert_eq!(b.pending_bouts(), vec![FINAL]);
+
+    // A person the division does not hold is none of its business.
+    let mut store = mem();
+    let (_, semifinal) = person_won_the_semifinal(&mut store);
+    let mut stranger = disqualification(1, DqScope::Tournament, None);
+    stranger.participant = EntryId(99);
+    store.apply_disqualification(&stranger).unwrap();
+    store.save_protest(&protest(1, 1, Some(semifinal))).unwrap();
+    assert_eq!(repeat_bout(&mut store).still_disqualified, vec![]);
+}
+
+#[test]
+fn the_same_disqualification_again_applies_and_keeps_one_row() {
+    let mut store = mem();
+    let (d, semifinal) = person_won_the_semifinal(&mut store);
+    let person = entrant_of(&d, PERSON);
+    let dq = disqualification(1, DqScope::Tournament, None);
+    store.apply_disqualification(&dq).unwrap();
+
+    // A revert outside `decide_protest` brings the person back; applying the row again corrects it.
+    let mut b = store.load_division(d.id).unwrap().1.unwrap();
+    b.reopen_bout(semifinal, RevertCause::Protest(ProtestId(1)))
+        .unwrap();
+    assert_eq!(places(&b).get(&person), None);
+    store.save_division(&d, Some(&b), None).unwrap();
+
+    let effect = store.apply_disqualification(&dq).unwrap();
+    assert_eq!(effect.withdrawn.len(), 1);
+    let b = store.load_division(d.id).unwrap().1.unwrap();
+    assert_eq!(places(&b).get(&person), Some(&Place::Withdrawn));
+    assert_eq!(store.load_disqualifications().unwrap(), vec![dq.clone()]);
+
+    let mut other = dq.clone();
+    other.note = "Другая запись".to_string();
+    let refused = store.apply_disqualification(&other);
+    assert!(matches!(refused, Err(StoreError::DuplicateJournalId(1))));
+    assert_eq!(store.load_disqualifications().unwrap(), vec![dq]);
 }
 
 #[test]
@@ -1190,6 +1369,87 @@ fn next_id_does_not_reissue_an_entry_a_journal_points_at() {
     dq.participant = EntryId(3);
     store.apply_disqualification(&dq).unwrap();
     forget_last(&mut store);
+}
+
+#[test]
+fn next_id_does_not_reissue_a_participant_a_division_still_holds() {
+    let mut store = mem();
+    store.save_delegations(&[delegation()]).unwrap();
+    store.save_entries(&[entry(1), entry(2), entry(3)]).unwrap();
+    store
+        .save_division(&division(1, STANDARD, &[3]), None, None)
+        .unwrap();
+    store.save_entries(&[entry(1), entry(2)]).unwrap();
+    assert_eq!(store.next_id("athlete_entry").unwrap(), 4);
+    assert_eq!(store.next_id("team").unwrap(), 1);
+
+    let mut d = division(2, STANDARD, &[]);
+    d.entrants.push(DivisionEntry {
+        id: DivisionEntryId(201),
+        participant: Participant::Team(TeamId(7)),
+        draw_number: None,
+    });
+    store.save_division(&d, None, None).unwrap();
+    assert_eq!(store.next_id("team").unwrap(), 8);
+    assert_eq!(store.next_id("athlete_entry").unwrap(), 4);
+}
+
+#[test]
+fn a_second_entry_file_groups_above_the_first_in_the_store() {
+    let settings = TournamentSettings {
+        start_date: date(2025, 11, 16),
+        end_date: date(2025, 11, 17),
+        age_rule: AgeRule::ByYear,
+        ..TournamentSettings::default()
+    };
+    let scheme = CategoryScheme {
+        id: SchemeId(1),
+        name: "Схема".to_string(),
+        age_groups: vec![AgeGroup {
+            id: AgeGroupId(1),
+            mode: Mode::Individual,
+            name: "Девушки".to_string(),
+            sex: Sex::Female,
+            age: AgeRange {
+                from: 10,
+                to: Some(20),
+            },
+            round_rules: None,
+            seq: 1,
+            categories: vec![Category::new(
+                CategoryId(1),
+                STANDARD,
+                QualRange {
+                    from: Qualification::gup(10),
+                    to: Qualification::gup(1),
+                },
+                None,
+                1,
+            )],
+        }],
+    };
+    let mut store = mem();
+    for file in [[entry(1), entry(2)], [entry(3), entry(4)]] {
+        let grouping = assign(
+            &GroupingInput {
+                settings: &settings,
+                scheme: &scheme,
+                entries: &file,
+                teams: &[],
+            },
+            store.next_id("division").unwrap(),
+            store.next_id("division_entry").unwrap(),
+        );
+        assert_eq!(grouping.divisions.len(), 1);
+        store
+            .save_division(&grouping.divisions[0], None, None)
+            .unwrap();
+    }
+    let saved = store.list_divisions().unwrap();
+    assert_eq!(saved.len(), 2);
+    let second = store.load_division(saved[1]).unwrap().0;
+    let ids: Vec<i64> = second.entrants.iter().map(|x| x.id.0).collect();
+    assert_eq!(ids, vec![3, 4]);
 }
 
 #[test]
