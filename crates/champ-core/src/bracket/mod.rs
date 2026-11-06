@@ -560,6 +560,7 @@ impl Bracket {
         let mut next = self.clone();
         edit(&mut next);
         next.claim_festival_roots();
+        next.move_withdrawals_down();
         next.derive_walkovers();
         if !self.played_subtrees_unchanged(&next) {
             return Err(BracketError::LaterBoutPlayed);
@@ -568,6 +569,47 @@ impl Bracket {
         next.settle_withdrawals();
         *self = next;
         Ok(())
+    }
+
+    /// A withdrawn entrant whose walkover path now has an opponent beside it stops being a copy
+    /// higher up: the withdrawal goes down to the slot that meets the opponent, so the bout decides
+    /// itself with the kept method (ruling P38).
+    fn move_withdrawals_down(&mut self) {
+        let withdrawn: Vec<SlotRef> = self
+            .all_slots()
+            .filter(|&r| self.slot(r).is_ok_and(|s| s.outcome == Outcome::Withdrawn))
+            .collect();
+        for top in withdrawn {
+            let Some(target) = self.withdrawal_meeting_an_opponent(top) else {
+                continue;
+            };
+            let above = std::iter::successors(target.parent(), |r| r.parent());
+            for r in above
+                .take_while(|r| r.round >= top.round)
+                .collect::<Vec<_>>()
+            {
+                self.set_slot(r, Slot::EMPTY);
+            }
+            if let Ok(&Slot { entrant, .. }) = self.slot(target) {
+                let outcome = Outcome::Withdrawn;
+                self.set_slot(target, Slot { entrant, outcome });
+            }
+        }
+    }
+
+    /// Walks down the walkover path below a `Withdrawn` copy to the first slot with a live sibling.
+    /// A slot its holder won a bout from stops the walk: that result stands.
+    fn withdrawal_meeting_an_opponent(&self, top: SlotRef) -> Option<SlotRef> {
+        let e = self.slot(top).ok()?.entrant?;
+        let below = |r: SlotRef| {
+            r.children().into_iter().find(|&c| {
+                self.holds(c, e)
+                    && self
+                        .slot(c)
+                        .is_ok_and(|s| matches!(s.outcome, Outcome::None | Outcome::Walkover))
+            })
+        };
+        std::iter::successors(below(top), |&r| below(r)).find(|&r| self.subtree_live(r.sibling()))
     }
 
     fn played_subtrees_unchanged(&self, next: &Bracket) -> bool {

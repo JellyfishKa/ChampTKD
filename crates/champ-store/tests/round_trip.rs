@@ -903,6 +903,54 @@ fn a_withdraw_method_with_no_withdrawn_slot_is_refused() {
 }
 
 #[test]
+fn a_late_entrant_beats_a_withdrawn_bye_holder_and_the_division_saves() {
+    // Entrant 2 holds the bye of this draw; its walkover copy is withdrawn with the method kept.
+    let (mut b, numbers, _) = draw(&draw_entrants(3), DrawMode::Spread, 3785).unwrap();
+    let semi = BoutKey::Main { round: 2, pair: 1 };
+    b.withdraw_entrant(e(2), WinMethod::OpponentRemovedAtWeighIn)
+        .unwrap();
+    assert!(b.withdraw_methods.contains_key(&e(2)));
+    assert_eq!(b.add_entrant(e(4)).unwrap().round, 2);
+
+    assert!(!b.pending_bouts().contains(&semi));
+    let bout = b.bout(semi).unwrap();
+    let late_side = if b.bout_entrants(semi).unwrap().0 == Some(e(4)) {
+        Side::Red
+    } else {
+        Side::Blue
+    };
+    assert_eq!(bout.winner, Some(late_side));
+    assert_eq!(
+        bout.attempts.last().unwrap().outcome,
+        AttemptOutcome::Winner {
+            side: late_side,
+            method: WinMethod::OpponentRemovedAtWeighIn
+        }
+    );
+    assert!(b.withdraw_methods.is_empty());
+    assert_eq!(places(&b).get(&e(2)), Some(&Place::Withdrawn));
+
+    let mut d = drawn_division(13, Discipline::Tul, &numbers);
+    d.entrants.push(DivisionEntry {
+        id: e(4),
+        participant: Participant::Athlete(EntryId(4)),
+        draw_number: None,
+    });
+    let mut store = mem();
+    store.save_division(&d, Some(&b), None).unwrap();
+    assert_eq!(store.load_division(d.id).unwrap().1.unwrap(), b);
+
+    // The rest of the bracket plays on through the store.
+    let other_semi = b.pending_bouts()[0];
+    b.record_attempt(other_semi, red_wins(1, WinMethod::FirstTechnique))
+        .unwrap();
+    store
+        .record_attempt(d.id, other_semi, red_wins(1, WinMethod::FirstTechnique))
+        .unwrap();
+    assert_eq!(store.load_division(d.id).unwrap().1.unwrap(), b);
+}
+
+#[test]
 fn team_match_round_trip() {
     let (d, b) = team_bracket();
     let mut store = mem();

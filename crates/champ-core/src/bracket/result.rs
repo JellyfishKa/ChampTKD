@@ -636,6 +636,8 @@ impl Bracket {
             }
         }
         self.settle_after_result(key);
+        // The winner's copy may have replaced a `Withdrawn` slot (ruling P38).
+        self.drop_unused_withdraw_methods();
     }
 
     fn retract(&mut self, key: BoutKey) {
@@ -742,7 +744,7 @@ impl Bracket {
 mod tests {
     use super::super::{BoutPosition, DrawEntrant, JudgeTulScore, RoundStage, TulPassKind};
     use super::*;
-    use crate::bracket::{draw, Outcome, SlotRef};
+    use crate::bracket::{draw, places, Outcome, Place, SlotRef};
     use crate::{DivisionState, DrawMode, TulScore, TulSelection};
 
     fn e(i: i64) -> DivisionEntryId {
@@ -1747,5 +1749,88 @@ mod tests {
         for k in [pair(4, 0), pair(3, 4), pair(0, 0), pair(1, 1)] {
             assert_eq!(b.bout_position(k), Err(BracketError::NoSuchBout(k)));
         }
+    }
+
+    /// Entrants 1 and 2 in a pair, entrant 8 alone at the bottom with walkovers up to round 1, and
+    /// withdrawn there before anyone can meet it.
+    fn withdrawn_bye_holder() -> Bracket {
+        let mut b = filled(3, 2);
+        b.place_entrant(s(3, 7), e(8)).unwrap();
+        assert_eq!(holder(&b, s(1, 1)), Some(e(8)));
+        b.withdraw_entrant(e(8), WinMethod::OpponentRemovedAtWeighIn)
+            .unwrap();
+        assert_eq!(outcome(&b, s(1, 1)), Outcome::Withdrawn);
+        assert_eq!(outcome(&b, s(3, 7)), Outcome::None);
+        b
+    }
+
+    fn assert_won_by_kept_method(b: &Bracket, key: BoutKey, winner: Side) {
+        let bout = b.bout(key).unwrap();
+        assert_eq!(bout.winner, Some(winner));
+        assert_eq!(
+            bout.attempts.last().unwrap().outcome,
+            AttemptOutcome::Winner {
+                side: winner,
+                method: WinMethod::OpponentRemovedAtWeighIn
+            }
+        );
+        assert!(b.withdraw_methods.is_empty());
+        assert_eq!(places(b).get(&e(8)), Some(&Place::Withdrawn));
+        assert!(!b.pending_bouts().contains(&key));
+    }
+
+    #[test]
+    fn a_late_sibling_beats_a_withdrawn_bye_holder_with_the_kept_method() {
+        let mut b = withdrawn_bye_holder();
+        assert_eq!(b.add_entrant(e(3)), Ok(s(3, 2)));
+        assert!(b.withdraw_methods.contains_key(&e(8)));
+        b.place_entrant(s(3, 6), e(7)).unwrap();
+        assert_eq!(outcome(&b, s(3, 7)), Outcome::Withdrawn);
+        assert_eq!(outcome(&b, s(3, 6)), Outcome::Win);
+        assert_eq!(holder(&b, s(2, 3)), Some(e(7)));
+        assert_eq!(holder(&b, s(1, 1)), Some(e(7)));
+        assert_won_by_kept_method(&b, pair(3, 3), Side::Red);
+    }
+
+    #[test]
+    fn an_opponent_arriving_higher_up_the_bye_path_takes_the_withdrawal_there() {
+        let mut b = withdrawn_bye_holder();
+        b.place_entrant(s(3, 4), e(5)).unwrap();
+        assert_eq!(holder(&b, s(2, 2)), Some(e(5)));
+        assert_eq!(outcome(&b, s(2, 3)), Outcome::Withdrawn);
+        assert_eq!(outcome(&b, s(3, 7)), Outcome::None);
+        assert_eq!(holder(&b, s(1, 1)), Some(e(5)));
+        assert_won_by_kept_method(&b, pair(2, 1), Side::Red);
+    }
+
+    #[test]
+    fn an_edit_elsewhere_leaves_a_withdrawn_bye_holder_where_it_is() {
+        let mut b = withdrawn_bye_holder();
+        b.place_entrant(s(3, 2), e(3)).unwrap();
+        assert_eq!(outcome(&b, s(1, 1)), Outcome::Withdrawn);
+        assert_eq!(outcome(&b, s(3, 7)), Outcome::None);
+        assert!(b.withdraw_methods.contains_key(&e(8)));
+    }
+
+    #[test]
+    fn a_withdrawn_slot_overwritten_by_a_winner_leaves_no_stale_method() {
+        let mut b = filled(2, 2);
+        b.place_entrant(s(2, 3), e(4)).unwrap();
+        b.withdraw_entrant(e(4), WinMethod::OpponentRemovedAtWeighIn)
+            .unwrap();
+        assert_eq!(outcome(&b, s(1, 1)), Outcome::Withdrawn);
+        // A live pair under the withdrawn copy, which no edit leaves since ruling P38.
+        b.set_slot(
+            s(2, 2),
+            Slot {
+                entrant: Some(e(3)),
+                outcome: Outcome::None,
+            },
+        );
+        b.sync_bouts();
+        b.decide(pair(2, 1), Side::Red, WinMethod::JudgesVotes)
+            .unwrap();
+        assert_eq!(holder(&b, s(1, 1)), Some(e(3)));
+        assert!(b.withdraw_methods.is_empty());
     }
 }
