@@ -327,6 +327,25 @@ proptest! {
     }
 }
 
+proptest! {
+    /// With the operator's disqualifications too: their votes show only as a jump in the tally.
+    #[test]
+    fn derive_team_match_agrees_with_engine(seq in vec((any_bout_input(), small_ticks()), 0..80)) {
+        let mut e = short_team_match();
+        let mut states = vec![e.state().clone()];
+        for (input, dt) in seq {
+            collect_states(e.apply(input), &mut states);
+            let derived = derive_team_match(e.setup(), DevicePointStorage::Raw, &states);
+            prop_assert_eq!(Some(derived.tally), e.state().team);
+            prop_assert_eq!(derived.winner, e.outcome().map(|o| o.winner));
+            collect_states(e.advance(step_to(&e, dt)), &mut states);
+            let derived = derive_team_match(e.setup(), DevicePointStorage::Raw, &states);
+            prop_assert_eq!(Some(derived.tally), e.state().team);
+            prop_assert_eq!(derived.winner, e.outcome().map(|o| o.winner));
+        }
+    }
+}
+
 fn points_in_range(state: &BoutState) -> bool {
     [&state.red, &state.blue]
         .iter()

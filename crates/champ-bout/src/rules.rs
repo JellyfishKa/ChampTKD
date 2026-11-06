@@ -3,14 +3,19 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::decision::{decide, votes_by, VOTING_JUDGES};
+use crate::decision::{decide, votes, votes_by, VOTING_JUDGES};
 use crate::engine::{Outcome, WinBy};
-use crate::guesses::{PENALTIES_CARRY_INTO_EXTRA_TIME, TEAM_EXTRA_BOUT_VOTES_ADDED};
+use crate::guesses::{
+    PENALTIES_CARRY_INTO_EXTRA_TIME, TEAM_EXTRA_BOUT_VOTES_ADDED, VOTES_UPDATED_LIVE,
+};
 use crate::penalties::{
-    disqualification_reason, effective, penalty_disqualifies, votes_on_disqualification,
+    disqualification_reason, disqualification_winner, effective, penalty_disqualifies,
+    votes_on_disqualification,
 };
 use crate::setup::BoutSetup;
-use crate::team::{add_votes, fights_to_hold, starting_tally, TEAM_EXTRA_BOUT_ROUND};
+use crate::team::{
+    add_votes, fights_to_hold, in_extra_bout, starting_tally, TEAM_EXTRA_BOUT_ROUND,
+};
 use crate::types::{BoutState, ClockTime, JudgeId, RoundKind, Side, TeamTally, Votes};
 
 /// Are penalties already subtracted from the device's point cells?
@@ -155,10 +160,11 @@ fn pressed_points(
     };
     match storage {
         DevicePointStorage::Raw => cell(&period[period.len() - 1]),
-        // A delta in a frame where the penalty grew belongs to the penalty, and may be clipped.
+        // A delta in a frame where the deduction changed belongs to the penalty or its cancel, and
+        // may be clipped (ruling T10b).
         DevicePointStorage::PenaltiesApplied => period
             .windows(2)
-            .filter(|w| deduction(&w[1]) >= deduction(&w[0]))
+            .filter(|w| deduction(&w[1]) == deduction(&w[0]))
             .fold(cell(&period[0]), |pressed, w| {
                 pressed.saturating_add(cell(&w[1]) - cell(&w[0]))
             }),
@@ -215,7 +221,9 @@ pub fn derive(
         result.votes = period.votes;
         result.verdict = verdict_on_cards(setup, last, period.votes);
     }
-    if result.device_votes != result.votes {
+    if compares_with_device(VOTES_UPDATED_LIVE, result.verdict)
+        && result.device_votes != result.votes
+    {
         result.prompts.push(Prompt::ResultDiffersFromDevice {
             device: result.device_votes,
             computed: result.votes,
@@ -234,6 +242,12 @@ pub fn derive(
         }
     }
     result
+}
+
+/// Ruling T10d: a device that refreshes its votes only at the end of a round has nothing to compare
+/// before then.
+fn compares_with_device(votes_updated_live: bool, verdict: Verdict) -> bool {
+    votes_updated_live || verdict != Verdict::Undecided
 }
 
 fn verdict_on_cards(setup: &BoutSetup, last: &BoutState, votes: Votes) -> Verdict {
@@ -275,8 +289,34 @@ fn fight_votes(setup: &BoutSetup, storage: DevicePointStorage, frames: &[BoutSta
     }
 }
 
+/// The four votes of a lost fight, if the tally went up by exactly those between two frames. The
+/// board is cleared in the frame that adds them, so a third warning or an operator's disqualification
+/// shows nowhere else (ruling T10c).
+fn tally_jump(before: &BoutState, after: &BoutState) -> Option<Votes> {
+    let (before, after) = (before.team?, after.team?);
+    let jump = Votes {
+        red: after.red.checked_sub(before.red)?,
+        draw: after.draws.checked_sub(before.draws)?,
+        blue: after.blue.checked_sub(before.blue)?,
+    };
+    disqualification_winner(jump).map(|_| jump)
+}
+
+/// The loser of a first action lost by disqualification, or of its wait: it joins no tally, so only
+/// the votes on the last frame show it, as in ruling T9c.
+fn lost_first_action(this_match: &[BoutState]) -> Option<Side> {
+    let [.., before, last] = this_match else {
+        return None;
+    };
+    if !in_extra_bout(last) || last.votes == votes(last) || tally_jump(before, last).is_some() {
+        return None;
+    }
+    disqualification_winner(last.votes).map(Side::other)
+}
+
 /// A team match from its snapshots, grouped by fight number. The device's own tally is reported
-/// only, so a `+15` pressed on the device cannot change the result. Fight boundaries in real frames
+/// only, so a `+15` pressed on the device cannot change the result; the one thing read from it is
+/// a jump of exactly the four votes of a lost fight (`tally_jump`). Fight boundaries in real frames
 /// are confirmed in stage 2b.
 pub fn derive_team_match(
     setup: &BoutSetup,
@@ -296,6 +336,12 @@ pub fn derive_team_match(
         .position(first_action)
         .unwrap_or(this_match.len());
     let (fight_frames, first_action_frames) = this_match.split_at(fights_end);
+    let lost_action = lost_first_action(this_match);
+    // Waiting for the first action the loss shows on a frame of fight 6; it is no part of that fight.
+    let fight_frames = match fight_frames {
+        [frames @ .., _] if lost_action.is_some() && first_action_frames.is_empty() => frames,
+        frames => frames,
+    };
 
     let mut tally = starting_tally(&setup.team);
     let mut all_votes = Vec::new();
@@ -310,9 +356,18 @@ pub fn derive_team_match(
         let is_current = i + 1 == groups.len();
         let closed = !is_current || (!held.is_empty() && time_is_up(&group[group.len() - 1]));
         let round = group[0].round;
+        // The fight's last frame and the first of the next are a pair of this fight.
+        let closing_pair = groups
+            .get(i + 1)
+            .and_then(|next| tally_jump(&group[group.len() - 1], &next[0]));
+        let jump = group
+            .windows(2)
+            .filter_map(|w| tally_jump(&w[0], &w[1]))
+            .chain(closing_pair)
+            .last();
         let votes = closed.then(|| {
             let frames = if held.is_empty() { group } else { held };
-            fight_votes(setup, storage, frames)
+            jump.unwrap_or_else(|| fight_votes(setup, storage, frames))
         });
         if round == TEAM_EXTRA_BOUT_ROUND {
             if !held.is_empty() {
@@ -330,7 +385,9 @@ pub fn derive_team_match(
     }
 
     let all_fights_held = last_closed_fight >= fights_to_hold(&setup.team);
-    let winner = if !first_action_frames.is_empty() {
+    let winner = if let Some(loser) = lost_action {
+        Some(loser.other())
+    } else if !first_action_frames.is_empty() {
         // Over the frames before it too, so that its period starts from what they carried.
         decide(fight_votes(setup, storage, this_match))
     } else if let Some(votes) = extra_bout {
@@ -345,6 +402,7 @@ pub fn derive_team_match(
         None
     };
     let extra_bout_due = all_fights_held
+        && winner.is_none()
         && first_action_frames.is_empty()
         && extra_bout.is_none()
         && tally.red == tally.blue;
@@ -371,8 +429,8 @@ pub fn derive_team_match(
 mod tests {
     use super::*;
     use crate::engine::{Engine, Phase};
-    use crate::guesses::PENALTY_HANDSET;
-    use crate::input::{Input, Output, TkButton};
+    use crate::guesses::{PENALTY_HANDSET, REFEREE_WARNING_VALUE};
+    use crate::input::{Input, OperatorInput, Output, TkButton};
     use crate::setup::{BoutSetup, RuleSet, ROUND_PRESETS, TEAM_ROUND_PRESETS};
     use crate::team::TEAM_EXTRA_BOUT_ROUND;
     use crate::test_support::pt;
@@ -491,6 +549,31 @@ mod tests {
         ];
         let d = derive(&one_round(), DevicePointStorage::PenaltiesApplied, &states);
         assert_eq!(d.true_points[0][0], 1);
+    }
+
+    #[test]
+    fn a_cancelled_warning_is_not_a_press() {
+        // Press 1; warning: cell 1 -> 0; cancel: cell 0 -> 1. One point was pressed.
+        let states = [
+            st([1, 0, 0, 0], [0; 4], 0, 0, 0, 0),
+            st([0, 0, 0, 0], [0; 4], 0, 1, 0, 0),
+            st([1, 0, 0, 0], [0; 4], 0, 0, 0, 0),
+        ];
+        let d = derive(&one_round(), DevicePointStorage::PenaltiesApplied, &states);
+        assert_eq!(d.true_points[0][0], 1);
+    }
+
+    #[test]
+    fn device_votes_are_compared_only_when_concluded_if_not_updated_live() {
+        assert!(!compares_with_device(false, Verdict::Undecided));
+        assert!(compares_with_device(false, Verdict::ExtraRoundDue));
+        assert!(compares_with_device(false, Verdict::FirstTechnicalDue));
+        let won = Verdict::Winner(Outcome {
+            winner: Side::Red,
+            by: WinBy::Votes,
+        });
+        assert!(compares_with_device(false, won));
+        assert!(compares_with_device(true, Verdict::Undecided));
     }
 
     #[test]
@@ -856,6 +939,33 @@ mod tests {
     }
 
     #[test]
+    fn a_jump_of_four_votes_is_the_fights_result_when_the_cards_do_not_compute_it() {
+        let setup = team_setup();
+        let mut states = vec![fight(1, "rr--"), fight(2, "----")];
+        states[1].team = Some(team_tally(0, 4, 0));
+        let d = derive_team_match(&setup, DevicePointStorage::Raw, &states);
+        assert_eq!(d.fight_votes, [v(0, 0, 4)]);
+        assert_eq!(d.tally, team_tally(0, 4, 0));
+        assert!(d.prompts.is_empty(), "{:?}", d.prompts);
+    }
+
+    #[test]
+    fn any_other_jump_leaves_the_cards_and_is_flagged() {
+        for device in [
+            team_tally(0, 3, 0),
+            team_tally(0, 4, 1),
+            team_tally(4, 4, 0),
+        ] {
+            let mut states = vec![fight(1, "rr--"), fight(2, "----")];
+            states[1].team = Some(device);
+            let d = derive_team_match(&team_setup(), DevicePointStorage::Raw, &states);
+            assert_eq!(d.fight_votes, [v(2, 2, 0)], "{device:?}");
+            assert_eq!(d.tally, team_tally(2, 0, 2));
+            assert_eq!(d.prompts.len(), 1);
+        }
+    }
+
+    #[test]
     fn team_extra_bout_decides_when_present() {
         let mut states = worked_example();
         states.push(fight(TEAM_EXTRA_BOUT_ROUND, "bb--"));
@@ -1085,6 +1195,126 @@ mod tests {
         j.point(3, Side::Blue);
         j.assert_agrees();
         assert_eq!(j.engine.outcome().map(|o| o.winner), Some(Side::Blue));
+        assert_eq!(j.derived().winner, Some(Side::Blue));
+    }
+
+    #[test]
+    fn an_engine_team_journal_with_a_third_warning_and_a_disqualification() {
+        let mut j = Journal::new(team_setup());
+        // Fight 1: Red leads on two cards, then takes a third warning.
+        j.press(TkButton::Start);
+        j.point(1, Side::Red);
+        j.point(2, Side::Red);
+        for _ in 0..3 {
+            let warning = pt(
+                &mut j.engine,
+                PENALTY_HANDSET,
+                Side::Red,
+                REFEREE_WARNING_VALUE,
+            );
+            j.record(warning);
+        }
+        j.assert_agrees();
+        // Fight 2: Blue leads on three cards and is disqualified.
+        j.play(&[], &[]);
+        let d = j.derived();
+        assert_eq!(d.fight_votes, [v(0, 0, 4), v(0, 4, 0)]);
+        j.run_out();
+        j.press(TkButton::Start);
+        j.point(1, Side::Blue);
+        j.point(2, Side::Blue);
+        j.point(3, Side::Blue);
+        let out = j
+            .engine
+            .apply(Input::Operator(OperatorInput::DisqualifyFighter {
+                side: Side::Blue,
+            }));
+        j.record(out);
+        j.assert_agrees();
+        assert_eq!(j.derived().fight_votes[2], v(4, 0, 0));
+        j.play(&[1], &[]);
+        j.play(&[1], &[]);
+        j.assert_agrees();
+        let d = j.derived();
+        assert_eq!(d.tally, team_tally(6, 4, 10));
+        assert_eq!(d.winner, j.engine.outcome().map(|o| o.winner));
+        assert_eq!(d.winner, Some(Side::Red));
+    }
+
+    #[test]
+    fn a_disqualification_in_the_last_fight_and_in_the_extra_bout() {
+        let mut j = Journal::new(team_setup());
+        for _ in 0..4 {
+            j.play(&[], &[]);
+        }
+        j.run_out();
+        j.press(TkButton::Start);
+        j.point(1, Side::Red);
+        let lost = |j: &mut Journal, side| {
+            let out = j
+                .engine
+                .apply(Input::Operator(OperatorInput::DisqualifyFighter { side }));
+            j.record(out);
+        };
+        lost(&mut j, Side::Red);
+        j.assert_agrees();
+        assert_eq!(j.derived().winner, Some(Side::Blue));
+
+        // The same match, level, with the disqualification in the extra bout.
+        let mut j = Journal::new(team_setup());
+        for _ in 0..5 {
+            j.play(&[], &[]);
+        }
+        j.press(TkButton::Start);
+        j.press(TkButton::Start);
+        j.point(1, Side::Red);
+        lost(&mut j, Side::Red);
+        j.assert_agrees();
+        assert_eq!(j.engine.outcome().map(|o| o.winner), Some(Side::Blue));
+        assert_eq!(j.derived().winner, Some(Side::Blue));
+    }
+
+    #[test]
+    fn a_disqualification_at_the_first_action_decides_and_joins_no_tally() {
+        let lost = |j: &mut Journal| {
+            let out = j
+                .engine
+                .apply(Input::Operator(OperatorInput::DisqualifyFighter {
+                    side: Side::Red,
+                }));
+            j.record(out);
+        };
+        let level_match = || {
+            let mut j = Journal::new(team_setup());
+            for _ in 0..5 {
+                j.play(&[], &[]);
+            }
+            j
+        };
+        // Sent straight to the first action from the wait for the extra bout, then while it waits.
+        let mut j = level_match();
+        j.press(TkButton::FirstTechnical);
+        lost(&mut j);
+        j.assert_agrees();
+        assert_eq!(j.derived().winner, Some(Side::Blue));
+        assert!(!j.derived().extra_bout_due);
+        // While it runs.
+        let mut j = level_match();
+        j.press(TkButton::FirstTechnical);
+        j.press(TkButton::Start);
+        j.point(1, Side::Red);
+        lost(&mut j);
+        j.assert_agrees();
+        assert_eq!(j.derived().winner, Some(Side::Blue));
+        // After a tied extra bout, whose votes stay in the tally.
+        let mut j = level_match();
+        j.press(TkButton::Start);
+        j.press(TkButton::Start);
+        j.point(1, Side::Red);
+        j.run_out();
+        lost(&mut j);
+        j.assert_agrees();
+        assert_eq!(j.derived().fight_votes.len(), 6);
         assert_eq!(j.derived().winner, Some(Side::Blue));
     }
 
