@@ -44,3 +44,13 @@ pub const START_SKIPS_BREAK: bool = true;
 /// "до нажатия Пуск/Стоп, потом сброс").
 /// Open question: which of the two lost-icon buttons does this on a device is unconfirmed.
 pub const START_AFTER_FINISH_RESETS: bool = true;
+
+/// Judges' points count while the timer is stopped in `Setup`, `Ready` and `Break`
+/// (07-firmware-analysis 8: points are rejected only during a pause, marked [Ф]).
+/// Open question: whether `Ready` and `Break` accept points on a device is unconfirmed [Г].
+pub const POINTS_ACCEPTED_WHEN_TIMER_STOPPED: bool = true;
+
+/// The handset whose presses are remarks and warnings, not points: the referee's.
+/// Open question: 07-firmware-analysis 6 only shows that they reach DA3 from DA4; the handset
+/// number is confirmed at hardware capture.
+pub const PENALTY_HANDSET: u8 = 5;

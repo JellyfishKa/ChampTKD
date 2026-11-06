@@ -1088,14 +1088,14 @@ mod tests {
     }
 
     #[test]
-    fn judge_input_and_disqualify_are_not_handled_yet() {
+    fn tul_press_and_disqualify_are_not_handled_yet() {
         let mut e = eng();
         tk(&mut e, TkButton::Start);
         let judge = Input::Judge {
             judge: JudgeId::new(1).unwrap(),
-            button: JudgeButton::Point {
-                side: Side::Red,
-                value: 1,
+            button: JudgeButton::Tul {
+                performer: Side::Red,
+                button: TulButton::B1,
             },
         };
         assert_eq!(

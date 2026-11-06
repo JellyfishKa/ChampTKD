@@ -4,6 +4,7 @@ pub mod engine;
 pub mod guesses;
 pub mod input;
 pub mod rule_timers;
+mod scoring;
 pub mod setup;
 mod timer;
 pub mod types;
@@ -17,7 +18,10 @@ pub const CRATE_NAME: &str = env!("CARGO_PKG_NAME");
 
 #[cfg(test)]
 pub(crate) mod test_support {
-    use crate::{BoutSetup, Engine, IgnoreReason, Input, Output, TkButton, ROUND_PRESETS};
+    use crate::{
+        BoutSetup, Engine, IgnoreReason, Input, JudgeButton, JudgeId, Output, Side, TkButton,
+        ROUND_PRESETS,
+    };
 
     /// 2:00 x 2 sparring.
     pub(crate) fn eng() -> Engine {
@@ -26,6 +30,14 @@ pub(crate) mod test_support {
 
     pub(crate) fn tk(e: &mut Engine, b: TkButton) -> Vec<Output> {
         e.apply(Input::Timekeeper(b))
+    }
+
+    /// Judge `j` (1..=5) presses a point button of `value` for `side`.
+    pub(crate) fn pt(e: &mut Engine, j: u8, side: Side, value: u8) -> Vec<Output> {
+        e.apply(Input::Judge {
+            judge: JudgeId::new(j).unwrap(),
+            button: JudgeButton::Point { side, value },
+        })
     }
 
     /// The reason of an output list that is a single `Ignored`.

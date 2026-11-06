@@ -170,3 +170,30 @@ proptest! {
         }
     }
 }
+
+fn points_in_range(state: &BoutState) -> bool {
+    [&state.red, &state.blue]
+        .iter()
+        .all(|side| side.points.iter().all(|p| *p <= MAX_POINTS))
+}
+
+proptest! {
+    #[test]
+    fn points_never_negative_and_never_above_cap(seq in vec(any_input(), 0..200)) {
+        let mut e = sparring();
+        for input in seq {
+            let mut outputs = e.apply(input);
+            outputs.extend(e.advance(step_to(&e, 50)));
+            // F2 can leave the sparring modes; the run stops checking there.
+            if e.state().mode.is_tul_like() {
+                break;
+            }
+            prop_assert!(points_in_range(e.state()));
+            for output in outputs {
+                if let Output::StateChanged(state) = output {
+                    prop_assert!(points_in_range(&state));
+                }
+            }
+        }
+    }
+}

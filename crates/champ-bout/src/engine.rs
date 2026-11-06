@@ -7,6 +7,7 @@ use crate::guesses::{
 };
 use crate::input::{IgnoreReason, Input, OperatorInput, Output, TkButton};
 use crate::rule_timers::{RuleClock, RuleTimerKind};
+use crate::scoring;
 use crate::setup::{
     BoutSetup, RoundPreset, RuleSet, SetupError, BREAK_SECONDS_FULL, BREAK_SECONDS_HALF,
     EXTRA_ROUND_SECONDS, EXTRA_TIMER_PRESETS, MAX_MISSING_MEMBERS, ROUND_PRESETS,
@@ -146,7 +147,7 @@ impl Engine {
         let before = self.state.clone();
         let mut out = Vec::new();
         let result = match &input {
-            Input::Judge { .. } => Err(IgnoreReason::NotInThisMode),
+            Input::Judge { judge, button } => scoring::on_judge(self, *judge, button),
             Input::Timekeeper(button) => self.on_timekeeper(*button, &mut out),
             Input::Operator(OperatorInput::RuleTimer { kind, side }) => {
                 self.start_rule_timer(*kind, *side)
