@@ -2,8 +2,13 @@
 
 mod support;
 
-use champ_core::{Discipline, Mode, SparringVariant, Weight, WeightClass};
-use support::legacy_tsv::{parse_attrs, parse_nodes, read_cp1251_or_utf8, scheme_from_nodes};
+use champ_core::{
+    Date, Discipline, Mode, Qualification, Sex, SparringVariant, Weight, WeightClass,
+};
+use support::legacy_tsv::{
+    entries_from_contest, legacy_group_attrs, legacy_placements, parse_attrs, parse_matches,
+    parse_nodes, read_cp1251_or_utf8, scheme_from_nodes,
+};
 use support::repo_root;
 
 #[test]
@@ -94,4 +99,93 @@ fn attr_parser_accepts_crlf_and_literal_backslash_n() {
 fn last_duplicate_key_wins() {
     let n = parse_nodes("Id\tUpId\tType\tSeq\tAttr\n1\t0\t170\t1\ta=1\\na=2\\n");
     assert_eq!(n[0].attrs["a"], "2");
+}
+
+/// Invented rows: on a machine without the dump nothing else runs the contest loader.
+#[test]
+fn contest_loader_reads_invented_rows() {
+    // 41146 is 2012-08-25 (docs/legacy/01-database.md); a group under a mat counts; node 99 hangs
+    // off a deleted parent.
+    let nodes = parse_nodes(
+        "Id\tUpId\tType\tSeq\tAttr\n\
+         1\t0\t111\t1\tname=c\\n\n\
+         2\t1\t115\t1\tname=z\\n\n\
+         3\t2\t112\t1\tname=d\\nregion=R\\n\n\
+         4\t3\t113\t1\tname=Тестов Тёст\\nsex=1\\nage=41146\\ntqual=4\\ntpqual=6\\ncat=47,5\\nspar=1\\nvirek=1\\ntul=0\\n\n\
+         5\t3\t113\t2\tname=b\\nsex=0\\ncat=70+\\ntul=1\\ntech=1\\n\n\
+         6\t3\t113\t3\tname=e\\ncat=нет\\n\n\
+         7\t3\t113\t4\tname=f\\ncat=56\\n\n\
+         8\t3\t113\t5\tname=g\\n\n\
+         10\t1\t116\t1\tname=y\\n\n\
+         11\t10\t200\t1\tname=m\\n\n\
+         12\t11\t117\t1\tsex=1\\nagefrom=10\\ndanfrom=2\\nweightfrom=30\\nweightto=36\\n\n\
+         13\t12\t180\t1\torderlink=4\\n\n\
+         99\t98\t180\t1\torderlink=5\\n\n",
+    );
+    let (delegations, entries) = entries_from_contest(&nodes, 1);
+    assert_eq!(delegations.len(), 1);
+    assert_eq!(delegations[0].affiliation.region, "R");
+    assert_eq!(entries.len(), 5);
+    let e = &entries[0];
+    assert_eq!(e.full_name, "Тестов Тёст");
+    assert_eq!(e.sex, Sex::Female);
+    assert_eq!(e.birth_date, Date::new(2012, 8, 25));
+    assert_eq!(e.tech_qual, Qualification::from_index(4));
+    assert_eq!(e.tul_qual, Qualification::from_index(6));
+    assert_eq!(e.weight, Some(Weight::grams(47_500)));
+    assert_eq!(e.weight_text, "47,5");
+    assert_eq!(
+        e.disciplines,
+        [
+            Discipline::Sparring(SparringVariant::Standard),
+            Discipline::Breaking
+        ]
+        .into()
+    );
+    assert_eq!(entries[1].weight, Some(Weight::kg(70)));
+    assert_eq!(entries[1].weight_text, "70+");
+    assert_eq!(
+        entries[1].disciplines,
+        [Discipline::Tul, Discipline::SpecialTechnique].into()
+    );
+    assert_eq!(entries[2].weight, None);
+    assert_eq!(entries[2].weight_text, "нет");
+    assert_eq!(entries[3].weight, Some(Weight::kg(56)));
+    assert_eq!(entries[4].weight, None);
+
+    assert_eq!(legacy_placements(&nodes, 1), vec![(4, 12)]);
+    let group = legacy_group_attrs(&nodes, 12);
+    assert_eq!(group.sex, Some(Sex::Female));
+    assert_eq!(
+        group.discipline,
+        Discipline::Sparring(SparringVariant::Standard)
+    );
+    assert_eq!(group.age.unwrap().to, None);
+    assert_eq!(group.qual.unwrap().to, None);
+    assert_eq!(
+        group.weight,
+        Some(WeightClass {
+            over: Some(Weight::kg(30)),
+            upto: Some(Weight::kg(36))
+        })
+    );
+
+    let cells = parse_matches(
+        "Id\tGrp\tLevel\tNumber\tNum\tOrderlink\tVictory\tPlace\tScore\tstrLevel\tstrNumber\r\n\
+         9\t12\t2\t3\t4\t5\t1\t3\t0\t\t\r\n",
+    );
+    assert_eq!(cells.len(), 1);
+    let c = &cells[0];
+    assert_eq!(
+        (
+            c.grp,
+            c.level,
+            c.number,
+            c.num,
+            c.orderlink,
+            c.victory,
+            c.place
+        ),
+        (12, 2, 3, 4, 5, 1, 3)
+    );
 }
