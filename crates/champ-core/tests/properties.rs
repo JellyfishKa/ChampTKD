@@ -3,8 +3,9 @@
 use std::collections::BTreeMap;
 
 use champ_core::{
-    draw, min_possible_conflicts, round_one_conflicts, seed_order, Bracket, DivisionEntryId,
-    DrawEntrant, DrawMode, DrawReport, ManualSeed, MatchKey, Outcome, Side, WinMethod,
+    draw, min_possible_conflicts, round_one_conflicts, seed_order, Attempt, AttemptOutcome,
+    AttemptScores, BoutKey, Bracket, DivisionEntryId, DrawEntrant, DrawMode, DrawReport,
+    ManualSeed, MatchKey, Outcome, Side, WinMethod,
 };
 use proptest::collection::vec;
 use proptest::option;
@@ -78,6 +79,42 @@ fn assert_separation_is_optimal(entrants: &[DrawEntrant], seed: u64) -> Result<(
     Ok(())
 }
 
+/// Draws, then plays every bout in pending order; `choices` cycle through (blue wins, tie first).
+/// Returns the fresh bracket, the finished one and every attempt in the order it was recorded.
+fn play_out(
+    entrants: &[DrawEntrant],
+    mode: DrawMode,
+    seed: u64,
+    third_place: bool,
+    choices: &[(bool, bool)],
+) -> (Bracket, Bracket, Vec<(BoutKey, Attempt)>) {
+    let (mut fresh, _, _) = draw(entrants, mode, seed).unwrap();
+    if third_place && fresh.depth >= 2 {
+        fresh.set_third_place_match(true).unwrap();
+    }
+    let mut played = fresh.clone();
+    let mut recorded = Vec::new();
+    let mut choices = choices.iter().cycle();
+    while let Some(&key) = played.pending_bouts().first() {
+        let &(blue_wins, tie_first) = choices.next().unwrap();
+        if tie_first {
+            let tie = Attempt {
+                seq: 1,
+                scores: AttemptScores::None,
+                outcome: AttemptOutcome::Tie,
+                duration_seconds: None,
+            };
+            played.record_attempt(key, tie.clone()).unwrap();
+            recorded.push((key, tie));
+        }
+        let side = if blue_wins { Side::Blue } else { Side::Red };
+        played.decide(key, side, WinMethod::ManualEntry).unwrap();
+        let attempt = played.bout(key).unwrap().attempts.last().unwrap().clone();
+        recorded.push((key, attempt));
+    }
+    (fresh, played, recorded)
+}
+
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(256))]
 
@@ -103,7 +140,6 @@ proptest! {
     }
 
     #[test]
-    #[ignore = "Task 11"]
     fn decisive_bouts_are_n_minus_one((entrants, seed) in seeded_field(), mode in draw_mode()) {
         let (mut b, _, _) = draw(&entrants, mode, seed).unwrap();
         let mut decided = 0;
@@ -112,6 +148,41 @@ proptest! {
             decided += 1;
         }
         prop_assert_eq!(decided, entrants.len() - 1);
+    }
+
+    #[test]
+    fn advancement_replay_is_idempotent(
+        (entrants, seed) in seeded_field(),
+        mode in draw_mode(),
+        third_place in any::<bool>(),
+        choices in vec(any::<(bool, bool)>(), 1..16),
+    ) {
+        let (fresh, played, recorded) = play_out(&entrants, mode, seed, third_place, &choices);
+
+        let mut replay = fresh;
+        for (key, attempt) in &recorded {
+            replay.record_attempt(*key, attempt.clone()).unwrap();
+        }
+        prop_assert_eq!(&replay, &played);
+
+        for (key, attempt) in &recorded {
+            replay.record_attempt(*key, attempt.clone()).unwrap();
+        }
+        prop_assert_eq!(&replay, &played);
+    }
+
+    #[test]
+    fn undoing_everything_in_reverse_restores_the_draw(
+        (entrants, seed) in seeded_field(),
+        mode in draw_mode(),
+        third_place in any::<bool>(),
+        choices in vec(any::<(bool, bool)>(), 1..16),
+    ) {
+        let (fresh, mut played, recorded) = play_out(&entrants, mode, seed, third_place, &choices);
+        for (key, _) in recorded.iter().rev() {
+            played.undo_last_attempt(*key).unwrap();
+        }
+        prop_assert_eq!(played, fresh);
     }
 
     #[test]

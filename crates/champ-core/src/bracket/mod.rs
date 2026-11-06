@@ -124,6 +124,28 @@ impl Slot {
     };
 }
 
+/// The round of a bout for the scoreboard; the UI renders the label.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RoundStage {
+    Final,
+    Semifinal,
+    Quarterfinal,
+    /// Round `r >= 4`: `2^(r-1)`, so round 4 is 1/8 of the final.
+    Fraction {
+        denominator: u32,
+    },
+    ThirdPlace,
+}
+
+/// A bout's place among the real bouts of its round. Structural: results do not change it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BoutPosition {
+    pub stage: RoundStage,
+    /// 1-based.
+    pub index: u32,
+    pub count: u32,
+}
+
 /// Medallist of the last such event, set by the secretary (T24); used by `draw()` in Task 9.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum ManualSeed {
@@ -441,6 +463,43 @@ impl Bracket {
         }
     }
 
+    /// Counts with the predicate of the canonical numbering (ruling P9). `NoSuchBout` out of range,
+    /// for a walkover pair, and for `ThirdPlace` unless it is enabled over two real semifinals.
+    pub fn bout_position(&self, key: BoutKey) -> Result<BoutPosition, BracketError> {
+        let real = self.real_pairs();
+        let in_round = |wanted: u8| {
+            real.iter()
+                .filter(move |k| matches!(k, BoutKey::Main { round, .. } if *round == wanted))
+        };
+        let round = match key {
+            BoutKey::Main { round, .. } => round,
+            BoutKey::ThirdPlace if self.third_place.is_some() && in_round(2).count() == 2 => {
+                return Ok(BoutPosition {
+                    stage: RoundStage::ThirdPlace,
+                    index: 1,
+                    count: 1,
+                });
+            }
+            BoutKey::ThirdPlace => return Err(BracketError::NoSuchBout(key)),
+        };
+        let index = in_round(round)
+            .position(|&k| k == key)
+            .ok_or(BracketError::NoSuchBout(key))?;
+        let stage = match round {
+            1 => RoundStage::Final,
+            2 => RoundStage::Semifinal,
+            3 => RoundStage::Quarterfinal,
+            r => RoundStage::Fraction {
+                denominator: 1 << (r - 1),
+            },
+        };
+        Ok(BoutPosition {
+            stage,
+            index: index as u32 + 1,
+            count: in_round(round).count() as u32,
+        })
+    }
+
     /// Runs one structural edit atomically: walkovers are re-derived and bouts synced on a copy,
     /// which replaces `self` only if every played bout still has the subtree it was played on.
     fn commit_edit(&mut self, edit: impl FnOnce(&mut Bracket)) -> Result<(), BracketError> {
@@ -747,7 +806,7 @@ mod tests {
         }
     }
 
-    /// Hand-made result, so structural rules are covered before Task 11's `decide` exists.
+    /// Hand-made result, so structural rules are covered apart from `decide`.
     fn mark_decided(b: &mut Bracket, key: BoutKey, side: Side) {
         let [red, blue] = key.sides().unwrap();
         let (won, lost) = match side {
@@ -806,7 +865,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "Task 11"]
     fn add_entrant_refused_when_next_bout_played() {
         let mut b = Bracket::empty(2);
         b.place_entrant(s(2, 0), e(1)).unwrap();
@@ -837,7 +895,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "Task 11"]
     fn swap_rules() {
         let mut b = filled(2, 4);
         b.swap(s(2, 0), s(2, 2), false).unwrap();
@@ -875,7 +932,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "Task 11"]
     fn state_progression() {
         let mut b = Bracket::empty(2);
         assert_eq!(b.state(), DivisionState::Draft);
@@ -1101,7 +1157,7 @@ mod tests {
         assert_eq!(b.pending_bouts(), vec![pair(2, 0), pair(2, 1)]);
         mark_decided(&mut b, pair(2, 0), Side::Red);
         mark_decided(&mut b, pair(2, 1), Side::Red);
-        // Task 11 fills these slots on advancement.
+        // `decide` fills these slots on advancement; `mark_decided` does not.
         b.third_place = Some([
             Slot {
                 entrant: Some(e(2)),
