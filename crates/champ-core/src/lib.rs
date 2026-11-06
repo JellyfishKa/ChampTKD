@@ -11,6 +11,7 @@ pub mod qual;
 pub mod scheme;
 pub mod text;
 pub mod tournament;
+pub mod votes;
 pub mod weight;
 pub mod weight_tables;
 
@@ -43,6 +44,10 @@ pub use tournament::{
     StandingsSettings, TiedThird, TournamentError, TournamentSettings, TournamentStatus,
     WeightTransferRule, DEFAULT_FL_REMARK_DEDUCTION, DEFAULT_MEDAL_MIN_ENTRANTS,
     DEFAULT_POWER_STRIKES, DEFAULT_TEAM_ABSENT_PENALTY, DEFAULT_WEIGH_IN_TOLERANCE_G,
+};
+pub use votes::{
+    deduction, penalties_disqualify, sparring_tally, vote_from_points, JudgeTotal, Side, SideStats,
+    Vote, VoteDecision, VoteTally,
 };
 pub use weight::{Weight, WeightClass};
 pub use weight_tables::{weight_table_templates, WeightAgeGroup, WeightTable};
