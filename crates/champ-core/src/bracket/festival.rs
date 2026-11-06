@@ -225,7 +225,8 @@ impl Bracket {
     }
 
     /// Members of finished parts, in part order: the part's final is decided, or a lone member has
-    /// walked over to the root. A member with `Outcome::Withdrawn` gets none.
+    /// walked over to the root. A member with `Outcome::Withdrawn` inside the part gets none; a part
+    /// winner who withdraws later in the main bracket keeps the medal earned (ruling P32).
     pub fn festival_medals(&self) -> Vec<FestivalMedal> {
         self.festival_parts()
             .into_iter()
@@ -239,7 +240,7 @@ impl Bracket {
                     .into_iter()
                     .map(move |entrant| FestivalMedal { part: no, entrant })
             })
-            .filter(|medal| !self.withdrew(medal.entrant))
+            .filter(|medal| !self.withdrew_in_part(medal.entrant))
             .collect()
     }
 
@@ -272,9 +273,13 @@ impl Bracket {
             .collect()
     }
 
-    fn withdrew(&self, entrant: DivisionEntryId) -> bool {
+    /// A slot of the part itself, below its root (ruling P32): at the root and above the part is
+    /// already won.
+    fn withdrew_in_part(&self, entrant: DivisionEntryId) -> bool {
+        let main_round = self.festival.as_ref().map_or(0, |f| f.main_round);
         self.all_slots().any(|r| {
-            self.holds(r, entrant)
+            r.round > main_round
+                && self.holds(r, entrant)
                 && self
                     .slot(r)
                     .is_ok_and(|slot| slot.outcome == Outcome::Withdrawn)

@@ -72,11 +72,14 @@ pub struct WithdrawalEffect {
 }
 
 /// `team_memberships` are for a person to decide; the team goes on (+4 per bout, Task 14).
+/// `not_drawn`: divisions that hold the person but whose bracket does not yet (ruling P33); nothing
+/// was withdrawn there, so a later draw has to leave the person out.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DqEffect {
     pub withdrawn: Vec<WithdrawalEffect>,
     pub kept: Vec<(DivisionId, Place)>,
     pub team_memberships: Vec<TeamId>,
+    pub not_drawn: Vec<(DivisionId, DivisionEntryId)>,
 }
 
 pub struct DqWorld<'a> {
@@ -86,7 +89,7 @@ pub struct DqWorld<'a> {
 }
 
 /// On any error the world is unchanged. Applying the same disqualification again changes nothing
-/// and reports nothing as newly withdrawn. A division not drawn yet has nothing to withdraw from.
+/// and reports nothing as newly withdrawn. A division not drawn yet is listed in `not_drawn`.
 pub fn apply_disqualification(
     world: &mut DqWorld,
     dq: &Disqualification,
@@ -171,6 +174,7 @@ fn apply_to_bout(
         withdrawn,
         kept: Vec::new(),
         team_memberships,
+        not_drawn: Vec::new(),
     })
 }
 
@@ -208,6 +212,7 @@ fn withdraw_in_scope(
             .filter(|team| discipline.is_none_or(|d| team.disciplines.contains(&d)))
             .map(|team| team.id)
             .collect(),
+        not_drawn: Vec::new(),
     };
     for (division, bracket) in world.brackets.iter_mut().filter(|(d, _)| in_scope(d)) {
         if let Some(entrant) = entry_of(division, person) {
@@ -222,7 +227,7 @@ fn withdraw_in_scope(
     effect
 }
 
-/// A bracket that does not hold the entrant yet (not drawn) refuses, and nothing comes of it.
+/// `withdraw_entrant` refuses only an entrant the bracket does not hold: not drawn yet.
 fn withdraw_from_bracket(
     bracket: &mut Bracket,
     division: DivisionId,
@@ -231,6 +236,7 @@ fn withdraw_from_bracket(
 ) {
     let place_before = places(bracket).get(&entrant).copied();
     let Ok(decided) = bracket.withdraw_entrant(entrant, WinMethod::OpponentDisqualified) else {
+        effect.not_drawn.push((division, entrant));
         return;
     };
     match places(bracket).get(&entrant).copied() {
@@ -914,6 +920,31 @@ mod tests {
         let effect = apply(&mut brackets, &mut [], &[], &dq(DqScope::Tournament, None)).unwrap();
         assert_eq!(brackets, before);
         assert!(effect.withdrawn.is_empty() && effect.kept.is_empty());
+        assert_eq!(effect.not_drawn, vec![(DivisionId(1), e(101))]);
+
+        // Reported each time, and only for a division in scope that holds the person.
+        let again = apply(&mut brackets, &mut [], &[], &dq(DqScope::Tournament, None)).unwrap();
+        assert_eq!(again.not_drawn, effect.not_drawn);
+
+        let (drawn_division, drawn_bracket) = drawn(2, STANDARD, athletes(&[1, 3]));
+        let mut brackets = [
+            (drawn_division, drawn_bracket),
+            (division(3, STANDARD, athletes(&[1, 4])), Bracket::empty(1)),
+            (
+                division(4, Discipline::Tul, athletes(&[1, 5])),
+                Bracket::empty(1),
+            ),
+            (division(5, STANDARD, athletes(&[6, 7])), Bracket::empty(1)),
+        ];
+        let effect = apply(
+            &mut brackets,
+            &mut [],
+            &[],
+            &dq(DqScope::Discipline, Some((DivisionId(2), pair(1, 0)))),
+        )
+        .unwrap();
+        assert_eq!(effect.not_drawn, vec![(DivisionId(3), e(301))]);
+        assert_eq!(effect.withdrawn.len(), 1);
     }
 
     #[test]
@@ -1349,6 +1380,42 @@ mod tests {
     }
 
     // --- Festival ---
+
+    #[test]
+    fn a_part_winner_withdrawing_in_the_main_bracket_keeps_the_festival_medal() {
+        let entrants: Vec<DrawEntrant> = (1..=8)
+            .map(|i| DrawEntrant {
+                id: e(i),
+                key: None,
+                seed: None,
+            })
+            .collect();
+        let mut b = draw_festival(&entrants, 7).unwrap().0;
+        assert_eq!(b.festival.as_ref().unwrap().main_round, 1);
+        while let Some(&key) = b.pending_bouts().first() {
+            if b.bout_part(key).is_none() {
+                break;
+            }
+            red_wins(&mut b, key);
+        }
+        let earned = b.festival_medals();
+        assert_eq!(earned.len(), 8);
+        let main_final = pair(1, 0);
+        assert_eq!(b.pending_bouts(), vec![main_final]);
+        let (Some(out), Some(opponent)) = b.bout_entrants(main_final).unwrap() else {
+            panic!("the part winners are at their roots");
+        };
+
+        assert_eq!(
+            b.withdraw_entrant(out, WinMethod::OpponentDisqualified),
+            Ok(vec![main_final])
+        );
+        assert_eq!(b.slot(s(1, 0)).unwrap().outcome, Outcome::Withdrawn);
+        assert_eq!(b.festival_medals(), earned);
+        assert_eq!(places(&b)[&out], Place::Withdrawn);
+        assert_eq!(places(&b)[&opponent], Place::Exact(1));
+        assert_eq!(b.slot(s(0, 0)).unwrap().entrant, Some(opponent));
+    }
 
     #[test]
     fn a_withdrawn_part_member_loses_the_festival_medal_and_the_opponent_advances() {
