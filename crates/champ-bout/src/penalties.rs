@@ -65,6 +65,7 @@ pub(crate) fn on_panel(
         Phase::Paused { .. } => Err(IgnoreReason::Paused),
         Phase::Awaiting(_) => Err(IgnoreReason::NotInThisPhase),
         Phase::Finished => Err(IgnoreReason::Finished),
+        Phase::Break if team::refuses_score(&e.state) => Err(IgnoreReason::NotInThisPhase),
         Phase::Setup | Phase::Ready | Phase::Running | Phase::Break => {
             penalty(e, side, kind, if cancel { -1 } else { 1 }, out)
         }

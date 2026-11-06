@@ -694,12 +694,12 @@ mod tests {
             })
         );
         assert_eq!(m.engine().fights().len(), 1);
-        // The closed fight leaves a clear board, not four live draws.
+        // The closed fight's cards and votes stay through the break.
         assert_eq!(
             m.engine().state().votes,
             Votes {
-                red: 0,
-                draw: 0,
+                red: 1,
+                draw: 3,
                 blue: 0
             }
         );

@@ -7,6 +7,7 @@ use crate::guesses::{
 };
 use crate::input::{IgnoreReason, JudgeButton, Output};
 use crate::setup::{RuleSet, MAX_POINTS};
+use crate::team;
 use crate::tul;
 use crate::types::{JudgeId, RoundKind, Side};
 
@@ -34,6 +35,7 @@ pub(crate) fn on_judge(
                 return Err(IgnoreReason::NotInTheseRules);
             }
             check_phase(e.phase)?;
+            check_team_break(e)?;
             if !POINTS_ACCEPTED_AFTER_LOSS && decision::loss_holds(e) {
                 return Err(IgnoreReason::Finished);
             }
@@ -42,6 +44,7 @@ pub(crate) fn on_judge(
         JudgeButton::Cancel { side, value } => {
             check_value(value)?;
             check_phase(e.phase)?;
+            check_team_break(e)?;
             score(e, judge, side, -(value as i8), out)
         }
         JudgeButton::Tul { .. } | JudgeButton::TulCancel { .. } => Err(IgnoreReason::NotInThisMode),
@@ -65,6 +68,14 @@ fn check_phase(phase: Phase) -> Result<(), IgnoreReason> {
         Phase::Setup | Phase::Ready | Phase::Break | Phase::Awaiting(_) => {
             Err(IgnoreReason::NotInThisPhase)
         }
+    }
+}
+
+fn check_team_break(e: &Engine) -> Result<(), IgnoreReason> {
+    if team::refuses_score(&e.state) {
+        Err(IgnoreReason::NotInThisPhase)
+    } else {
+        Ok(())
     }
 }
 

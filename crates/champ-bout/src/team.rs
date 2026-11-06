@@ -5,13 +5,18 @@ use serde::{Deserialize, Serialize};
 
 use crate::decision::{self, decide, votes};
 use crate::engine::{Awaiting, Engine, Outcome, Phase, WinBy};
-use crate::guesses::{ROUND_END_CUE, TEAM_EXTRA_BOUT_VOTES_ADDED, TEAM_FIGHTS_REDUCED_BY_MISSING};
+use crate::guesses::{
+    ROUND_END_CUE, TEAM_BREAK_TAKES_SCORE, TEAM_EXTRA_BOUT_VOTES_ADDED,
+    TEAM_FIGHTS_REDUCED_BY_MISSING, TEAM_FIGHT_END_CUE, TEAM_LOST_FIGHT_KEEPS_CARDS,
+};
 use crate::input::Output;
 use crate::penalties::votes_on_disqualification;
 use crate::rule_timers::RuleClock;
 use crate::setup::{TeamSetup, TEAM_EXTRA_BOUT_SECONDS};
 use crate::timer;
-use crate::types::{BoutState, ClockTime, Mode, RoundKind, Side, SideState, TeamTally, Votes};
+use crate::types::{
+    BoutState, ClockTime, Mode, RoundKind, Side, SideState, TeamTally, Votes, JUDGE_COUNT,
+};
 
 /// T32 b.
 pub const TEAM_FIGHTS: u8 = 5;
@@ -19,8 +24,9 @@ pub const TEAM_FIGHTS: u8 = 5;
 pub const TEAM_EXTRA_BOUT_ROUND: u8 = 6;
 
 /// One finished fight. `by` is how the fight itself was decided, `None` when it was tied; the match
-/// outcome is apart from it. `red` and `blue` are the board as the fight ended. A first technical
-/// action that decided the match is listed under the extra bout's number.
+/// outcome is apart from it. `red` and `blue` are the board as the fight ended, whose fifth cell shows
+/// the tally before this fight's votes. A first technical action that decided the match is listed
+/// under the extra bout's number.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FightResult {
     pub fight: u8,
@@ -64,9 +70,8 @@ pub(crate) fn in_extra_bout(state: &BoutState) -> bool {
 
 /// The main timer reached 0.
 pub(crate) fn end_of_fight(e: &mut Engine, out: &mut Vec<Output>) {
-    if let Some(cue) = ROUND_END_CUE {
-        out.push(Output::Sound(cue));
-    }
+    out.extend(TEAM_FIGHT_END_CUE.map(Output::Sound));
+    out.extend(ROUND_END_CUE.map(Output::Sound));
     let current = votes(&e.state);
     let by = decide(current).map(|_| WinBy::Votes);
     if e.state.round == TEAM_EXTRA_BOUT_ROUND {
@@ -76,9 +81,9 @@ pub(crate) fn end_of_fight(e: &mut Engine, out: &mut Vec<Output>) {
     }
 }
 
-/// A third warning or a disqualification. Silent, the caller sends the cue. In a normal fight the
-/// opponent takes the disqualification votes and the match goes on; the extra bout and the first
-/// action decide the match.
+/// A third warning or a disqualification; neither was recorded in team sparring. Silent, the caller
+/// sends the cue. In a normal fight the opponent takes the disqualification votes and the match goes
+/// on; the extra bout and the first action decide the match.
 pub(crate) fn fighter_lost(e: &mut Engine, loser: Side, by: WinBy) {
     if e.idle_round {
         // Lost before the first `Start`: the board's 5 is the number of fights, this is fight 1.
@@ -110,8 +115,8 @@ pub(crate) fn prepare_extra_bout(e: &mut Engine) {
     e.phase = Phase::Ready;
 }
 
-/// A restored fight whose fighter is over the penalty limit. A normal fight had not been closed,
-/// or its sides would be clear; an extra bout was counted before the snapshot, and is not again.
+/// A restored fight whose fighter is over the penalty limit. A normal fight outside a break had not
+/// been closed; an extra bout was counted before the snapshot, and is not again.
 pub(crate) fn restored_loss(e: &mut Engine, loser: Side, by: WinBy) {
     if in_extra_bout(&e.state) {
         let winner = loser.other();
@@ -159,11 +164,37 @@ pub(crate) fn forget_later_fights(e: &mut Engine) {
 
 /// Fight 6 with a clear board and no votes: read at 0:00, the extra bout has not been held.
 fn shows_extra_bout_wait(state: &BoutState) -> bool {
+    state.round == TEAM_EXTRA_BOUT_ROUND && fighters_clear(state)
+}
+
+/// No votes, cards or penalties. The fifth cells show the tally and say nothing of the fighters.
+pub(crate) fn fighters_clear(state: &BoutState) -> bool {
     let blank = BoutState::blank(state.mode);
-    state.round == TEAM_EXTRA_BOUT_ROUND
-        && state.votes == blank.votes
-        && state.red == blank.red
-        && state.blue == blank.blue
+    let clear = |side: &SideState| {
+        side.points[..JUDGE_COUNT - 1] == blank.red.points[..JUDGE_COUNT - 1]
+            && side.remarks == 0
+            && side.warnings == 0
+    };
+    state.votes == blank.votes && clear(&state.red) && clear(&state.blue)
+}
+
+/// A team break holds the closed fight: it is in the tally, and `Start` clears it.
+pub(crate) fn holds_closed_fight(state: &BoutState) -> bool {
+    state.mode == Mode::TeamSparring && state.flags.in_break
+}
+
+/// Nothing scores on the cards of a closed fight.
+pub(crate) fn refuses_score(state: &BoutState) -> bool {
+    holds_closed_fight(state) && !TEAM_BREAK_TAKES_SCORE
+}
+
+/// The next two fighters: clear cards, counters and votes. The tally stays in the fifth cells.
+pub(crate) fn clear_fighters(e: &mut Engine) {
+    let blank = BoutState::blank(e.state.mode);
+    e.state.red = blank.red;
+    e.state.blue = blank.blue;
+    e.state.votes = blank.votes;
+    e.state.show_team_tally();
 }
 
 /// A first technical action decided the match: it joins the list and, unlike the fights, no tally.
@@ -198,6 +229,7 @@ fn add_to_tally(e: &mut Engine, given: Votes) {
     if let Some(tally) = e.state.team.as_mut() {
         add_votes(tally, given);
     }
+    e.state.show_team_tally();
 }
 
 pub(crate) fn add_votes(tally: &mut TeamTally, given: Votes) {
@@ -206,24 +238,30 @@ pub(crate) fn add_votes(tally: &mut TeamTally, given: Votes) {
     tally.draws = tally.draws.saturating_add(given.draw);
 }
 
-/// A normal fight is over: its votes join the tally and the next two fighters get a clear board.
+/// A normal fight is over: its votes join the tally at once (the device about 0.8 s later). Its cards
+/// and votes stay on the board through the break, in the same number, until `Start` or the end of the
+/// break clears them for the next two fighters (`06-team` 155.9 to 159.5). The last fight leaves a
+/// clear board for the decision.
 fn close_fight(e: &mut Engine, given: Votes, by: Option<WinBy>) {
     if e.state.flags.in_break {
         // A loss during a break is the coming fight's: the board still shows the one just held.
+        clear_fighters(e);
         e.state.round = e.state.round.saturating_add(1);
     }
     push_result(e, given, by);
     add_to_tally(e, given);
-    let blank = BoutState::blank(e.state.mode);
-    e.state.red = blank.red;
-    e.state.blue = blank.blue;
-    e.state.votes = blank.votes;
+    e.state.votes = given;
     e.clear_extra_timer();
     // 09 §2.6: the medical allowance is per bout, and each team fight is a bout.
     e.rule_clock = RuleClock::new();
     if e.state.round < fights_to_hold(&e.setup.team) {
+        let lost = by.is_some_and(|by| by != WinBy::Votes);
+        if lost && !TEAM_LOST_FIGHT_KEEPS_CARDS {
+            clear_fighters(e);
+        }
         timer::to_break(e);
     } else {
+        clear_fighters(e);
         decide_on_tally(e);
     }
 }
@@ -384,19 +422,23 @@ mod tests {
     // ---- the score ----
 
     #[test]
-    fn fight_votes_go_to_tally_and_sides_reset() {
+    fn fight_votes_go_to_tally_and_start_resets_the_sides() {
         let mut e = team_eng();
         play(&mut e, &[1], &[]);
         assert_eq!(e.state().team, tally(1, 0, 3));
-        assert_eq!(e.state().red.points, [0; 5]);
+        assert_eq!(e.state().red.points, [1, 0, 0, 0, 1]);
         assert_eq!(e.state().round, 1);
         assert_eq!(e.phase(), Phase::Break);
-        assert_eq!(e.state().votes, v(0, 0, 0));
+        assert_eq!(e.state().votes, v(1, 3, 0));
         assert_eq!(e.fights()[0].votes, v(1, 3, 0));
         assert_eq!(e.fights()[0].winner, None);
         assert_eq!(e.fights()[0].by, None);
         assert_eq!(e.fights()[0].fight, 1);
         assert_eq!(e.fights()[0].red.points, [1, 0, 0, 0, 0]);
+        tk(&mut e, TkButton::Start);
+        assert_eq!(e.state().red.points, [0, 0, 0, 0, 1]);
+        assert_eq!(e.state().round, 2);
+        assert_eq!(e.state().votes, v(0, 4, 0));
     }
 
     #[test]
@@ -478,6 +520,8 @@ mod tests {
         warn(&mut e, Side::Red);
         rk(&mut e, Side::Blue);
         run_out(&mut e);
+        assert_eq!(e.state().red.warnings, 1); // on the board through the break
+        tk(&mut e, TkButton::Start);
         assert_eq!(e.state().red.warnings, 0);
         assert_eq!(e.state().blue.remarks, 0);
         assert_eq!(e.fights()[0].votes, v(0, 0, 4));
@@ -513,8 +557,9 @@ mod tests {
         assert_eq!(e.phase(), Phase::Break);
         assert_eq!(e.outcome(), None);
         assert_eq!(e.state().round, 1);
-        assert_eq!(e.state().blue.warnings, 0);
-        assert_eq!(e.state().blue.points, [0; 5]);
+        assert_eq!(e.state().blue.warnings, 3);
+        assert_eq!(e.state().blue.points, [3, 0, 0, 0, 0]);
+        assert_eq!(e.state().votes, v(4, 0, 0));
         assert_eq!(e.break_remaining(), BREAK_SECONDS_FULL);
         let fight = &e.fights()[0];
         assert_eq!(fight.by, Some(WinBy::Warnings));
@@ -1137,8 +1182,8 @@ mod tests {
 
     #[test]
     fn four_votes_on_the_board_do_not_end_a_normal_fight_on_restore() {
-        // Ruling T9c names only the extra bout and the first action: a closed fight clears the
-        // votes, so a normal fight never shows these.
+        // Ruling T9c names only the extra bout and the first action: a normal fight shows such votes
+        // only in the break that follows its closing.
         let mut s = snapshot(2, time(0, 40), tally(1, 0, 3));
         s.votes = v(4, 0, 0);
         let e = restored(s);

@@ -14,7 +14,7 @@ use crate::penalties::{
 };
 use crate::setup::BoutSetup;
 use crate::team::{
-    add_votes, fights_to_hold, in_extra_bout, starting_tally, TEAM_EXTRA_BOUT_ROUND,
+    add_votes, fighters_clear, fights_to_hold, in_extra_bout, starting_tally, TEAM_EXTRA_BOUT_ROUND,
 };
 use crate::types::{BoutState, ClockTime, JudgeId, Mode, RoundKind, Side, TeamTally, Votes};
 
@@ -302,14 +302,10 @@ fn time_is_up(state: &BoutState) -> bool {
     state.timer == ClockTime::ZERO && !state.flags.main_timer_running && !state.flags.in_break
 }
 
-/// The closing frame of a fight: the engine has cleared the board at 0:00. The wait for the extra
-/// bout reads the same.
+/// The engine's closing frame of a match: the board cleared at 0:00, the tally in the fifth cells. The
+/// wait for the extra bout reads the same.
 fn is_cleared_at_zero(state: &BoutState) -> bool {
-    let blank = BoutState::blank(state.mode);
-    time_is_up(state)
-        && state.votes == blank.votes
-        && state.red == blank.red
-        && state.blue == blank.blue
+    time_is_up(state) && fighters_clear(state)
 }
 
 /// The votes of one fight's frames, or the four of a disqualification.
@@ -321,9 +317,9 @@ fn fight_votes(setup: &BoutSetup, storage: DevicePointStorage, frames: &[BoutSta
     }
 }
 
-/// The four votes of a lost fight, if the tally went up by exactly those between two frames. The
-/// board is cleared in the frame that adds them, so a third warning or an operator's disqualification
-/// shows nowhere else (ruling T10c).
+/// The four votes of a lost fight, if the tally went up by exactly those between two frames. The cards
+/// stay through the break and cannot compute an operator's disqualification, so it shows nowhere else;
+/// a fight the cards did make 4-0-0 reads the same (ruling T10c).
 fn tally_jump(before: &BoutState, after: &BoutState) -> Option<Votes> {
     let (before, after) = (before.team?, after.team?);
     let jump = Votes {
@@ -360,13 +356,18 @@ fn lost_first_action(
     (current_period(setup, storage, cards).votes != last.votes).then_some(shown_loser)
 }
 
-/// Frames with the number of the fight they count for. The start-of-match board shows the number of
-/// fights until `Start` makes 1, and those frames belong to fight 1. A break shows the fight just held
-/// until `Start`; it comes after that fight's closing, so it belongs to the next.
+/// The frames of the match on the board, with the number of the fight they count for. The
+/// start-of-match board begins a match, also after one fight, whose number it may share, and it shows
+/// the number of fights until `Start` makes 1: those frames belong to fight 1. A break keeps the fight
+/// just held and its number (`06-team` 155.9 to 159.3), so its frames group with that fight. A loss in
+/// a break that closes the match level shows the extra bout's number already; it counts for the fight
+/// it closed.
 fn team_frames(setup: &BoutSetup, states: &[BoutState]) -> Vec<BoutState> {
     let idle = start_of_bout_state(setup);
+    let from = states.iter().rposition(|s| *s == idle).unwrap_or(0);
     let mut in_idle = false;
-    let mut frames = states.to_vec();
+    let mut frames = states[from..].to_vec();
+    let mut held_by_a_break = None;
     for frame in &mut frames {
         in_idle = *frame == idle
             || (in_idle
@@ -375,17 +376,27 @@ fn team_frames(setup: &BoutSetup, states: &[BoutState]) -> Vec<BoutState> {
                 && !frame.flags.in_break);
         if in_idle {
             frame.round = 1;
-        } else if frame.flags.in_break {
-            frame.round = frame.round.saturating_add(1);
         }
+        if let Some(held) = held_by_a_break.filter(|_: &u8| frame.timer == ClockTime::ZERO) {
+            frame.round = frame.round.min(held.saturating_add(1));
+        }
+        held_by_a_break = frame.flags.in_break.then_some(frame.round);
     }
     frames
 }
 
-/// A team match from its snapshots, grouped by fight number. The device's own tally is reported
-/// only, so a `+15` pressed on the device cannot change the result; the one thing read from it is
-/// a jump of exactly the four votes of a lost fight (`tally_jump`). Fight boundaries in real frames
-/// are confirmed in stage 2b.
+/// Whether the jump between the last frame of one group and the first of the next is the later fight's.
+/// It is when a fighter lost during a break, the later frame standing at 0:00 with the next number, or
+/// when the earlier frame has closed its fight already. Otherwise it is the earlier fight's closing,
+/// which a quick `Start` can overtake on a real device.
+fn jump_opens_the_next_fight(before: &BoutState, after: &BoutState) -> bool {
+    (before.flags.in_break && after.timer == ClockTime::ZERO) || is_cleared_at_zero(before)
+}
+
+/// A team match from its snapshots, grouped by fight number; a fight's votes come from its last frame
+/// before `Start`, the cards staying through the break. The device's own tally is reported only, so
+/// the `+15` and `-2` pressed on the device (`06-team` 228 to 250) cannot change the result; the one
+/// thing read from it is a jump of exactly the four votes of a lost fight (`tally_jump`).
 pub fn derive_team_match(
     setup: &BoutSetup,
     storage: DevicePointStorage,
@@ -423,15 +434,24 @@ pub fn derive_team_match(
             .rposition(|state| !is_cleared_at_zero(state))
             .map_or(&group[..0], |last| &group[..=last]);
         let is_current = i + 1 == groups.len();
-        let closed = !is_current || (!held.is_empty() && time_is_up(&group[group.len() - 1]));
-        let round = group[0].round;
-        // The fight's last frame and the first of the next are a pair of this fight.
+        let last = &group[group.len() - 1];
+        // The pair across a boundary may be the later fight's, which may have no other frame.
         let closing_pair = groups
             .get(i + 1)
-            .and_then(|next| tally_jump(&group[group.len() - 1], &next[0]));
-        let jump = group
-            .windows(2)
-            .filter_map(|w| tally_jump(&w[0], &w[1]))
+            .filter(|next| !jump_opens_the_next_fight(last, &next[0]))
+            .and_then(|next| tally_jump(last, &next[0]));
+        let opening_pair = i
+            .checked_sub(1)
+            .map(|before| &groups[before][groups[before].len() - 1])
+            .filter(|before| jump_opens_the_next_fight(before, &group[0]))
+            .and_then(|before| tally_jump(before, &group[0]));
+        let closed = !is_current
+            || last.flags.in_break
+            || (time_is_up(last) && (!held.is_empty() || opening_pair.is_some()));
+        let round = group[0].round;
+        let jump = opening_pair
+            .into_iter()
+            .chain(group.windows(2).filter_map(|w| tally_jump(&w[0], &w[1])))
             .chain(closing_pair)
             .last();
         let votes = closed.then(|| {

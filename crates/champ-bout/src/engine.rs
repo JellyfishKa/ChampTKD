@@ -162,6 +162,10 @@ pub enum EditError {
     PenaltiesWouldEndBout,
     #[error("{0:?} is not a ground the operator declares")]
     NotDeclarable(WinBy),
+    #[error("judge 5's cell shows the match tally")]
+    CellShowsTally,
+    #[error("the fight on the board is closed and in the tally")]
+    FightClosed,
 }
 
 /// The highest performance number an operator may set in the tul-like modes (tie-breaks go past
@@ -368,7 +372,20 @@ impl Engine {
     }
 
     fn check_edit(&self, edit: Edit) -> Result<(), EditError> {
+        if matches!(
+            edit,
+            Edit::Points { .. } | Edit::Remarks { .. } | Edit::Warnings { .. }
+        ) && team::refuses_score(&self.state)
+        {
+            return Err(EditError::FightClosed);
+        }
         match edit {
+            Edit::Points { judge, .. }
+                if self.state.mode == Mode::TeamSparring
+                    && !decision::VOTING_JUDGES.contains(&judge) =>
+            {
+                return Err(EditError::CellShowsTally);
+            }
             // 05-trad: the stopwatch counts in the seconds field, 0:00 to 0:75.
             Edit::Timer(time)
                 if self.state.mode == Mode::TraditionalSparring && !self.state.flags.in_break =>
@@ -454,6 +471,7 @@ impl Engine {
         }
         let was_running = state.flags.main_timer_running;
         self.state = state;
+        self.state.show_team_tally();
         self.state.flags.main_timer_running = false;
         self.state.flags.extra_timer_running = false;
         self.idle_round = !self.state.mode.is_tul_like() && self.state == self.fresh_state();
@@ -885,6 +903,7 @@ pub(crate) fn start_of_bout_state(setup: &BoutSetup) -> BoutState {
     }
     if setup.mode == Mode::TeamSparring {
         state.team = Some(team::starting_tally(&setup.team));
+        state.show_team_tally();
     }
     state
 }

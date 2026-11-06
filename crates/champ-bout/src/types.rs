@@ -223,7 +223,7 @@ pub struct BoutState {
     pub round_kind: RoundKind,
     pub votes: Votes,
     pub flags: Flags,
-    /// Some only in TeamSparring; stage 2b maps it to the judge-5 cells.
+    /// Some only in TeamSparring. The judge-5 cell of each side shows it at every moment (`06-team`).
     pub team: Option<TeamTally>,
 }
 
@@ -257,6 +257,14 @@ impl BoutState {
                 blue: 0,
                 draws: 0,
             }),
+        }
+    }
+
+    /// The judge-5 cells of a team match show the tally.
+    pub(crate) fn show_team_tally(&mut self) {
+        if let Some(tally) = self.team {
+            self.red.points[JUDGE_COUNT - 1] = tally.red;
+            self.blue.points[JUDGE_COUNT - 1] = tally.blue;
         }
     }
 

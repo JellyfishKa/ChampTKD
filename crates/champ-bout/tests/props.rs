@@ -373,6 +373,25 @@ proptest! {
     }
 }
 
+proptest! {
+    /// 06-team: the judge-5 cell of each side shows the match tally at every moment.
+    #[test]
+    fn the_fifth_cell_shows_the_tally(seq in vec((any_bout_input(), small_ticks()), 0..80)) {
+        let mut e = short_team_match();
+        for (input, dt) in seq {
+            let mut outputs = e.apply(input);
+            outputs.extend(e.advance(step_to(&e, dt)));
+            let mut states = vec![e.state().clone()];
+            collect_states(outputs, &mut states);
+            for state in states {
+                let tally = state.team.unwrap();
+                prop_assert_eq!(state.red.points[4], tally.red);
+                prop_assert_eq!(state.blue.points[4], tally.blue);
+            }
+        }
+    }
+}
+
 fn points_in_range(state: &BoutState) -> bool {
     [&state.red, &state.blue]
         .iter()

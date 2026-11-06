@@ -184,11 +184,15 @@ pub(crate) fn to_break(e: &mut Engine) {
     e.phase = Phase::Break;
 }
 
-/// A break is over: the next round's number, waiting for `Start`. A tul-like board reaches a break
-/// only through a restored snapshot and counts its tuls, not its breaks.
+/// A break is over: the next round's number, waiting for `Start`, and in a team match the next two
+/// fighters' clear cards. A tul-like board reaches a break only through a restored snapshot and counts
+/// its tuls, not its breaks.
 pub(crate) fn end_break(e: &mut Engine) {
     if !e.state.mode.is_tul_like() {
         e.state.round = e.state.round.saturating_add(1);
+    }
+    if e.state.mode == Mode::TeamSparring {
+        team::clear_fighters(e);
     }
     e.break_left = 0;
     to_ready(e);

@@ -133,7 +133,8 @@ pub(crate) fn loss_holds(e: &Engine) -> bool {
 /// loss by penalties is a function of the counters: reached, it fixes the votes at four for the
 /// opponent; gone, the votes are live again.
 pub(crate) fn after_scoring_change(e: &mut Engine) {
-    if e.state.mode.is_tul_like() {
+    // The votes of a closed team fight stay on the board through the break (`06-team` 155.9 to 159.3).
+    if e.state.mode.is_tul_like() || team::holds_closed_fight(&e.state) {
         return;
     }
     if e.state.mode == Mode::Sparring {
@@ -212,8 +213,9 @@ pub(crate) fn rewindow_first_technical(e: &mut Engine) {
     if e.state.round_kind != RoundKind::FirstTechnical {
         return;
     }
+    // Judge 5's cell holds no press in the sparring modes: a team match's shows the tally.
     for side in Side::BOTH {
-        for judge in JudgeId::ALL {
+        for judge in VOTING_JUDGES {
             if e.state.side(side).points[judge.index()] != 0 {
                 e.first_technical_windows[side.index()][judge.index()] =
                     FIRST_TECHNICAL_WINDOW_TICKS;
@@ -226,7 +228,7 @@ pub(crate) fn rewindow_first_technical(e: &mut Engine) {
 /// technical action sent by its button out of a regular round or a stopped first action stands. Sent
 /// from an extra round whose clock was typed to 0:00 it does not: that extra round is over, so a later
 /// correction can finish the bout by `ExtraRound`. A team match stays as it is: its tally closed with
-/// the fight, and the board no longer holds what it counted.
+/// the fight.
 pub(crate) fn recheck_after_the_horn(e: &mut Engine) {
     let waiting_on_the_cards = matches!(
         (e.phase, e.state.round_kind),
@@ -290,6 +292,7 @@ pub(crate) fn zero_board(e: &mut Engine) {
             s.warnings = 0;
         }
     }
+    e.state.show_team_tally();
     e.state.votes = Votes {
         red: 0,
         draw: 0,
@@ -305,7 +308,8 @@ pub(crate) fn conclude_restored(e: &mut Engine, was_running: bool) {
         tul::conclude_restored(e, was_running);
         return;
     }
-    if e.idle_round {
+    // A team break holds a fight already in the tally, cards and all.
+    if e.idle_round || team::holds_closed_fight(&e.state) {
         return;
     }
     for side in Side::BOTH {
@@ -318,7 +322,8 @@ pub(crate) fn conclude_restored(e: &mut Engine, was_running: bool) {
     }
     // Ruling T9c: an operator's disqualification shows only in the votes. When the cards already
     // read the same the snapshot cannot tell it from a round in progress, and the bout resumes; the
-    // journal is the authority on that result. A normal team fight clears its votes as it closes.
+    // journal is the authority on that result. A normal team fight never reaches this: it closes into
+    // a break, or into a cleared board at the end of the match.
     let shown = e.state.votes;
     if (e.state.mode != Mode::TeamSparring || team::in_extra_bout(&e.state))
         && shown != votes(&e.state)

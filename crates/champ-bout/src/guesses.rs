@@ -13,7 +13,7 @@ use crate::types::SoundCue;
 
 // ---- Confirmed by the capture of 2026-11-06 ----
 
-/// Frame side A is the red competitor. Confirmed by `03-sparring-2`.
+/// Frame side A is the red competitor; stage 2b reads this. Confirmed by `03-sparring-2`.
 pub const SIDE_A_IS_RED: bool = true;
 
 /// Index into `EXTRA_TIMER_PRESETS` that is active at power-on: `9 11`. Confirmed by the capture's
@@ -23,8 +23,9 @@ pub const EXTRA_TIMER_DEFAULT_INDEX: usize = 0;
 /// Cue when a round starts: `B6 00`, not `D5`. Confirmed by `03-sparring-2`, `-4`, `-5`.
 pub const ROUND_START_CUE: Option<SoundCue> = Some(SoundCue::Silence);
 
-/// Cue when a non-final round, a tied final round or a tied extra round ends: `B6 00`. `D4` comes
-/// only from the `Stop` button and a first-technical finish. Confirmed by `03-sparring-2`, `-4`.
+/// Cue when a non-final round, a tied final round or a tied extra round ends: `B6 00`. On the device
+/// `D4` comes only from the `Stop` button and a first-technical finish. Confirmed by `03-sparring-2`,
+/// `-4`, `-5` and `06-team` 155.5.
 pub const ROUND_END_CUE: Option<SoundCue> = Some(SoundCue::Silence);
 
 /// `Start` during a break makes the next round number and the round length and runs it. Confirmed
@@ -65,6 +66,10 @@ pub const DEVICE_POINT_STORAGE: DevicePointStorage = DevicePointStorage::Raw;
 /// Cue when the stopwatch stops itself at the limit: `DB`. Confirmed by `05-trad` 7.2, 101.9, 338.6.
 pub const TRADITIONAL_AUTOSTOP_CUE: Option<SoundCue> = Some(SoundCue::TulB);
 
+/// Cue at 0:00 of a team fight, ahead of `ROUND_END_CUE`: `D8`, 0.18 s before `B6 00`. Confirmed by
+/// `06-team` 155.3 and 219.8. The extra bout was not recorded and goes the same way.
+pub const TEAM_FIGHT_END_CUE: Option<SoundCue> = Some(SoundCue::LastSeconds);
+
 // ---- Open ----
 
 /// Technical pause length (07-firmware-analysis 4.5, key D0, "по умолчанию 1:00", marked [Г]).
@@ -104,8 +109,9 @@ pub const EXTRA_TIMERS_IN_BREAK: bool = true;
 /// board; the extract lost the icons.
 pub const START_IS_FIRMWARE_20H: bool = true;
 
-/// Judges' points count while the timer is stopped in `Setup`, `Ready` and `Break`
-/// (07-firmware-analysis 8: points are rejected only during a pause, marked [Ф]).
+/// Judges' points count while the timer is stopped in `Setup`, `Ready` and `Break`, a team break apart
+/// (`TEAM_BREAK_TAKES_SCORE`) (07-firmware-analysis 8: points are rejected only during a pause, marked
+/// [Ф]).
 /// Open question: capture check 4.
 pub const POINTS_ACCEPTED_WHEN_TIMER_STOPPED: bool = true;
 
@@ -121,8 +127,7 @@ pub const FIRST_TECHNICAL_WINDOW_TICKS: u64 = 100;
 
 /// What each handset button does, by scoring level and button. Level one is confirmed by `04-tul-1`
 /// and `04-tul-2`: 0.5 takes two tenths, 1.0 changes no score and only its press counter, 0 gives 0.
-/// Open question: level two was not recorded. The old press model read the buttons as 0.5, 1.0, 0
-/// (03, handset labels); that is this row: 0.5 step, double step, whole level to zero.
+/// Open question: level two was not recorded.
 pub const TUL_BUTTON_EFFECTS: [[TulEffect; 3]; 2] = [
     [TulEffect::Deduct(2), TulEffect::Deduct(0), TulEffect::Gross],
     [
@@ -158,6 +163,17 @@ pub const TRADITIONAL_START_STOPS_RUN: bool = true;
 /// Open question: 09-judging-rules 5.2 [вывод]; how a team of 3 or 4 fights is a question to the
 /// owner.
 pub const TEAM_FIGHTS_REDUCED_BY_MISSING: bool = true;
+
+/// A fight lost by a third warning or a disqualification keeps its cards through the break, as a fight
+/// closed by the time does (`06-team` 155.9 to 159.3). `false`: they clear as the fight closes.
+/// Open question: no lost fight was recorded in team sparring.
+pub const TEAM_LOST_FIGHT_KEEPS_CARDS: bool = true;
+
+/// Presses, panel buttons and typed cards count during a team break. `false`: they are refused, as the
+/// board holds the closed fight, its votes are in the tally and `Start` wipes it. `true` would change
+/// cards that no tally follows, and the rules layer reads the last frame before `Start`.
+/// Open question: not recorded, like capture check 4.
+pub const TEAM_BREAK_TAKES_SCORE: bool = false;
 
 /// The extra bout's votes go into the match tally; the extra bout decides the match either way.
 /// Open question: T32 b.ii and SP6 b say the extra bout is won on votes, not whether those votes
