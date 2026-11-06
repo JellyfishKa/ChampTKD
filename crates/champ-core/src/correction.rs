@@ -9,9 +9,10 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::{
-    eligible_categories, AthleteDocument, AthleteEntry, Bracket, CategoryId, CategoryScheme,
-    CorrectionId, Date, Discipline, Division, DivisionId, EntryId, Participant, Qualification,
-    ScoredList, Sex, SparringVariant, Timestamp, TournamentSettings, UnassignedReason, Weight,
+    eligible_categories, narrowest_category, AthleteDocument, AthleteEntry, Bracket, CategoryId,
+    CategoryScheme, CorrectionId, Date, Discipline, Division, DivisionId, EntryId, Participant,
+    Qualification, ScoredList, Sex, SparringVariant, Timestamp, TournamentSettings,
+    UnassignedReason, Weight,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -268,19 +269,19 @@ fn placement(
 ) -> ImpactTarget {
     match eligible_categories(input.scheme, input.settings, e, d) {
         Err(reason) => ImpactTarget::Unassigned(reason),
-        Ok(ids) => match ids.as_slice() {
-            [only] => {
-                let fits = |division: &Division| division.source_category == Some(*only);
-                let division = held.filter(|h| fits(h)).or_else(|| {
-                    all_divisions(input).find(|division| division.discipline == d && fits(division))
-                });
-                match division {
-                    Some(division) => ImpactTarget::Division(division.id),
-                    None => ImpactTarget::NewCategory(*only),
-                }
+        Ok(ids) => {
+            let Some(chosen) = narrowest_category(input.scheme, &ids) else {
+                return ImpactTarget::Unassigned(UnassignedReason::NoCategoryForDiscipline);
+            };
+            let fits = |division: &Division| division.source_category == Some(chosen);
+            let division = held.filter(|h| fits(h)).or_else(|| {
+                all_divisions(input).find(|division| division.discipline == d && fits(division))
+            });
+            match division {
+                Some(division) => ImpactTarget::Division(division.id),
+                None => ImpactTarget::NewCategory(chosen),
             }
-            _ => ImpactTarget::Unassigned(UnassignedReason::Ambiguous { candidates: ids }),
-        },
+        }
     }
 }
 
@@ -313,9 +314,11 @@ pub fn correction_impact(
         if before.disciplines.contains(&d) && after.disciplines.contains(&d) {
             // The same rules on both sides: a division without `source_category` (moved or
             // merged) must not look like a move when nothing relevant changed.
-            let eligible =
-                |e: &AthleteEntry| eligible_categories(input.scheme, input.settings, e, d);
-            if eligible(before) == eligible(after) {
+            let landing = |e: &AthleteEntry| {
+                eligible_categories(input.scheme, input.settings, e, d)
+                    .map(|ids| narrowest_category(input.scheme, &ids))
+            };
+            if landing(before) == landing(after) {
                 continue;
             }
         }
@@ -707,6 +710,73 @@ mod tests {
             items[0].target,
             ImpactTarget::Unassigned(UnassignedReason::MissingWeight)
         );
+    }
+
+    /// `scheme()` with sparring classes over 30 up to 38 (c41) and over 30 open (c40) added.
+    fn overlapping_scheme() -> CategoryScheme {
+        let mut s = scheme();
+        s.age_groups[0]
+            .categories
+            .push(cat(40, SPAR, kg_class(Some(30), None)));
+        s.age_groups[0]
+            .categories
+            .push(cat(41, SPAR, kg_class(Some(30), Some(38))));
+        s
+    }
+
+    #[test]
+    fn impact_resolves_overlapping_categories_as_assign_does() {
+        let before = entry();
+        let after = heavier(&before, 37);
+        let (settings, scheme) = (settings(), overlapping_scheme());
+        let divisions = [(division(1, 3, SPAR, &[1]), None)];
+        let items = correction_impact(
+            &before,
+            &after,
+            &ImpactInput {
+                settings: &settings,
+                scheme: &scheme,
+                divisions: &divisions,
+                scored: &[],
+            },
+        );
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].target, ImpactTarget::NewCategory(CategoryId(41)));
+
+        let grouping = crate::assign(
+            &crate::GroupingInput {
+                settings: &settings,
+                scheme: &scheme,
+                entries: std::slice::from_ref(&after),
+                teams: &[],
+            },
+            1,
+            1,
+        );
+        assert_eq!(grouping.divisions[0].source_category, Some(CategoryId(41)));
+    }
+
+    #[test]
+    fn a_new_candidate_that_keeps_the_landing_has_no_impact() {
+        // 33 kg fits c3 alone; 35 kg also fits the open class over 34, and c3 is still the narrowest.
+        let before = entry();
+        let after = heavier(&before, 35);
+        let (settings, mut scheme) = (settings(), scheme());
+        scheme.age_groups[0]
+            .categories
+            .push(cat(40, SPAR, kg_class(Some(34), None)));
+        let divisions = [(division(1, 3, SPAR, &[1]), None)];
+        let items = correction_impact(
+            &before,
+            &after,
+            &ImpactInput {
+                settings: &settings,
+                scheme: &scheme,
+                divisions: &divisions,
+                scored: &[],
+            },
+        );
+        assert!(items.is_empty());
     }
 
     #[test]

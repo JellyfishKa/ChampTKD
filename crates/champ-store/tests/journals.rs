@@ -1394,6 +1394,47 @@ fn next_id_does_not_reissue_a_participant_a_division_still_holds() {
     assert_eq!(store.next_id("athlete_entry").unwrap(), 4);
 }
 
+fn auto_placements() -> Vec<AutoPlacement> {
+    vec![
+        AutoPlacement {
+            participant: Participant::Athlete(EntryId(5)),
+            mode: Mode::Individual,
+            discipline: STANDARD,
+            chosen: CategoryId(4),
+            candidates: vec![CategoryId(3), CategoryId(4)],
+        },
+        AutoPlacement {
+            participant: Participant::Team(TeamId(2)),
+            mode: Mode::Pair,
+            discipline: Discipline::Traditional,
+            chosen: CategoryId(9),
+            candidates: vec![CategoryId(9), CategoryId(7), CategoryId(8)],
+        },
+    ]
+}
+
+#[test]
+fn auto_placements_round_trip_and_a_save_replaces_the_list() {
+    let mut store = mem();
+    assert!(store.load_auto_placements().unwrap().is_empty());
+    let list = auto_placements();
+    store.save_auto_placements(&list).unwrap();
+    assert_eq!(store.load_auto_placements().unwrap(), list);
+    store.save_auto_placements(&list[1..]).unwrap();
+    assert_eq!(store.load_auto_placements().unwrap(), &list[1..]);
+    store.save_auto_placements(&[]).unwrap();
+    assert!(store.load_auto_placements().unwrap().is_empty());
+}
+
+#[test]
+fn next_id_does_not_reissue_a_participant_or_category_an_auto_placement_names() {
+    let mut store = mem();
+    store.save_auto_placements(&auto_placements()).unwrap();
+    assert_eq!(store.next_id("athlete_entry").unwrap(), 6);
+    assert_eq!(store.next_id("team").unwrap(), 3);
+    assert_eq!(store.next_id("category").unwrap(), 10);
+}
+
 #[test]
 fn a_second_entry_file_groups_above_the_first_in_the_store() {
     let settings = TournamentSettings {

@@ -54,8 +54,8 @@ pub use entry::{
     Mode, Sex, SparringVariant, Team, TeamMember, FEDERAL_DISTRICTS,
 };
 pub use grouping::{
-    assign, eligible_categories, DivisionWarning, Grouping, GroupingInput, Unassigned,
-    UnassignedReason,
+    assign, eligible_categories, narrowest_category, AutoPlacement, DivisionWarning, Grouping,
+    GroupingInput, Unassigned, UnassignedReason,
 };
 pub use ids::{
     AgeGroupId, BoutId, BrigadeId, CategoryId, CorrectionId, DelegationId, DisqualificationId,

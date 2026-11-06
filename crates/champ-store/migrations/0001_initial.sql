@@ -360,3 +360,15 @@ CREATE TABLE unassigned (
     discipline TEXT NOT NULL,
     reason_json TEXT NOT NULL
 );
+
+-- Participants several categories fit, placed in the narrowest; the secretary checks this list.
+-- Replaced whole on each save, rows come back in rowid order. Its ids carry no key: the list can
+-- outlive what it names.
+CREATE TABLE auto_placement (
+    participant_kind TEXT NOT NULL,
+    participant_id INTEGER NOT NULL,
+    mode TEXT NOT NULL,
+    discipline TEXT NOT NULL,
+    chosen_category_id INTEGER NOT NULL,
+    candidates_json TEXT NOT NULL
+);

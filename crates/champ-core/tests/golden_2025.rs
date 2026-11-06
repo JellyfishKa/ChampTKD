@@ -100,20 +100,20 @@ fn grouping_matches_2025_within_known_manual_edits() {
         })
         .collect();
     let in_scheme: BTreeSet<GroupKey> = category_keys.values().copied().collect();
-    // The core refuses to pick among overlapping categories; the legacy group being one of the
-    // candidates agrees with it.
+    // Where several categories fit, the core takes the narrowest; the legacy group being another
+    // candidate is a difference of rule, not of eligibility.
+    let mut chosen: BTreeSet<(i64, GroupKey)> = BTreeSet::new();
     let mut candidates: BTreeSet<(i64, GroupKey)> = BTreeSet::new();
-    for u in &grouping.unassigned {
-        if let (Participant::Athlete(id), UnassignedReason::Ambiguous { candidates: ids }) =
-            (u.participant, &u.reason)
-        {
-            candidates.extend(ids.iter().map(|c| (id.0, category_keys[c])));
+    for p in &grouping.auto_placed {
+        if let Participant::Athlete(id) = p.participant {
+            chosen.insert((id.0, category_keys[&p.chosen]));
+            candidates.extend(p.candidates.iter().map(|c| (id.0, category_keys[c])));
         }
     }
 
     let by_id: BTreeMap<i64, &AthleteEntry> = entries.iter().map(|e| (e.id.0, e)).collect();
     let placements = legacy_placements(&contest, CONTEST_2025);
-    let (mut same, mut among_candidates, mut merged) = (0, 0, 0);
+    let (mut same, mut narrowest_agrees, mut narrowest_differs, mut merged) = (0, 0, 0, 0);
     let mut unmatched = Vec::new();
     let mut unmatched_but_fitting = 0;
     for &(entry, group) in &placements {
@@ -121,10 +121,12 @@ fn grouping_matches_2025_within_known_manual_edits() {
         let key = key_of(&attrs);
         if !in_scheme.contains(&key) {
             merged += 1;
+        } else if chosen.contains(&(entry, key)) {
+            narrowest_agrees += 1;
         } else if exact.contains(&(entry, key)) {
             same += 1;
         } else if candidates.contains(&(entry, key)) {
-            among_candidates += 1;
+            narrowest_differs += 1;
         } else {
             unmatched.push((entry, group));
             if by_id
@@ -135,12 +137,7 @@ fn grouping_matches_2025_within_known_manual_edits() {
             }
         }
     }
-    let matched = same + among_candidates;
-    let ambiguous = grouping
-        .unassigned
-        .iter()
-        .filter(|u| matches!(u.reason, UnassignedReason::Ambiguous { .. }))
-        .count();
+    let matched = same + narrowest_agrees + narrowest_differs;
     let unassigned_reasons: BTreeMap<&str, usize> =
         grouping
             .unassigned
@@ -150,10 +147,12 @@ fn grouping_matches_2025_within_known_manual_edits() {
                 counts
             });
     println!(
-        "placements {} same {same} among candidates {among_candidates} merged {merged} \
-         unmatched {} of which fitting {unmatched_but_fitting}",
+        "placements {} same {same} narrowest agrees {narrowest_agrees} narrowest differs \
+         {narrowest_differs} merged {merged} unmatched {} of which fitting \
+         {unmatched_but_fitting}; auto placed {}",
         placements.len(),
-        unmatched.len()
+        unmatched.len(),
+        grouping.auto_placed.len()
     );
     println!("unmatched (entry, group): {unmatched:?}");
     println!("unassigned: {unassigned_reasons:?}");
@@ -162,8 +161,11 @@ fn grouping_matches_2025_within_known_manual_edits() {
     // Lowered from 291, which 08 §1.3 counts for the age rule alone. The secretary merged or edited
     // 36 of the 60 groups, so 187 placements have no scheme category to compare with, and 12 of the
     // other 114 were moved by hand into a group whose own weight limits they break. Measured: 79
-    // same + 23 among candidates = 102, and 102 + 187 merged = 289 of 301.
+    // same + 23 where several categories fit = 102, and 102 + 187 merged = 289 of 301.
     assert!(matched >= 102, "matched {matched} of 114");
+    // Of those 23 the legacy group is the narrowest category 16 times and a wider candidate 7 times.
+    assert_eq!(narrowest_agrees, 16);
+    assert_eq!(narrowest_differs, 7);
     assert!(
         matched + merged >= 289,
         "explained {} of 301",
@@ -178,19 +180,17 @@ fn grouping_matches_2025_within_known_manual_edits() {
             UnassignedReason::NoWeightClass { .. }
                 | UnassignedReason::MissingWeight
                 | UnassignedReason::NoCategoryForQualification { .. }
-                | UnassignedReason::Ambiguous { .. }
         )),
         "unexpected reasons: {unassigned_reasons:?}"
     );
-    // The limit of 15 holds for all but `Ambiguous`. The 2025 scheme itself overlaps within one age
-    // group: tul single dans and 1-3 dan, tul «from 2 gup» and 1 or 2 dan at ages 10-13, sparring
-    // 1-3 dan and «from 1 dan», sparring 2-1 gup and 4-1 gup. The legacy program placed these
-    // without asking. Measured: 82 ambiguous, 4 others.
-    assert!(ambiguous <= 82, "ambiguous {ambiguous}");
+    // The 2025 scheme itself overlaps within one age group: tul single dans and 1-3 dan, tul «from
+    // 2 gup» and 1 or 2 dan at ages 10-13, sparring 1-3 dan and «from 1 dan», sparring 2-1 gup and
+    // 4-1 gup. Each of these goes to the narrowest category and is listed for checking.
+    assert_eq!(grouping.auto_placed.len(), 82);
     assert!(
-        grouping.unassigned.len() - ambiguous <= 15,
-        "unassigned without ambiguous {}",
-        grouping.unassigned.len() - ambiguous
+        grouping.unassigned.len() <= 15,
+        "unassigned {}",
+        grouping.unassigned.len()
     );
 }
 
@@ -224,7 +224,6 @@ fn reason_name(r: &UnassignedReason) -> &'static str {
         UnassignedReason::NoCategoryForQualification { .. } => "NoCategoryForQualification",
         UnassignedReason::NoCategoryForDiscipline => "NoCategoryForDiscipline",
         UnassignedReason::NoWeightClass { .. } => "NoWeightClass",
-        UnassignedReason::Ambiguous { .. } => "Ambiguous",
         UnassignedReason::TeamMissingAttributes => "TeamMissingAttributes",
         UnassignedReason::TeamAttributesNotContained => "TeamAttributesNotContained",
     }

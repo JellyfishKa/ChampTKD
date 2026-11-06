@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     age_on, AgeGroup, AgeRange, AthleteEntry, Category, CategoryId, CategoryScheme, Date,
     Discipline, Division, DivisionEntry, DivisionEntryId, DivisionId, EntryId, MatchKey, Mode,
-    Participant, QualRange, Qualification, Team, TournamentSettings, Weight,
+    Participant, QualRange, Qualification, Team, TournamentSettings, Weight, WeightClass,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -28,9 +28,6 @@ pub enum UnassignedReason {
     NoWeightClass {
         weight: Weight,
     },
-    Ambiguous {
-        candidates: Vec<CategoryId>,
-    },
     /// Team or pair without sex, age or qualification.
     TeamMissingAttributes,
     /// The team range is not inside any age group or category range.
@@ -45,6 +42,17 @@ pub struct Unassigned {
     pub reason: UnassignedReason,
 }
 
+/// A participant several categories fit, placed in the narrowest one; the list is for the secretary
+/// to check. `candidates` holds every fitting category in scheme order.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AutoPlacement {
+    pub participant: Participant,
+    pub mode: Mode,
+    pub discipline: Discipline,
+    pub chosen: CategoryId,
+    pub candidates: Vec<CategoryId>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum DivisionWarning {
     SingleEntrant { division: DivisionId },
@@ -55,6 +63,7 @@ pub enum DivisionWarning {
 pub struct Grouping {
     pub divisions: Vec<Division>,
     pub unassigned: Vec<Unassigned>,
+    pub auto_placed: Vec<AutoPlacement>,
     pub warnings: Vec<DivisionWarning>,
 }
 
@@ -66,7 +75,7 @@ pub struct GroupingInput<'a> {
 }
 
 /// Matching rules in order; the reason is the first criterion at which no candidate remains.
-/// `Ok` is never empty; with two or more ids `assign` reports `Ambiguous`.
+/// `Ok` is never empty; among two or more ids `assign` takes `narrowest_category`.
 pub fn eligible_categories(
     scheme: &CategoryScheme,
     settings: &TournamentSettings,
@@ -121,6 +130,64 @@ pub fn eligible_categories(
     Ok(categories.into_iter().map(|c| c.id).collect())
 }
 
+/// The candidates the scheme holds, in scheme order: age group `seq`, category `seq`, id.
+fn in_scheme_order<'a>(
+    scheme: &'a CategoryScheme,
+    candidates: &[CategoryId],
+) -> Vec<(&'a AgeGroup, &'a Category)> {
+    let mut found: Vec<(&AgeGroup, &Category)> = scheme
+        .age_groups
+        .iter()
+        .flat_map(|g| g.categories.iter().map(move |c| (g, c)))
+        .filter(|(_, c)| candidates.contains(&c.id))
+        .collect();
+    found.sort_by_key(|(g, c)| (g.seq, c.seq, c.id));
+    found
+}
+
+/// Span in scale steps; an open `from` counts as the bottom of the scale, an open `to` as the top.
+fn qual_span(q: &QualRange) -> u8 {
+    let from = q.from.unwrap_or(Qualification::MIN);
+    let to = q.to.unwrap_or(Qualification::MAX);
+    to.index().saturating_sub(from.index())
+}
+
+/// Span in years; open is wider than any closed range.
+fn age_span(a: &AgeRange) -> u32 {
+    a.to.map_or(u32::MAX, |to| u32::from(to.saturating_sub(a.from)))
+}
+
+/// Span in grams; a class open at the top is wider than any closed one, no class wider than any.
+fn weight_span(w: Option<&WeightClass>) -> u64 {
+    match w {
+        None => u64::MAX,
+        Some(class) => class.upto.map_or(u64::MAX - 1, |upto| {
+            let over = class.over.map_or(0, Weight::as_grams);
+            u64::from(upto.as_grams().saturating_sub(over))
+        }),
+    }
+}
+
+/// The candidate with the smallest qualification span, then age span, then weight span. Ties go to
+/// the lowest `(age_group.seq, category.seq)`, then the lowest id. `None` when no candidate is in
+/// the scheme.
+pub fn narrowest_category(
+    scheme: &CategoryScheme,
+    candidates: &[CategoryId],
+) -> Option<CategoryId> {
+    // `min_by_key` keeps the first of equals, and the list is in tie order already.
+    in_scheme_order(scheme, candidates)
+        .into_iter()
+        .min_by_key(|(g, c)| {
+            (
+                qual_span(&c.qual),
+                age_span(&g.age),
+                weight_span(c.weight.as_ref()),
+            )
+        })
+        .map(|(_, c)| c.id)
+}
+
 /// `outer` covers all of `inner`; an open `inner` end needs an open `outer` end.
 fn age_range_covers(outer: &AgeRange, inner: &AgeRange) -> bool {
     outer.from <= inner.from
@@ -149,7 +216,7 @@ fn qual_range_covers(outer: &QualRange, inner: &QualRange) -> bool {
 fn team_categories(
     input: &GroupingInput,
     t: &Team,
-) -> Vec<(Discipline, Result<CategoryId, UnassignedReason>)> {
+) -> Vec<(Discipline, Result<Vec<CategoryId>, UnassignedReason>)> {
     let disciplines: Vec<Discipline> = if t.mode == Mode::Pair {
         vec![Discipline::Traditional]
     } else {
@@ -177,21 +244,66 @@ fn team_categories(
                 })
                 .map(|c| c.id)
                 .collect();
-            let outcome = match candidates.as_slice() {
-                [] => Err(UnassignedReason::TeamAttributesNotContained),
-                [only] => Ok(*only),
-                _ => Err(UnassignedReason::Ambiguous { candidates }),
+            let outcome = if candidates.is_empty() {
+                Err(UnassignedReason::TeamAttributesNotContained)
+            } else {
+                Ok(candidates)
             };
             (d, outcome)
         })
         .collect()
 }
 
+/// What `assign` collects while it walks the participants.
+#[derive(Default)]
+struct Placements {
+    members: BTreeMap<CategoryId, Vec<Participant>>,
+    unassigned: Vec<Unassigned>,
+    auto_placed: Vec<AutoPlacement>,
+}
+
+impl Placements {
+    fn place(
+        &mut self,
+        scheme: &CategoryScheme,
+        (participant, mode, discipline): (Participant, Mode, Discipline),
+        outcome: Result<Vec<CategoryId>, UnassignedReason>,
+    ) {
+        let outcome = outcome.and_then(|ids| {
+            narrowest_category(scheme, &ids)
+                .map(|chosen| (chosen, ids))
+                .ok_or(UnassignedReason::NoCategoryForDiscipline)
+        });
+        match outcome {
+            Ok((chosen, ids)) => {
+                self.members.entry(chosen).or_default().push(participant);
+                if ids.len() > 1 {
+                    self.auto_placed.push(AutoPlacement {
+                        participant,
+                        mode,
+                        discipline,
+                        chosen,
+                        candidates: in_scheme_order(scheme, &ids)
+                            .into_iter()
+                            .map(|(_, c)| c.id)
+                            .collect(),
+                    });
+                }
+            }
+            Err(reason) => self.unassigned.push(Unassigned {
+                participant,
+                mode,
+                discipline,
+                reason,
+            }),
+        }
+    }
+}
+
 /// Division ids count up from `first_division_id` and division entry ids from `first_entry_id`:
 /// both keys are global to the store, so a later call starts above the earlier ones.
 pub fn assign(input: &GroupingInput, first_division_id: i64, first_entry_id: i64) -> Grouping {
-    let mut members: BTreeMap<CategoryId, Vec<Participant>> = BTreeMap::new();
-    let mut unassigned = Vec::new();
+    let mut placed = Placements::default();
 
     for e in input.entries {
         for &d in &e.disciplines {
@@ -199,43 +311,25 @@ pub fn assign(input: &GroupingInput, first_division_id: i64, first_entry_id: i64
             if d == Discipline::Traditional {
                 continue;
             }
-            let participant = Participant::Athlete(e.id);
-            match eligible_categories(input.scheme, input.settings, e, d) {
-                Ok(ids) => match ids.as_slice() {
-                    [only] => members.entry(*only).or_default().push(participant),
-                    _ => unassigned.push(Unassigned {
-                        participant,
-                        mode: Mode::Individual,
-                        discipline: d,
-                        reason: UnassignedReason::Ambiguous { candidates: ids },
-                    }),
-                },
-                Err(reason) => unassigned.push(Unassigned {
-                    participant,
-                    mode: Mode::Individual,
-                    discipline: d,
-                    reason,
-                }),
-            }
+            placed.place(
+                input.scheme,
+                (Participant::Athlete(e.id), Mode::Individual, d),
+                eligible_categories(input.scheme, input.settings, e, d),
+            );
         }
     }
 
     for t in input.teams {
-        let participant = Participant::Team(t.id);
         for (discipline, outcome) in team_categories(input, t) {
-            match outcome {
-                Ok(id) => members.entry(id).or_default().push(participant),
-                Err(reason) => unassigned.push(Unassigned {
-                    participant,
-                    mode: t.mode,
-                    discipline,
-                    reason,
-                }),
-            }
+            placed.place(
+                input.scheme,
+                (Participant::Team(t.id), t.mode, discipline),
+                outcome,
+            );
         }
     }
 
-    let divisions = build_divisions(input, &members, first_division_id, first_entry_id);
+    let divisions = build_divisions(input, &placed.members, first_division_id, first_entry_id);
     let mut warnings: Vec<DivisionWarning> = divisions
         .iter()
         .filter(|d| d.entrants.len() == 1)
@@ -244,7 +338,8 @@ pub fn assign(input: &GroupingInput, first_division_id: i64, first_entry_id: i64
     warnings.extend(duplicate_warnings(input.entries));
     Grouping {
         divisions,
-        unassigned,
+        unassigned: placed.unassigned,
+        auto_placed: placed.auto_placed,
         warnings,
     }
 }
@@ -337,7 +432,7 @@ mod tests {
     use crate::{
         Affiliation, AgeGroup, AgeGroupId, AgeRange, AgeRule, Category, Date, DelegationId,
         DivisionEntryId, DivisionFormat, QualRange, Reporting, SchemeId, ScoredFormat, Sex,
-        SparringVariant, TeamId, TulFormat, TulsPerMeeting, WeightClass,
+        SparringVariant, TeamId, TulFormat, TulsPerMeeting,
     };
 
     const SPAR: Discipline = Discipline::Sparring(SparringVariant::Standard);
@@ -673,19 +768,212 @@ mod tests {
     }
 
     #[test]
-    fn overlapping_categories_give_ambiguous() {
+    fn overlapping_categories_go_to_the_narrowest_and_are_listed() {
         let mut w = input_with(entry(|e| e.tech_qual = Qualification::gup(9)));
         boys(&mut w)
             .categories
-            .push(cat(7, Discipline::Tul, gup_range(9, 8), None));
+            .push(cat(7, Discipline::Tul, gup_range(9, 9), None));
         let g = w.assign();
-        assert!(g.divisions.is_empty());
+        assert!(g.unassigned.is_empty());
+        assert_eq!(g.divisions.len(), 1);
+        assert_eq!(g.divisions[0].source_category, Some(CategoryId(7)));
         assert_eq!(
-            g.unassigned[0].reason,
-            UnassignedReason::Ambiguous {
-                candidates: vec![CategoryId(1), CategoryId(7)]
-            }
+            g.auto_placed,
+            vec![AutoPlacement {
+                participant: Participant::Athlete(EntryId(1)),
+                mode: Mode::Individual,
+                discipline: Discipline::Tul,
+                chosen: CategoryId(7),
+                candidates: vec![CategoryId(1), CategoryId(7)],
+            }]
         );
+        // `eligible_categories` still names every candidate.
+        assert_eq!(
+            eligible_categories(&w.scheme, &w.settings, &w.entries[0], Discipline::Tul),
+            Ok(vec![CategoryId(1), CategoryId(7)])
+        );
+    }
+
+    #[test]
+    fn a_single_candidate_is_not_listed() {
+        let g = input_with(entry(|_| {})).assign();
+        assert_eq!(g.divisions.len(), 1);
+        assert!(g.auto_placed.is_empty());
+    }
+
+    #[test]
+    fn candidates_are_listed_in_scheme_order_whatever_the_vec_order() {
+        let mut w = input_with(entry(|e| e.tech_qual = Qualification::gup(9)));
+        let boys = boys(&mut w);
+        boys.categories.clear();
+        boys.categories
+            .push(cat(5, Discipline::Tul, gup_range(10, 8), None));
+        boys.categories
+            .push(cat(3, Discipline::Tul, gup_range(10, 7), None));
+        let g = w.assign();
+        assert_eq!(
+            g.auto_placed[0].candidates,
+            vec![CategoryId(3), CategoryId(5)]
+        );
+        assert_eq!(g.auto_placed[0].chosen, CategoryId(5));
+    }
+
+    fn one_group_scheme(cats: Vec<Category>) -> CategoryScheme {
+        CategoryScheme {
+            id: SchemeId(1),
+            name: "test".into(),
+            age_groups: vec![group(1, Mode::Individual, Sex::Male, (10, 11), cats)],
+        }
+    }
+
+    fn pick(scheme: &CategoryScheme, ids: &[i64]) -> Option<CategoryId> {
+        let ids: Vec<CategoryId> = ids.iter().map(|&i| CategoryId(i)).collect();
+        narrowest_category(scheme, &ids)
+    }
+
+    fn qual(from: Option<u8>, to: Option<u8>) -> QualRange {
+        QualRange {
+            from: from.and_then(Qualification::from_index),
+            to: to.and_then(Qualification::from_index),
+        }
+    }
+
+    #[test]
+    fn narrowest_compares_the_qualification_span_first() {
+        let s = one_group_scheme(vec![
+            // Three steps: its narrow weight does not outrank two steps with no class at all.
+            cat(1, SPAR, qual(Some(0), Some(3)), Some(upto(30))),
+            cat(2, SPAR, qual(Some(0), Some(2)), None),
+            // An open `from` counts as index 0: two steps here too.
+            cat(3, SPAR, qual(None, Some(2)), None),
+            // An open `to` counts as index 18.
+            cat(4, SPAR, qual(Some(0), None), Some(upto(30))),
+            cat(5, SPAR, qual(None, None), Some(upto(30))),
+            cat(6, SPAR, qual(Some(17), None), None),
+        ]);
+        assert_eq!(pick(&s, &[1, 2]), Some(CategoryId(2)));
+        assert_eq!(pick(&s, &[1, 4]), Some(CategoryId(1)));
+        assert_eq!(pick(&s, &[3, 2]), Some(CategoryId(2)), "equal spans, seq");
+        assert_eq!(pick(&s, &[5, 4]), Some(CategoryId(4)), "both 18, seq");
+        assert_eq!(pick(&s, &[2, 6]), Some(CategoryId(6)), "17 to open is one");
+    }
+
+    #[test]
+    fn narrowest_compares_the_age_span_second_and_open_is_widest() {
+        let open = |id: i64, from: u16, c: Category| {
+            let mut g = group(id, Mode::Individual, Sex::Male, (from, from), vec![c]);
+            g.age.to = None;
+            g
+        };
+        let q = gup_range(10, 7);
+        let closed = |id: i64, age: (u16, u16), c: Category| {
+            group(id, Mode::Individual, Sex::Male, age, vec![c])
+        };
+        let s = CategoryScheme {
+            id: SchemeId(1),
+            name: "test".into(),
+            age_groups: vec![
+                closed(1, (10, 13), cat(1, SPAR, q, Some(upto(30)))),
+                closed(2, (10, 11), cat(2, SPAR, q, None)),
+                open(3, 50, cat(3, SPAR, q, Some(upto(30)))),
+                open(4, 10, cat(4, SPAR, q, Some(upto(40)))),
+            ],
+        };
+        assert_eq!(pick(&s, &[1, 2]), Some(CategoryId(2)), "2 years beat 4");
+        assert_eq!(pick(&s, &[3, 1]), Some(CategoryId(1)), "open is widest");
+        assert_eq!(pick(&s, &[4, 3]), Some(CategoryId(3)), "both open: weight");
+    }
+
+    #[test]
+    fn narrowest_compares_the_weight_span_third() {
+        let q = gup_range(10, 7);
+        let s = one_group_scheme(vec![
+            cat(1, SPAR, q, Some(upto(30))),
+            cat(2, SPAR, q, Some(between(30, 36))),
+            cat(3, SPAR, q, Some(above(36))),
+            cat(4, SPAR, q, None),
+            cat(5, SPAR, q, Some(upto(90))),
+            cat(6, SPAR, q, Some(above(40))),
+        ]);
+        assert_eq!(pick(&s, &[1, 2]), Some(CategoryId(2)), "6 kg beat 30 kg");
+        assert_eq!(pick(&s, &[3, 5]), Some(CategoryId(5)), "open top is wider");
+        assert_eq!(pick(&s, &[4, 3]), Some(CategoryId(3)), "no class is widest");
+        assert_eq!(pick(&s, &[6, 3]), Some(CategoryId(3)), "both open: seq");
+    }
+
+    #[test]
+    fn narrowest_breaks_a_tie_by_seq_and_then_by_id() {
+        let q = gup_range(10, 7);
+        let with_seq = |id: i64, seq: u32| {
+            let mut c = cat(id, SPAR, q, None);
+            c.seq = seq;
+            c
+        };
+        let s = CategoryScheme {
+            id: SchemeId(1),
+            name: "test".into(),
+            age_groups: vec![
+                group(
+                    2,
+                    Mode::Individual,
+                    Sex::Male,
+                    (10, 11),
+                    vec![with_seq(1, 1)],
+                ),
+                group(
+                    1,
+                    Mode::Individual,
+                    Sex::Male,
+                    (10, 11),
+                    vec![with_seq(9, 2), with_seq(4, 3), with_seq(8, 2)],
+                ),
+            ],
+        };
+        assert_eq!(pick(&s, &[4, 9]), Some(CategoryId(9)), "category seq");
+        assert_eq!(pick(&s, &[1, 4]), Some(CategoryId(4)), "age group seq");
+        assert_eq!(pick(&s, &[9, 8]), Some(CategoryId(8)), "category id");
+    }
+
+    #[test]
+    fn narrowest_of_nothing_known_is_none() {
+        let s = base_scheme();
+        assert_eq!(pick(&s, &[]), None);
+        assert_eq!(pick(&s, &[77]), None);
+        assert_eq!(pick(&s, &[77, 2]), Some(CategoryId(2)));
+    }
+
+    #[test]
+    fn overlapping_team_and_pair_categories_go_to_the_narrowest_and_are_listed() {
+        for (mode, discipline) in [
+            (Mode::Team, Discipline::Tul),
+            (Mode::Pair, Discipline::Traditional),
+        ] {
+            let mut w = input_with(entry(|e| e.disciplines.clear()));
+            w.scheme.age_groups.push(group(
+                5,
+                mode,
+                Sex::Male,
+                (10, 11),
+                vec![
+                    cat(30, discipline, gup_range(10, 1), None),
+                    cat(31, discipline, gup_range(10, 7), None),
+                ],
+            ));
+            w.teams = vec![team(1, mode, |_| {})];
+            let g = w.assign();
+            assert!(g.unassigned.is_empty());
+            assert_eq!(g.divisions[0].source_category, Some(CategoryId(31)));
+            assert_eq!(
+                g.auto_placed,
+                vec![AutoPlacement {
+                    participant: Participant::Team(TeamId(1)),
+                    mode,
+                    discipline,
+                    chosen: CategoryId(31),
+                    candidates: vec![CategoryId(30), CategoryId(31)],
+                }]
+            );
+        }
     }
 
     #[test]

@@ -5,13 +5,13 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use champ_core::{
     Affiliation, AgeGroup, AgeGroupId, AgeRange, AgeRule, AthleteDocument, AthleteEntry, Attempt,
-    AttemptOutcome, Bout, BoutKey, Bracket, Brigade, BrigadeId, BrigadeMember, Category,
-    CategoryId, CategoryScheme, Correction, CorrectionId, CorrectionSource, Date, Delegation,
-    DelegationId, Discipline, DisciplineRole, Disqualification, DisqualificationId, Division,
-    DivisionEntry, DivisionEntryId, DivisionFormat, DivisionId, DqReason, DqScope, DrawMode,
-    EntryField, EntryId, FieldChange, FlRemarkDeduction, Judge, JudgeCategory, JudgeId, JudgeRole,
-    LdjFile, LdjFileId, LdjRow, Mat, MatId, MedicalAdmission, MedicalDocType, MedicalId, Mode,
-    Outcome, Participant, PlacePoints, Protest, ProtestAthlete, ProtestId, QualRange,
+    AttemptOutcome, AutoPlacement, Bout, BoutKey, Bracket, Brigade, BrigadeId, BrigadeMember,
+    Category, CategoryId, CategoryScheme, Correction, CorrectionId, CorrectionSource, Date,
+    Delegation, DelegationId, Discipline, DisciplineRole, Disqualification, DisqualificationId,
+    Division, DivisionEntry, DivisionEntryId, DivisionFormat, DivisionId, DqReason, DqScope,
+    DrawMode, EntryField, EntryId, FieldChange, FlRemarkDeduction, Judge, JudgeCategory, JudgeId,
+    JudgeRole, LdjFile, LdjFileId, LdjRow, Mat, MatId, MedicalAdmission, MedicalDocType, MedicalId,
+    Mode, Outcome, Participant, PlacePoints, Protest, ProtestAthlete, ProtestId, QualRange,
     Qualification, Reporting, RevertedResult, RoundRules, SchemeId, ScoredEntrant, ScoredFormat,
     ScoredList, ScoredRound, ScoredRow, SeparationLevel, Sex, Side, Slot, SparringTieBreak,
     SparringVariant, StandingsOrder, StandingsSettings, StrikeResult, Team, TeamBout,
@@ -1953,6 +1953,51 @@ pub(crate) fn read_disqualification(
 
 /// Updates in place and removes only the mats no longer listed: a blanket delete would clear
 /// `mat_id` of every division and brigade through `ON DELETE SET NULL`.
+pub(crate) fn write_auto_placements(
+    c: &Connection,
+    list: &[AutoPlacement],
+) -> Result<(), StoreError> {
+    c.execute("DELETE FROM auto_placement", [])?;
+    for p in list {
+        let (kind, id) = match p.participant {
+            Participant::Athlete(id) => ("athlete", id.0),
+            Participant::Team(id) => ("team", id.0),
+        };
+        c.execute(
+            "INSERT INTO auto_placement (participant_kind, participant_id, mode, discipline,
+                 chosen_category_id, candidates_json)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![
+                kind,
+                id,
+                p.mode.to_text(),
+                p.discipline.to_text(),
+                p.chosen.0,
+                to_string(&p.candidates)?
+            ],
+        )?;
+    }
+    Ok(())
+}
+
+pub(crate) fn read_auto_placements(c: &Connection) -> Result<Vec<AutoPlacement>, StoreError> {
+    collect(
+        c,
+        "SELECT * FROM auto_placement ORDER BY rowid",
+        [],
+        |row| {
+            let candidates: String = row.get("candidates_json")?;
+            Ok(AutoPlacement {
+                participant: participant_col(row)?,
+                mode: enum_col(row, "mode")?,
+                discipline: enum_col(row, "discipline")?,
+                chosen: CategoryId(row.get("chosen_category_id")?),
+                candidates: parse_json(&candidates, "candidates_json")?,
+            })
+        },
+    )
+}
+
 pub(crate) fn write_mats(c: &Connection, list: &[Mat]) -> Result<(), StoreError> {
     let stored = collect(c, "SELECT id FROM mat", [], |row| Ok(MatId(row.get("id")?)))?;
     for id in stored {

@@ -4,11 +4,12 @@ use std::collections::BTreeSet;
 use std::path::Path;
 
 use champ_core::{
-    apply_protest_decision, record_protest_on_scored, AthleteEntry, Attempt, BoutKey, Bracket,
-    Brigade, CategoryScheme, Correction, Delegation, Disqualification, Division, DivisionEntryId,
-    DivisionId, DqEffect, DqScope, DqWorld, Judge, LdjFile, Mat, MedicalAdmission, Participant,
-    Protest, ProtestDecision, ProtestEffect, ProtestError, ProtestId, SchemeId, ScoredList, Side,
-    StrikeResult, Team, Timestamp, TournamentSettings, TulMeetingStatus, TulPass, WeighIn,
+    apply_protest_decision, record_protest_on_scored, AthleteEntry, Attempt, AutoPlacement,
+    BoutKey, Bracket, Brigade, CategoryScheme, Correction, Delegation, Disqualification, Division,
+    DivisionEntryId, DivisionId, DqEffect, DqScope, DqWorld, Judge, LdjFile, Mat, MedicalAdmission,
+    Participant, Protest, ProtestDecision, ProtestEffect, ProtestError, ProtestId, SchemeId,
+    ScoredList, Side, StrikeResult, Team, Timestamp, TournamentSettings, TulMeetingStatus, TulPass,
+    WeighIn,
 };
 use rusqlite::{Connection, TransactionBehavior};
 use thiserror::Error;
@@ -76,7 +77,7 @@ const ID_TABLES: [&str; 17] = [
 /// `(table, source, column, filter)`: `source.column` keeps ids of `table` with no foreign key, so
 /// it can outlive the row. Such an id must not be issued again, or a new row would inherit the old
 /// records (ruling P42). `filter` picks the rows whose column means this table.
-const UNKEYED_REFERENCES: [(&str, &str, &str, &str); 8] = [
+const UNKEYED_REFERENCES: [(&str, &str, &str, &str); 11] = [
     ("division", "protest", "division_id", ""),
     ("division", "disqualification", "origin_division_id", ""),
     ("athlete_entry", "medical_admission", "entry_id", ""),
@@ -95,6 +96,19 @@ const UNKEYED_REFERENCES: [(&str, &str, &str, &str); 8] = [
         "WHERE participant_kind = 'team'",
     ),
     ("ldj_file", "athlete_entry", "source_file_id", ""),
+    (
+        "athlete_entry",
+        "auto_placement",
+        "participant_id",
+        "WHERE participant_kind = 'athlete'",
+    ),
+    (
+        "team",
+        "auto_placement",
+        "participant_id",
+        "WHERE participant_kind = 'team'",
+    ),
+    ("category", "auto_placement", "chosen_category_id", ""),
 ];
 
 /// What SQLite reports for a file opened in WAL, and for a database in memory, which has no WAL.
@@ -205,6 +219,16 @@ impl Store {
 
     pub fn load_teams(&self) -> Result<Vec<Team>, StoreError> {
         self.read(mapping::read_teams)
+    }
+
+    /// The whole list: the rows of the last `assign` replace those of the one before.
+    pub fn save_auto_placements(&mut self, list: &[AutoPlacement]) -> Result<(), StoreError> {
+        self.write(|c| mapping::write_auto_placements(c, list))
+    }
+
+    /// In the order saved.
+    pub fn load_auto_placements(&self) -> Result<Vec<AutoPlacement>, StoreError> {
+        self.read(mapping::read_auto_placements)
     }
 
     /// Replaces the bracket and scored rows of this division; an existing `mat_id` stays (ruling
