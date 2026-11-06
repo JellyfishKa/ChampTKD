@@ -424,7 +424,7 @@ Design: `docs/design/TulDraw.dc.html` for the tul name on the board. Fields are 
 
 **Files:** Create `apps/desktop/ui/src/operator/OperatorScreen.tsx`, `DivisionList.tsx`, `Bracket.tsx`, `operator.css`, tests.
 
-Design: spec 8.7, in the old format as approved. Left, the mat's categories with state. Centre, the bracket of the selected one. Right, the small board and actions. The approved frames are in Figma, file `eYY2f63wX8N0jf9p5njHIr`, nodes `16:22`, `16:196`, `16:379`, `18:22`, `18:204`, `18:386`, `18:677`, `20:38`, `21:22`. Export them to `docs/design/operator/` first. The Figma call limit was exhausted when this plan was written; see "Open items". In stage 3 the mat's categories are all those in the tournament file, in `seq` order, since stage 4 adds placing.
+Design: spec 8.7, in the old format as approved. Left, the mat's categories with state. Centre, the bracket of the selected one. Right, the small board and actions. The design artifact is the authority: by the owner's word, the Figma frames are almost the same but not fully, and the artifact is newer. It has no board of this screen yet, so before this task an `Operator` board is added to the design project in the artifact's style, with its bracket from `docs/design/Secretary.dc.html`, published for the owner, and copied to `docs/design/`. The work does not stop for the answer; corrections come back as changes. Figma (file `eYY2f63wX8N0jf9p5njHIr`, nodes `16:22`, `16:196`, `16:379`, `18:22`, `18:204`, `18:386`, `18:677`, `20:38`, `21:22`) is only a secondary reference, and only if its call limit allows. In stage 3 the mat's categories are all those in the tournament file, in `seq` order, since stage 4 adds placing.
 
 Bracket: red on top, cells with number, name and region, Roman numerals for places as in the old program; horizontal and vertical scroll for large brackets, and the current bout scrolled into view. A click on a `Ready` cell sends `SelectBout`. A click on a `Played` cell opens its details.
 
@@ -537,7 +537,7 @@ Nothing here runs in CI. Use the training tournament: invented names only. Note 
 
 **For the owner**
 
-1. Figma export: the operator frames could not be read when this plan was written because the call limit is exhausted. Either export the listed nodes as PNG into `docs/design/operator/` by hand, or the frames are read when the limit returns. Task 25 needs them. If neither is possible, a board in the design project is drawn from spec 8.7 and approved first.
+1. Look at the `Operator` board when it is published before Task 25.
 2. The hardware runs at the very end: Task 13 and Task 31.
 
 **Deferred on purpose**
