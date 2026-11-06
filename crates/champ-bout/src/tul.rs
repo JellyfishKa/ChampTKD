@@ -10,6 +10,7 @@ use crate::guesses::{
 };
 use crate::input::{IgnoreReason, JudgeButton, Output, TkButton, TulButton};
 use crate::timer;
+use crate::traditional::{self, TraditionalStage};
 use crate::types::{BoutState, JudgeId, Mode, Side, SoundCue, TulLevel, Votes, JUDGE_COUNT};
 
 /// 10.0: SP3 f, manual "все очки … в положение 10.0".
@@ -31,11 +32,6 @@ pub enum TulEffect {
     /// The score is 0.
     Gross,
 }
-
-/// The stages of traditional sparring arrive with that mode; until then `TulRun::traditional`
-/// can only be `None`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub enum TraditionalStage {}
 
 /// One judge's card for one performer. `presses` is `[scoring level][button]`, like the firmware's
 /// `BC` counters; the two levels are stored apart (09 5.3).
@@ -144,14 +140,14 @@ pub struct TulRun {
 }
 
 impl TulRun {
-    pub(crate) fn new(tuls_to_count: u8) -> TulRun {
+    pub(crate) fn new(mode: Mode, tuls_to_count: u8) -> TulRun {
         TulRun {
             level: TulLevel::One,
             current: TulPerformance::new(1),
             memory: Vec::new(),
             counted_from: 0,
             tuls_to_count,
-            traditional: None,
+            traditional: (mode == Mode::TraditionalSparring).then_some(TraditionalStage::RedReady),
         }
     }
 
@@ -245,6 +241,11 @@ pub(crate) fn on_timekeeper(
     if button == TkButton::F4 {
         return Some(next_level(e));
     }
+    if button == TkButton::Start && e.state.mode == Mode::TraditionalSparring {
+        if let Some(result) = traditional::on_start(e, out) {
+            return Some(result);
+        }
+    }
     if button == TUL_CLEAR_BUTTON {
         return Some(clear(e, out));
     }
@@ -277,8 +278,19 @@ pub(crate) fn rebuild_from_state(e: &mut Engine) {
         e.tul = None;
         return;
     }
-    let tuls = e.setup.tuls_per_meeting;
-    let run = e.tul.get_or_insert_with(|| TulRun::new(tuls));
+    let mode = e.state.mode;
+    // Traditional sparring ignores `tuls_per_meeting`: every performance after the first is a tie-break.
+    let tuls = if mode == Mode::TraditionalSparring {
+        1
+    } else {
+        e.setup.tuls_per_meeting
+    };
+    let run = e.tul.get_or_insert_with(|| TulRun::new(mode, tuls));
+    if mode != Mode::TraditionalSparring {
+        run.traditional = None;
+    } else if run.traditional.is_none() {
+        run.traditional = Some(TraditionalStage::RedReady);
+    }
     if is_concluded(&e.state) && shows_concluded_board(run, &e.state) {
         return;
     }
@@ -303,6 +315,13 @@ pub(crate) fn rebuild_from_state(e: &mut Engine) {
                 TUL_START_TENTHS.saturating_sub(shown);
         }
     }
+    if mode == Mode::TraditionalSparring {
+        // The stage is not in a snapshot: the board waits for Red's run, the clock keeps what it shows.
+        if let Some(run) = e.tul.as_mut() {
+            run.traditional = Some(TraditionalStage::RedReady);
+        }
+        e.phase = Phase::Ready;
+    }
 }
 
 /// Ruling T7d: votes reach the board only at a decision, so a snapshot holding them is concluded.
@@ -310,6 +329,9 @@ pub(crate) fn rebuild_from_state(e: &mut Engine) {
 pub(crate) fn conclude_restored(e: &mut Engine) {
     if is_concluded(&e.state) {
         e.state.flags.in_break = false;
+        if let Some(run) = e.tul.as_mut().filter(|run| run.traditional.is_some()) {
+            run.traditional = Some(TraditionalStage::Done);
+        }
         conclude(e, e.state.votes);
     }
 }
@@ -390,6 +412,9 @@ fn clear(e: &mut Engine, out: &mut Vec<Output>) -> Result<(), IgnoreReason> {
                 run.current = TulPerformance::new(run.current.number);
             }
             show_current(e);
+            if e.state.mode == Mode::TraditionalSparring {
+                traditional::to_red_ready(e);
+            }
             Ok(())
         }
         Phase::Finished => {
@@ -402,7 +427,6 @@ fn clear(e: &mut Engine, out: &mut Vec<Output>) -> Result<(), IgnoreReason> {
 
 /// The advance button while a tul runs: the next tul of the meeting, or the decision.
 fn end_performance(e: &mut Engine, out: &mut Vec<Output>) {
-    let mode = e.state.mode;
     let Some(run) = e.tul.as_ref() else {
         return;
     };
@@ -410,13 +434,22 @@ fn end_performance(e: &mut Engine, out: &mut Vec<Output>) {
         next_performance(e);
         return;
     }
+    let cue = conclude_on_sums(e);
+    out.push(Output::Sound(cue));
+}
+
+/// The votes of the five judges on the sums of the counted performances; returns the decision's cue.
+pub(crate) fn conclude_on_sums(e: &mut Engine) -> SoundCue {
+    let mode = e.state.mode;
+    let Some(run) = e.tul.as_ref() else {
+        return SoundCue::Stop;
+    };
     let (red, blue) = (run.sums(mode, Side::Red), run.sums(mode, Side::Blue));
     e.state.red.points = red.map(board_cell);
     e.state.blue.points = blue.map(board_cell);
     let current = tul_votes(&red, &blue);
     e.state.votes = current;
-    let cue = conclude(e, current);
-    out.push(Output::Sound(cue));
+    conclude(e, current)
 }
 
 /// `Start` after a tie. Which tul is performed is drawn outside the engine (09 3.2).
@@ -435,6 +468,11 @@ fn another_tul(e: &mut Engine) {
         draw: 0,
         blue: 0,
     };
+    if e.state.mode == Mode::TraditionalSparring {
+        // They perform again: the new performance waits for Red's Start.
+        traditional::to_red_ready(e);
+        return;
+    }
     e.state.flags.main_timer_running = true;
     e.phase = Phase::Running;
 }
@@ -456,7 +494,7 @@ fn board_cell(sum: u16) -> u8 {
     u8::try_from(sum).unwrap_or(u8::MAX)
 }
 
-fn show_current(e: &mut Engine) {
+pub(crate) fn show_current(e: &mut Engine) {
     let mode = e.state.mode;
     let Some(run) = e.tul.as_ref() else {
         return;
@@ -527,7 +565,8 @@ mod tests {
             assert_eq!(run.current.number, 1);
             assert_eq!(run.memory, vec![]);
             assert_eq!(run.counted_from, 0);
-            assert_eq!(run.traditional, None);
+            let stage = (m == Mode::TraditionalSparring).then_some(TraditionalStage::RedReady);
+            assert_eq!(run.traditional, stage);
         }
     }
 

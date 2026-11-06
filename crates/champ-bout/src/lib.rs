@@ -9,6 +9,7 @@ pub mod rule_timers;
 mod scoring;
 pub mod setup;
 mod timer;
+pub mod traditional;
 pub mod tul;
 pub mod types;
 pub use decision::*;
@@ -17,6 +18,7 @@ pub use input::*;
 pub use penalties::*;
 pub use rule_timers::*;
 pub use setup::*;
+pub use traditional::*;
 pub use tul::*;
 pub use types::*;
 

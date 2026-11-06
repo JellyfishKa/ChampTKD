@@ -244,11 +244,10 @@ impl Engine {
         self.rule_clock = RuleClock::new();
         self.outcome = None;
         self.round_seconds_current = self.setup.round_seconds;
-        self.tul = self
-            .setup
-            .mode
+        let mode = self.setup.mode;
+        self.tul = mode
             .is_tul_like()
-            .then(|| TulRun::new(self.setup.tuls_per_meeting));
+            .then(|| TulRun::new(mode, self.setup.tuls_per_meeting));
     }
 
     /// The length of the current round as shown on the board; 0:00 in tul-like modes and in a

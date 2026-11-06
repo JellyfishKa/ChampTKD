@@ -7,7 +7,8 @@ use crate::guesses::{
     ROUND_END_CUE,
 };
 use crate::input::Output;
-use crate::types::{ClockTime, RoundKind, SoundCue, TICKS_PER_SECOND};
+use crate::traditional;
+use crate::types::{ClockTime, Mode, RoundKind, SoundCue, TICKS_PER_SECOND};
 
 /// One firmware tick. Does nothing but move `now` unless a timer is running (ruling T3a).
 pub(crate) fn tick(e: &mut Engine, out: &mut Vec<Output>) {
@@ -29,6 +30,9 @@ pub(crate) fn tick(e: &mut Engine, out: &mut Vec<Output>) {
     }
     e.sub_second = 0;
     match e.phase {
+        Phase::Running if e.state.mode == Mode::TraditionalSparring => {
+            traditional::on_second(e, out)
+        }
         Phase::Running => round_second(e, out),
         Phase::Break => break_second(e),
         Phase::Paused {
@@ -49,10 +53,12 @@ fn toggle_first_technical_round(e: &mut Engine) {
     }
 }
 
-/// Whether a timer runs. A countdown stops at 0:00 and never runs in tul-like modes (ruling T3b);
+/// Whether a timer runs. A countdown stops at 0:00 and never runs in tul-like modes (ruling T3b),
+/// except the count-up of a traditional team's stopwatch;
 /// a first-technical round has no countdown, only the count-up of `FIRST_TECHNICAL_TIMER_RUNS`.
 fn is_counting(e: &Engine) -> bool {
     match e.phase {
+        Phase::Running if e.state.mode == Mode::TraditionalSparring => traditional::is_running(e),
         Phase::Running => {
             !e.state.mode.is_tul_like()
                 && match e.state.round_kind {
@@ -777,9 +783,10 @@ mod tests {
 
     // ---- tul-like modes (T3b) ----
 
+    // Traditional sparring counts up (Task 8, see traditional.rs).
     #[test]
     fn tick_never_touches_a_zero_timer_in_tul_like_modes() {
-        for mode in [Mode::Tul, Mode::TeamTul, Mode::TraditionalSparring] {
+        for mode in [Mode::Tul, Mode::TeamTul] {
             let mut e = mode_engine(mode);
             tk(&mut e, TkButton::Start);
             assert_eq!(e.phase(), Phase::Running);

@@ -145,3 +145,14 @@ pub const TUL_REPEAT_CUE: SoundCue = SoundCue::TulA;
 /// After a tie, votes come from the new tul only, not added to the earlier sums.
 /// Open question: T27 "ничья" and T28 e-g do not say.
 pub const TUL_TIEBREAK_COUNTS_ALONE: bool = true;
+
+/// Reaching `TRADITIONAL_MAX_SECONDS` zeroes the team's score.
+/// Open question: the manual says both that over 75 s zeroes the score and that the system stops
+/// itself at 75 s. A timekeeper who has not stopped by then means the team ran over, so reaching
+/// the limit zeroes; confirmed at hardware capture.
+pub const TRADITIONAL_AUTOSTOP_ZEROES: bool = true;
+
+/// Cue when the stopwatch stops itself at the limit (07-firmware-analysis 4.5, `DA`-`DD`, marked
+/// [Г]).
+/// Open question: which of the tul cues, if any, sounds for the automatic stop is unconfirmed.
+pub const TRADITIONAL_AUTOSTOP_CUE: Option<SoundCue> = Some(SoundCue::Stop);
