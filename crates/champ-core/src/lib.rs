@@ -34,8 +34,8 @@ pub use bracket::{
     ForfeitReason, JudgeTulScore, ManualSeed, Medal, Outcome, Place, PlannedTul, RevertCause,
     RevertedResult, RoundStage, Slot, SlotRef, SparringScores, TeamBout, TeamBoutResult,
     TeamExtraBout, TeamExtraResult, TeamMatch, TeamMatchStatus, TeamScore, TulCountChange,
-    TulCountScope, TulMeetingStatus, TulPass, TulPassKind, WinMethod, TEAM_FORFEIT_VOTES,
-    TEAM_REGULAR_BOUTS, TRADITIONAL_MAX_SECONDS, TRADITIONAL_MIN_SECONDS,
+    TulCountScope, TulMeetingStatus, TulPass, TulPassKind, WinMethod, MAX_BRACKET_DEPTH,
+    TEAM_FORFEIT_VOTES, TEAM_REGULAR_BOUTS, TRADITIONAL_MAX_SECONDS, TRADITIONAL_MIN_SECONDS,
 };
 pub use correction::{
     build_correction, correction_impact, diff_entry, Correction, CorrectionError, CorrectionMeta,

@@ -1018,7 +1018,11 @@ mod tests {
 
         assert_eq!(b.add_entrant(e(10)), Ok(s(3, 6)));
         assert_eq!(b.add_entrant(e(11)), Ok(s(3, 7)));
-        assert_eq!(b.add_entrant(e(12)), Err(BracketError::Full));
+        assert_eq!(
+            b.add_entrant(e(12)),
+            Ok(s(4, 9)),
+            "and grows when it is full"
+        );
     }
 
     #[test]
@@ -1029,7 +1033,7 @@ mod tests {
         }
         red_wins_all(&mut b);
         decide_on(&mut b, FINAL, ProtestDecision::DisqualifyBoth);
-        assert_eq!(b.add_entrant(e(9)), Err(BracketError::Full));
+        assert_eq!(b.add_entrant(e(9)), Err(BracketError::NoLateEntryPoint));
     }
 
     // --- Festival ---

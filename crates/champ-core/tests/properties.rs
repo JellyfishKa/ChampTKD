@@ -1,11 +1,12 @@
 //! Properties of the spread draw over random fields.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use champ_core::{
     draw, draw_festival, min_possible_conflicts, places, round_one_conflicts, seed_order, Attempt,
-    AttemptOutcome, AttemptScores, BoutKey, Bracket, DivisionEntryId, DrawEntrant, DrawMode,
-    DrawReport, ManualSeed, MatchKey, Outcome, Place, ProtestId, RevertCause, Side, WinMethod,
+    AttemptOutcome, AttemptScores, Bout, BoutKey, Bracket, BracketError, DivisionEntryId,
+    DrawEntrant, DrawMode, DrawReport, ManualSeed, MatchKey, Outcome, Place, ProtestId,
+    RevertCause, Side, WinMethod,
 };
 use proptest::collection::vec;
 use proptest::option;
@@ -116,8 +117,131 @@ fn play_out(
     (fresh, played, recorded)
 }
 
+/// Plays up to `moves` pending bouts, each move picking the bout and the side.
+fn play_some(b: &mut Bracket, moves: &[(Index, bool)]) {
+    for (pick, blue_wins) in moves {
+        let pending = b.pending_bouts();
+        if pending.is_empty() {
+            return;
+        }
+        let side = if *blue_wins { Side::Blue } else { Side::Red };
+        b.decide(*pick.get(&pending), side, WinMethod::ManualEntry)
+            .unwrap();
+    }
+}
+
+fn played_bouts(b: &Bracket) -> Vec<Bout> {
+    b.bouts
+        .values()
+        .filter(|bout| !bout.attempts.is_empty())
+        .cloned()
+        .collect()
+}
+
+/// Whoever is in the bracket and has not been on either side of a played bout.
+fn unplayed_entrants(b: &Bracket) -> Vec<DivisionEntryId> {
+    b.entrants()
+        .into_iter()
+        .filter(|e| {
+            !played_bouts(b).iter().any(|bout| {
+                let (red, blue) = b.bout_entrants(bout.key).unwrap();
+                red == Some(*e) || blue == Some(*e)
+            })
+        })
+        .collect()
+}
+
+/// The add either keeps every played bout and plays out to `n` decisive bouts with everyone placed,
+/// or it refuses with nobody left unplayed and nothing changed.
+fn check_late_entry(b: &Bracket) -> Result<(), TestCaseError> {
+    let mut after = b.clone();
+    let n = b.entrants().len();
+    let late = DivisionEntryId(100_000);
+    match after.add_entrant(late) {
+        Ok(slot) => {
+            prop_assert_eq!(after.slot(slot).unwrap().entrant, Some(late));
+            for bout in played_bouts(b) {
+                prop_assert_eq!(after.bout(bout.key).unwrap(), &bout);
+            }
+            let mut decided = played_bouts(&after).len();
+            while let Some(&key) = after.pending_bouts().first() {
+                after
+                    .decide(key, Side::Red, WinMethod::ManualEntry)
+                    .unwrap();
+                decided += 1;
+            }
+            prop_assert_eq!(decided, n);
+            let numbers: BTreeSet<u32> = after.bouts.values().map(|x| x.number).collect();
+            prop_assert_eq!(numbers.len(), after.bouts.len());
+            if after.festival.is_some() {
+                // A loss inside a part wins no category place: the medals are the part's own.
+                prop_assert_eq!(after.festival_medals().len(), n + 1);
+                prop_assert_eq!(places(&after).len(), n + 1);
+            } else {
+                let held = places_held(&after, n + 1)?;
+                prop_assert!(held.values().all(|&holders| holders == 1));
+            }
+        }
+        Err(refused) => {
+            prop_assert_eq!(refused, BracketError::NoLateEntryPoint);
+            prop_assert_eq!(unplayed_entrants(b), Vec::new());
+            prop_assert_eq!(&after, b);
+        }
+    }
+    Ok(())
+}
+
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(256))]
+
+    #[test]
+    fn a_late_entrant_keeps_every_played_bout(
+        n in 1i64..=40,
+        mode in draw_mode(),
+        seed in any::<u64>(),
+        moves in vec((any::<Index>(), any::<bool>()), 0..48),
+    ) {
+        let entrants = build(&vec![0; n as usize], None, None);
+        let (mut b, _, _) = draw(&entrants, mode, seed).unwrap();
+        play_some(&mut b, &moves);
+        check_late_entry(&b)?;
+    }
+
+    #[test]
+    fn a_late_entrant_keeps_every_played_bout_of_a_festival(
+        n in 1i64..=40,
+        seed in any::<u64>(),
+        moves in vec((any::<Index>(), any::<bool>()), 0..48),
+    ) {
+        let entrants = build(&vec![0; n as usize], None, None);
+        let (mut b, _, _) = draw_festival(&entrants, seed).unwrap();
+        play_some(&mut b, &moves);
+        check_late_entry(&b)?;
+    }
+
+    #[test]
+    fn several_late_entrants_in_a_row_keep_the_places_complete(
+        n in 1i64..=20,
+        mode in draw_mode(),
+        seed in any::<u64>(),
+        moves in vec((any::<Index>(), any::<bool>()), 0..12),
+        late in 1i64..=6,
+    ) {
+        let entrants = build(&vec![0; n as usize], None, None);
+        let (mut b, _, _) = draw(&entrants, mode, seed).unwrap();
+        play_some(&mut b, &moves);
+        let mut added = 0;
+        for id in 0..late {
+            if b.add_entrant(DivisionEntryId(1000 + id)).is_ok() {
+                added += 1;
+            }
+        }
+        while let Some(&key) = b.pending_bouts().first() {
+            b.decide(key, Side::Blue, WinMethod::ManualEntry).unwrap();
+        }
+        let held = places_held(&b, n as usize + added)?;
+        prop_assert!(held.values().all(|&holders| holders == 1));
+    }
 
     #[test]
     fn every_entrant_exactly_once((entrants, seed) in seeded_field(), mode in draw_mode()) {
@@ -320,44 +444,57 @@ proptest! {
         let n = entrants.len();
         let (_, played, _) = play_out(&entrants, mode, seed, third_place, &choices);
         let table = places(&played);
-        prop_assert_eq!(table.len(), n);
         for entrant in &entrants {
             prop_assert!(table.contains_key(&entrant.id));
         }
-        let holders = |wanted: Place| table.values().filter(|&&p| p == wanted).count();
-        prop_assert_eq!(holders(Place::Exact(1)), 1);
-        prop_assert_eq!(holders(Place::Exact(2)), usize::from(n >= 2));
-        if n >= 4 {
-            let bronze = (holders(Place::SharedThird), holders(Place::Exact(3)), holders(Place::Exact(4)));
-            prop_assert!(bronze == (2, 0, 0) || bronze == (0, 1, 1));
-        } else if n == 3 {
-            prop_assert_eq!(holders(Place::SharedThird) + holders(Place::Exact(3)), 1);
-            prop_assert_eq!(holders(Place::Exact(4)), 0);
-        }
-
-        // Every value 1..=n is covered exactly once; SharedThird covers {3, 4}.
-        let mut covered = BTreeMap::<u32, u32>::new();
-        let mut ranges = BTreeMap::<(u16, u16), u32>::new();
-        for place in table.values() {
-            match *place {
-                Place::Exact(k) => *covered.entry(u32::from(k)).or_default() += 1,
-                Place::Range { from, to } => *ranges.entry((from, to)).or_default() += 1,
-                _ => {}
-            }
-        }
-        for ((from, to), count) in ranges {
-            prop_assert!(count <= u32::from(to - from) + 1);
-            for k in 0..count {
-                *covered.entry(u32::from(from) + k).or_default() += 1;
-            }
-        }
-        if holders(Place::SharedThird) > 0 {
-            for k in [3u32, 4] {
-                *covered.entry(k).or_default() += 1;
-            }
-        }
-        covered.retain(|&k, _| k as usize <= n);
+        // A fresh draw is level: every value 1..=n is covered exactly once.
+        let mut held = places_held(&played, n)?;
+        held.retain(|&k, _| k as usize <= n);
         let expected: BTreeMap<u32, u32> = (1..=n as u32).map(|k| (k, 1)).collect();
-        prop_assert_eq!(covered, expected);
+        prop_assert_eq!(held, expected);
     }
+}
+
+/// `n` entrants placed: one gold, one silver, the bronze as the bouts gave it. Returns how many hold
+/// each place value, a range counted from its start, where `SharedThird` covers 3 and 4. A bracket
+/// with a late preliminary can leave a gap: a loser in its round is 9-16 however few are below 9.
+fn places_held(played: &Bracket, n: usize) -> Result<BTreeMap<u32, u32>, TestCaseError> {
+    let table = places(played);
+    prop_assert_eq!(table.len(), n);
+    let holders = |wanted: Place| table.values().filter(|&&p| p == wanted).count();
+    prop_assert_eq!(holders(Place::Exact(1)), 1);
+    prop_assert_eq!(holders(Place::Exact(2)), usize::from(n >= 2));
+    if n >= 4 {
+        let bronze = (
+            holders(Place::SharedThird),
+            holders(Place::Exact(3)),
+            holders(Place::Exact(4)),
+        );
+        prop_assert!(bronze == (2, 0, 0) || bronze == (0, 1, 1));
+    } else if n == 3 {
+        prop_assert_eq!(holders(Place::SharedThird) + holders(Place::Exact(3)), 1);
+        prop_assert_eq!(holders(Place::Exact(4)), 0);
+    }
+
+    let mut covered = BTreeMap::<u32, u32>::new();
+    let mut ranges = BTreeMap::<(u16, u16), u32>::new();
+    for place in table.values() {
+        match *place {
+            Place::Exact(k) => *covered.entry(u32::from(k)).or_default() += 1,
+            Place::Range { from, to } => *ranges.entry((from, to)).or_default() += 1,
+            _ => {}
+        }
+    }
+    for ((from, to), count) in ranges {
+        prop_assert!(count <= u32::from(to - from) + 1);
+        for k in 0..count {
+            *covered.entry(u32::from(from) + k).or_default() += 1;
+        }
+    }
+    if holders(Place::SharedThird) > 0 {
+        for k in [3u32, 4] {
+            *covered.entry(k).or_default() += 1;
+        }
+    }
+    Ok(covered)
 }

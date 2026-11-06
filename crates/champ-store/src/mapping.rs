@@ -18,15 +18,13 @@ use champ_core::{
     TeamExtraBout, TeamId, TeamMatch, TeamMember, TiedThird, TimeOfDay, Timestamp,
     TournamentSettings, TournamentStatus, TulCountChange, TulFormat, TulsPerMeeting, WeighIn,
     WeighInAttempt, WeighInId, Weight, WeightClass, WeightTransferRule, WinMethod,
+    MAX_BRACKET_DEPTH,
 };
 use rusqlite::{params, Connection, OptionalExtension, Params, Row};
 use serde_json::{from_str, to_string};
 
 use crate::store::StoreError;
 
-/// Beyond this a bracket would hold millions of slots; a larger stored depth is corruption, and
-/// building it from the value alone could exhaust memory.
-const MAX_BRACKET_DEPTH: u8 = 20;
 /// `bracket_slot.round` of the third-place slots.
 const THIRD_PLACE_ROUND: i64 = -1;
 

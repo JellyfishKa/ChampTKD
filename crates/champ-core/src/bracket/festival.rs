@@ -4,6 +4,9 @@
 //! up to `m` are the main bracket. A part fills the subtree under its root `(m, pos)`: four entry
 //! slots, its semifinals in round `m + 2`, its final in round `m + 1`, its winner in the root. With
 //! one part, `m = 0`: the part's final decides the category and there is no main bracket.
+//!
+//! A late entrant who finds every seat taken once bouts are played can make a part of five: the
+//! bracket grows a round, and every other part's seats stay in round `m + 2` with empty slots below.
 
 use rand::seq::IndexedRandom;
 use rand::SeedableRng;
@@ -14,10 +17,13 @@ use super::draw::{
     check_entrants, grouped_order, move_seeded_pair, pair_order, place_spread_layout, DrawEntrant,
     Drawn,
 };
-use super::{BoutKey, Bracket, BracketError, ManualSeed, Outcome, SlotRef};
+use super::tul_meeting::TulCountScope;
+use super::{BoutKey, Bracket, BracketError, ManualSeed, Outcome, Slot, SlotRef};
 use crate::DivisionEntryId;
 
 const PART_SLOTS: usize = 4;
+/// A part's four seats sit this many rounds below its root.
+const SEATS_BELOW_ROOT: u8 = 2;
 
 /// Two semifinals of a part, red first, as they sit on its four entry slots.
 type PartSeats<'a> = [[Option<&'a DrawEntrant>; 2]; 2];
@@ -59,7 +65,7 @@ pub fn draw_festival(entrants: &[DrawEntrant], seed: u64) -> Result<Drawn, Brack
     let mut rng = ChaCha8Rng::seed_from_u64(seed);
     let sizes = festival_part_sizes(entrants.len());
     let main_round = Bracket::size_for(sizes.len());
-    let depth = main_round + 2;
+    let depth = main_round + SEATS_BELOW_ROOT;
     let roots = part_roots(sizes.len(), main_round);
 
     let mut parts = deal(grouped_order(entrants, &mut rng), &sizes);
@@ -102,8 +108,8 @@ fn part_roots(parts: usize, main_round: u8) -> Vec<SlotRef> {
 }
 
 /// Round-robin over the parts, each up to its size, so same-key entrants spread over parts.
-fn deal<'a>(order: Vec<&'a DrawEntrant>, sizes: &[usize]) -> Vec<Vec<&'a DrawEntrant>> {
-    let mut parts: Vec<Vec<&DrawEntrant>> = vec![Vec::with_capacity(PART_SLOTS); sizes.len()];
+fn deal<T: Clone>(order: Vec<T>, sizes: &[usize]) -> Vec<Vec<T>> {
+    let mut parts: Vec<Vec<T>> = vec![Vec::with_capacity(PART_SLOTS); sizes.len()];
     let mut order = order.into_iter();
     for seat in 0..PART_SLOTS {
         for (part, size) in parts.iter_mut().zip(sizes) {
@@ -158,6 +164,16 @@ fn part_seats<'a>(members: &[&'a DrawEntrant], rng: &mut ChaCha8Rng) -> PartSeat
     move_seeded_pair(&mut seats, ManualSeed::Top, 0, 0);
     move_seeded_pair(&mut seats, ManualSeed::Bottom, 1, 1);
     seats
+}
+
+/// `part_seats` for a re-laid part, with no rng: a part of 3 sends its last member to the final.
+fn relaid_seats(members: &[DivisionEntryId]) -> [Option<DivisionEntryId>; PART_SLOTS] {
+    let at = |i: usize| members.get(i).copied();
+    if members.len() == 3 {
+        [at(0), at(1), at(2), None]
+    } else {
+        [at(0), at(2), at(1), at(3)]
+    }
 }
 
 fn both_seeded((a, b): (&DrawEntrant, &DrawEntrant)) -> bool {
@@ -245,31 +261,86 @@ impl Bracket {
     }
 
     /// The smallest part with a free seat, the earlier part on equal sizes; a new part opens only
-    /// when every part is full. A part whose played bouts refuse the seat gives way to the next
-    /// choice; when all refuse, the first refusal is returned.
+    /// when every part is full. Inside a part a semifinal with nobody in it comes first, so a second
+    /// member meets the first in the part's final, as `draw_festival` seats a part of two. A seat a
+    /// played bout refuses gives way to the next choice. With
+    /// every main slot taken: while nothing is played the whole bracket is laid anew for one more
+    /// entrant; once bouts are played an unplayed entrant is pushed down inside a part, which then
+    /// holds five; if nobody is unplayed, `NoLateEntryPoint`.
     pub(super) fn add_festival_entrant(
         &mut self,
         e: DivisionEntryId,
     ) -> Result<SlotRef, BracketError> {
         let parts = self.festival_parts();
-        let below_root = self.depth - self.festival.as_ref().map_or(0, |f| f.main_round);
-        let mut seats = self.free_entry_slots();
+        let main_round = self.festival.as_ref().map_or(0, |f| f.main_round);
+        let mut seats = self.free_slots_in_round(main_round + SEATS_BELOW_ROOT);
         seats.sort_by_key(|seat| {
-            parts
+            let (size, no) = parts
                 .iter()
-                .find(|part| part.root.position == seat.position >> below_root)
-                .map_or((usize::MAX, 0), |part| (part.entrants.len(), part.no))
+                .find(|part| part.root.position == seat.position >> SEATS_BELOW_ROOT)
+                .map_or((usize::MAX, 0), |part| (part.entrants.len(), part.no));
+            (size, no, self.subtree_live(seat.sibling()))
         });
-        let mut refusal = None;
-        for seat in seats {
-            match self.place_entrant(seat, e) {
-                Ok(()) => return Ok(seat),
-                Err(refused) => {
-                    refusal.get_or_insert(refused);
-                }
+        if let Some(seat) = self.take_first_seat(seats, e)? {
+            return Ok(seat);
+        }
+        let settled = self
+            .slots
+            .iter()
+            .flatten()
+            .any(|slot| matches!(slot.outcome, Outcome::Withdrawn | Outcome::Vacant));
+        if self.has_played_bouts() || settled {
+            self.push_down_for(e)
+        } else {
+            self.lay_festival_anew(e)
+        }
+    }
+
+    /// The members in part order with `e` last, dealt as `draw_festival` deals over the part sizes
+    /// and main round of one more entrant. No rng, and the numbers come out canonical. The manual
+    /// seeds are not stored on a bracket, so they are not looked for here.
+    fn lay_festival_anew(&mut self, e: DivisionEntryId) -> Result<SlotRef, BracketError> {
+        let mut order: Vec<DivisionEntryId> = self
+            .festival_parts()
+            .into_iter()
+            .flat_map(|part| part.entrants)
+            .collect();
+        order.push(e);
+        let sizes = festival_part_sizes(order.len());
+        let main_round = Bracket::size_for(sizes.len());
+        let roots = part_roots(sizes.len(), main_round);
+        let round = main_round + SEATS_BELOW_ROOT;
+
+        let mut next = Bracket::empty(round);
+        for (members, root) in deal(order, &sizes).iter().zip(&roots) {
+            let first = root.position << SEATS_BELOW_ROOT;
+            for (position, seat) in (first..).zip(relaid_seats(members)) {
+                let slot = Slot {
+                    entrant: seat,
+                    outcome: Outcome::None,
+                };
+                next.set_slot(SlotRef { round, position }, slot);
             }
         }
-        Err(refusal.unwrap_or(BracketError::Full))
+        next.festival = Some(FestivalLayout { main_round, roots });
+        // As in a redraw: the pair a bout row names is gone, and the depth only grew.
+        next.tul_changes = self
+            .tul_changes
+            .iter()
+            .filter(|change| !matches!(change.scope, TulCountScope::Bout(_)))
+            .cloned()
+            .collect();
+        next.derive_walkovers();
+        next.sync_bouts();
+        if self.third_place.is_some() {
+            // Only `NoSemifinals` can come back: the division asks again on the next late entrant.
+            let _ = next.set_third_place_match(true);
+        }
+        let seat = next
+            .start_slot_of(e)
+            .ok_or(BracketError::UnknownEntrant(e))?;
+        *self = next;
+        Ok(seat)
     }
 
     /// An edit can bring an entrant under a main slot no part holds yet; it opens the next part, so
@@ -289,16 +360,24 @@ impl Bracket {
     }
 
     fn part_entrants(&self, root: SlotRef) -> Vec<DivisionEntryId> {
-        let first = root.position << (self.depth - root.round);
-        (first..first + PART_SLOTS as u32)
-            .filter_map(|position| {
-                let entry = SlotRef {
-                    round: self.depth,
-                    position,
-                };
-                self.slot(entry).ok()?.entrant
-            })
-            .collect()
+        let mut members = Vec::new();
+        self.collect_starting_entrants(root, &mut members);
+        members
+    }
+
+    /// Top to bottom, whatever round each one started in.
+    fn collect_starting_entrants(&self, r: SlotRef, members: &mut Vec<DivisionEntryId>) {
+        let Ok(slot) = self.slot(r) else {
+            return;
+        };
+        match slot.entrant {
+            Some(entrant) if !self.is_copy(r) => members.push(entrant),
+            _ => {
+                for child in r.children() {
+                    self.collect_starting_entrants(child, members);
+                }
+            }
+        }
     }
 
     /// A slot of the part itself, below its root (ruling P32): at the root and above the part is
@@ -402,7 +481,11 @@ mod tests {
     fn play_out(mut b: Bracket) -> Bracket {
         let n = b.entrants().len();
         assert_eq!(b.festival_medals(), medals_of_finished_parts(&b));
-        let mut decisive = 0;
+        let mut decisive = b
+            .bouts
+            .values()
+            .filter(|bout| bout.winner.is_some())
+            .count();
         while let Some(&key) = b.pending_bouts().first() {
             let side = if decisive % 2 == 0 {
                 Side::Red
@@ -968,7 +1051,7 @@ mod tests {
         assert_eq!(sizes(&b), [4, 4, 4, 4, 4, 1]);
         assert_eq!(b.festival_parts()[5].no, 6);
         assert_eq!(b.festival_parts()[5].root, s(3, 3));
-        assert_eq!(b.add_entrant(id(22)), Ok(s(5, 13)));
+        assert_eq!(b.add_entrant(id(22)), Ok(s(5, 14)), "the other semifinal");
         assert_eq!(b.bout_part(pair(5, 6)), Some(6));
         let mut decisive = 0;
         while let Some(&key) = b.pending_bouts().first() {
@@ -1041,9 +1124,209 @@ mod tests {
         assert_eq!(b, before);
     }
 
+    // --- Late entrants with every main slot taken ---
+
+    fn numbers_are_canonical(b: &Bracket) -> bool {
+        b.canonical_numbers()
+            .into_iter()
+            .all(|(key, number)| b.bouts.get(&key).is_none_or(|bout| bout.number == number))
+    }
+
+    fn played(b: &Bracket) -> Vec<crate::bracket::Bout> {
+        b.bouts
+            .values()
+            .filter(|bout| !bout.attempts.is_empty())
+            .cloned()
+            .collect()
+    }
+
+    fn assert_unchanged(before: &[crate::bracket::Bout], after: &Bracket) {
+        for bout in before {
+            assert_eq!(after.bout(bout.key), Ok(bout));
+        }
+    }
+
     #[test]
-    fn a_full_festival_bracket_refuses_a_new_entrant() {
-        assert_eq!(drawn(8).add_entrant(id(9)), Err(BracketError::Full));
+    fn a_second_member_meets_the_first_in_the_final_of_the_part() {
+        let mut b = drawn(1);
+        assert_eq!(b.add_entrant(id(2)), Ok(s(2, 2)));
+        assert_eq!(b.pending_bouts(), vec![pair(1, 0)]);
+        let table = places(&play_out(b));
+        assert_eq!(count(&table, Place::Exact(1)), 1);
+        assert_eq!(count(&table, Place::Exact(2)), 1);
+    }
+
+    #[test]
+    fn four_plus_one_with_nothing_played_is_laid_anew_as_three_and_two() {
+        let mut b = drawn(4);
+        let members = b.festival_parts()[0].entrants.clone();
+        let seat = b.add_entrant(id(5)).unwrap();
+        assert_eq!(b.slot(seat).unwrap().entrant, Some(id(5)));
+        assert_eq!(sizes(&b), [3, 2]);
+        assert_eq!(b.depth, 3);
+        assert_eq!(b.festival.as_ref().unwrap().main_round, 1);
+        // Dealt in part order, the new entrant last: part 1 takes the first, third and fifth.
+        assert_eq!(b.festival_parts()[1].entrants, vec![members[1], members[3]]);
+        assert_eq!(pending_by_round(&b), BTreeMap::from([(3, 1), (2, 1)]));
+        assert!(numbers_are_canonical(&b));
+        let same = {
+            let mut again = drawn(4);
+            again.add_entrant(id(5)).unwrap();
+            again
+        };
+        assert_eq!(b, same, "no rng");
+
+        let played = play_out(b);
+        let table = places(&played);
+        assert_eq!(table.len(), 5);
+        assert_eq!(count(&table, Place::Exact(1)), 1);
+        assert_eq!(count(&table, Place::Exact(2)), 1);
+        assert_eq!(count(&table, Place::Eliminated), 3);
+    }
+
+    #[test]
+    fn every_full_festival_is_laid_anew_while_nothing_is_played() {
+        for n in [8, 16, 32] {
+            let mut b = drawn(n);
+            assert!(sizes(&b).iter().all(|size| *size == 4), "n = {n}");
+            let main_round = b.festival.as_ref().unwrap().main_round;
+            b.add_entrant(id(n + 1)).unwrap();
+            assert_eq!(sizes(&b), festival_part_sizes(n as usize + 1), "n = {n}");
+            assert_eq!(b.festival.as_ref().unwrap().main_round, main_round + 1);
+            assert!(numbers_are_canonical(&b));
+            play_out(b);
+        }
+    }
+
+    #[test]
+    fn laying_anew_keeps_the_journal_rows_that_still_mean_the_same() {
+        use crate::{Date, TimeOfDay, Timestamp, TulCountScope, TulsPerMeeting};
+        let mut b = drawn(4);
+        let at = Timestamp {
+            date: Date::new(2025, 11, 16).unwrap(),
+            time: TimeOfDay::new(10, 0).unwrap(),
+        };
+        for scope in [
+            TulCountScope::Division,
+            TulCountScope::Round(1),
+            TulCountScope::Bout(pair(2, 0)),
+        ] {
+            b.change_tul_count(scope, TulsPerMeeting::Two, at, "c".into(), String::new())
+                .unwrap();
+        }
+        let rows = b.tul_changes.clone();
+        b.add_entrant(id(5)).unwrap();
+        assert_eq!(b.tul_changes, vec![rows[0].clone(), rows[1].clone()]);
+    }
+
+    #[test]
+    fn four_plus_one_with_a_semifinal_played_makes_a_part_of_five() {
+        let mut b = drawn(4);
+        let first = b.pending_bouts()[0];
+        b.decide(first, Side::Red, WinMethod::ManualEntry).unwrap();
+        let before = played(&b);
+        let seat = b.add_entrant(id(5)).unwrap();
+        assert_eq!(seat.round, 3);
+        assert_unchanged(&before, &b);
+        assert_eq!(sizes(&b), [5]);
+        assert_eq!(b.festival.as_ref().unwrap().main_round, 0);
+        let preliminary = pair(3, seat.position / 2);
+        assert_eq!(b.bout_part(preliminary), Some(1));
+        assert_eq!(
+            b.bout_position(preliminary).unwrap().stage,
+            RoundStage::Quarterfinal
+        );
+        let played = play_out(b);
+        let table = places(&played);
+        assert_eq!(table.len(), 5);
+        assert_eq!(count(&table, Place::SharedThird), 2);
+        assert_eq!(count(&table, Place::Range { from: 5, to: 8 }), 1);
+    }
+
+    #[test]
+    fn sixteen_plus_one_with_a_part_played_makes_a_part_of_five_and_medals_follow() {
+        let mut b = drawn(16);
+        let first = b.pending_bouts()[0];
+        b.decide(first, Side::Red, WinMethod::ManualEntry).unwrap();
+        let before = played(&b);
+        let keys_before: Vec<BoutKey> = b.bouts.keys().copied().collect();
+        let seat = b.add_entrant(id(17)).unwrap();
+        assert_unchanged(&before, &b);
+        assert_eq!(b.depth, 5);
+        assert_eq!(b.festival.as_ref().unwrap().main_round, 2);
+        let mut part_sizes = sizes(&b);
+        part_sizes.sort_unstable();
+        assert_eq!(part_sizes, [4, 4, 4, 5]);
+
+        let preliminary = pair(5, seat.position / 2);
+        let part = b.bout_part(preliminary).unwrap();
+        assert_eq!(b.festival_parts()[usize::from(part) - 1].entrants.len(), 5);
+        assert_eq!(
+            b.bout_position(preliminary).unwrap(),
+            BoutPosition {
+                stage: RoundStage::Quarterfinal,
+                index: 1,
+                count: 1
+            }
+        );
+        // Only the pair the pushed entrant left is gone, until its winner comes back.
+        let gone: Vec<&BoutKey> = keys_before
+            .iter()
+            .filter(|key| !b.bouts.contains_key(key))
+            .collect();
+        assert_eq!(gone.len(), 1);
+
+        let played = play_out(b);
+        assert_eq!(played.festival_medals().len(), 17);
+        let winners = played
+            .bouts
+            .values()
+            .filter(|bout| bout.winner.is_some())
+            .count();
+        assert_eq!(winners, 16);
+        let table = places(&played);
+        assert_eq!(table.len(), 17);
+        assert_eq!(count(&table, Place::Exact(1)), 1);
+        assert_eq!(count(&table, Place::SharedThird), 2);
+        assert_eq!(count(&table, Place::Eliminated), 13);
+    }
+
+    #[test]
+    fn a_part_with_a_free_seat_still_comes_first_after_the_bracket_has_grown() {
+        let mut b = drawn(16);
+        let first = b.pending_bouts()[0];
+        b.decide(first, Side::Red, WinMethod::ManualEntry).unwrap();
+        b.add_entrant(id(17)).unwrap();
+        let last_part = b.festival_parts().last().unwrap().clone();
+        assert_eq!(last_part.entrants.len(), 4);
+        b.remove_entrant(last_part.entrants[0], true).unwrap();
+
+        let seat = b.add_entrant(id(18)).unwrap();
+        assert_eq!(seat.round, 4, "the seat of a part stays in its own round");
+        assert!(b
+            .festival_parts()
+            .last()
+            .unwrap()
+            .entrants
+            .contains(&id(18)));
+        play_out(b);
+    }
+
+    #[test]
+    fn a_festival_with_everyone_played_has_no_entry_point() {
+        let mut b = play_out(drawn(16));
+        let before = b.clone();
+        assert_eq!(b.add_entrant(id(17)), Err(BracketError::NoLateEntryPoint));
+        assert_eq!(b, before);
+
+        // Every semifinal of four parts decided: no entrant is left unplayed, the finals wait.
+        let mut b = drawn(16);
+        for key in b.pending_bouts() {
+            b.decide(key, Side::Red, WinMethod::ManualEntry).unwrap();
+        }
+        let before = b.clone();
+        assert_eq!(b.add_entrant(id(17)), Err(BracketError::NoLateEntryPoint));
+        assert_eq!(b, before);
     }
 
     // --- Serde ---

@@ -305,7 +305,8 @@ pub enum DrawnEditError {
 }
 
 /// A late entrant in both the bracket and the division, with the draw number above the highest. On
-/// error neither changes.
+/// error neither changes. A division whose third-place bout had no semifinals to stand on gets it as
+/// soon as the bracket can hold it.
 pub fn add_late_entrant(
     d: &mut Division,
     b: &mut Bracket,
@@ -316,6 +317,10 @@ pub fn add_late_entrant(
         return Err(DivisionError::AlreadyPresent(p).into());
     }
     let slot = b.add_entrant(id)?;
+    if d.third_place_match && b.third_place.is_none() {
+        // Only `NoSemifinals` can come back, and then the next late entrant asks again.
+        let _ = b.set_third_place_match(true);
+    }
     let highest = d.entrants.iter().filter_map(|e| e.draw_number).max();
     d.entrants.push(DivisionEntry {
         id,
@@ -346,8 +351,8 @@ pub fn remove_drawn_entrant(
 mod tests {
     use super::*;
     use crate::{
-        places, BoutKey, Date, Place, Qualification, Side, SparringVariant, TimeOfDay, Timestamp,
-        Weight, WinMethod,
+        places, BoutKey, Date, Place, Qualification, RoundStage, Side, SparringVariant, TimeOfDay,
+        Timestamp, Weight, WinMethod,
     };
 
     fn base(id: i64) -> Division {
@@ -805,6 +810,9 @@ mod tests {
         assert_eq!((&d, &b), (&before.0, &before.1));
 
         let (mut d, mut b) = drawn_division(4);
+        while let Some(&key) = b.pending_bouts().first() {
+            b.decide(key, Side::Red, WinMethod::ManualEntry).unwrap();
+        }
         let before = (d.clone(), b.clone());
         assert_eq!(
             add_late_entrant(
@@ -813,9 +821,60 @@ mod tests {
                 Participant::Athlete(EntryId(40)),
                 DivisionEntryId(40)
             ),
-            Err(DrawnEditError::Bracket(BracketError::Full))
+            Err(DrawnEditError::Bracket(BracketError::NoLateEntryPoint))
         );
         assert_eq!((d, b), before);
+    }
+
+    #[test]
+    fn a_third_place_setting_parked_at_two_entrants_comes_back_as_the_bracket_grows() {
+        let (mut d, mut b) = drawn_division(2);
+        d.third_place_match = true;
+        assert_eq!(b.third_place, None);
+
+        let late = |id: i64| (Participant::Athlete(EntryId(id)), DivisionEntryId(id));
+        let (p, id) = late(3);
+        add_late_entrant(&mut d, &mut b, p, id).unwrap();
+        assert!(b.third_place.is_some());
+        assert_eq!(
+            b.bout_position(BoutKey::ThirdPlace),
+            Err(BracketError::NoSuchBout(BoutKey::ThirdPlace)),
+            "one semifinal gives no third-place bout (ruling P15)"
+        );
+
+        let (p, id) = late(4);
+        add_late_entrant(&mut d, &mut b, p, id).unwrap();
+        assert_eq!(
+            b.bout_position(BoutKey::ThirdPlace).unwrap().stage,
+            RoundStage::ThirdPlace
+        );
+        while let Some(&key) = b.pending_bouts().first() {
+            b.decide(key, Side::Red, WinMethod::ManualEntry).unwrap();
+        }
+        let given: Vec<Place> = places(&b).into_values().collect();
+        assert_eq!(given.len(), 4);
+        assert!(given.contains(&Place::Exact(3)) && given.contains(&Place::Exact(4)));
+    }
+
+    #[test]
+    fn a_festival_keeps_the_third_place_setting_until_it_has_semifinals() {
+        let mut d = tul(1, TulFormat::Festival);
+        d.third_place_match = true;
+        let ids: Vec<i64> = (1..=2).collect();
+        d = with_entrants(d, &ids);
+        let mut b = draw_division(&d, &draw_entrants(2), DrawMode::Spread, 3, None)
+            .unwrap()
+            .bracket;
+        assert_eq!(b.third_place, None);
+        for id in 3..=4 {
+            let p = Participant::Athlete(EntryId(id));
+            add_late_entrant(&mut d, &mut b, p, DivisionEntryId(id)).unwrap();
+        }
+        assert!(b.third_place.is_some());
+        assert_eq!(
+            b.bout_position(BoutKey::ThirdPlace).unwrap().stage,
+            RoundStage::ThirdPlace
+        );
     }
 
     #[test]

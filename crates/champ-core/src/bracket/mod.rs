@@ -1,7 +1,8 @@
 //! Single-elimination bracket: the tree, derived walkovers and structural edits.
 //!
 //! `slots[round][position]`: round 0 is the champion slot, round `r` has `2^r` slots and `depth`
-//! is the entry round. Walkover copies are derived from the tree (ruling P8), never edited.
+//! is the last round: the entry round, unless a late entrant made a preliminary bout in it. Walkover
+//! copies are derived from the tree (ruling P8), never edited.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -37,6 +38,10 @@ pub use tul_meeting::{
     traditional_time_ok, tul_votes, JudgeTulScore, PlannedTul, TulCountChange, TulCountScope,
     TulMeetingStatus, TulPass, TulPassKind, TRADITIONAL_MAX_SECONDS, TRADITIONAL_MIN_SECONDS,
 };
+
+/// Past this depth a bracket holds millions of slots; `add_entrant` does not grow beyond it and the
+/// store refuses it.
+pub const MAX_BRACKET_DEPTH: u8 = 20;
 
 /// Round 0 = champion slot; round `r` has `2^r` slots; the parent of `(r, p)` is `(r-1, p/2)`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -172,7 +177,7 @@ pub enum ManualSeed {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Bracket {
-    /// Entry round index; size = `2^depth`; depth 0 = one slot.
+    /// Last round index; size = `2^depth`; depth 0 = one slot. A late entrant can add a round.
     pub depth: u8,
     pub slots: Vec<Vec<Slot>>,
     /// `Some` when the third-place bout is enabled.
@@ -218,8 +223,8 @@ pub enum BracketError {
     NoSuchSlot(SlotRef),
     #[error("slot already occupied")]
     Occupied(SlotRef),
-    #[error("no free slot in the entry round")]
-    Full,
+    #[error("every remaining entrant has already played: a late entrant cannot join without changing played bouts")]
+    NoLateEntryPoint,
     #[error("entrant not in bracket")]
     UnknownEntrant(DivisionEntryId),
     #[error("bouts have been played; pass force to override")]
@@ -320,6 +325,11 @@ impl Bracket {
         if slot.entrant.is_some() {
             return Err(BracketError::Occupied(r));
         }
+        self.place_in_empty_slot(r, e)
+    }
+
+    /// `r` holds nobody; refused if `e` is in the bracket already or nothing can pass above `r`.
+    fn place_in_empty_slot(&mut self, r: SlotRef, e: DivisionEntryId) -> Result<(), BracketError> {
         if let Some(held) = self.start_slot_of(e) {
             return Err(BracketError::Occupied(held));
         }
@@ -374,10 +384,19 @@ impl Bracket {
         Ok(())
     }
 
-    /// Takes the first free entry-round slot; retracts a sibling's walkover unless
-    /// `LaterBoutPlayed`. A slot under an entrant placed in a higher round or under a `Vacant` slot
-    /// is not free: that pair could never feed anyone. A festival bracket has its own order of
-    /// seats: see `add_festival_entrant`.
+    /// Adds an entrant at any moment and returns the new entrant's slot. No existing `BoutKey`, slot
+    /// or result changes. It takes the first site that works, in this order:
+    ///
+    /// 1. A free entry slot, lowest position, retracting a sibling's walkover. A slot under a
+    ///    `Vacant` or under an entrant placed higher is not free, and one a played bout refuses is
+    ///    passed over.
+    /// 2. Pushing down an entrant who has played nothing, smallest round first, so whoever has the
+    ///    most byes plays first, then lowest position. That entrant moves to `(r+1, 2p)` and the new
+    ///    one to `(r+1, 2p+1)`: a new preliminary bout whose winner goes to `(r, p)`. Past the last
+    ///    round the bracket grows by one, up to `MAX_BRACKET_DEPTH`.
+    /// 3. `NoLateEntryPoint`, the bracket unchanged: every remaining entrant has already played.
+    ///
+    /// A festival bracket has its own order of seats: see `add_festival_entrant`.
     pub fn add_entrant(&mut self, e: DivisionEntryId) -> Result<SlotRef, BracketError> {
         if let Some(held) = self.start_slot_of(e) {
             return Err(BracketError::Occupied(held));
@@ -385,27 +404,104 @@ impl Bracket {
         if self.festival.is_some() {
             return self.add_festival_entrant(e);
         }
-        let free = self
-            .free_entry_slots()
-            .into_iter()
-            .next()
-            .ok_or(BracketError::Full)?;
-        self.place_entrant(free, e)?;
-        Ok(free)
+        match self.take_first_seat(self.free_slots_in_round(self.depth), e)? {
+            Some(seat) => Ok(seat),
+            None => self.push_down_for(e),
+        }
     }
 
-    /// Top to bottom.
-    fn free_entry_slots(&self) -> Vec<SlotRef> {
-        let entry_slots = self.slots.get(usize::from(self.depth)).map_or(0, Vec::len);
-        (0..entry_slots as u32)
-            .map(|position| SlotRef {
-                round: self.depth,
-                position,
-            })
+    /// The first of `seats` that takes the entrant; a seat a played bout refuses is passed over.
+    fn take_first_seat(
+        &mut self,
+        seats: Vec<SlotRef>,
+        e: DivisionEntryId,
+    ) -> Result<Option<SlotRef>, BracketError> {
+        for seat in seats {
+            match self.place_in_empty_slot(seat, e) {
+                Ok(()) => return Ok(Some(seat)),
+                Err(BracketError::LaterBoutPlayed) => {}
+                Err(refused) => return Err(refused),
+            }
+        }
+        Ok(None)
+    }
+
+    /// Top to bottom: empty slots of the round with nothing live below them and nothing closed
+    /// above them.
+    fn free_slots_in_round(&self, round: u8) -> Vec<SlotRef> {
+        let count = self.slots.get(usize::from(round)).map_or(0, Vec::len);
+        (0..count as u32)
+            .map(|position| SlotRef { round, position })
             .filter(|&r| {
-                self.slot(r).is_ok_and(|s| s.entrant.is_none()) && self.closed_above(r).is_none()
+                self.slot(r)
+                    .is_ok_and(|s| s.entrant.is_none() && s.outcome != Outcome::Vacant)
+                    && !self.subtree_live(r)
+                    && self.closed_above(r).is_none()
             })
             .collect()
+    }
+
+    /// Step 2 of `add_entrant`. A site a played bout refuses is passed over.
+    pub(super) fn push_down_for(&mut self, e: DivisionEntryId) -> Result<SlotRef, BracketError> {
+        let sites: Vec<SlotRef> = self
+            .all_slots()
+            .filter(|&r| self.can_be_pushed_down(r))
+            .collect();
+        for site in sites {
+            let held = self.slot(site)?.clone();
+            let [stays, joins] = site.children();
+            let edit = self.commit_edit(|next| {
+                if stays.round > next.depth {
+                    next.add_round();
+                }
+                next.set_slot(site, Slot::EMPTY);
+                next.set_slot(stays, held);
+                next.set_slot(
+                    joins,
+                    Slot {
+                        entrant: Some(e),
+                        outcome: Outcome::None,
+                    },
+                );
+            });
+            match edit {
+                Ok(()) => return Ok(joins),
+                Err(BracketError::LaterBoutPlayed) => {}
+                Err(refused) => return Err(refused),
+            }
+        }
+        Err(BracketError::NoLateEntryPoint)
+    }
+
+    /// `r` is the starting slot of an entrant who has played nothing, with room below, and neither
+    /// it nor any walkover copy of it waits on a `Withdrawn` or `Vacant` neighbour. A result on its
+    /// current bout is left to `commit_edit`, which refuses to touch the subtree of a played bout.
+    fn can_be_pushed_down(&self, r: SlotRef) -> bool {
+        let Ok(&Slot {
+            entrant: Some(e),
+            outcome: Outcome::None,
+        }) = self.slot(r)
+        else {
+            return false;
+        };
+        let room_below = r.children().iter().all(|&c| {
+            self.slot(c)
+                .map_or(r.round < MAX_BRACKET_DEPTH, |s| *s == Slot::EMPTY)
+        });
+        let neighbour_gone = |at: SlotRef| {
+            self.slot(at.sibling())
+                .is_ok_and(|s| matches!(s.outcome, Outcome::Withdrawn | Outcome::Vacant))
+        };
+        let waits_on_a_neighbour = std::iter::successors(Some(r), |at| at.parent())
+            .take_while(|&at| self.holds(at, e))
+            .any(neighbour_gone);
+        !self.is_copy(r) && room_below && !waits_on_a_neighbour && !self.has_withdrawn_copy(e)
+    }
+
+    /// One more round of empty slots below the last.
+    fn add_round(&mut self) {
+        self.depth += 1;
+        self.slots.push(vec![Slot::EMPTY; 1usize << self.depth]);
     }
 
     /// `BoutsPlayed` unless `force`; with `force` only if the entrant has no `Win`/`Loss`.
@@ -938,7 +1034,7 @@ impl Bracket {
 mod tests {
     use super::result::{Attempt, AttemptOutcome, AttemptScores, RevertCause, RevertedResult};
     use super::*;
-    use crate::{ProtestId, VoteTally};
+    use crate::{DrawMode, ProtestId, VoteTally};
 
     fn e(i: i64) -> DivisionEntryId {
         DivisionEntryId(i)
@@ -1051,13 +1147,18 @@ mod tests {
             .unwrap();
         b.decide(pair(1, 0), Side::Red, WinMethod::ManualEntry)
             .unwrap();
-        assert_eq!(b.add_entrant(e(2)), Err(BracketError::LaterBoutPlayed));
+        assert_eq!(b.add_entrant(e(2)), Err(BracketError::NoLateEntryPoint));
     }
 
     #[test]
-    fn add_entrant_full() {
+    fn add_entrant_to_a_full_bracket_pushes_down_the_first_entrant() {
         let mut b = filled(1, 2);
-        assert_eq!(b.add_entrant(e(3)), Err(BracketError::Full));
+        assert_eq!(b.add_entrant(e(3)), Ok(s(2, 1)));
+        assert_eq!(b.depth, 2);
+        assert_eq!(holder(&b, s(2, 0)), Some(e(1)));
+        assert_eq!(holder(&b, s(1, 0)), None);
+        assert_eq!(holder(&b, s(1, 1)), Some(e(2)));
+        assert_eq!(b.pending_bouts(), vec![pair(2, 0)]);
     }
 
     #[test]
@@ -1144,12 +1245,16 @@ mod tests {
         assert!(b.bouts.is_empty());
         assert!(b.pending_bouts().is_empty());
         assert_eq!(b.state(), DivisionState::Finished);
-        assert_eq!(b.add_entrant(e(2)), Err(BracketError::Full));
         assert_eq!(
             b.slot(s(1, 0)),
             Err(BracketError::NoSuchSlot(s(1, 0))),
             "depth 0 has no round 1"
         );
+        assert_eq!(b.add_entrant(e(2)), Ok(s(1, 1)));
+        assert_eq!(b.depth, 1);
+        assert_eq!(holder(&b, s(1, 0)), Some(e(1)));
+        assert_eq!(holder(&b, s(0, 0)), None);
+        assert_eq!(b.pending_bouts(), vec![pair(1, 0)]);
     }
 
     #[test]
@@ -1562,7 +1667,7 @@ mod tests {
     fn a_decided_next_bout_freezes_the_walkover_and_the_bracket_stays_unchanged() {
         let mut b = final_played_over_a_walkover();
         let before = b.clone();
-        assert_eq!(b.add_entrant(e(2)), Err(BracketError::LaterBoutPlayed));
+        assert_eq!(b.add_entrant(e(2)), Err(BracketError::NoLateEntryPoint));
         assert_eq!(
             b.place_entrant(s(2, 1), e(2)),
             Err(BracketError::LaterBoutPlayed)
@@ -1585,7 +1690,7 @@ mod tests {
         };
         b.bouts.get_mut(&pair(1, 0)).unwrap().attempts.push(tie);
         assert_eq!(outcome(&b, s(1, 0)), Outcome::Walkover);
-        assert_eq!(b.add_entrant(e(2)), Err(BracketError::LaterBoutPlayed));
+        assert_eq!(b.add_entrant(e(2)), Err(BracketError::NoLateEntryPoint));
     }
 
     #[test]
@@ -1686,7 +1791,10 @@ mod tests {
             b.place_entrant(s(2, 2), e(4)),
             Err(BracketError::Occupied(s(1, 1)))
         );
-        assert_eq!(b.add_entrant(e(4)), Err(BracketError::Full));
+        // No slot is free, so the entrant placed higher is pushed down to meet the new one.
+        assert_eq!(b.add_entrant(e(4)), Ok(s(2, 3)));
+        assert_eq!(holder(&b, s(2, 2)), Some(e(3)));
+        assert_eq!(holder(&b, s(1, 1)), None);
     }
 
     #[test]
@@ -1977,5 +2085,329 @@ mod tests {
         b.bouts.insert(BoutKey::ThirdPlace, bout);
         let back: Bracket = serde_json::from_str(&serde_json::to_string(&b).unwrap()).unwrap();
         assert_eq!(back, b);
+    }
+
+    // --- Late entrants ---
+
+    fn field(n: i64) -> Vec<DrawEntrant> {
+        (1..=n)
+            .map(|i| DrawEntrant {
+                id: e(i),
+                key: None,
+                seed: None,
+            })
+            .collect()
+    }
+
+    fn drawn_by(n: i64, mode: DrawMode) -> Bracket {
+        draw(&field(n), mode, 11).unwrap().0
+    }
+
+    fn red_wins(b: &mut Bracket, key: BoutKey) {
+        b.decide(key, Side::Red, WinMethod::ManualEntry).unwrap();
+    }
+
+    fn played_bouts(b: &Bracket) -> Vec<Bout> {
+        b.bouts.values().filter(|x| is_played(x)).cloned().collect()
+    }
+
+    /// The new entrant is placed and every played bout stays as it was, key, attempts and winner,
+    /// and so do the slots it was played on.
+    fn add_keeping_played(b: &mut Bracket, late: i64) -> SlotRef {
+        let before = b.clone();
+        let slot = b.add_entrant(e(late)).unwrap();
+        assert_eq!(holder(b, slot), Some(e(late)));
+        for bout in played_bouts(&before) {
+            assert_eq!(b.bout(bout.key), Ok(&bout));
+            for side in bout.key.sides().unwrap() {
+                assert_eq!(b.slot(side), before.slot(side));
+            }
+        }
+        slot
+    }
+
+    /// `n − 1` decisive bouts over the whole life of the bracket, unique numbers and a complete
+    /// place table: every value `1..=n` covered once, a range counted from its start.
+    fn assert_plays_out(b: &Bracket) {
+        let mut b = b.clone();
+        let n = b.entrants().len();
+        while let Some(&key) = b.pending_bouts().first() {
+            red_wins(&mut b, key);
+        }
+        let decisive = b
+            .bouts
+            .iter()
+            .filter(|(key, bout)| **key != BoutKey::ThirdPlace && bout.winner.is_some())
+            .count();
+        assert_eq!(decisive, n - 1, "n = {n}");
+        let numbers: BTreeSet<u32> = b.bouts.values().map(|bout| bout.number).collect();
+        assert_eq!(numbers.len(), b.bouts.len(), "n = {n}");
+
+        let table = places(&b);
+        assert_eq!(table.len(), n, "n = {n}");
+        let mut covered: BTreeMap<u32, u32> = BTreeMap::new();
+        let mut ranges: BTreeMap<u16, u16> = BTreeMap::new();
+        for place in table.values() {
+            match *place {
+                Place::Exact(k) => *covered.entry(u32::from(k)).or_default() += 1,
+                Place::SharedThird => {}
+                Place::Range { from, .. } => *ranges.entry(from).or_default() += 1,
+                other => panic!("n = {n}: {other:?}"),
+            }
+        }
+        for (from, count) in ranges {
+            for k in 0..count {
+                *covered.entry(u32::from(from + k)).or_default() += 1;
+            }
+        }
+        if table.values().any(|p| *p == Place::SharedThird) {
+            *covered.entry(3).or_default() += 1;
+            *covered.entry(4).or_default() += 1;
+        }
+        covered.retain(|&k, _| k as usize <= n);
+        let expected: BTreeMap<u32, u32> = (1..=n as u32).map(|k| (k, 1)).collect();
+        assert_eq!(covered, expected, "n = {n}");
+    }
+
+    /// A pair with nobody on either side and no entrant placed above it.
+    fn a_bye_meets_a_bye(b: &Bracket) -> bool {
+        b.main_pairs().any(|key| {
+            let [red, blue] = key.sides().unwrap();
+            !b.subtree_live(red)
+                && !b.subtree_live(blue)
+                && std::iter::successors(red.parent(), |r| r.parent())
+                    .all(|above| holder(b, above).is_none())
+        })
+    }
+
+    #[test]
+    fn legacy_three_and_five_take_one_more_before_any_bout() {
+        let mut b = drawn_by(3, DrawMode::Legacy);
+        assert_eq!(add_keeping_played(&mut b, 4), s(2, 3));
+        assert_eq!(b.depth, 2);
+        assert_eq!(b.pending_bouts(), vec![pair(2, 0), pair(2, 1)]);
+        assert_plays_out(&b);
+
+        let mut b = drawn_by(5, DrawMode::Legacy);
+        assert_eq!(add_keeping_played(&mut b, 6), s(3, 3));
+        assert_eq!(b.depth, 3);
+        assert_eq!(holder(&b, s(2, 1)), None, "the one with the most byes");
+        assert_eq!(b.pending_bouts(), vec![pair(3, 0), pair(3, 1), pair(2, 1)]);
+        assert_plays_out(&b);
+    }
+
+    #[test]
+    fn legacy_three_and_five_take_one_more_after_the_first_bout() {
+        let mut b = drawn_by(3, DrawMode::Legacy);
+        red_wins(&mut b, pair(2, 0));
+        assert_eq!(add_keeping_played(&mut b, 4), s(2, 3));
+        assert_eq!(b.pending_bouts(), vec![pair(2, 1)]);
+        assert_plays_out(&b);
+
+        let mut b = drawn_by(5, DrawMode::Legacy);
+        red_wins(&mut b, pair(3, 0));
+        assert_eq!(add_keeping_played(&mut b, 6), s(3, 3));
+        assert_eq!(b.pending_bouts(), vec![pair(3, 1), pair(2, 1)]);
+        assert_plays_out(&b);
+    }
+
+    #[test]
+    fn every_size_takes_one_more_with_nothing_played() {
+        for mode in [DrawMode::Spread, DrawMode::Legacy] {
+            for n in 1..=17 {
+                let mut b = drawn_by(n, mode);
+                add_keeping_played(&mut b, n + 1);
+                let held: Vec<DivisionEntryId> = b.entrants().into_iter().collect();
+                assert_eq!(held, (1..=n + 1).map(e).collect::<Vec<_>>(), "n = {n}");
+                assert!(!a_bye_meets_a_bye(&b), "{mode:?} n = {n}");
+                for (key, number) in b.canonical_numbers() {
+                    if let Some(bout) = b.bouts.get(&key) {
+                        assert_eq!(bout.number, number, "{mode:?} n = {n}");
+                    }
+                }
+                assert_plays_out(&b);
+            }
+        }
+    }
+
+    #[test]
+    fn a_full_eight_with_a_quarterfinal_played_gets_a_preliminary_in_an_unplayed_pair() {
+        let mut b = drawn_by(8, DrawMode::Spread);
+        red_wins(&mut b, pair(3, 0));
+        let moved = holder(&b, s(3, 2));
+        let number = b.bout(pair(3, 0)).unwrap().number;
+        assert_eq!(add_keeping_played(&mut b, 9), s(4, 5));
+        assert_eq!(b.depth, 4);
+        assert_eq!(b.slots[4].len(), 16);
+        assert_eq!(holder(&b, s(4, 4)), moved);
+        assert_eq!(holder(&b, s(3, 2)), None);
+        assert_eq!(b.bout(pair(3, 0)).unwrap().number, number);
+
+        // The new bout is a real 1/8; its canonical number is taken, so it gets the next one (ruling
+        // P22). The pair it broke waits for it.
+        assert_eq!(b.bout(pair(4, 2)).unwrap().number, 5);
+        assert_eq!(
+            b.bout_position(pair(4, 2)),
+            Ok(BoutPosition {
+                stage: RoundStage::Fraction { denominator: 8 },
+                index: 1,
+                count: 1,
+            })
+        );
+        assert_eq!(b.pending_bouts(), vec![pair(4, 2), pair(3, 2), pair(3, 3)]);
+        assert!(!b.bouts.contains_key(&pair(3, 1)));
+        assert_plays_out(&b);
+
+        // A loser in the new round is 9-16; the winner goes where the pushed entrant stood.
+        let mut played = b.clone();
+        played
+            .decide(pair(4, 2), Side::Blue, WinMethod::ManualEntry)
+            .unwrap();
+        assert_eq!(holder(&played, s(3, 2)), Some(e(9)));
+        assert!(played.bouts.contains_key(&pair(3, 1)));
+        assert_eq!(
+            places(&played).get(&moved.unwrap()),
+            Some(&Place::Range { from: 9, to: 16 })
+        );
+    }
+
+    #[test]
+    fn four_with_both_semifinals_played_has_no_entry_point() {
+        let mut b = drawn_by(4, DrawMode::Spread);
+        red_wins(&mut b, pair(2, 0));
+        red_wins(&mut b, pair(2, 1));
+        let before = b.clone();
+        assert_eq!(b.add_entrant(e(5)), Err(BracketError::NoLateEntryPoint));
+        assert_eq!(b, before);
+    }
+
+    #[test]
+    fn eight_takes_a_new_entrant_until_the_last_quarterfinal_is_played() {
+        let mut b = drawn_by(8, DrawMode::Spread);
+        for p in 0..3 {
+            red_wins(&mut b, pair(3, p));
+        }
+        let mut with_three = b.clone();
+        assert_eq!(add_keeping_played(&mut with_three, 9), s(4, 13));
+        assert_plays_out(&with_three);
+
+        red_wins(&mut b, pair(3, 3));
+        let before = b.clone();
+        assert_eq!(b.add_entrant(e(9)), Err(BracketError::NoLateEntryPoint));
+        assert_eq!(b, before);
+    }
+
+    #[test]
+    fn several_in_a_row_from_two_to_nine() {
+        let mut b = drawn_by(2, DrawMode::Spread);
+        for late in 3..=9 {
+            add_keeping_played(&mut b, late);
+            assert_plays_out(&b);
+            assert_eq!(b.entrants().len(), late as usize);
+        }
+        assert_eq!(b.depth, 4);
+    }
+
+    #[test]
+    fn several_in_a_row_with_a_bout_played_between_them() {
+        let mut b = drawn_by(2, DrawMode::Spread);
+        for late in 3..=9 {
+            add_keeping_played(&mut b, late);
+            assert_plays_out(&b);
+            if late == 5 {
+                let first = b.pending_bouts()[0];
+                red_wins(&mut b, first);
+            }
+        }
+        assert_eq!(b.entrants().len(), 9);
+    }
+
+    #[test]
+    fn a_finished_bracket_has_no_entry_point() {
+        for n in [2, 3, 8, 11] {
+            let mut b = drawn_by(n, DrawMode::Spread);
+            while let Some(&key) = b.pending_bouts().first() {
+                red_wins(&mut b, key);
+            }
+            let before = b.clone();
+            assert_eq!(b.add_entrant(e(99)), Err(BracketError::NoLateEntryPoint));
+            assert_eq!(b, before);
+        }
+    }
+
+    #[test]
+    fn a_late_entrant_who_is_present_is_refused_by_the_slot_they_hold() {
+        let mut b = drawn_by(2, DrawMode::Spread);
+        let held = b.start_slot_of(e(1)).unwrap();
+        assert_eq!(b.add_entrant(e(1)), Err(BracketError::Occupied(held)));
+    }
+
+    #[test]
+    fn a_withdrawn_entrant_or_one_waiting_on_a_gone_neighbour_is_not_pushed_down() {
+        // The right pair is settled by a withdrawal, so its winner has played: the left pair goes.
+        let mut b = filled(2, 4);
+        b.withdraw_entrant(e(3), WinMethod::OpponentWithdrew)
+            .unwrap();
+        assert_eq!(outcome(&b, s(2, 2)), Outcome::Withdrawn);
+        assert_eq!(outcome(&b, s(2, 3)), Outcome::Win);
+        assert_eq!(add_keeping_played(&mut b, 5), s(3, 1));
+        assert_eq!(holder(&b, s(3, 0)), Some(e(1)));
+        assert_plays_out_without_the_withdrawn(&b);
+
+        // The neighbour of a walkover copy is `Vacant`: its holder waits on it.
+        let mut b = Bracket::empty(2);
+        b.place_entrant(s(2, 0), e(1)).unwrap();
+        assert!(b.can_be_pushed_down(s(2, 0)));
+        b.slots[1][1].outcome = Outcome::Vacant;
+        b.derive_walkovers();
+        assert_eq!(outcome(&b, s(1, 0)), Outcome::Walkover);
+        assert!(!b.can_be_pushed_down(s(2, 0)));
+
+        // A walkover copy beside a `Withdrawn` slot, and the withdrawn entrant itself.
+        let mut b = Bracket::empty(2);
+        b.place_entrant(s(2, 0), e(1)).unwrap();
+        b.place_entrant(s(2, 2), e(3)).unwrap();
+        assert!(b.can_be_pushed_down(s(2, 2)));
+        b.slots[1][1].outcome = Outcome::Withdrawn;
+        assert!(!b.can_be_pushed_down(s(2, 0)));
+        assert!(!b.can_be_pushed_down(s(2, 2)));
+    }
+
+    /// As `assert_plays_out`, for a bracket with a withdrawal: its entrant is placed as `Withdrawn`.
+    fn assert_plays_out_without_the_withdrawn(b: &Bracket) {
+        let mut b = b.clone();
+        while let Some(&key) = b.pending_bouts().first() {
+            red_wins(&mut b, key);
+        }
+        let n = b.entrants().len();
+        let decisive = b.bouts.values().filter(|x| x.winner.is_some()).count();
+        assert_eq!(decisive, n - 1);
+        assert_eq!(places(&b).len(), n);
+    }
+
+    #[test]
+    fn a_grown_bracket_survives_json() {
+        let mut b = drawn_by(8, DrawMode::Spread);
+        red_wins(&mut b, pair(3, 0));
+        b.add_entrant(e(9)).unwrap();
+        let back: Bracket = serde_json::from_str(&serde_json::to_string(&b).unwrap()).unwrap();
+        assert_eq!(back, b);
+        assert_eq!(back.depth, 4);
+    }
+
+    #[test]
+    fn a_bracket_at_the_depth_limit_does_not_grow() {
+        let last = MAX_BRACKET_DEPTH;
+        let mut b = Bracket::empty(last);
+        for (position, i) in [(0, 1), (1, 2)] {
+            b.slots[usize::from(last)][position as usize].entrant = Some(e(i));
+        }
+        // Every other branch closed: the only entrants left sit in the last round.
+        for round in 1..last {
+            b.slots[usize::from(round)][1].outcome = Outcome::Vacant;
+        }
+        let before = b.clone();
+        assert_eq!(b.add_entrant(e(3)), Err(BracketError::NoLateEntryPoint));
+        assert_eq!(b, before);
     }
 }

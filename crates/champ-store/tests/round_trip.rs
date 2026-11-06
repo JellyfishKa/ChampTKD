@@ -979,6 +979,51 @@ fn a_late_entrant_beats_a_withdrawn_bye_holder_and_the_division_saves() {
 }
 
 #[test]
+fn a_bracket_grown_by_a_late_entrant_round_trips_and_plays_on() {
+    let (mut b, numbers, _) = draw(&draw_entrants(8), DrawMode::Spread, 3).unwrap();
+    let mut d = drawn_division(15, Discipline::Tul, &numbers);
+    let first = BoutKey::Main { round: 3, pair: 0 };
+    b.record_attempt(first, red_wins(1, WinMethod::FirstTechnique))
+        .unwrap();
+    let late = Participant::Athlete(EntryId(9));
+    let slot = add_late_entrant(&mut d, &mut b, late, e(9)).unwrap();
+    assert_eq!(slot.round, 4);
+    assert_eq!(b.depth, 4);
+
+    let mut store = mem();
+    store.save_division(&d, Some(&b), None).unwrap();
+    assert_eq!(store.load_division(d.id).unwrap().1.unwrap(), b);
+
+    let preliminary = BoutKey::Main {
+        round: 4,
+        pair: slot.position / 2,
+    };
+    b.record_attempt(preliminary, red_wins(1, WinMethod::FirstTechnique))
+        .unwrap();
+    store
+        .record_attempt(d.id, preliminary, red_wins(1, WinMethod::FirstTechnique))
+        .unwrap();
+    assert_eq!(store.load_division(d.id).unwrap().1.unwrap(), b);
+}
+
+#[test]
+fn a_festival_with_a_part_of_five_round_trips() {
+    let (mut b, numbers, _) = draw_festival(&draw_entrants(4), 3).unwrap();
+    let mut d = drawn_division(16, Discipline::Tul, &numbers);
+    let first = b.pending_bouts()[0];
+    b.record_attempt(first, red_wins(1, WinMethod::FirstTechnique))
+        .unwrap();
+    add_late_entrant(&mut d, &mut b, Participant::Athlete(EntryId(5)), e(5)).unwrap();
+    assert_eq!(b.festival_parts()[0].entrants.len(), 5);
+
+    let mut store = mem();
+    store.save_division(&d, Some(&b), None).unwrap();
+    let back = store.load_division(d.id).unwrap().1.unwrap();
+    assert_eq!(back, b);
+    assert_eq!(back.festival_parts(), b.festival_parts());
+}
+
+#[test]
 fn a_slot_entrant_the_division_does_not_hold_is_refused() {
     let (mut b, numbers, _) = draw(&draw_entrants(3), DrawMode::Spread, 1).unwrap();
     let d = drawn_division(14, Discipline::Tul, &numbers);
