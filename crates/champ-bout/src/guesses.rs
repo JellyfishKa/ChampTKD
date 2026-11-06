@@ -163,3 +163,13 @@ pub const TEAM_BREAK_TAKES_SCORE: bool = false;
 /// Open question: T32 b.ii and SP6 b say the extra bout is won on votes, not whether those votes
 /// join the sum shown on the board (09-judging-rules 5.2).
 pub const TEAM_EXTRA_BOUT_VOTES_ADDED: bool = true;
+
+/// The device applies a restored state sent to it. Capture check 1. `false` until it is run;
+/// `Capabilities::accepts_restore` of the real device reads this and nothing else does.
+pub const DEVICE_APPLIES_RESTORE: bool = false;
+
+/// A bout setup sent to an idle device changes its mode and time. Capture check 2.
+pub const DEVICE_SETUP_SETS_MODE_AND_TIME: bool = false;
+
+/// `BC` counter group index for judges 1 to 5. Capture check 3. Stored raw, never used for score.
+pub const TUL_COUNTER_INDEX_TO_JUDGE: Option<[u8; 5]> = None;
