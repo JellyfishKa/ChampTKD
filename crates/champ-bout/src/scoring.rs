@@ -2,15 +2,18 @@
 
 use crate::decision;
 use crate::engine::{Engine, Phase};
-use crate::guesses::{PENALTY_HANDSET, POINTS_ACCEPTED_WHEN_TIMER_STOPPED};
+use crate::guesses::{
+    FIRST_TECHNICAL_WINDOW_TICKS, POINTS_ACCEPTED_AFTER_LOSS, POINTS_ACCEPTED_WHEN_TIMER_STOPPED,
+};
 use crate::input::{IgnoreReason, JudgeButton, Output};
-use crate::penalties;
 use crate::setup::{RuleSet, MAX_POINTS};
 use crate::tul;
-use crate::types::{JudgeId, Side};
+use crate::types::{JudgeId, RoundKind, Side};
 
-/// `Point` and `Cancel` of judges 1-4 in the sparring modes; the penalty handset goes to
-/// `penalties`, tul-like modes to `tul`.
+/// The handset that gives no points in the sparring modes (`decision::VOTING_JUDGES`).
+const NON_VOTING_JUDGE: u8 = 5;
+
+/// `Point` and `Cancel` of judges 1-4 in the sparring modes; tul-like modes go to `tul`.
 pub(crate) fn on_judge(
     e: &mut Engine,
     judge: JudgeId,
@@ -20,8 +23,9 @@ pub(crate) fn on_judge(
     if e.state.mode.is_tul_like() {
         return tul::on_judge(e, judge, button);
     }
-    if judge.number() == PENALTY_HANDSET {
-        return penalties::on_referee(e, button, out);
+    // 03-sparring-2: remarks and warnings come from the panel; this handset does nothing here.
+    if judge.number() == NON_VOTING_JUDGE {
+        return Err(IgnoreReason::NotInThisMode);
     }
     match *button {
         JudgeButton::Point { side, value } => {
@@ -30,6 +34,9 @@ pub(crate) fn on_judge(
                 return Err(IgnoreReason::NotInTheseRules);
             }
             check_phase(e.phase)?;
+            if !POINTS_ACCEPTED_AFTER_LOSS && decision::loss_holds(e) {
+                return Err(IgnoreReason::Finished);
+            }
             score(e, judge, side, value as i8, out)
         }
         JudgeButton::Cancel { side, value } => {
@@ -81,7 +88,14 @@ fn score(
         }
         *cell = cell.saturating_sub(delta.unsigned_abs());
     }
-    decision::after_scoring_change(e, out);
+    if delta > 0 && e.state.round_kind == RoundKind::FirstTechnical {
+        e.first_technical_windows[side.index()][judge.index()] = FIRST_TECHNICAL_WINDOW_TICKS;
+    }
+    decision::after_scoring_change(e);
+    if delta > 0 {
+        // Only an accepted point ends a first technical: a cancel or a press clearing itself does not.
+        decision::check_first_technical(e, out);
+    }
     Ok(())
 }
 
@@ -250,12 +264,15 @@ mod tests {
     }
 
     #[test]
-    fn referee_handset_adds_no_points() {
+    fn handset_five_adds_no_points_and_no_penalty() {
         let mut e = eng();
         tk(&mut e, TkButton::Start);
-        pt(&mut e, PENALTY_HANDSET, Side::Red, 1);
+        assert_eq!(
+            reason(&pt(&mut e, 5, Side::Red, 1)),
+            IgnoreReason::NotInThisMode
+        );
         assert_eq!(e.state().red.points, [0; 5]);
-        assert_eq!(e.state().red.remarks, 1);
+        assert_eq!(e.state().red.remarks, 0);
     }
 
     #[test]

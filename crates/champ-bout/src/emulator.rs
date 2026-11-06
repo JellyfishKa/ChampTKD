@@ -11,8 +11,8 @@ use crate::device::{
 };
 use crate::engine::{Engine, Phase};
 use crate::input::{Input, Output, TkButton};
-use crate::setup::{BoutSetup, SetupError, BREAK_SECONDS_FULL};
-use crate::types::{BoutState, Mode, SoundCue, Ticks};
+use crate::setup::{BoutSetup, SetupError};
+use crate::types::Ticks;
 
 /// The box on the screen: it keeps running when the link is unplugged, and queues what the
 /// program would have seen only while the link is up.
@@ -46,11 +46,11 @@ impl Emulator {
         self.now = at;
         self.engine.advance(at);
         self.last_f_key = None;
-        let frame = self.power_on_frame();
+        // 01-start: the idle frame and no sound.
         self.queue
             .push_back(DeviceEvent::Link(LinkEvent::Connected(self.info())));
-        self.queue.push_back(DeviceEvent::Sound(SoundCue::PowerOn));
-        self.queue.push_back(DeviceEvent::State(frame));
+        self.queue
+            .push_back(DeviceEvent::State(self.engine.state().clone()));
     }
 
     pub fn unplug(&mut self) {
@@ -79,9 +79,8 @@ impl Emulator {
         if self.connected {
             self.queue
                 .push_back(DeviceEvent::Link(LinkEvent::Restarted));
-            self.queue.push_back(DeviceEvent::Sound(SoundCue::PowerOn));
             self.queue
-                .push_back(DeviceEvent::State(self.power_on_frame()));
+                .push_back(DeviceEvent::State(self.engine.state().clone()));
         }
     }
 
@@ -124,8 +123,9 @@ impl Emulator {
         self.engine.phase()
     }
 
-    /// What the service display shows: the mode code, the extra timer code after F3, the break
-    /// code after F4 in sparring, and the tul level once a tul-like bout has started.
+    /// What the service display shows: the mode code, the extra timer code after F3, and the tul
+    /// level once a tul-like bout has started. F4 shows nothing on this box (the capture's journal
+    /// 16:09), though the break still toggles.
     pub fn service_indicator(&self) -> String {
         let setup = self.engine.setup();
         let mode = setup.mode;
@@ -140,13 +140,6 @@ impl Emulator {
         }
         match self.last_f_key {
             Some(TkButton::F3) => setup.extra_timers.indicator().to_string(),
-            Some(TkButton::F4) if mode == Mode::Sparring => {
-                if setup.break_seconds == BREAK_SECONDS_FULL {
-                    "0 60".to_string()
-                } else {
-                    "0 30".to_string()
-                }
-            }
             _ => mode.indicator().to_string(),
         }
     }
@@ -156,10 +149,6 @@ impl Emulator {
             return;
         }
         self.queue.extend(output_events(outputs));
-    }
-
-    fn power_on_frame(&self) -> BoutState {
-        self.engine.power_on_frame()
     }
 
     /// A new engine for `setup`, brought to `at` so that its clock stays consistent (ruling T12c).
@@ -193,6 +182,7 @@ impl JudgingDevice for Emulator {
         match cmd {
             DeviceCommand::SetupBout(setup) => {
                 // 07 section 8: after the end of a bout the box takes a frame from the program again.
+                // No `D9` follows it (03-sparring-1, 04-tul-1).
                 if !matches!(self.engine.phase(), Phase::Setup | Phase::Finished) {
                     return Err(DeviceError::BoutInProgress);
                 }
@@ -201,9 +191,7 @@ impl JudgingDevice for Emulator {
                 self.engine = engine;
                 self.last_f_key = None;
                 self.queue
-                    .push_back(DeviceEvent::State(self.power_on_frame()));
-                self.queue
-                    .push_back(DeviceEvent::Sound(SoundCue::FrameFromPc));
+                    .push_back(DeviceEvent::State(self.engine.state().clone()));
             }
             DeviceCommand::RestoreState(state) => {
                 self.engine.restore(state.clone());
@@ -229,8 +217,7 @@ mod tests {
     use crate::engine::{PauseCause, Resume};
     use crate::input::{JudgeButton, TkButton};
     use crate::setup::ROUND_PRESETS;
-    use crate::types::ClockTime;
-    use crate::types::{JudgeId, Side};
+    use crate::types::{BoutState, ClockTime, JudgeId, Mode, Side, SoundCue};
 
     fn pt_input(judge: u8, side: Side, value: u8) -> Input {
         Input::Judge {
@@ -246,23 +233,24 @@ mod tests {
         em
     }
 
+    /// The idle frame of the setup the emulator holds.
+    fn idle(em: &Emulator) -> BoutState {
+        crate::engine::start_of_bout_state(em.engine().setup())
+    }
+
     fn drain(em: &mut Emulator) -> Vec<DeviceEvent> {
         std::iter::from_fn(|| em.poll()).collect()
     }
 
     #[test]
-    fn power_on_emits_connected_sound_and_blank_state() {
+    fn power_on_emits_connected_and_the_idle_frame() {
         let mut em = Emulator::new(BoutSetup::sparring(ROUND_PRESETS[0])).unwrap();
         em.power_on(Ticks(0));
         assert!(matches!(
             em.poll(),
             Some(DeviceEvent::Link(LinkEvent::Connected(_)))
         ));
-        assert_eq!(em.poll(), Some(DeviceEvent::Sound(SoundCue::PowerOn)));
-        assert_eq!(
-            em.poll(),
-            Some(DeviceEvent::State(BoutState::blank(Mode::Sparring)))
-        );
+        assert_eq!(em.poll(), Some(DeviceEvent::State(idle(&em))));
         assert_eq!(em.poll(), None);
     }
 
@@ -299,7 +287,7 @@ mod tests {
         assert_eq!(states.len(), 3);
         assert_eq!(states[2].red.points, [2, 0, 0, 0, 0]);
         assert_eq!(states[2].blue.points, [0, 0, 1, 0, 0]);
-        assert_eq!(events[0], DeviceEvent::Sound(SoundCue::RoundStart));
+        assert_eq!(events[0], DeviceEvent::Sound(SoundCue::Silence));
     }
 
     #[test]
@@ -333,13 +321,7 @@ mod tests {
         .unwrap();
         assert_eq!(em.phase(), Phase::Setup);
         assert_eq!(em.engine().setup().round_seconds, ROUND_PRESETS[1].seconds);
-        assert_eq!(
-            drain(&mut em),
-            vec![
-                DeviceEvent::State(BoutState::blank(Mode::Sparring)),
-                DeviceEvent::Sound(SoundCue::FrameFromPc),
-            ]
-        );
+        assert_eq!(drain(&mut em), vec![DeviceEvent::State(idle(&em))]);
     }
 
     #[test]
@@ -349,13 +331,7 @@ mod tests {
             ROUND_PRESETS[1],
         )))
         .unwrap();
-        assert_eq!(
-            drain(&mut em),
-            vec![
-                DeviceEvent::State(BoutState::blank(Mode::Sparring)),
-                DeviceEvent::Sound(SoundCue::FrameFromPc),
-            ]
-        );
+        assert_eq!(drain(&mut em), vec![DeviceEvent::State(idle(&em))]);
         assert_eq!(em.engine().setup().round_seconds, 90);
         let mut invalid = BoutSetup::sparring(ROUND_PRESETS[1]);
         invalid.rounds = 0;
@@ -389,11 +365,7 @@ mod tests {
         while em.poll().is_some() {}
         em.restart(Ticks(3_100));
         assert_eq!(em.poll(), Some(DeviceEvent::Link(LinkEvent::Restarted)));
-        assert_eq!(em.poll(), Some(DeviceEvent::Sound(SoundCue::PowerOn)));
-        assert_eq!(
-            em.poll(),
-            Some(DeviceEvent::State(BoutState::blank(Mode::Sparring)))
-        );
+        assert_eq!(em.poll(), Some(DeviceEvent::State(idle(&em))));
         em.command(DeviceCommand::RestoreState(before.clone()))
             .unwrap();
         assert_eq!(em.poll(), Some(DeviceEvent::State(before.clone())));
@@ -486,19 +458,19 @@ mod tests {
     fn service_indicator_follows_f_keys() {
         let mut em = started();
         let press = |em: &mut Emulator, key| em.press(Input::Timekeeper(key), Ticks(0));
-        assert_eq!(em.service_indicator(), "0 00");
+        assert_eq!(em.service_indicator(), "000");
         press(&mut em, TkButton::F2);
-        assert_eq!(em.service_indicator(), "7 77");
+        assert_eq!(em.service_indicator(), "717");
         for _ in 0..4 {
             press(&mut em, TkButton::F2);
         }
-        assert_eq!(em.service_indicator(), "0 00");
+        assert_eq!(em.service_indicator(), "000");
         press(&mut em, TkButton::F3);
-        assert_eq!(em.service_indicator(), "9 22");
+        assert_eq!(em.service_indicator(), "921");
         press(&mut em, TkButton::F4);
-        assert_eq!(em.service_indicator(), "0 30");
+        assert_eq!(em.service_indicator(), "000");
         press(&mut em, TkButton::F4);
-        assert_eq!(em.service_indicator(), "0 60");
+        assert_eq!(em.service_indicator(), "000");
     }
 
     #[test]

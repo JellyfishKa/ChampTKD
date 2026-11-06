@@ -2,7 +2,7 @@
 
 use champ_bout::{
     BoutSetup, BoutState, DeviceEvent, Emulator, Input, JudgeButton, JudgeId, JudgingDevice,
-    Outcome, Phase, Side, SoundCue, Ticks, TkButton, Votes, WinBy, ROUND_PRESETS,
+    Outcome, PenaltyKind, Phase, Side, SoundCue, Ticks, TkButton, Votes, WinBy, ROUND_PRESETS,
 };
 
 struct Run {
@@ -69,8 +69,16 @@ fn full_sparring_bout_through_the_emulator() {
         run.points(judge, Side::Blue, 1);
     }
     run.seconds(10);
-    run.points(5, Side::Blue, 1); // remark
-    run.points(5, Side::Blue, 2); // warning
+    run.press(Input::Penalty {
+        side: Side::Blue,
+        kind: PenaltyKind::Remark,
+        cancel: false,
+    });
+    run.press(Input::Penalty {
+        side: Side::Blue,
+        kind: PenaltyKind::Warning,
+        cancel: false,
+    });
     run.seconds(10);
     run.key(TkButton::Pause);
     run.seconds(5);
@@ -111,6 +119,8 @@ fn full_sparring_bout_through_the_emulator() {
             blue: 1
         }
     );
+    run.key(TkButton::Stop);
+    assert_eq!(run.em.phase(), Phase::Finished);
 
     let mut sounds = Vec::new();
     let mut states = 0;
@@ -121,11 +131,16 @@ fn full_sparring_bout_through_the_emulator() {
             DeviceEvent::Link(_) => {}
         }
     }
-    let mut expected = vec![SoundCue::PowerOn, SoundCue::RoundStart];
-    expected.extend([SoundCue::LastSeconds; 11]);
-    expected.extend([SoundCue::Stop, SoundCue::RoundStart, SoundCue::EquipmentEnd]);
-    expected.extend([SoundCue::LastSeconds; 11]);
-    expected.push(SoundCue::Stop);
+    // 03-sparring-2, -4, -5: `Silence` at each round start and round end, `Stop` only where it is
+    // pressed. The decided last round ends on `TIMED_WIN_END_CUE`.
+    let expected = vec![
+        SoundCue::Silence,
+        SoundCue::Silence,
+        SoundCue::Silence,
+        SoundCue::EquipmentEnd,
+        SoundCue::Silence,
+        SoundCue::Stop,
+    ];
     assert_eq!(sounds, expected);
 
     // The power-on frame is the only State that no tick or input caused.

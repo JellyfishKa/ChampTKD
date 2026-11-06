@@ -2,6 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::penalties::PenaltyKind;
 use crate::rule_timers::RuleTimerKind;
 use crate::types::{BoutState, JudgeId, Side, SoundCue};
 
@@ -56,9 +57,18 @@ pub enum OperatorInput {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Input {
-    Judge { judge: JudgeId, button: JudgeButton },
+    Judge {
+        judge: JudgeId,
+        button: JudgeButton,
+    },
     Timekeeper(TkButton),
     Operator(OperatorInput),
+    /// The + and − panel buttons of a side (03-sparring-2); `cancel` is the − button.
+    Penalty {
+        side: Side,
+        kind: PenaltyKind,
+        cancel: bool,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]

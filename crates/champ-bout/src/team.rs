@@ -80,6 +80,11 @@ pub(crate) fn end_of_fight(e: &mut Engine, out: &mut Vec<Output>) {
 /// opponent takes the disqualification votes and the match goes on; the extra bout and the first
 /// action decide the match.
 pub(crate) fn fighter_lost(e: &mut Engine, loser: Side, by: WinBy) {
+    if e.idle_round {
+        // Lost before the first `Start`: the board's 5 is the number of fights, this is fight 1.
+        e.state.round = 1;
+        e.idle_round = false;
+    }
     let winner = loser.other();
     let given = votes_on_disqualification(winner);
     if e.state.round_kind == RoundKind::FirstTechnical
@@ -145,9 +150,9 @@ pub(crate) fn forget_later_fights(e: &mut Engine) {
         return;
     }
     let round = e.state.round;
-    let concluded = e.state.timer == ClockTime::ZERO
-        && !e.state.flags.in_break
-        && !shows_extra_bout_wait(&e.state);
+    // A break's fight is closed; it shows the fight just held until `Start` makes the next number.
+    let concluded = e.state.flags.in_break
+        || (e.state.timer == ClockTime::ZERO && !shows_extra_bout_wait(&e.state));
     e.fights
         .retain(|f| f.fight < round || (concluded && f.fight == round));
 }
@@ -203,6 +208,10 @@ pub(crate) fn add_votes(tally: &mut TeamTally, given: Votes) {
 
 /// A normal fight is over: its votes join the tally and the next two fighters get a clear board.
 fn close_fight(e: &mut Engine, given: Votes, by: Option<WinBy>) {
+    if e.state.flags.in_break {
+        // A loss during a break is the coming fight's: the board still shows the one just held.
+        e.state.round = e.state.round.saturating_add(1);
+    }
     push_result(e, given, by);
     add_to_tally(e, given);
     let blank = BoutState::blank(e.state.mode);
@@ -270,12 +279,12 @@ fn finish_match(e: &mut Engine, winner: Side) {
 mod tests {
     use super::*;
     use crate::engine::*;
-    use crate::guesses::*;
+    use crate::guesses::ROUND_END_CUE;
     use crate::input::*;
     use crate::penalties::VOTES_ON_DISQUALIFICATION;
     use crate::rule_timers::RuleTimerKind;
     use crate::setup::*;
-    use crate::test_support::{pt, reason, tk};
+    use crate::test_support::{pt, reason, rk, tk, wn};
     use crate::types::*;
 
     fn time(minutes: u8, seconds: u8) -> ClockTime {
@@ -357,17 +366,19 @@ mod tests {
     }
 
     fn warn(e: &mut Engine, side: Side) -> Vec<Output> {
-        pt(e, PENALTY_HANDSET, side, REFEREE_WARNING_VALUE)
+        wn(e, side)
     }
 
     fn dq(e: &mut Engine, side: Side) -> Vec<Output> {
         e.apply(Input::Operator(OperatorInput::DisqualifyFighter { side }))
     }
 
+    fn count_sound(out: &[Output], cue: SoundCue) -> usize {
+        out.iter().filter(|o| **o == Output::Sound(cue)).count()
+    }
+
     fn count_stops(out: &[Output]) -> usize {
-        out.iter()
-            .filter(|o| **o == Output::Sound(SoundCue::Stop))
-            .count()
+        count_sound(out, SoundCue::Stop)
     }
 
     // ---- the score ----
@@ -378,7 +389,7 @@ mod tests {
         play(&mut e, &[1], &[]);
         assert_eq!(e.state().team, tally(1, 0, 3));
         assert_eq!(e.state().red.points, [0; 5]);
-        assert_eq!(e.state().round, 2);
+        assert_eq!(e.state().round, 1);
         assert_eq!(e.phase(), Phase::Break);
         assert_eq!(e.state().votes, v(0, 0, 0));
         assert_eq!(e.fights()[0].votes, v(1, 3, 0));
@@ -437,7 +448,7 @@ mod tests {
         let mut e = team_eng();
         play(&mut e, &[], &[]);
         assert_eq!(e.state().team, tally(0, 0, 4));
-        assert_eq!(e.state().round, 2);
+        assert_eq!(e.state().round, 1);
         assert_eq!(e.state().round_kind, RoundKind::Regular);
         assert_eq!(e.phase(), Phase::Break);
     }
@@ -446,11 +457,15 @@ mod tests {
     fn a_fight_ends_with_one_cue_and_the_break_leads_to_the_next() {
         let mut e = team_eng();
         let out = play(&mut e, &[], &[]);
-        assert_eq!(count_stops(&out), 1);
-        assert_eq!(e.state().timer.total_seconds(), BREAK_SECONDS_FULL);
+        assert_eq!(count_sound(&out, ROUND_END_CUE.unwrap()), 1);
+        assert_eq!(count_stops(&out), 0);
+        assert_eq!(e.state().timer, ClockTime::ZERO);
+        assert_eq!(e.break_remaining(), BREAK_SECONDS_FULL);
         assert!(e.state().flags.in_break);
         assert!(e.state().flags.main_timer_running);
-        run_out(&mut e);
+        e.advance(Ticks(
+            e.now().0 + u64::from(BREAK_SECONDS_FULL) * TICKS_PER_SECOND,
+        ));
         assert_eq!(e.phase(), Phase::Ready);
         assert_eq!(e.state().timer, time(1, 0));
         assert_eq!(e.state().round, 2);
@@ -461,7 +476,7 @@ mod tests {
         let mut e = team_eng();
         tk(&mut e, TkButton::Start);
         warn(&mut e, Side::Red);
-        pt(&mut e, PENALTY_HANDSET, Side::Blue, REFEREE_REMARK_VALUE);
+        rk(&mut e, Side::Blue);
         run_out(&mut e);
         assert_eq!(e.state().red.warnings, 0);
         assert_eq!(e.state().blue.remarks, 0);
@@ -497,10 +512,10 @@ mod tests {
         assert_eq!(e.state().team, tally(4, 0, 0));
         assert_eq!(e.phase(), Phase::Break);
         assert_eq!(e.outcome(), None);
-        assert_eq!(e.state().round, 2);
+        assert_eq!(e.state().round, 1);
         assert_eq!(e.state().blue.warnings, 0);
         assert_eq!(e.state().blue.points, [0; 5]);
-        assert_eq!(e.state().timer.total_seconds(), BREAK_SECONDS_FULL);
+        assert_eq!(e.break_remaining(), BREAK_SECONDS_FULL);
         let fight = &e.fights()[0];
         assert_eq!(fight.by, Some(WinBy::Warnings));
         assert_eq!(fight.winner, Some(Side::Red));
@@ -733,8 +748,10 @@ mod tests {
         let mut e = missing(1, 0);
         play(&mut e, &[1, 2], &[]);
         tk(&mut e, TkButton::Stop);
+        assert_eq!(e.state().team, tally(2, 5, 2)); // the board stays until the next press
+        tk(&mut e, TkButton::Start);
         assert_eq!(e.state().team, tally(0, 5, 0));
-        assert_eq!(e.state().round, 1);
+        assert_eq!(e.state().round, TEAM_FIGHTS);
         assert!(e.fights().is_empty());
         tk(&mut e, TkButton::F1);
         assert_eq!(e.state().team, tally(0, 5, 0));
@@ -768,7 +785,7 @@ mod tests {
         let mut e = missing(1, 0);
         for fight in 1..=3 {
             play(&mut e, &[], &[]);
-            assert_eq!(e.state().round, fight + 1);
+            assert_eq!(e.state().round, fight);
             assert_eq!(e.phase(), Phase::Break);
         }
         play(&mut e, &[], &[]);
@@ -823,7 +840,7 @@ mod tests {
         pt(&mut e, 1, Side::Blue, 1);
         pt(&mut e, 2, Side::Blue, 1);
         let out = run_out(&mut e);
-        assert_eq!(count_stops(&out), 1);
+        assert_eq!(count_sound(&out, ROUND_END_CUE.unwrap()), 1);
         assert_eq!(e.phase(), Phase::Finished);
         assert_eq!(e.outcome(), outcome(Side::Blue, WinBy::MatchScore));
         assert_eq!(e.state().votes, v(0, 2, 2));
@@ -1238,11 +1255,10 @@ mod tests {
     }
 
     #[test]
-    fn restored_power_on_frame_is_not_concluded() {
-        // Ruling T6e, with a penalty on the board.
+    fn restored_idle_frame_is_not_concluded() {
+        // Ruling T6e, with a penalty on the board: the idle frame, 5 for the fights.
         let mut e = missing(1, 0);
-        let mut frame = e.state().clone();
-        frame.timer = ClockTime::ZERO;
+        let frame = e.state().clone();
         e.restore(frame);
         assert_eq!(e.phase(), Phase::Ready);
         assert_eq!(e.outcome(), None);
@@ -1258,7 +1274,7 @@ mod tests {
         assert_eq!(e.phase(), Phase::Break);
         assert_eq!(e.outcome(), None);
         assert_eq!(e.state().team, tally(5, 0, 3));
-        assert_eq!(e.state().round, 3);
+        assert_eq!(e.state().round, 2);
         assert_eq!(e.fights()[0].by, Some(WinBy::Warnings));
     }
 

@@ -97,13 +97,14 @@ pub enum Mode {
 }
 
 impl Mode {
-    /// Mode code shown on the board.
+    /// Mode code shown on the service board (02-modes).
     pub fn indicator(self) -> &'static str {
         match self {
-            Mode::Sparring => "0 00",
-            Mode::Tul => "7 77",
-            Mode::TeamTul => "8 88",
-            Mode::TraditionalSparring => "9 99",
+            Mode::Sparring => "000",
+            Mode::Tul => "717",
+            Mode::TeamTul => "818",
+            Mode::TraditionalSparring => "919",
+            // Not recorded on the service board.
             Mode::TeamSparring => "9 60",
         }
     }
@@ -215,8 +216,9 @@ pub struct BoutState {
     pub timer: ClockTime,
     pub red: SideState,
     pub blue: SideState,
-    /// Fight number in TeamSparring (6 = extra bout); tul number in tul-like modes;
-    /// 9 and 0 alternating in FirstTechnical.
+    /// Fight number in TeamSparring (6 = extra bout); tul number in tul-like modes. Before the first
+    /// `Start` of a sparring bout the number of rounds or fights; 1 while a tied final round waits for
+    /// the extra round; 9 and 0 alternating while the first technical waits, a steady 0 while it runs.
     pub round: u8,
     pub round_kind: RoundKind,
     pub votes: Votes,
@@ -419,7 +421,7 @@ mod tests {
             seen.push(m.indicator());
             m = m.next();
         }
-        assert_eq!(seen, ["0 00", "7 77", "8 88", "9 99", "9 60"]);
+        assert_eq!(seen, ["000", "717", "818", "919", "9 60"]);
         assert_eq!(m, Mode::Sparring);
     }
 

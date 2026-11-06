@@ -4,7 +4,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::decision::{decide, votes_by, VOTING_JUDGES};
-use crate::engine::{Outcome, WinBy};
+use crate::engine::{start_of_bout_state, Outcome, WinBy};
 use crate::guesses::{
     PENALTIES_CARRY_INTO_EXTRA_TIME, TEAM_EXTRA_BOUT_VOTES_ADDED, VOTES_UPDATED_LIVE,
 };
@@ -93,11 +93,14 @@ struct Period {
     votes: Votes,
     /// The first side over the penalty limit; both cannot arise in a bout, which ends at the first.
     disqualified: Option<Side>,
+    /// The last change of the cells added to one: only a press ends a first technical, not a cancel
+    /// or a press clearing itself. A period whose cells never changed is a restored board.
+    raised_by_a_press: bool,
 }
 
 impl Period {
-    /// With the device's votes at 0-0-0 this is a board nobody has scored on: the power-on frame
-    /// (ruling T6e), a new bout, a cleared extra time. The device has compared nothing yet, so
+    /// With the device's votes at 0-0-0 this is a board nobody has scored on: the idle frame of a new
+    /// bout (ruling T6e), a board the power cut wiped. The device has compared nothing yet, so
     /// neither votes (not four draws) nor a conclusion come from it.
     fn is_untouched(&self) -> bool {
         self.true_points == [[0; 4]; 2] && self.remarks == [0; 2] && self.warnings == [0; 2]
@@ -118,6 +121,7 @@ fn current_period(setup: &BoutSetup, storage: DevicePointStorage, states: &[Bout
         warnings: [0; 2],
         votes: NO_VOTES,
         disqualified: None,
+        raised_by_a_press: raised_by_a_press(period),
     };
     for side in Side::BOTH {
         // The first period starts from 0. A later one starts from what the device still shows,
@@ -134,9 +138,14 @@ fn current_period(setup: &BoutSetup, storage: DevicePointStorage, states: &[Bout
         result.warnings[side.index()] = warnings;
         for judge in VOTING_JUDGES {
             // Pressed points can exceed a cell, so the deduction is taken apart from them.
+            // A first-technical round compares raw cells (03-sparring-4).
+            let deduction = if last.round_kind == RoundKind::FirstTechnical {
+                0
+            } else {
+                effective(0, remarks, warnings)
+            };
             result.true_points[side.index()][judge.index()] =
-                pressed_points(storage, period, side, judge)
-                    .saturating_add(effective(0, remarks, warnings));
+                pressed_points(storage, period, side, judge).saturating_add(deduction);
         }
         if result.disqualified.is_none() && penalty_disqualifies(setup.rules, remarks, warnings) {
             result.disqualified = Some(side);
@@ -145,6 +154,22 @@ fn current_period(setup: &BoutSetup, storage: DevicePointStorage, states: &[Bout
     let true_points = result.true_points;
     result.votes = votes_by(|side, judge| true_points[side.index()][judge.index()]);
     result
+}
+
+fn raised_by_a_press(period: &[BoutState]) -> bool {
+    let cells = |state: &BoutState| [state.red.points, state.blue.points];
+    period
+        .windows(2)
+        .rev()
+        .find(|w| cells(&w[0]) != cells(&w[1]))
+        .is_none_or(|w| {
+            let (before, after) = (cells(&w[0]), cells(&w[1]));
+            before
+                .iter()
+                .flatten()
+                .zip(after.iter().flatten())
+                .any(|(a, b)| b > a)
+        })
 }
 
 fn pressed_points(
@@ -221,7 +246,7 @@ pub fn derive(
         }
     } else if !period.is_untouched() || last.votes != NO_VOTES {
         result.votes = period.votes;
-        result.verdict = verdict_on_cards(setup, last, period.votes);
+        result.verdict = verdict_on_cards(last, &period);
     }
     if compares_with_device(VOTES_UPDATED_LIVE, result.verdict)
         && result.device_votes != result.votes
@@ -252,19 +277,24 @@ fn compares_with_device(votes_updated_live: bool, verdict: Verdict) -> bool {
     votes_updated_live || verdict != Verdict::Undecided
 }
 
-fn verdict_on_cards(setup: &BoutSetup, last: &BoutState, votes: Votes) -> Verdict {
-    let winner = decide(votes);
+fn verdict_on_cards(last: &BoutState, period: &Period) -> Verdict {
+    let winner = decide(period.votes);
     let won_by = |by: WinBy| winner.map(|winner| Verdict::Winner(Outcome { winner, by }));
     if last.round_kind == RoundKind::FirstTechnical {
-        return won_by(WinBy::FirstTechnical).unwrap_or(Verdict::Undecided);
+        return if period.raised_by_a_press {
+            won_by(WinBy::FirstTechnical).unwrap_or(Verdict::Undecided)
+        } else {
+            Verdict::Undecided
+        };
     }
     if !time_is_up(last) {
         return Verdict::Undecided;
     }
+    // Real frames end at round 1 after the final round (03-sparring-4); a non-final end has `in_break`
+    // and is not up here.
     match last.round_kind {
         RoundKind::Extra => won_by(WinBy::ExtraRound).unwrap_or(Verdict::FirstTechnicalDue),
-        _ if last.round >= setup.rounds => won_by(WinBy::Votes).unwrap_or(Verdict::ExtraRoundDue),
-        _ => Verdict::Undecided,
+        _ => won_by(WinBy::Votes).unwrap_or(Verdict::ExtraRoundDue),
     }
 }
 
@@ -272,8 +302,8 @@ fn time_is_up(state: &BoutState) -> bool {
     state.timer == ClockTime::ZERO && !state.flags.main_timer_running && !state.flags.in_break
 }
 
-/// The closing frame of a fight: the engine has cleared the board at 0:00. The power-on frame and
-/// the wait for the extra bout read the same.
+/// The closing frame of a fight: the engine has cleared the board at 0:00. The wait for the extra
+/// bout reads the same.
 fn is_cleared_at_zero(state: &BoutState) -> bool {
     let blank = BoutState::blank(state.mode);
     time_is_up(state)
@@ -330,6 +360,28 @@ fn lost_first_action(
     (current_period(setup, storage, cards).votes != last.votes).then_some(shown_loser)
 }
 
+/// Frames with the number of the fight they count for. The start-of-match board shows the number of
+/// fights until `Start` makes 1, and those frames belong to fight 1. A break shows the fight just held
+/// until `Start`; it comes after that fight's closing, so it belongs to the next.
+fn team_frames(setup: &BoutSetup, states: &[BoutState]) -> Vec<BoutState> {
+    let idle = start_of_bout_state(setup);
+    let mut in_idle = false;
+    let mut frames = states.to_vec();
+    for frame in &mut frames {
+        in_idle = *frame == idle
+            || (in_idle
+                && frame.round == idle.round
+                && !frame.flags.main_timer_running
+                && !frame.flags.in_break);
+        if in_idle {
+            frame.round = 1;
+        } else if frame.flags.in_break {
+            frame.round = frame.round.saturating_add(1);
+        }
+    }
+    frames
+}
+
 /// A team match from its snapshots, grouped by fight number. The device's own tally is reported
 /// only, so a `+15` pressed on the device cannot change the result; the one thing read from it is
 /// a jump of exactly the four votes of a lost fight (`tally_jump`). Fight boundaries in real frames
@@ -339,6 +391,7 @@ pub fn derive_team_match(
     storage: DevicePointStorage,
     states: &[BoutState],
 ) -> TeamMatchResult {
+    let states = &team_frames(setup, states);
     let first_action = |state: &BoutState| state.round_kind == RoundKind::FirstTechnical;
     // A fight number going back, or a board leaving the first action, is a new match.
     let start = states
@@ -405,7 +458,12 @@ pub fn derive_team_match(
         Some(loser.other())
     } else if !first_action_frames.is_empty() {
         // Over the frames before it too, so that its period starts from what they carried.
-        decide(fight_votes(setup, storage, this_match))
+        let period = current_period(setup, storage, this_match);
+        match period.disqualified {
+            Some(loser) => Some(loser.other()),
+            None if period.raised_by_a_press => decide(period.votes),
+            None => None,
+        }
     } else if let Some(votes) = extra_bout {
         votes.and_then(decide)
     } else if all_fights_held {
@@ -445,11 +503,10 @@ pub fn derive_team_match(
 mod tests {
     use super::*;
     use crate::engine::{Engine, Phase};
-    use crate::guesses::{PENALTY_HANDSET, REFEREE_WARNING_VALUE};
     use crate::input::{Input, OperatorInput, Output, TkButton};
     use crate::setup::{BoutSetup, RuleSet, ROUND_PRESETS, TEAM_ROUND_PRESETS};
     use crate::team::TEAM_EXTRA_BOUT_ROUND;
-    use crate::test_support::pt;
+    use crate::test_support::{pt, rk, wn};
     use crate::types::*;
 
     fn v(red: u8, draw: u8, blue: u8) -> Votes {
@@ -797,7 +854,7 @@ mod tests {
     }
 
     #[test]
-    fn nothing_is_concluded_while_time_runs_or_rounds_remain() {
+    fn nothing_is_concluded_while_time_runs_or_in_a_break() {
         let lead = st([1; 4], [0; 4], 0, 0, 0, 0);
         let running = derive(
             &one_round(),
@@ -807,11 +864,17 @@ mod tests {
         assert_eq!(running.verdict, Verdict::Undecided);
         assert_eq!(running.votes, v(4, 0, 0));
         let two_rounds = BoutSetup::sparring(ROUND_PRESETS[2]);
-        let first = derive(&two_rounds, DevicePointStorage::Raw, &[ended(lead.clone())]);
-        assert_eq!(first.verdict, Verdict::Undecided);
+        // The round number does not say it: real frames end at round 1 after the final round.
+        let ended_lead = derive(&two_rounds, DevicePointStorage::Raw, &[ended(lead.clone())]);
+        assert_eq!(
+            ended_lead.verdict,
+            Verdict::Winner(Outcome {
+                winner: Side::Red,
+                by: WinBy::Votes
+            })
+        );
         let mut in_break = ended(lead);
         in_break.flags.in_break = true;
-        in_break.round = 2;
         let brk = derive(&two_rounds, DevicePointStorage::Raw, &[in_break]);
         assert_eq!(brk.verdict, Verdict::Undecided);
     }
@@ -1167,7 +1230,8 @@ mod tests {
         j.press(TkButton::Start);
         stage(&j, Verdict::Undecided);
         j.point(1, Side::Red);
-        j.point(PENALTY_HANDSET, Side::Red); // a remark: nothing to deduct yet
+        let remark = rk(&mut j.engine, Side::Red); // nothing to deduct yet
+        j.record(remark);
         j.run_out();
         stage(&j, Verdict::ExtraRoundDue);
         j.press(TkButton::Start); // the board clears
@@ -1256,12 +1320,7 @@ mod tests {
         j.point(1, Side::Red);
         j.point(2, Side::Red);
         for _ in 0..3 {
-            let warning = pt(
-                &mut j.engine,
-                PENALTY_HANDSET,
-                Side::Red,
-                REFEREE_WARNING_VALUE,
-            );
+            let warning = wn(&mut j.engine, Side::Red);
             j.record(warning);
         }
         j.assert_agrees();
@@ -1373,6 +1432,8 @@ mod tests {
         let mut j = Journal::new(team_setup());
         j.play(&[1, 2], &[]);
         j.play(&[1, 2], &[]);
+        j.press(TkButton::Stop);
+        j.assert_agrees();
         j.press(TkButton::Stop);
         j.assert_agrees();
         j.play(&[], &[1, 2]);

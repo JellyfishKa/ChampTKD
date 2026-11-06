@@ -4,7 +4,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::decision;
 use crate::guesses::{
-    ROUND_START_CUE, START_AFTER_FINISH_RESETS, START_SKIPS_BREAK, TECH_PAUSE_SECONDS,
+    EXTRA_TIMERS_IN_BREAK, ROUND_START_CUE, START_AFTER_FINISH_RESETS, START_SKIPS_BREAK,
+    TECH_PAUSE_SECONDS,
 };
 use crate::input::{IgnoreReason, Input, OperatorInput, Output, TkButton};
 use crate::penalties;
@@ -178,8 +179,18 @@ pub struct Engine {
     pub(crate) rule_clock: RuleClock,
     pub(crate) outcome: Option<Outcome>,
     pub(crate) round_seconds_current: u16,
-    /// Running ticks since the round number last changed in a first-technical round.
+    /// Ticks since the round number last changed in the wait for a first-technical round.
     pub(crate) round_toggle_ticks: u64,
+    /// The board still shows the start-of-bout round number: the next fresh `Start` makes round 1.
+    pub(crate) idle_round: bool,
+    /// `Sound(Stop)` has gone out for this bout: another `Stop` clears the finished board.
+    pub(crate) stop_sounded: bool,
+    /// Seconds left of the break; the board shows 0:00 throughout it.
+    pub(crate) break_left: u16,
+    /// Ticks until the board zeroes by itself in the wait for the extra round.
+    pub(crate) extra_round_zero_ticks: Option<u64>,
+    /// Ticks until a first-technical press clears itself, [Red, Blue] by judge; 0 is no press.
+    pub(crate) first_technical_windows: [[u64; JUDGE_COUNT]; 2],
     /// Some exactly in the tul-like modes.
     pub(crate) tul: Option<TulRun>,
     /// Finished fights of a team match, in order: the extra bout when it was held, then the first
@@ -200,6 +211,11 @@ impl Engine {
             outcome: None,
             round_seconds_current: setup.round_seconds,
             round_toggle_ticks: 0,
+            idle_round: false,
+            stop_sounded: false,
+            break_left: 0,
+            extra_round_zero_ticks: None,
+            first_technical_windows: [[0; JUDGE_COUNT]; 2],
             tul: None,
             fights: Vec::new(),
             setup,
@@ -236,6 +252,11 @@ impl Engine {
         self.tul.as_ref()
     }
 
+    /// Seconds left of the break; the board shows 0:00 throughout it.
+    pub fn break_remaining(&self) -> u16 {
+        self.break_left
+    }
+
     /// Emits one `StateChanged` when the input changed `state`, none otherwise.
     pub fn apply(&mut self, input: Input) -> Vec<Output> {
         let before = self.state.clone();
@@ -249,10 +270,14 @@ impl Engine {
             Input::Operator(OperatorInput::DisqualifyFighter { side }) => {
                 penalties::disqualify_fighter(self, *side, &mut out)
             }
+            Input::Penalty { side, kind, cancel } => {
+                penalties::on_panel(self, *side, *kind, *cancel, &mut out)
+            }
         };
         if let Err(reason) = result {
             out.push(Output::Ignored { input, reason });
         }
+        self.note_stop_cue(&out);
         if self.state != before {
             out.push(Output::StateChanged(self.state.clone()));
         }
@@ -269,6 +294,7 @@ impl Engine {
                 out.push(Output::StateChanged(self.state.clone()));
             }
         }
+        self.note_stop_cue(&out);
         out
     }
 
@@ -283,6 +309,11 @@ impl Engine {
         let before = self.state.clone();
         let mut out = Vec::new();
         match edit {
+            Edit::Timer(time) if self.state.flags.in_break => {
+                // The board shows 0:00 throughout a break; what is typed is what is left of it.
+                self.break_left = time.total_seconds();
+                self.sub_second = 0;
+            }
             Edit::Timer(time) => {
                 self.state.timer = time;
                 self.sub_second = 0;
@@ -292,6 +323,8 @@ impl Engine {
             }
             Edit::Points { side, judge, value } => {
                 self.state.side_mut(side).points[judge.index()] = value;
+                // A typed cell is the operator's word: it holds no window.
+                self.first_technical_windows[side.index()][judge.index()] = 0;
                 if let Some(run) = self.tul.as_mut() {
                     run.current.lift_time_zero(side);
                     // A typed tul score replaces whatever the presses made of it (spec 5).
@@ -304,6 +337,7 @@ impl Engine {
             Edit::Warnings { side, value } => self.state.side_mut(side).warnings = value,
             Edit::Round(round) => {
                 self.state.round = round;
+                self.idle_round = false;
                 if let Some(run) = self.tul.as_mut() {
                     run.current.number = round;
                 }
@@ -318,9 +352,13 @@ impl Engine {
             }
         }
         if !matches!(edit, Edit::Timer(_) | Edit::DeclareWinner { .. }) {
-            decision::after_scoring_change(self, &mut out);
+            decision::after_scoring_change(self);
+            if matches!(edit, Edit::Points { .. }) {
+                decision::check_first_technical(self, &mut out);
+            }
             decision::recheck_after_the_horn(self);
         }
+        self.note_stop_cue(&out);
         if self.state != before {
             out.push(Output::StateChanged(self.state.clone()));
         }
@@ -407,7 +445,10 @@ impl Engine {
         self.state = state;
         self.state.flags.main_timer_running = false;
         self.state.flags.extra_timer_running = false;
-        self.phase = if self.state.flags.in_break {
+        self.idle_round = !self.state.mode.is_tul_like() && self.state == self.fresh_state();
+        self.phase = if self.idle_round {
+            Phase::Ready
+        } else if self.state.flags.in_break {
             Phase::Paused {
                 cause: PauseCause::Button,
                 resume_to: Resume::Break,
@@ -435,38 +476,43 @@ impl Engine {
             RoundKind::Regular | RoundKind::FirstTechnical => self.setup.round_seconds,
         };
         self.round_toggle_ticks = 0;
+        self.stop_sounded = false;
+        self.extra_round_zero_ticks = None;
+        // A snapshot holds no countdown: a restored break runs its whole length, or skips by `Start`.
+        self.break_left = if self.state.flags.in_break {
+            self.state.timer = ClockTime::ZERO;
+            self.setup.break_seconds
+        } else {
+            0
+        };
+        decision::rewindow_first_technical(self);
         team::forget_later_fights(self);
         tul::rebuild_from_state(self);
         decision::conclude_restored(self);
     }
 
-    /// The board as it lights up on power-on and after a new setup: the state with the timer at
-    /// 0:00 (ruling T12a).
-    pub(crate) fn power_on_frame(&self) -> BoutState {
-        let mut frame = self.state.clone();
-        frame.timer = ClockTime::ZERO;
-        frame
-    }
-
     /// The start-of-bout board (ruling T3c): every new-bout path comes through here.
     pub(crate) fn fresh_state(&self) -> BoutState {
-        let mut state = BoutState::blank(self.setup.mode);
-        if self.setup.mode.is_tul_like() {
-            state.red.points = [TUL_START_TENTHS; JUDGE_COUNT];
-            state.blue.points = [TUL_START_TENTHS; JUDGE_COUNT];
-        } else {
-            state.timer = ClockTime::from_seconds(self.setup.round_seconds);
+        start_of_bout_state(&self.setup)
+    }
+
+    /// `Sound(Stop)` is what `Finished` + `Stop` has to know about; firmware differs in how many
+    /// presses clear the board, so nothing counts presses.
+    fn note_stop_cue(&mut self, out: &[Output]) {
+        if out.contains(&Output::Sound(SoundCue::Stop)) {
+            self.stop_sounded = true;
         }
-        if self.setup.mode == Mode::TeamSparring {
-            state.team = Some(team::starting_tally(&self.setup.team));
-        }
-        state
     }
 
     /// Everything of the running bout is forgotten; `setup` and `now` stay.
     pub(crate) fn new_bout(&mut self) {
         self.state = self.fresh_state();
         self.phase = Phase::Setup;
+        self.idle_round = !self.setup.mode.is_tul_like();
+        self.stop_sounded = false;
+        self.break_left = 0;
+        self.extra_round_zero_ticks = None;
+        self.first_technical_windows = [[0; JUDGE_COUNT]; 2];
         self.sub_second = 0;
         self.extra = None;
         self.rule_clock = RuleClock::new();
@@ -542,7 +588,8 @@ impl Engine {
                 Ok(())
             }
             Phase::Awaiting(Awaiting::ExtraRound) => {
-                decision::prepare_extra_round(self);
+                self.extra_round_zero_ticks = None;
+                decision::begin_extra_round(self, out);
                 Ok(())
             }
             Phase::Awaiting(Awaiting::FirstTechnical) => {
@@ -557,13 +604,13 @@ impl Engine {
                 Ok(())
             }
             Phase::Break if START_SKIPS_BREAK => {
-                timer::to_ready(self);
+                timer::end_break(self);
                 self.begin_round(out);
                 Ok(())
             }
             Phase::Break => Err(IgnoreReason::NotInThisPhase),
             Phase::Finished if START_AFTER_FINISH_RESETS => {
-                timer::reset_bout(self, out);
+                self.new_bout();
                 Ok(())
             }
             Phase::Finished => Err(IgnoreReason::Finished),
@@ -572,6 +619,10 @@ impl Engine {
 
     /// A fresh `Start` of a round.
     pub(crate) fn begin_round(&mut self, out: &mut Vec<Output>) {
+        if self.idle_round {
+            self.state.round = 1;
+            self.idle_round = false;
+        }
         if self.state.timer == ClockTime::ZERO {
             self.state.timer = self.round_length();
         }
@@ -582,7 +633,10 @@ impl Engine {
         if let Some(cue) = ROUND_START_CUE {
             out.push(Output::Sound(cue));
         }
-        decision::check_first_technical(self, out);
+        // 03-sparring-1: the votes go live at the start of a round. A decided loss keeps its four.
+        if !self.state.mode.is_tul_like() && self.outcome.is_none() {
+            self.state.votes = decision::votes(&self.state);
+        }
     }
 
     fn resume(&mut self, cause: PauseCause, resume_to: Resume, out: &mut Vec<Output>) {
@@ -599,20 +653,26 @@ impl Engine {
             Resume::Break => Phase::Break,
             Resume::Ready => Phase::Ready,
         };
-        if resume_to == Resume::Round {
-            if self.countdown_is_out() {
-                timer::end_round(self, out);
-            } else {
-                decision::check_first_technical(self, out);
-            }
+        if resume_to == Resume::Round && self.countdown_is_out() {
+            timer::end_round(self, out);
         }
     }
 
+    /// 03-sparring-5, 06-team: `Stop` ends the bout where it stands and only then clears it. The
+    /// board stays, a break's flag too: a stopped break is no concluded round. Nothing was decided
+    /// unless a loss by penalties already holds.
     fn on_stop(&mut self, out: &mut Vec<Output>) -> Result<(), IgnoreReason> {
-        if self.phase == Phase::Setup {
-            return Err(IgnoreReason::NotInThisPhase);
+        match self.phase {
+            Phase::Setup => return Err(IgnoreReason::NotInThisPhase),
+            Phase::Finished if self.stop_sounded => self.new_bout(),
+            Phase::Finished => out.push(Output::Sound(SoundCue::Stop)),
+            _ => {
+                out.push(Output::Sound(SoundCue::Stop));
+                self.clear_extra_timer();
+                self.state.flags.main_timer_running = false;
+                self.phase = Phase::Finished;
+            }
         }
-        timer::reset_bout(self, out);
         Ok(())
     }
 
@@ -632,8 +692,12 @@ impl Engine {
 
     fn on_round_abort(&mut self) -> Result<(), IgnoreReason> {
         match self.phase {
-            Phase::Running | Phase::Break => {
+            Phase::Running => {
                 timer::to_ready(self);
+                Ok(())
+            }
+            Phase::Break => {
+                timer::end_break(self);
                 Ok(())
             }
             _ => Err(IgnoreReason::NotInThisPhase),
@@ -651,10 +715,16 @@ impl Engine {
         if self.state.mode == Mode::TeamSparring && !team::in_extra_bout(&self.state) {
             return Err(IgnoreReason::NotInThisMode);
         }
+        // The zeroing ahead would take the penalties that decided a loss off the board.
+        if decision::loss_holds(self) {
+            return Err(IgnoreReason::Finished);
+        }
         self.clear_extra_timer();
         self.state.flags.main_timer_running = false;
         self.state.flags.in_break = false;
-        self.phase = Phase::Awaiting(Awaiting::FirstTechnical);
+        self.idle_round = false;
+        self.break_left = 0;
+        decision::await_first_technical(self);
         Ok(())
     }
 
@@ -666,13 +736,14 @@ impl Engine {
         if self.setup.mode.is_tul_like() {
             return Err(IgnoreReason::NotInThisMode);
         }
+        // The capture's journal: these run only while the time runs, not from a pause.
         let resume_to = match self.phase {
             Phase::Running => Resume::Round,
-            Phase::Break => Resume::Break,
+            Phase::Break if EXTRA_TIMERS_IN_BREAK => Resume::Break,
             Phase::Paused {
                 cause: PauseCause::Button,
-                resume_to,
-            } => resume_to,
+                ..
+            } => return Err(IgnoreReason::Paused),
             Phase::Paused { .. } => return Err(IgnoreReason::ExtraTimerActive),
             _ => return Err(IgnoreReason::NotInThisPhase),
         };
@@ -788,6 +859,23 @@ impl Engine {
     pub(crate) fn state_mut(&mut self) -> &mut BoutState {
         &mut self.state
     }
+}
+
+/// The start-of-bout board: the round length and the number of rounds in a sparring mode (01-start,
+/// 02-modes, 03-sparring-5), `Start` then makes round 1; the tul-like boards count their tuls.
+pub(crate) fn start_of_bout_state(setup: &BoutSetup) -> BoutState {
+    let mut state = BoutState::blank(setup.mode);
+    if setup.mode.is_tul_like() {
+        state.red.points = [TUL_START_TENTHS; JUDGE_COUNT];
+        state.blue.points = [TUL_START_TENTHS; JUDGE_COUNT];
+    } else {
+        state.timer = ClockTime::from_seconds(setup.round_seconds);
+        state.round = setup.rounds;
+    }
+    if setup.mode == Mode::TeamSparring {
+        state.team = Some(team::starting_tally(&setup.team));
+    }
+    state
 }
 
 /// The entry after `current`, wrapping; the first one when `current` is not in the list.

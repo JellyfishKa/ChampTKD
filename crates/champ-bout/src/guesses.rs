@@ -1,36 +1,100 @@
-//! Every unconfirmed rule or firmware guess lives here as a `pub const`.
+//! Every rule or firmware assumption lives here as a `pub const`, in two sections: what the hardware
+//! capture of 2026-11-06 confirmed, and what stays open.
+//!
+//! The capture's own list of open checks: 1 whether `B2` is applied, 2 whether `B1` changes mode and
+//! time, 3 `BC` index to judge number, 4 points while the timer is stopped
+//! (`POINTS_ACCEPTED_WHEN_TIMER_STOPPED`), 5 other firmware (1 to 3 `Stop` presses to clear, so
+//! nothing here may count presses), 6 `TECH_PAUSE_SECONDS`, 7 first-technical window length
+//! (`FIRST_TECHNICAL_WINDOW_TICKS`).
 
 use crate::input::TkButton;
 use crate::rules::DevicePointStorage;
 use crate::tul::TulEffect;
 use crate::types::SoundCue;
 
-/// Frame side A corresponds to the red competitor (07-firmware-analysis 4.3, marked [Г]).
-/// Open question: which physical side of the frame is red is unconfirmed.
-/// Used only by stage 2b; declared here so all guesses live in one file.
+// ---- Confirmed by the capture of 2026-11-06 ----
+
+/// Frame side A is the red competitor. Confirmed by `03-sparring-2`.
 pub const SIDE_A_IS_RED: bool = true;
 
+/// Index into `EXTRA_TIMER_PRESETS` that is active at power-on: `9 11`. Confirmed by the capture's
+/// journal, 16:17.
+pub const EXTRA_TIMER_DEFAULT_INDEX: usize = 0;
+
+/// Cue when a round starts: `B6 00`, not `D5`. Confirmed by `03-sparring-2`, `-4`, `-5`.
+pub const ROUND_START_CUE: Option<SoundCue> = Some(SoundCue::Silence);
+
+/// Cue when a non-final round, a tied final round or a tied extra round ends: `B6 00`. `D4` comes
+/// only from the `Stop` button and a first-technical finish. Confirmed by `03-sparring-2`, `-4`.
+pub const ROUND_END_CUE: Option<SoundCue> = Some(SoundCue::Silence);
+
+/// `Start` during a break makes the next round number and the round length and runs it. Confirmed
+/// by `03-sparring-2` 204.8 and `06-team` 159.3. Not recorded: a break running out by itself; the
+/// engine moves to `Ready` with the next round and the length on the board.
+pub const START_SKIPS_BREAK: bool = true;
+
+/// `Start` after the bout has finished begins a new bout, silently; the next `Start` runs round 1.
+/// Confirmed by `03-sparring-5` and `06-team` 63.4.
+pub const START_AFTER_FINISH_RESETS: bool = true;
+
+/// `BoutState::votes` follows every scoring change during a round. Confirmed by `03-sparring-2`.
+pub const VOTES_UPDATED_LIVE: bool = true;
+
+/// The round number on the board during an extra round. Confirmed by `03-sparring-4` 141.9.
+pub const EXTRA_ROUND_DISPLAY_NUMBER: u8 = 2;
+
+/// The round number on the board while a tied final round waits for the extra round. Confirmed by
+/// `03-sparring-4` 109.1.
+pub const EXTRA_WAIT_DISPLAY_NUMBER: u8 = 1;
+
+/// The main timer stands at 0:00 in a first-technical round; no code reads this. Confirmed by
+/// `03-sparring-4` 203.4 to 249.8.
+pub const FIRST_TECHNICAL_TIMER_RUNS: bool = false;
+
+/// Ticks between the 9 and 0 changes of the round number while the first technical waits for
+/// `Start`. Confirmed by `03-sparring-4` 203.4 to 211.1: about 0.35 s.
+pub const FIRST_TECHNICAL_ROUND_TOGGLE_TICKS: u64 = 35;
+
+/// Remarks and warnings do not survive the zeroing before extra time. Confirmed by `03-sparring-4`
+/// 113.7.
+pub const PENALTIES_CARRY_INTO_EXTRA_TIME: bool = false;
+
+/// The device keeps its point cells raw: a penalty does not change them. The rules layer takes it
+/// as an argument; stage 2b passes this. Confirmed by `03-sparring-2`.
+pub const DEVICE_POINT_STORAGE: DevicePointStorage = DevicePointStorage::Raw;
+
+// ---- Open ----
+
 /// Technical pause length (07-firmware-analysis 4.5, key D0, "по умолчанию 1:00", marked [Г]).
-/// Open question: the default is read from the manual text only, not confirmed on a device.
+/// Open question: capture check 6; the default is read from the manual text only.
 pub const TECH_PAUSE_SECONDS: u16 = 60;
 
-/// Index into `EXTRA_TIMER_PRESETS` that is active at power-on.
-/// Open question: the manual gives only the cycle, not the starting preset; the old plan's `9 11` is kept.
-pub const EXTRA_TIMER_DEFAULT_INDEX: usize = 3;
+/// Cue when the time decides a bout: a final or extra round with a winner on the cards, or a clock
+/// running out on a decided loss.
+/// Open question: not recorded in personal sparring.
+pub const TIMED_WIN_END_CUE: Option<SoundCue> = Some(SoundCue::Silence);
 
-/// Cue when a round starts (07-firmware-analysis 4.5, `D5`, marked [Г]).
-/// Open question: whether the device sounds this cue at every round start is unconfirmed.
-pub const ROUND_START_CUE: Option<SoundCue> = Some(SoundCue::RoundStart);
+/// Ticks after the tied final round's end until points and penalties zero by themselves.
+/// Open question: `03-sparring-4` 109.1 to 113.7 shows about 4.6 s; the exact value is not known.
+pub const EXTRA_ROUND_ZERO_DELAY_TICKS: u64 = 460;
 
-/// Cue when a round ends (07-firmware-analysis 4.5, `D4`: [В] for the end of the bout, [Г] for
-/// the end of a non-final round).
-/// Open question: whether a non-final round end sounds the same cue is unconfirmed.
-pub const ROUND_END_CUE: Option<SoundCue> = Some(SoundCue::Stop);
+/// A cancel that takes the count below the limit clears a decided loss and the votes go live again.
+/// Open question: not recorded.
+pub const PENALTY_CANCEL_LIFTS_LOSS: bool = true;
 
-/// `LastSeconds` sounds after a decrement to a time in `1..LAST_SECONDS_BELOW` seconds
-/// (07-firmware-analysis 4.5, `D8`: [Ф] for the threshold, [Г] for the lower end).
-/// Open question: whether 0 also sounds; the default is that it does not.
-pub const LAST_SECONDS_BELOW: u16 = 12;
+/// Points still change the cells after a decided loss; the votes stay fixed.
+/// Open question: not recorded.
+pub const POINTS_ACCEPTED_AFTER_LOSS: bool = true;
+
+/// While a loss holds, a penalty that would take the winner over the limit too. `false`: it is
+/// refused as `Finished`, so that one side is ever over the limit, the rules layer can read the loss
+/// from a single frame, and `true` would leave it reading Red first.
+/// Open question: not recorded.
+pub const OPPONENT_CAN_LOSE_AFTER_LOSS: bool = false;
+
+/// Doctor, equipment and technical pause can start during a break, freezing its countdown.
+/// Open question: not recorded; the journal only rules them out of a pause.
+pub const EXTRA_TIMERS_IN_BREAK: bool = true;
 
 /// The manual's Старт is firmware key 20h. Only stage 2b and the emulator's button labels read this.
 /// Open question: the manual says Старт starts the round, 07-firmware-analysis 6 tentatively put
@@ -38,73 +102,20 @@ pub const LAST_SECONDS_BELOW: u16 = 12;
 /// board; the extract lost the icons.
 pub const START_IS_FIRMWARE_20H: bool = true;
 
-/// `Start` during a break ends the break and starts the next round.
-/// Open question: for the next round the manual says "also press Старт" without saying whether
-/// the break must end first.
-pub const START_SKIPS_BREAK: bool = true;
-
-/// `Start` after the bout has finished begins a new bout (07-firmware-analysis 8,
-/// "до нажатия Пуск/Стоп, потом сброс").
-/// Open question: which of the two lost-icon buttons does this on a device is unconfirmed.
-pub const START_AFTER_FINISH_RESETS: bool = true;
-
 /// Judges' points count while the timer is stopped in `Setup`, `Ready` and `Break`
 /// (07-firmware-analysis 8: points are rejected only during a pause, marked [Ф]).
-/// Open question: whether `Ready` and `Break` accept points on a device is unconfirmed [Г].
+/// Open question: capture check 4.
 pub const POINTS_ACCEPTED_WHEN_TIMER_STOPPED: bool = true;
 
-/// The handset whose presses are remarks and warnings, not points: the referee's.
-/// Open question: 07-firmware-analysis 6 only shows that they reach DA3 from DA4; the handset
-/// number is confirmed at hardware capture.
-pub const PENALTY_HANDSET: u8 = 5;
-
-/// Which button of the penalty handset gives a remark.
-/// Open question: confirmed at hardware capture.
-pub const REFEREE_REMARK_VALUE: u8 = 1;
-
-/// Which button of the penalty handset gives a warning.
-/// Open question: confirmed at hardware capture.
-pub const REFEREE_WARNING_VALUE: u8 = 2;
-
-/// `BoutState::votes` follows every scoring change during a round (frame fields 18-20).
-/// Open question: whether the device refreshes those fields during a round or only at its end [Г].
-pub const VOTES_UPDATED_LIVE: bool = true;
-
-/// The round number on the board during an extra round (07-firmware-analysis 8 [Ф], "раунд = 1").
-/// Open question: read from the firmware only, not yet seen on a device.
-pub const EXTRA_ROUND_DISPLAY_NUMBER: u8 = 1;
-
-/// The main timer in a first-technical round.
-/// Open question: 07-firmware-analysis 8 [В] says only that the bout ends when votes diverge;
-/// whether a clock runs meanwhile is unknown. If it does, it counts up from 0:00.
-pub const FIRST_TECHNICAL_TIMER_RUNS: bool = false;
-
 /// `Start` of a first-technical round clears the board.
-/// Open question: the manual names zeroing only for the extra round; without it a 1-3-0 tie
-/// carries over and one more judge would finish.
+/// Open question: the manual names zeroing only for the extra round; `03-sparring-4` reached it with
+/// a board already zero.
 pub const FIRST_TECHNICAL_ZEROES_BOARD: bool = true;
 
-/// First technical ends as soon as `decide` on the cumulative cards has a winner, also through a
-/// warning, a third remark or a cancel. Documents the behaviour; no code reads it.
-/// Open question: 09-judging-rules 2.1 (T32) says at least two judges simultaneously and gives no
-/// window; 07-firmware-analysis 8 says the bout ends when votes diverge.
-pub const FIRST_TECHNICAL_FINISH_IS_CUMULATIVE: bool = true;
-
-/// Ticks between the 9 and 0 changes of the round number in a first-technical round.
-/// Open question: the manual gives "номер раунда меняется 0/9" but not the speed [Г].
-pub const FIRST_TECHNICAL_ROUND_TOGGLE_TICKS: u64 = 50;
-
-/// Remarks and warnings survive the zeroing of the board before extra time.
-/// Open question: T40 a.v and ФЛ24 п. 10 say they are not carried; the device's behaviour is
-/// unknown (09-judging-rules 10), hardware capture decides.
-pub const PENALTIES_CARRY_INTO_EXTRA_TIME: bool = false;
-
-/// How the device keeps its point cells: `Raw` leaves penalties out of them. The rules layer takes
-/// it as an argument; stage 2b passes this.
-/// Open question: 07-firmware-analysis 8 says the firmware subtracts in the comparison and 4.3 lists
-/// points and remarks apart, but the spec's "система в минус не уходит" may mean the cells or only
-/// the comparison; hardware capture decides.
-pub const DEVICE_POINT_STORAGE: DevicePointStorage = DevicePointStorage::Raw;
+/// Ticks a press stays in its cell in a first-technical round before it clears itself.
+/// Open question: capture check 7. About 1 s shown in `03-sparring-4` 220.0 to 221.0; 0.3 s apart
+/// ended the bout at 249.4 to 249.7.
+pub const FIRST_TECHNICAL_WINDOW_TICKS: u64 = 100;
 
 /// What each handset button does, by scoring level and button.
 /// Open question: the old press model read the buttons as 0.5, 1.0, 0 (03, handset labels); that

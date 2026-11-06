@@ -28,6 +28,16 @@ fn any_tul_button() -> impl Strategy<Value = TulButton> {
     select(vec![TulButton::B1, TulButton::B2, TulButton::B3])
 }
 
+/// The + and − panel buttons.
+fn any_penalty_input() -> impl Strategy<Value = Input> {
+    let kind = select(vec![PenaltyKind::Remark, PenaltyKind::Warning]);
+    (any_side(), kind, any::<bool>()).prop_map(|(side, kind, cancel)| Input::Penalty {
+        side,
+        kind,
+        cancel,
+    })
+}
+
 /// Judge presses, including out-of-range values so `BadValue` paths are exercised.
 fn any_judge_input() -> impl Strategy<Value = Input> {
     let button = prop_oneof![
@@ -58,6 +68,7 @@ fn any_operator_input() -> impl Strategy<Value = OperatorInput> {
 fn any_input() -> impl Strategy<Value = Input> {
     prop_oneof![
         any_judge_input(),
+        any_penalty_input(),
         any_tk_button().prop_map(Input::Timekeeper),
         any_operator_input().prop_map(Input::Operator),
     ]
@@ -77,6 +88,7 @@ fn any_bout_input() -> impl Strategy<Value = Input> {
     ]);
     prop_oneof![
         any_judge_input(),
+        any_penalty_input(),
         timekeeper.prop_map(Input::Timekeeper),
         any_operator_input().prop_map(Input::Operator),
     ]
@@ -191,21 +203,28 @@ proptest! {
     }
 }
 
-/// The operator's way through any bout: `Start` wherever it is due, judges pressing in first
-/// technical.
+/// The operator's way through any bout: `Start` wherever it is due, also to clear a bout stopped
+/// with no result, judges pressing in first technical, `Stop` where a decided loss has no clock left
+/// to run out.
 fn drive_to_the_end(e: &mut Engine) -> bool {
     for _ in 0..30 {
-        if e.phase() == Phase::Finished {
+        if e.phase() == Phase::Finished && e.outcome().is_some() {
             return true;
         }
         e.advance(step_to(e, 7_000));
-        if matches!(
-            e.phase(),
-            Phase::Setup | Phase::Ready | Phase::Break | Phase::Paused { .. } | Phase::Awaiting(_)
-        ) {
+        let start_due = match e.phase() {
+            Phase::Running => false,
+            Phase::Finished => e.outcome().is_none(),
+            _ => true,
+        };
+        if start_due {
             e.apply(Input::Timekeeper(TkButton::Start));
         }
         if e.phase() == Phase::Running && e.state().round_kind == RoundKind::FirstTechnical {
+            if e.outcome().is_some() {
+                e.apply(Input::Timekeeper(TkButton::Stop));
+                continue;
+            }
             // Three judges: one card may hold a lead too large to overtake here.
             for judge in [1, 2, 3] {
                 e.apply(Input::Judge {
@@ -218,7 +237,7 @@ fn drive_to_the_end(e: &mut Engine) -> bool {
             }
         }
     }
-    e.phase() == Phase::Finished
+    e.phase() == Phase::Finished && e.outcome().is_some()
 }
 
 proptest! {
@@ -235,7 +254,6 @@ proptest! {
                 e.advance(step_to(&e, 50));
             }
             prop_assert!(drive_to_the_end(&mut e));
-            prop_assert!(e.outcome().is_some());
         }
     }
 }

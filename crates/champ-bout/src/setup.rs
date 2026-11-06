@@ -66,23 +66,24 @@ pub struct ExtraTimerPreset {
 }
 
 impl ExtraTimerPreset {
-    /// Board indicator: "9 ED": E is the equipment digit, D the doctor digit (1 = 60 s, 2 = 120 s).
+    /// Service board indicator "9ED": E is the equipment digit, D the doctor digit (1 = 60 s,
+    /// 2 = 120 s).
     pub fn indicator(self) -> &'static str {
         match (self.equipment_seconds, self.doctor_seconds) {
-            (60, 60) => "9 11",
-            (60, 120) => "9 12",
-            (120, 60) => "9 21",
-            (120, 120) => "9 22",
-            _ => "9 00",
+            (60, 60) => "911",
+            (60, 120) => "912",
+            (120, 60) => "921",
+            (120, 120) => "922",
+            _ => "900",
         }
     }
 }
 
-/// F3 cycle order, as (equipment, doctor), from the manual.
+/// F3 cycle order, as (equipment, doctor), from the capture's journal 16:17.
 pub const EXTRA_TIMER_PRESETS: [ExtraTimerPreset; 4] = [
     ExtraTimerPreset {
-        equipment_seconds: 120,
-        doctor_seconds: 120,
+        equipment_seconds: 60,
+        doctor_seconds: 60,
     },
     ExtraTimerPreset {
         equipment_seconds: 120,
@@ -93,8 +94,8 @@ pub const EXTRA_TIMER_PRESETS: [ExtraTimerPreset; 4] = [
         doctor_seconds: 120,
     },
     ExtraTimerPreset {
-        equipment_seconds: 60,
-        doctor_seconds: 60,
+        equipment_seconds: 120,
+        doctor_seconds: 120,
     },
 ];
 
@@ -278,7 +279,7 @@ mod tests {
         );
         assert_eq!(
             EXTRA_TIMER_PRESETS.map(|p| p.indicator()),
-            ["9 22", "9 21", "9 12", "9 11"]
+            ["911", "921", "912", "922"]
         );
         assert_eq!(EXTRA_TIMER_PRESETS[2].doctor_seconds, 120);
         assert_eq!(
@@ -287,7 +288,7 @@ mod tests {
                 doctor_seconds: 30
             }
             .indicator(),
-            "9 00"
+            "900"
         );
     }
 
@@ -312,7 +313,7 @@ mod tests {
         assert_eq!(s.team.missing_member_penalty, 5);
         assert_eq!(s.tuls_per_meeting, 1);
         assert_eq!(s.break_seconds, BREAK_SECONDS_FULL);
-        assert_eq!(s.extra_timers, EXTRA_TIMER_PRESETS[3]);
+        assert_eq!(s.extra_timers, EXTRA_TIMER_PRESETS[0]);
     }
 
     #[test]

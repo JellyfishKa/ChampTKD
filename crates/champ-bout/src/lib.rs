@@ -41,8 +41,8 @@ pub const CRATE_NAME: &str = env!("CARGO_PKG_NAME");
 #[cfg(test)]
 pub(crate) mod test_support {
     use crate::{
-        BoutSetup, Engine, IgnoreReason, Input, JudgeButton, JudgeId, Output, Side, TkButton,
-        ROUND_PRESETS,
+        BoutSetup, Engine, IgnoreReason, Input, JudgeButton, JudgeId, Output, PenaltyKind, Side,
+        TkButton, ROUND_PRESETS,
     };
 
     /// 2:00 x 2 sparring.
@@ -59,6 +59,24 @@ pub(crate) mod test_support {
         e.apply(Input::Judge {
             judge: JudgeId::new(j).unwrap(),
             button: JudgeButton::Point { side, value },
+        })
+    }
+
+    /// The + button of a remark.
+    pub(crate) fn rk(e: &mut Engine, side: Side) -> Vec<Output> {
+        e.apply(Input::Penalty {
+            side,
+            kind: PenaltyKind::Remark,
+            cancel: false,
+        })
+    }
+
+    /// The + button of a warning.
+    pub(crate) fn wn(e: &mut Engine, side: Side) -> Vec<Output> {
+        e.apply(Input::Penalty {
+            side,
+            kind: PenaltyKind::Warning,
+            cancel: false,
         })
     }
 

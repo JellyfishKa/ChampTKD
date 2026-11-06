@@ -32,7 +32,7 @@ pub struct ManualDevice {
 }
 
 impl ManualDevice {
-    /// Connected at once: the queue holds the link event and the power-on frame (ruling T12a).
+    /// Connected at once: the queue holds the link event and the idle frame.
     pub fn new(setup: BoutSetup) -> Result<ManualDevice, SetupError> {
         let engine = Engine::new(setup)?;
         let mut device = ManualDevice {
@@ -46,7 +46,7 @@ impl ManualDevice {
             .push_back(DeviceEvent::Link(LinkEvent::Connected(device.info())));
         device
             .queue
-            .push_back(DeviceEvent::State(device.engine.power_on_frame()));
+            .push_back(DeviceEvent::State(device.engine.state().clone()));
         Ok(device)
     }
 
@@ -106,7 +106,7 @@ impl JudgingDevice for ManualDevice {
                 self.engine = engine;
                 self.held.clear();
                 self.queue
-                    .push_back(DeviceEvent::State(self.engine.power_on_frame()));
+                    .push_back(DeviceEvent::State(self.engine.state().clone()));
             }
             DeviceCommand::RestoreState(state) => {
                 self.engine.restore(state.clone());
@@ -169,13 +169,13 @@ mod tests {
     }
 
     #[test]
-    fn new_is_connected_and_shows_the_power_on_frame() {
+    fn new_is_connected_and_shows_the_idle_frame() {
         let mut m = sparring();
         assert_eq!(
             drain(&mut m),
             vec![
                 DeviceEvent::Link(LinkEvent::Connected(m.info())),
-                DeviceEvent::State(BoutState::blank(Mode::Sparring)),
+                DeviceEvent::State(crate::engine::start_of_bout_state(m.engine().setup())),
             ]
         );
         assert_eq!(m.info().kind, DeviceKind::Manual);
@@ -209,7 +209,7 @@ mod tests {
             .into_iter()
             .filter(|e| matches!(e, DeviceEvent::State(_)))
             .count();
-        // The power-on frame, Start (the timer flag lights) and the press.
+        // The idle frame, Start (the timer flag lights) and the press.
         assert_eq!(states, 3);
     }
 
@@ -561,12 +561,10 @@ mod tests {
         assert_eq!(m.engine().phase(), Phase::Setup);
         assert_eq!(state.red.points, [0; 5]);
         assert_eq!(state.blue.points, [0; 5]);
-        assert_eq!(state.round, 1);
+        assert_eq!(state.round, ROUND_PRESETS[1].rounds);
         assert_eq!(m.engine().setup().round_seconds, ROUND_PRESETS[1].seconds);
-        assert_eq!(
-            drain(&mut m),
-            vec![DeviceEvent::State(BoutState::blank(Mode::Sparring))]
-        );
+        let idle = state.clone();
+        assert_eq!(drain(&mut m), vec![DeviceEvent::State(idle)]);
     }
 
     #[test]
@@ -661,7 +659,7 @@ mod tests {
         let out = type_zero(&mut m);
         assert_eq!(end_cues(&out), 1);
         assert_eq!(m.engine().phase(), Phase::Break);
-        assert_eq!(m.engine().state().round, 2);
+        assert_eq!(m.engine().state().round, 1);
     }
 
     #[test]
@@ -669,7 +667,6 @@ mod tests {
         let mut m = one_round();
         start(&mut m, 0);
         run_for(&mut m, 6_000);
-        tk(&mut m, TkButton::Start);
         tk(&mut m, TkButton::Start);
         assert_eq!(m.engine().state().round_kind, RoundKind::Extra);
         let out = type_zero(&mut m);
@@ -733,11 +730,12 @@ mod tests {
     }
 
     #[test]
-    fn an_extra_round_typed_to_zero_before_its_start_gets_its_length_back() {
+    fn an_aborted_extra_round_typed_to_zero_gets_its_length_back() {
         let mut m = one_round();
         start(&mut m, 0);
         run_for(&mut m, 6_000);
         tk(&mut m, TkButton::Start);
+        tk(&mut m, TkButton::RoundAbort);
         assert_eq!(m.engine().phase(), Phase::Ready);
         type_zero(&mut m);
         tk(&mut m, TkButton::Start);
@@ -1073,41 +1071,39 @@ mod tests {
         assert_eq!(drain(&mut m).iter().filter(|e| **e == cue).count(), 1);
     }
 
-    // ---- a first-action majority built while it stood still ----
+    // ---- a first-action majority: only an accepted press or the operator's typing decides ----
 
     #[test]
-    fn a_first_action_majority_typed_in_ready_decides_at_its_start() {
+    fn a_first_action_majority_typed_in_ready_decides_at_once() {
         let mut m = sparring();
         tk(&mut m, TkButton::FirstTechnical);
         tk(&mut m, TkButton::Start);
         tk(&mut m, TkButton::RoundAbort);
         assert_eq!(m.engine().phase(), Phase::Ready);
         edit(&mut m, cell(Side::Blue, 1, 1)).unwrap();
-        edit(&mut m, cell(Side::Blue, 2, 1)).unwrap();
         assert_eq!(m.engine().phase(), Phase::Ready);
-        let out = tk(&mut m, TkButton::Start);
+        let out = edit(&mut m, cell(Side::Blue, 2, 1)).unwrap();
         assert_eq!(m.engine().phase(), Phase::Finished);
         assert_eq!(m.engine().outcome(), won(Side::Blue, WinBy::FirstTechnical));
         assert!(out.contains(&Output::Sound(SoundCue::Stop)));
     }
 
     #[test]
-    fn first_action_presses_in_ready_decide_at_its_start() {
+    fn first_action_presses_in_ready_decide_at_once() {
         let mut m = sparring();
         tk(&mut m, TkButton::FirstTechnical);
         tk(&mut m, TkButton::Start);
         tk(&mut m, TkButton::RoundAbort);
         point(&mut m, 1, Side::Red);
-        point(&mut m, 2, Side::Red);
         assert_eq!(m.engine().phase(), Phase::Ready);
-        tk(&mut m, TkButton::Start);
+        point(&mut m, 2, Side::Red);
         assert_eq!(m.engine().outcome(), won(Side::Red, WinBy::FirstTechnical));
     }
 
     #[test]
-    fn a_restored_first_action_decides_at_its_start_as_it_does_on_restore() {
+    fn a_restored_first_action_decides_on_the_next_press_as_it_does_on_restore() {
         // Ruling T6d: a restored majority is finished at once; one vote more in Ready gets there
-        // at the next Start.
+        // with that press.
         let mut state = BoutState::blank(Mode::Sparring);
         state.round_kind = RoundKind::FirstTechnical;
         state.round = 9;
@@ -1117,7 +1113,6 @@ mod tests {
             .unwrap();
         assert_eq!(m.engine().phase(), Phase::Ready);
         point(&mut m, 2, Side::Blue);
-        tk(&mut m, TkButton::Start);
         assert_eq!(m.engine().outcome(), won(Side::Blue, WinBy::FirstTechnical));
 
         state.blue.points[1] = 1;
@@ -1127,15 +1122,14 @@ mod tests {
     }
 
     #[test]
-    fn a_first_action_majority_typed_in_a_pause_decides_when_it_resumes() {
+    fn a_first_action_majority_typed_in_a_pause_decides_at_once() {
         let mut m = sparring();
         tk(&mut m, TkButton::FirstTechnical);
         tk(&mut m, TkButton::Start);
         tk(&mut m, TkButton::Pause);
         edit(&mut m, cell(Side::Red, 1, 1)).unwrap();
-        edit(&mut m, cell(Side::Red, 2, 1)).unwrap();
         assert!(matches!(m.engine().phase(), Phase::Paused { .. }));
-        let out = tk(&mut m, TkButton::Start);
+        let out = edit(&mut m, cell(Side::Red, 2, 1)).unwrap();
         assert_eq!(m.engine().outcome(), won(Side::Red, WinBy::FirstTechnical));
         assert!(out.contains(&Output::Sound(SoundCue::Stop)));
     }

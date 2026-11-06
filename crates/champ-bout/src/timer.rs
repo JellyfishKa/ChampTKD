@@ -1,11 +1,8 @@
 //! Ticks, countdowns, round ends and the new-bout reset.
 
 use crate::decision::{self, FIRST_TECHNICAL_ROUND_NUMBERS};
-use crate::engine::{Engine, ExtraTimerKind, PauseCause, Phase, Resume};
-use crate::guesses::{
-    FIRST_TECHNICAL_ROUND_TOGGLE_TICKS, FIRST_TECHNICAL_TIMER_RUNS, LAST_SECONDS_BELOW,
-    ROUND_END_CUE,
-};
+use crate::engine::{Awaiting, Engine, ExtraTimerKind, PauseCause, Phase, Resume};
+use crate::guesses::{FIRST_TECHNICAL_ROUND_TOGGLE_TICKS, ROUND_END_CUE, TIMED_WIN_END_CUE};
 use crate::input::Output;
 use crate::team;
 use crate::traditional;
@@ -14,14 +11,12 @@ use crate::types::{ClockTime, Mode, RoundKind, SoundCue, TICKS_PER_SECOND};
 /// One firmware tick. Does nothing but move `now` unless a timer is running (ruling T3a).
 pub(crate) fn tick(e: &mut Engine, out: &mut Vec<Output>) {
     e.now.0 += 1;
-    if e.phase == Phase::Break && e.state.timer == ClockTime::ZERO {
-        // A break with nothing on the clock (zero-length, or restored at 0:00) has already ended.
-        to_ready(e);
+    if e.phase == Phase::Break && e.break_left == 0 {
+        // A break with nothing left (zero-length, or typed to 0:00) has already ended.
+        end_break(e);
         return;
     }
-    if e.phase == Phase::Running && e.state.round_kind == RoundKind::FirstTechnical {
-        toggle_first_technical_round(e);
-    }
+    tick_extra_time_waits(e);
     if !is_counting(e) {
         return;
     }
@@ -44,7 +39,31 @@ pub(crate) fn tick(e: &mut Engine, out: &mut Vec<Output>) {
     }
 }
 
-/// The board alternates the two round numbers while the first technical action runs.
+/// What counts in ticks around extra time: the zeroing of the board in the wait for the extra round,
+/// the alternating number of the wait for the first technical (personal sparring), and the press
+/// windows of a first-technical round, also while it stands in `Ready`.
+fn tick_extra_time_waits(e: &mut Engine) {
+    match e.phase {
+        Phase::Awaiting(Awaiting::ExtraRound) => {
+            if let Some(left) = e.extra_round_zero_ticks {
+                let left = left.saturating_sub(1);
+                e.extra_round_zero_ticks = (left > 0).then_some(left);
+                if left == 0 {
+                    decision::zero_board_in_the_wait(e);
+                }
+            }
+        }
+        Phase::Awaiting(Awaiting::FirstTechnical) if e.state.mode == Mode::Sparring => {
+            toggle_first_technical_round(e)
+        }
+        Phase::Running | Phase::Ready if e.state.round_kind == RoundKind::FirstTechnical => {
+            decision::tick_first_technical_windows(e)
+        }
+        _ => {}
+    }
+}
+
+/// The board alternates the two round numbers while the first technical action waits.
 fn toggle_first_technical_round(e: &mut Engine) {
     e.round_toggle_ticks += 1;
     if e.round_toggle_ticks >= FIRST_TECHNICAL_ROUND_TOGGLE_TICKS {
@@ -55,17 +74,14 @@ fn toggle_first_technical_round(e: &mut Engine) {
 }
 
 /// Whether a timer runs. A countdown stops at 0:00 and never runs in tul-like modes (ruling T3b),
-/// except the count-up of a traditional team's stopwatch;
-/// a first-technical round has no countdown, only the count-up of `FIRST_TECHNICAL_TIMER_RUNS`.
+/// except the count-up of a traditional team's stopwatch; a first-technical round has no clock.
 fn is_counting(e: &Engine) -> bool {
     match e.phase {
         Phase::Running if e.state.mode == Mode::TraditionalSparring => traditional::is_running(e),
         Phase::Running => {
             !e.state.mode.is_tul_like()
-                && match e.state.round_kind {
-                    RoundKind::FirstTechnical => FIRST_TECHNICAL_TIMER_RUNS,
-                    RoundKind::Regular | RoundKind::Extra => e.state.timer != ClockTime::ZERO,
-                }
+                && e.state.round_kind != RoundKind::FirstTechnical
+                && e.state.timer != ClockTime::ZERO
         }
         Phase::Break => true,
         Phase::Paused {
@@ -76,29 +92,18 @@ fn is_counting(e: &Engine) -> bool {
     }
 }
 
-fn decrement_timer(e: &mut Engine) -> u16 {
+fn round_second(e: &mut Engine, out: &mut Vec<Output>) {
     let left = e.state.timer.total_seconds().saturating_sub(1);
     e.state.timer = ClockTime::from_seconds(left);
-    left
-}
-
-fn round_second(e: &mut Engine, out: &mut Vec<Output>) {
-    if e.state.round_kind == RoundKind::FirstTechnical {
-        e.state.timer = ClockTime::from_seconds(e.state.timer.total_seconds() + 1);
-        return;
-    }
-    let left = decrement_timer(e);
-    if (1..LAST_SECONDS_BELOW).contains(&left) {
-        out.push(Output::Sound(SoundCue::LastSeconds));
-    }
     if left == 0 {
         end_round(e, out);
     }
 }
 
 fn break_second(e: &mut Engine) {
-    if decrement_timer(e) == 0 {
-        to_ready(e);
+    e.break_left = e.break_left.saturating_sub(1);
+    if e.break_left == 0 {
+        end_break(e);
     }
 }
 
@@ -147,24 +152,46 @@ pub(crate) fn end_round(e: &mut Engine, out: &mut Vec<Output>) {
     if e.state.mode == Mode::TeamSparring {
         return team::end_of_fight(e, out);
     }
-    if let Some(cue) = ROUND_END_CUE {
-        out.push(Output::Sound(cue));
+    if e.outcome.is_some() {
+        // A loss by penalties decided earlier: the time only closes it (03-sparring-5).
+        e.state.flags.main_timer_running = false;
+        e.phase = Phase::Finished;
+        out.extend(TIMED_WIN_END_CUE.map(Output::Sound));
+        return;
     }
     if e.state.round_kind == RoundKind::Regular && e.state.round < e.setup.rounds {
+        out.extend(ROUND_END_CUE.map(Output::Sound));
         to_break(e);
-    } else {
-        decision::end_of_last_round(e);
+        return;
     }
+    let cue = if decision::decide(decision::votes(&e.state)).is_some() {
+        TIMED_WIN_END_CUE
+    } else {
+        ROUND_END_CUE
+    };
+    out.extend(cue.map(Output::Sound));
+    decision::end_of_last_round(e);
 }
 
-/// The round is over and more follow: the next number and the break on the board.
+/// The round is over and more follow. The board shows 0:00 and the same round; the countdown is
+/// private (03-sparring-2 198.4 to 204.9).
 pub(crate) fn to_break(e: &mut Engine) {
-    e.state.round += 1;
-    e.state.timer = ClockTime::from_seconds(e.setup.break_seconds);
+    e.state.timer = ClockTime::ZERO;
+    e.break_left = e.setup.break_seconds;
     e.state.flags.in_break = true;
     e.state.flags.main_timer_running = true;
     e.sub_second = 0;
     e.phase = Phase::Break;
+}
+
+/// A break is over: the next round's number, waiting for `Start`. A tul-like board reaches a break
+/// only through a restored snapshot and counts its tuls, not its breaks.
+pub(crate) fn end_break(e: &mut Engine) {
+    if !e.state.mode.is_tul_like() {
+        e.state.round = e.state.round.saturating_add(1);
+    }
+    e.break_left = 0;
+    to_ready(e);
 }
 
 /// Ends a break or an aborted round: wait for `Start` with the round length on the board.
@@ -175,7 +202,7 @@ pub(crate) fn to_ready(e: &mut Engine) {
     e.phase = Phase::Ready;
 }
 
-/// New bout with the same setup. `now` keeps running.
+/// New bout with the same setup, as the tul-like modes clear it. `now` keeps running.
 pub(crate) fn reset_bout(e: &mut Engine, out: &mut Vec<Output>) {
     out.push(Output::Sound(SoundCue::Stop));
     e.new_bout();
@@ -184,7 +211,7 @@ pub(crate) fn reset_bout(e: &mut Engine, out: &mut Vec<Output>) {
 #[cfg(test)]
 mod tests {
     use crate::engine::*;
-    use crate::guesses::START_SKIPS_BREAK;
+    use crate::guesses::{ROUND_END_CUE, ROUND_START_CUE, START_SKIPS_BREAK};
     use crate::input::*;
     use crate::rule_timers::RuleTimerKind;
     use crate::setup::*;
@@ -273,7 +300,7 @@ mod tests {
     fn start_sends_the_round_start_cue() {
         let mut e = eng();
         let out = tk(&mut e, TkButton::Start);
-        assert_eq!(count_sound(&out, SoundCue::RoundStart), 1);
+        assert_eq!(count_sound(&out, ROUND_START_CUE.unwrap()), 1);
     }
 
     #[test]
@@ -301,7 +328,7 @@ mod tests {
         let out = tk(&mut e, TkButton::Start);
         assert_eq!(e.phase(), Phase::Running);
         assert!(e.state().flags.main_timer_running);
-        assert_eq!(count_sound(&out, SoundCue::RoundStart), 0);
+        assert_eq!(count_sound(&out, ROUND_START_CUE.unwrap()), 0);
         e.advance(Ticks(1600));
         assert_eq!(e.state().timer, time(1, 54));
     }
@@ -329,26 +356,11 @@ mod tests {
     }
 
     #[test]
-    fn last_seconds_cue_from_eleven() {
+    fn personal_sparring_has_no_last_seconds_cue() {
         let mut e = eng();
         tk(&mut e, TkButton::Start);
         let out = e.advance(Ticks(120 * 100));
-        assert_eq!(count_sound(&out, SoundCue::LastSeconds), 11);
-    }
-
-    #[test]
-    fn last_seconds_cue_starts_exactly_at_eleven_and_not_in_break() {
-        let mut e = eng();
-        tk(&mut e, TkButton::Start);
-        let quiet = e.advance(Ticks(108 * 100));
-        assert_eq!(e.state().timer, time(0, 12));
-        assert_eq!(count_sound(&quiet, SoundCue::LastSeconds), 0);
-        let first = e.advance(Ticks(109 * 100));
-        assert_eq!(e.state().timer, time(0, 11));
-        assert_eq!(count_sound(&first, SoundCue::LastSeconds), 1);
-        e.advance(Ticks(12_000));
-        let in_break = e.advance(Ticks(18_000));
-        assert_eq!(count_sound(&in_break, SoundCue::LastSeconds), 0);
+        assert_eq!(count_sound(&out, SoundCue::LastSeconds), 0);
     }
 
     // ---- round end, break ----
@@ -358,14 +370,17 @@ mod tests {
         let mut e = eng();
         tk(&mut e, TkButton::Start);
         let out = e.advance(Ticks(12_000));
-        assert!(out.contains(&Output::Sound(SoundCue::Stop)));
+        assert_eq!(count_sound(&out, ROUND_END_CUE.unwrap()), 1);
+        assert_eq!(count_sound(&out, SoundCue::Stop), 0);
         assert_eq!(e.phase(), Phase::Break);
-        assert_eq!(e.state().round, 2);
+        assert_eq!(e.state().round, 1);
         assert!(e.state().flags.in_break);
         assert!(e.state().flags.main_timer_running);
-        assert_eq!(e.state().timer, time(1, 0));
+        assert_eq!(e.state().timer, ClockTime::ZERO);
+        assert_eq!(e.break_remaining(), 60);
         e.advance(Ticks(18_000));
         assert_eq!(e.phase(), Phase::Ready);
+        assert_eq!(e.state().round, 2);
         assert_eq!(e.state().timer, time(2, 0));
         assert!(!e.state().flags.in_break);
         assert!(!e.state().flags.main_timer_running);
@@ -376,7 +391,7 @@ mod tests {
         let mut e = Engine::new(BoutSetup::sparring(ROUND_PRESETS[5])).unwrap(); // 1:00 x 1
         tk(&mut e, TkButton::Start);
         let out = e.advance(Ticks(6_000));
-        assert_eq!(count_sound(&out, SoundCue::Stop), 1);
+        assert_eq!(count_sound(&out, ROUND_END_CUE.unwrap()), 1);
         assert_eq!(e.phase(), Phase::Awaiting(Awaiting::ExtraRound));
         assert_eq!(e.outcome(), None);
         assert_eq!(e.state().round, 1);
@@ -415,7 +430,8 @@ mod tests {
         assert_eq!(e.state().timer, time(2, 0));
         assert!(!e.state().flags.in_break);
         assert!(e.state().flags.main_timer_running);
-        assert_eq!(count_sound(&out, SoundCue::RoundStart), 1);
+        assert_eq!(count_sound(&out, ROUND_START_CUE.unwrap()), 1);
+        assert_eq!(e.state().round, 2);
         assert_eq!(count_state_changes(&out), 1);
     }
 
@@ -442,9 +458,13 @@ mod tests {
         e.advance(Ticks(1_000));
         let out = tk(&mut e, TkButton::Stop);
         assert!(out.contains(&Output::Sound(SoundCue::Stop)));
-        assert_eq!(e.phase(), Phase::Setup);
+        assert_eq!(e.phase(), Phase::Finished);
         assert_eq!(e.outcome(), None);
         assert_eq!(e.state().round, 1);
+        assert_eq!(e.state().timer, time(1, 50));
+        tk(&mut e, TkButton::Stop);
+        assert_eq!(e.phase(), Phase::Setup);
+        assert_eq!(e.state().round, 2);
         assert_eq!(e.state().timer, time(2, 0));
         assert!(matches!(
             tk(&mut e, TkButton::Stop)[0],
@@ -487,12 +507,13 @@ mod tests {
             let now = e.now();
             let out = tk(&mut e, TkButton::Stop);
             assert_eq!(count_sound(&out, SoundCue::Stop), 1);
-            assert_eq!(e.phase(), Phase::Setup);
+            assert_eq!(e.phase(), Phase::Finished);
             assert_eq!(e.extra_timer(), None);
             assert_eq!(e.now(), now);
-            let mut fresh = BoutState::blank(Mode::Sparring);
-            fresh.timer = e.state().timer;
-            assert_eq!(e.state(), &fresh);
+            let out = tk(&mut e, TkButton::Stop);
+            assert_eq!(count_sound(&out, SoundCue::Stop), 0);
+            assert_eq!(e.phase(), Phase::Setup);
+            assert_eq!(e.state(), &e.fresh_state());
         }
     }
 
@@ -506,6 +527,8 @@ mod tests {
             side: Side::Red,
         }));
         e.advance(Ticks(1_000));
+        tk(&mut e, TkButton::Stop);
+        assert_eq!(e.state().red.points[0], 5); // the board stays until the next press
         tk(&mut e, TkButton::Stop);
         assert_eq!(e.state().red.points, [0; JUDGE_COUNT]);
         e.apply(Input::Operator(OperatorInput::RuleTimer {
@@ -596,18 +619,20 @@ mod tests {
         let mut e = eng();
         tk(&mut e, TkButton::Start);
         e.advance(Ticks(12_000));
-        e.advance(Ticks(13_000)); // break at 0:50
+        e.advance(Ticks(13_000)); // 50 s of break left
         tk(&mut e, TkButton::Doctor);
         e.advance(Ticks(20_000));
-        assert_eq!(e.state().timer, time(0, 50));
+        assert_eq!(e.break_remaining(), 50);
+        assert_eq!(e.state().timer, ClockTime::ZERO);
         assert!(e.state().flags.in_break);
         tk(&mut e, TkButton::Start);
         assert_eq!(e.phase(), Phase::Break);
         e.advance(Ticks(24_900));
         assert_eq!(e.phase(), Phase::Break);
-        assert_eq!(e.state().timer, time(0, 1));
+        assert_eq!(e.break_remaining(), 1);
         e.advance(Ticks(25_000));
         assert_eq!(e.phase(), Phase::Ready); // 50 s of break remained after the resume at tick 20 000
+        assert_eq!(e.state().round, 2);
     }
 
     #[test]
@@ -651,11 +676,10 @@ mod tests {
     }
 
     #[test]
-    fn extra_timer_from_button_pause_keeps_resume_target() {
+    fn extra_timer_needs_running_time() {
         let mut e = eng();
         tk(&mut e, TkButton::Start);
         e.advance(Ticks(12_000));
-        tk(&mut e, TkButton::Pause);
         tk(&mut e, TkButton::TechPause);
         assert_eq!(
             e.phase(),
@@ -664,6 +688,15 @@ mod tests {
                 resume_to: Resume::Break
             }
         );
+        let mut e = eng();
+        tk(&mut e, TkButton::Start);
+        e.advance(Ticks(12_000));
+        tk(&mut e, TkButton::Pause);
+        assert_eq!(
+            reason(&tk(&mut e, TkButton::TechPause)),
+            IgnoreReason::Paused
+        );
+        assert_eq!(e.phase(), paused_button(Resume::Break));
     }
 
     #[test]
@@ -835,9 +868,9 @@ mod tests {
         tk(&mut e, TkButton::F4);
         assert_eq!(e.setup().break_seconds, 60);
 
-        assert_eq!(e.setup().extra_timers.indicator(), "9 11");
+        assert_eq!(e.setup().extra_timers.indicator(), "911");
         tk(&mut e, TkButton::F3);
-        assert_eq!(e.setup().extra_timers.indicator(), "9 22");
+        assert_eq!(e.setup().extra_timers.indicator(), "921");
 
         tk(&mut e, TkButton::Start);
         for b in [TkButton::F1, TkButton::F2, TkButton::F3, TkButton::F4] {
@@ -996,14 +1029,17 @@ mod tests {
     }
 
     #[test]
-    fn restored_break_at_zero_does_not_hang() {
+    fn a_restored_break_runs_its_length_and_moves_on() {
         let mut s = restored_state(ClockTime::ZERO);
+        s.round = 1;
         s.flags.in_break = true;
         let mut e = eng();
         e.restore(s);
+        assert_eq!(e.break_remaining(), 60);
         tk(&mut e, TkButton::Start);
-        e.advance(after(&e, 1));
+        e.advance(after(&e, 6_000));
         assert_eq!(e.phase(), Phase::Ready);
+        assert_eq!(e.state().round, 2);
         assert_eq!(e.state().timer, time(2, 0));
     }
 
@@ -1131,11 +1167,13 @@ mod tests {
         assert!(out.contains(&Output::StateChanged(e.state().clone())));
         let out = tk(&mut e, TkButton::Start); // ignored
         assert_eq!(count_state_changes(&out), 0);
-        let out = tk(&mut e, TkButton::Stop); // new state and a sound
+        let out = tk(&mut e, TkButton::Stop); // the running flag and a sound
+        assert_eq!(count_state_changes(&out), 1);
+        let out = tk(&mut e, TkButton::Stop); // the new bout's board
         assert_eq!(count_state_changes(&out), 1);
         let out = tk(&mut e, TkButton::F3); // setup only: the board is unchanged
         assert_eq!(out, vec![]);
-        assert_eq!(e.setup().extra_timers.indicator(), "9 22");
+        assert_eq!(e.setup().extra_timers.indicator(), "921");
     }
 
     #[test]
@@ -1149,6 +1187,11 @@ mod tests {
             Some(&Output::StateChanged({
                 let mut s = BoutState::blank(Mode::Sparring);
                 s.timer = time(1, 57);
+                s.votes = Votes {
+                    red: 0,
+                    draw: 4,
+                    blue: 0,
+                };
                 s.flags.main_timer_running = true;
                 s
             }))

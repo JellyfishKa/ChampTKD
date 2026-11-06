@@ -1,11 +1,11 @@
-//! Referee handset: remarks and warnings, and the penalty disqualification.
+//! Panel buttons: remarks and warnings, and the penalty disqualification.
 
 use serde::{Deserialize, Serialize};
 
 use crate::decision;
 use crate::engine::{Engine, Outcome, Phase, WinBy};
-use crate::guesses::{REFEREE_REMARK_VALUE, REFEREE_WARNING_VALUE};
-use crate::input::{IgnoreReason, JudgeButton, Output};
+use crate::guesses::OPPONENT_CAN_LOSE_AFTER_LOSS;
+use crate::input::{IgnoreReason, Output};
 use crate::setup::RuleSet;
 use crate::team;
 use crate::types::{Mode, Side, SoundCue, Votes};
@@ -50,35 +50,30 @@ pub fn disqualification_reason(_remarks: u8, warnings: u8) -> WinBy {
     }
 }
 
-/// A press of the referee handset in a sparring mode.
-pub(crate) fn on_referee(
+/// A + or − panel button (03-sparring-2).
+pub(crate) fn on_panel(
     e: &mut Engine,
-    button: &JudgeButton,
+    side: Side,
+    kind: PenaltyKind,
+    cancel: bool,
     out: &mut Vec<Output>,
 ) -> Result<(), IgnoreReason> {
-    let (side, value, delta) = match *button {
-        JudgeButton::Point { side, value } => (side, value, 1),
-        JudgeButton::Cancel { side, value } => (side, value, -1),
-        JudgeButton::Tul { .. } | JudgeButton::TulCancel { .. } => {
-            return Err(IgnoreReason::NotInThisMode)
-        }
-    };
-    let kind = match value {
-        REFEREE_REMARK_VALUE => PenaltyKind::Remark,
-        REFEREE_WARNING_VALUE => PenaltyKind::Warning,
-        _ => return Err(IgnoreReason::BadValue),
-    };
+    if e.state.mode.is_tul_like() {
+        return Err(IgnoreReason::NotInThisMode);
+    }
     match e.phase {
         Phase::Paused { .. } => Err(IgnoreReason::Paused),
         Phase::Awaiting(_) => Err(IgnoreReason::NotInThisPhase),
         Phase::Finished => Err(IgnoreReason::Finished),
         Phase::Setup | Phase::Ready | Phase::Running | Phase::Break => {
-            penalty(e, side, kind, delta, out)
+            penalty(e, side, kind, if cancel { -1 } else { 1 }, out)
         }
     }
 }
 
-/// Adds (`delta > 0`) or takes back one remark or warning; a disqualifying addition ends the bout.
+/// Adds (`delta > 0`) or takes back one remark or warning. In a team fight a disqualifying addition
+/// closes the fight (the third warning was not recorded there); in personal sparring it decides the
+/// bout at once and the clock runs on until `Stop` (03-sparring-5).
 pub(crate) fn penalty(
     e: &mut Engine,
     side: Side,
@@ -86,10 +81,11 @@ pub(crate) fn penalty(
     delta: i8,
     out: &mut Vec<Output>,
 ) -> Result<(), IgnoreReason> {
-    let s = e.state.side_mut(side);
+    let s = e.state.side(side);
+    let (mut remarks, mut warnings) = (s.remarks, s.warnings);
     let counter = match kind {
-        PenaltyKind::Remark => &mut s.remarks,
-        PenaltyKind::Warning => &mut s.warnings,
+        PenaltyKind::Remark => &mut remarks,
+        PenaltyKind::Warning => &mut warnings,
     };
     if delta > 0 {
         if *counter >= COUNTER_CAP {
@@ -102,17 +98,19 @@ pub(crate) fn penalty(
         }
         *counter -= 1;
     }
-    let (remarks, warnings) = (s.remarks, s.warnings);
-    if delta > 0 && penalty_disqualifies(e.setup.rules, remarks, warnings) {
-        let by = disqualification_reason(remarks, warnings);
-        if e.state.mode == Mode::TeamSparring {
-            team::fighter_lost(e, side, by);
-        } else {
-            disqualify(e, side, by);
-        }
+    let disqualifies = delta > 0 && penalty_disqualifies(e.setup.rules, remarks, warnings);
+    let the_winner = decision::loss_holds(e) && e.outcome.is_some_and(|o| o.winner == side);
+    if !OPPONENT_CAN_LOSE_AFTER_LOSS && the_winner && disqualifies {
+        return Err(IgnoreReason::Finished);
+    }
+    let s = e.state.side_mut(side);
+    s.remarks = remarks;
+    s.warnings = warnings;
+    if e.state.mode == Mode::TeamSparring && disqualifies {
+        team::fighter_lost(e, side, disqualification_reason(remarks, warnings));
         out.push(Output::Sound(SoundCue::Stop));
     } else {
-        decision::after_scoring_change(e, out);
+        decision::after_scoring_change(e);
     }
     Ok(())
 }
@@ -172,25 +170,17 @@ pub(crate) fn disqualify(e: &mut Engine, loser: Side, by: WinBy) {
 mod tests {
     use super::*;
     use crate::engine::{Awaiting, PauseCause, Resume};
-    use crate::guesses::PENALTY_HANDSET;
     use crate::input::{Input, OperatorInput, TkButton};
     use crate::setup::{BoutSetup, ROUND_PRESETS};
-    use crate::test_support::{eng, pt, reason, tk};
-    use crate::types::{BoutState, ClockTime, JudgeId, RoundKind, Ticks};
+    use crate::test_support::{eng, pt, reason, rk, tk, wn};
+    use crate::types::{BoutState, ClockTime, RoundKind, Ticks};
 
-    fn press(e: &mut Engine, button: JudgeButton) -> Vec<Output> {
-        e.apply(Input::Judge {
-            judge: JudgeId::new(PENALTY_HANDSET).unwrap(),
-            button,
+    fn take_back(e: &mut Engine, side: Side, kind: PenaltyKind) -> Vec<Output> {
+        e.apply(Input::Penalty {
+            side,
+            kind,
+            cancel: true,
         })
-    }
-
-    fn rk(e: &mut Engine, side: Side) -> Vec<Output> {
-        pt(e, PENALTY_HANDSET, side, REFEREE_REMARK_VALUE)
-    }
-
-    fn wn(e: &mut Engine, side: Side) -> Vec<Output> {
-        pt(e, PENALTY_HANDSET, side, REFEREE_WARNING_VALUE)
     }
 
     fn fl() -> Engine {
@@ -230,7 +220,7 @@ mod tests {
     }
 
     #[test]
-    fn nine_remarks_deduct_three_points_and_disqualify_in_full_light() {
+    fn nine_remarks_deduct_three_points_and_decide_in_full_light() {
         assert_eq!(effective(10, 9, 0), 7);
         assert!(penalty_disqualifies(RuleSet::FullLight, 9, 0));
         assert!(penalty_disqualifies(RuleSet::LightLow, 9, 0));
@@ -238,7 +228,7 @@ mod tests {
         for _ in 0..9 {
             rk(&mut e, Side::Blue);
         }
-        assert_eq!(e.phase(), Phase::Finished);
+        assert_eq!(e.phase(), Phase::Running);
         assert_eq!(e.state().blue.remarks, 9);
         assert_eq!(
             e.outcome(),
@@ -302,51 +292,29 @@ mod tests {
     }
 
     #[test]
-    fn referee_cancel_takes_a_penalty_back() {
+    fn the_minus_button_takes_a_penalty_back() {
         let mut e = eng();
         tk(&mut e, TkButton::Start);
         rk(&mut e, Side::Red);
-        let cancel = JudgeButton::Cancel {
-            side: Side::Red,
-            value: REFEREE_REMARK_VALUE,
-        };
-        press(&mut e, cancel.clone());
+        take_back(&mut e, Side::Red, PenaltyKind::Remark);
         assert_eq!(e.state().red.remarks, 0);
         assert_eq!(
-            reason(&press(&mut e, cancel)),
+            reason(&take_back(&mut e, Side::Red, PenaltyKind::Remark)),
             IgnoreReason::NothingToCancel
         );
         wn(&mut e, Side::Blue);
-        press(
-            &mut e,
-            JudgeButton::Cancel {
-                side: Side::Blue,
-                value: REFEREE_WARNING_VALUE,
-            },
-        );
+        take_back(&mut e, Side::Blue, PenaltyKind::Warning);
         assert_eq!(e.state().blue.warnings, 0);
     }
 
     #[test]
-    fn referee_other_value_rejected() {
-        let mut e = eng();
-        tk(&mut e, TkButton::Start);
-        let before = e.state().clone();
-        assert_eq!(
-            reason(&pt(&mut e, PENALTY_HANDSET, Side::Red, 3)),
-            IgnoreReason::BadValue
-        );
-        assert_eq!(e.state(), &before);
-    }
-
-    #[test]
-    fn third_warning_ends_bout_with_four_votes() {
+    fn third_warning_decides_with_four_votes_and_stop_ends_it() {
         let mut e = eng();
         tk(&mut e, TkButton::Start);
         for _ in 0..3 {
             wn(&mut e, Side::Blue);
         }
-        assert_eq!(e.phase(), Phase::Finished);
+        assert_eq!(e.phase(), Phase::Running);
         assert_eq!(
             e.outcome(),
             Some(Outcome {
@@ -362,6 +330,8 @@ mod tests {
                 blue: 0
             }
         );
+        assert!(e.state().flags.main_timer_running);
+        tk(&mut e, TkButton::Stop);
         assert!(!e.state().flags.main_timer_running);
         assert!(matches!(
             wn(&mut e, Side::Blue)[0],
@@ -376,27 +346,43 @@ mod tests {
     fn disqualification_in_break_clears_in_break() {
         let mut e = eng();
         tk(&mut e, TkButton::Start);
-        e.state_mut().flags.in_break = true;
-        e.phase = Phase::Break;
-        for _ in 0..3 {
-            wn(&mut e, Side::Blue);
-        }
+        e.advance(Ticks(12_000));
+        e.apply(Input::Operator(OperatorInput::DisqualifyFighter {
+            side: Side::Blue,
+        }));
         assert_eq!(e.phase(), Phase::Finished);
         assert!(!e.state().flags.in_break);
     }
 
     #[test]
-    fn disqualification_sounds_stop_once() {
+    fn a_decided_loss_in_a_break_keeps_the_break() {
         let mut e = eng();
         tk(&mut e, TkButton::Start);
+        e.advance(Ticks(12_000));
+        for _ in 0..3 {
+            wn(&mut e, Side::Blue);
+        }
+        assert_eq!(e.phase(), Phase::Break);
+        assert!(e.state().flags.in_break);
+        assert!(e.outcome().is_some());
+    }
+
+    #[test]
+    fn the_operators_disqualification_sounds_stop_once_and_a_third_warning_none() {
+        let mut e = eng();
+        tk(&mut e, TkButton::Start);
+        let count = |out: &[Output]| {
+            out.iter()
+                .filter(|o| **o == Output::Sound(SoundCue::Stop))
+                .count()
+        };
         wn(&mut e, Side::Red);
         wn(&mut e, Side::Red);
-        let out = wn(&mut e, Side::Red);
-        let stops = out
-            .iter()
-            .filter(|o| **o == Output::Sound(SoundCue::Stop))
-            .count();
-        assert_eq!(stops, 1);
+        assert_eq!(count(&wn(&mut e, Side::Red)), 0);
+        let out = e.apply(Input::Operator(OperatorInput::DisqualifyFighter {
+            side: Side::Red,
+        }));
+        assert_eq!(count(&out), 1);
     }
 
     // ---- restore of an operator's disqualification (T9c) ----
@@ -466,7 +452,6 @@ mod tests {
         assert_eq!(waiting.phase(), Phase::Awaiting(Awaiting::ExtraRound));
 
         let mut extra = waiting.clone();
-        tk(&mut extra, TkButton::Start);
         tk(&mut extra, TkButton::Start);
 
         let mut first_action = extra.clone();

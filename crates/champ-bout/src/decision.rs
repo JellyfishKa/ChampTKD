@@ -3,12 +3,14 @@
 
 use crate::engine::{Awaiting, Engine, Outcome, Phase, WinBy};
 use crate::guesses::{
-    EXTRA_ROUND_DISPLAY_NUMBER, FIRST_TECHNICAL_ZEROES_BOARD, PENALTIES_CARRY_INTO_EXTRA_TIME,
-    VOTES_UPDATED_LIVE,
+    EXTRA_ROUND_DISPLAY_NUMBER, EXTRA_ROUND_ZERO_DELAY_TICKS, EXTRA_WAIT_DISPLAY_NUMBER,
+    FIRST_TECHNICAL_WINDOW_TICKS, FIRST_TECHNICAL_ZEROES_BOARD, PENALTIES_CARRY_INTO_EXTRA_TIME,
+    PENALTY_CANCEL_LIFTS_LOSS, VOTES_UPDATED_LIVE,
 };
 use crate::input::Output;
 use crate::penalties::{
     disqualification_reason, disqualification_winner, disqualify, effective, penalty_disqualifies,
+    votes_on_disqualification,
 };
 use crate::setup::EXTRA_ROUND_SECONDS;
 use crate::team;
@@ -17,7 +19,7 @@ use crate::types::{
     BoutState, ClockTime, JudgeId, Mode, RoundKind, Side, SoundCue, Votes, JUDGE_COUNT,
 };
 
-/// §8 [Ф], T4: the referee does not vote in sparring.
+/// §8 [Ф], T4: judge 5's handset does not vote in sparring.
 pub const VOTING_JUDGES: [JudgeId; 4] = [
     JudgeId::ALL[0],
     JudgeId::ALL[1],
@@ -27,15 +29,22 @@ pub const VOTING_JUDGES: [JudgeId; 4] = [
 /// T4 ii.d, SP5, 09 2.3.
 pub const MIN_VOTES_TO_WIN: u8 = 2;
 
-/// The two numbers the board alternates in a first-technical round (manual: "номер раунда
-/// меняется 0/9").
+/// The two numbers the board alternates while the first technical waits for `Start`
+/// (03-sparring-4).
 pub(crate) const FIRST_TECHNICAL_ROUND_NUMBERS: [u8; 2] = [9, 0];
 
-/// Each voting judge compares the two effective scores on his card.
+/// Each voting judge compares the two scores on his card. Penalties count in a regular and an extra
+/// round, not in a first-technical one, where the raw cells are compared. The score is signed. The
+/// device's own comparison floors at 0 (03-sparring-5: one and two warnings on 0:0 still read 0-4-0);
+/// the rules table is the owner's and stays as it is.
 pub fn votes(state: &BoutState) -> Votes {
     votes_by(|side, judge| {
         let s = state.side(side);
-        effective(s.points[judge.index()], s.remarks, s.warnings)
+        if state.round_kind == RoundKind::FirstTechnical {
+            i16::from(s.points[judge.index()])
+        } else {
+            effective(s.points[judge.index()], s.remarks, s.warnings)
+        }
     })
 }
 
@@ -83,31 +92,132 @@ pub(crate) fn end_of_last_round(e: &mut Engine) {
             e.phase = Phase::Finished;
             e.outcome = Some(Outcome { winner, by });
         }
-        None => e.phase = Phase::Awaiting(next),
+        None if next == Awaiting::ExtraRound => await_extra_round(e),
+        None => await_first_technical(e),
     }
 }
 
-/// Runs after every accepted point, cancel, remark or warning that did not disqualify.
-pub(crate) fn after_scoring_change(e: &mut Engine, out: &mut Vec<Output>) {
+/// 03-sparring-4 109.1 to 141.9: round 1 on the board, which zeroes by itself after a moment. A
+/// correction made during the wait does not arm the zeroing again.
+fn await_extra_round(e: &mut Engine) {
+    if e.phase != Phase::Awaiting(Awaiting::ExtraRound) {
+        e.extra_round_zero_ticks = Some(EXTRA_ROUND_ZERO_DELAY_TICKS);
+    }
+    e.state.round = EXTRA_WAIT_DISPLAY_NUMBER;
+    e.phase = Phase::Awaiting(Awaiting::ExtraRound);
+}
+
+/// The wait's alternating number, in personal sparring; a team match keeps the extra bout's number
+/// on the board (not recorded).
+pub(crate) fn await_first_technical(e: &mut Engine) {
+    if e.state.mode == Mode::Sparring && e.phase != Phase::Awaiting(Awaiting::FirstTechnical) {
+        e.state.round = FIRST_TECHNICAL_ROUND_NUMBERS[0];
+        e.round_toggle_ticks = 0;
+    }
+    e.phase = Phase::Awaiting(Awaiting::FirstTechnical);
+}
+
+/// The wait's moment has passed: the board zeroes by itself (03-sparring-4 113.7). The votes stay
+/// live, as the frame shows.
+pub(crate) fn zero_board_in_the_wait(e: &mut Engine) {
+    zero_board(e);
+    e.state.votes = votes(&e.state);
+}
+
+/// A loss by penalties is decided while the bout has not stopped (03-sparring-5).
+pub(crate) fn loss_holds(e: &Engine) -> bool {
+    e.outcome.is_some() && e.phase != Phase::Finished
+}
+
+/// Runs after every accepted point, cancel, remark or warning that did not close a team fight. A
+/// loss by penalties is a function of the counters: reached, it fixes the votes at four for the
+/// opponent; gone, the votes are live again.
+pub(crate) fn after_scoring_change(e: &mut Engine) {
     if e.state.mode.is_tul_like() {
         return;
     }
-    let current = votes(&e.state);
-    if VOTES_UPDATED_LIVE {
-        e.state.votes = current;
+    if e.state.mode == Mode::Sparring {
+        settle_penalty_loss(e);
+        if loss_holds(e) {
+            return;
+        }
     }
-    check_first_technical(e, out);
+    if VOTES_UPDATED_LIVE {
+        e.state.votes = votes(&e.state);
+    }
 }
 
-/// A running first-technical round ends as soon as the cards hold a majority, however it was built:
-/// by a press, by an edit, or while the round stood still.
+fn settle_penalty_loss(e: &mut Engine) {
+    let over = Side::BOTH.into_iter().find(|side| {
+        let s = e.state.side(*side);
+        penalty_disqualifies(e.setup.rules, s.remarks, s.warnings)
+    });
+    match over {
+        Some(loser) => {
+            let s = e.state.side(loser);
+            let by = disqualification_reason(s.remarks, s.warnings);
+            let winner = loser.other();
+            e.outcome = Some(Outcome { winner, by });
+            e.state.votes = votes_on_disqualification(winner);
+        }
+        None if PENALTY_CANCEL_LIFTS_LOSS && loss_holds(e) => e.outcome = None,
+        None => {}
+    }
+}
+
+/// A first-technical round ends when an accepted press leaves a majority on the raw cells, also when
+/// it stands in `Ready`, or when the operator types one, also in a pause. A decided loss by penalties
+/// already stands.
 pub(crate) fn check_first_technical(e: &mut Engine, out: &mut Vec<Output>) {
-    if e.state.round_kind == RoundKind::FirstTechnical && e.phase == Phase::Running {
+    if e.state.round_kind == RoundKind::FirstTechnical
+        && matches!(
+            e.phase,
+            Phase::Running | Phase::Ready | Phase::Paused { .. }
+        )
+        && e.outcome.is_none()
+    {
         let current = votes(&e.state);
         if let Some(winner) = decide(current) {
             finish_first_technical(e, winner, current);
             team::record_first_action(e, current);
             out.push(Output::Sound(SoundCue::Stop));
+        }
+    }
+}
+
+/// A press in a first-technical round clears itself after its window (03-sparring-4 220.0 to 221.0),
+/// and the votes follow. A majority that this leaves behind does not finish the bout.
+pub(crate) fn tick_first_technical_windows(e: &mut Engine) {
+    let mut cleared = false;
+    for side in Side::BOTH {
+        for judge in JudgeId::ALL {
+            let window = &mut e.first_technical_windows[side.index()][judge.index()];
+            if *window > 0 {
+                *window -= 1;
+                if *window == 0 {
+                    e.state.side_mut(side).points[judge.index()] = 0;
+                    cleared = true;
+                }
+            }
+        }
+    }
+    if cleared {
+        after_scoring_change(e);
+    }
+}
+
+/// Fresh windows for what a restored first-technical board holds.
+pub(crate) fn rewindow_first_technical(e: &mut Engine) {
+    e.first_technical_windows = [[0; JUDGE_COUNT]; 2];
+    if e.state.round_kind != RoundKind::FirstTechnical {
+        return;
+    }
+    for side in Side::BOTH {
+        for judge in JudgeId::ALL {
+            if e.state.side(side).points[judge.index()] != 0 {
+                e.first_technical_windows[side.index()][judge.index()] =
+                    FIRST_TECHNICAL_WINDOW_TICKS;
+            }
         }
     }
 }
@@ -131,6 +241,7 @@ pub(crate) fn recheck_after_the_horn(e: &mut Engine) {
 /// Silent, so that `restore` can use it; a live finish adds the cue and the team match's list entry.
 fn finish_first_technical(e: &mut Engine, winner: Side, current: Votes) {
     e.state.votes = current;
+    e.clear_extra_timer();
     e.state.flags.main_timer_running = false;
     e.phase = Phase::Finished;
     // In a team match the first action only ends the extra bout's tie.
@@ -142,9 +253,10 @@ fn finish_first_technical(e: &mut Engine, winner: Side, current: Votes) {
     e.outcome = Some(Outcome { winner, by });
 }
 
-/// First `Start` after a tie: the board is cleared and the extra round waits for the second press
-/// (manual: "Для подготовки нажмите … (табло обнулится), для начала повторно нажмите").
-pub(crate) fn prepare_extra_round(e: &mut Engine) {
+/// `Start` during the wait. Personal sparring: one press, at any moment of it, clears the board and
+/// runs the extra round (03-sparring-4 141.9; the manual's two presses are not what this box does).
+/// A team match still takes one press to prepare its extra bout and another to run it.
+pub(crate) fn begin_extra_round(e: &mut Engine, out: &mut Vec<Output>) {
     if e.state.mode == Mode::TeamSparring {
         team::prepare_extra_bout(e);
         return;
@@ -154,21 +266,22 @@ pub(crate) fn prepare_extra_round(e: &mut Engine) {
     e.state.round = EXTRA_ROUND_DISPLAY_NUMBER;
     e.round_seconds_current = EXTRA_ROUND_SECONDS;
     e.state.timer = ClockTime::from_seconds(EXTRA_ROUND_SECONDS);
-    e.phase = Phase::Ready;
+    e.begin_round(out);
 }
 
-/// The only `Start` of the first technical action.
+/// The only `Start` of the first technical action: the round number stands at 0 from here on.
 pub(crate) fn begin_first_technical(e: &mut Engine, out: &mut Vec<Output>) {
     if FIRST_TECHNICAL_ZEROES_BOARD {
         zero_board(e);
     }
     e.state.round_kind = RoundKind::FirstTechnical;
-    e.state.round = FIRST_TECHNICAL_ROUND_NUMBERS[0];
+    e.state.round = FIRST_TECHNICAL_ROUND_NUMBERS[1];
     e.state.timer = ClockTime::ZERO;
     e.begin_round(out);
 }
 
 pub(crate) fn zero_board(e: &mut Engine) {
+    e.first_technical_windows = [[0; JUDGE_COUNT]; 2];
     for side in Side::BOTH {
         let s = e.state.side_mut(side);
         s.points = [0; JUDGE_COUNT];
@@ -184,17 +297,15 @@ pub(crate) fn zero_board(e: &mut Engine) {
     };
 }
 
-/// Rulings T6c, T6d: a snapshot of a concluded bout comes back concluded, silently. The power-on
-/// frame is not one (T6e), though it shows 0:00. Both sides over the penalty limit cannot arise
-/// in a bout, which ends at the first; Red is then checked first.
+/// Rulings T6c, T6d: a snapshot of a concluded bout comes back concluded, silently. The idle frame
+/// is not one, nor a board nobody has scored on that shows no votes (T6e). Both sides over the
+/// penalty limit cannot arise in a bout (`OPPONENT_CAN_LOSE_AFTER_LOSS`); Red is then checked first.
 pub(crate) fn conclude_restored(e: &mut Engine) {
     if e.state.mode.is_tul_like() {
         tul::conclude_restored(e);
         return;
     }
-    let mut power_on_frame = e.fresh_state();
-    power_on_frame.timer = ClockTime::ZERO;
-    if e.state == power_on_frame {
+    if e.idle_round {
         return;
     }
     for side in Side::BOTH {
@@ -231,8 +342,13 @@ pub(crate) fn conclude_restored(e: &mut Engine) {
         }
         return;
     }
-    let last_round = e.state.round_kind == RoundKind::Extra || e.state.round >= e.setup.rounds;
-    if time_is_up && last_round {
+    // Real frames end at round 1 after the final round; a non-final end shows `in_break`.
+    let blank = BoutState::blank(e.state.mode);
+    let never_scored = e.state.round_kind == RoundKind::Regular
+        && e.state.votes == blank.votes
+        && e.state.red == blank.red
+        && e.state.blue == blank.blue;
+    if time_is_up && !never_scored {
         end_of_last_round(e);
     }
 }
@@ -253,7 +369,7 @@ mod tests {
     use crate::input::*;
     use crate::penalties::VOTES_ON_DISQUALIFICATION;
     use crate::setup::*;
-    use crate::test_support::{eng, pt, reason, tk};
+    use crate::test_support::{eng, pt, reason, rk, tk, wn};
     use crate::types::*;
 
     const RED_ONLY: Votes = Votes {
@@ -280,10 +396,12 @@ mod tests {
         Some(Outcome { winner, by })
     }
 
+    fn count_sound(out: &[Output], cue: SoundCue) -> usize {
+        out.iter().filter(|o| **o == Output::Sound(cue)).count()
+    }
+
     fn count_stops(out: &[Output]) -> usize {
-        out.iter()
-            .filter(|o| **o == Output::Sound(SoundCue::Stop))
-            .count()
+        count_sound(out, SoundCue::Stop)
     }
 
     /// A bout with no points, run to `Awaiting(ExtraRound)`.
@@ -297,7 +415,6 @@ mod tests {
     /// The extra round running.
     fn in_extra_round() -> Engine {
         let mut e = tied();
-        tk(&mut e, TkButton::Start);
         tk(&mut e, TkButton::Start);
         e
     }
@@ -399,17 +516,17 @@ mod tests {
         };
         assert_eq!(e.state().votes, all_draw);
         for _ in 0..2 {
-            pt(&mut e, PENALTY_HANDSET, Side::Blue, REFEREE_REMARK_VALUE);
+            rk(&mut e, Side::Blue);
         }
         assert_eq!(e.state().votes, all_draw); // two remarks cost nothing yet
-        pt(&mut e, PENALTY_HANDSET, Side::Blue, REFEREE_REMARK_VALUE);
+        rk(&mut e, Side::Blue);
         let all_red = Votes {
             red: 4,
             draw: 0,
             blue: 0,
         };
         assert_eq!(e.state().votes, all_red);
-        pt(&mut e, PENALTY_HANDSET, Side::Red, REFEREE_WARNING_VALUE);
+        wn(&mut e, Side::Red);
         assert_eq!(e.state().votes, all_draw);
     }
 
@@ -419,10 +536,8 @@ mod tests {
             let mut e = Engine::new(BoutSetup::sparring(ROUND_PRESETS[0]).with_mode(mode)).unwrap();
             e.state_mut().red.points = [3; JUDGE_COUNT];
             let before = e.state().clone();
-            let mut out = Vec::new();
-            after_scoring_change(&mut e, &mut out);
+            after_scoring_change(&mut e);
             assert_eq!(e.state(), &before);
-            assert_eq!(out, vec![]);
         }
     }
 
@@ -464,24 +579,27 @@ mod tests {
         pt(&mut won, 2, Side::Blue, 1);
         let out = run_for(&mut won, 6_000);
         assert_eq!(won.outcome(), outcome(Side::Blue, WinBy::Votes));
-        assert_eq!(count_stops(&out), 1);
+        assert_eq!(count_sound(&out, TIMED_WIN_END_CUE.unwrap()), 1);
+        assert_eq!(count_stops(&out), 0);
 
         let mut level = one_round();
         tk(&mut level, TkButton::Start);
-        assert_eq!(count_stops(&run_for(&mut level, 6_000)), 1);
+        let out = run_for(&mut level, 6_000);
+        assert_eq!(count_sound(&out, ROUND_END_CUE.unwrap()), 1);
+        assert_eq!(count_stops(&out), 0);
     }
 
     // ---- extra round ----
 
     #[test]
-    fn extra_round_takes_one_press_to_zero_and_another_to_start() {
+    fn one_press_zeroes_the_board_and_runs_the_extra_round() {
         let mut e = one_round();
         tk(&mut e, TkButton::Start);
         pt(&mut e, 1, Side::Red, 1);
         e.advance(Ticks(6_000));
-        assert_eq!(e.state().red.points[0], 1); // board stays until the press
+        assert_eq!(e.state().red.points[0], 1); // board stays until the press or the moment passes
         tk(&mut e, TkButton::Start);
-        assert_eq!(e.phase(), Phase::Ready);
+        assert_eq!(e.phase(), Phase::Running);
         assert_eq!(e.state().round_kind, RoundKind::Extra);
         assert_eq!(e.state().round, EXTRA_ROUND_DISPLAY_NUMBER);
         assert_eq!(e.state().timer, time(1, 0));
@@ -490,12 +608,10 @@ mod tests {
             e.state().votes,
             Votes {
                 red: 0,
-                draw: 0,
+                draw: 4,
                 blue: 0
             }
         );
-        tk(&mut e, TkButton::Start);
-        assert_eq!(e.phase(), Phase::Running);
         run_for(&mut e, 100);
         assert_eq!(e.state().timer, time(0, 59));
     }
@@ -504,8 +620,8 @@ mod tests {
     fn penalties_do_not_carry_into_extra_round_by_default() {
         let mut e = one_round();
         tk(&mut e, TkButton::Start);
-        pt(&mut e, PENALTY_HANDSET, Side::Red, REFEREE_REMARK_VALUE);
-        pt(&mut e, PENALTY_HANDSET, Side::Blue, REFEREE_WARNING_VALUE);
+        rk(&mut e, Side::Red);
+        wn(&mut e, Side::Blue);
         for judge in 1..=4 {
             pt(&mut e, judge, Side::Blue, 1); // level again on every card
         }
@@ -527,7 +643,7 @@ mod tests {
         let out = run_for(&mut e, 6_000);
         assert_eq!(e.outcome(), outcome(Side::Red, WinBy::ExtraRound));
         assert_eq!(e.phase(), Phase::Finished);
-        assert_eq!(count_stops(&out), 1);
+        assert_eq!(count_sound(&out, TIMED_WIN_END_CUE.unwrap()), 1);
     }
 
     #[test]
@@ -550,7 +666,6 @@ mod tests {
         assert_eq!(e.phase(), Phase::Awaiting(Awaiting::ExtraRound));
         tk(&mut e, TkButton::Start);
         assert_eq!(e.state().timer.total_seconds(), EXTRA_ROUND_SECONDS);
-        tk(&mut e, TkButton::Start);
         run_for(&mut e, u64::from(EXTRA_ROUND_SECONDS) * TICKS_PER_SECOND);
         assert_eq!(e.phase(), Phase::Awaiting(Awaiting::FirstTechnical));
         assert!(!e.state().flags.in_break);
@@ -563,15 +678,7 @@ mod tests {
             reason(&pt(&mut e, 1, Side::Red, 1)),
             IgnoreReason::NotInThisPhase
         );
-        assert_eq!(
-            reason(&pt(
-                &mut e,
-                PENALTY_HANDSET,
-                Side::Red,
-                REFEREE_REMARK_VALUE
-            )),
-            IgnoreReason::NotInThisPhase
-        );
+        assert_eq!(reason(&rk(&mut e, Side::Red)), IgnoreReason::NotInThisPhase);
         assert_eq!(
             reason(&tk(&mut e, TkButton::Pause)),
             IgnoreReason::NotInThisPhase
@@ -581,35 +688,36 @@ mod tests {
     // ---- first technical action ----
 
     #[test]
-    fn first_technical_starts_on_one_press_and_shows_nine_and_zero() {
+    fn first_technical_starts_on_one_press_after_nine_and_zero() {
         let mut e = in_extra_round();
         run_for(&mut e, 6_000);
-        let out = tk(&mut e, TkButton::Start);
-        assert_eq!(e.phase(), Phase::Running);
-        assert!(e.state().flags.main_timer_running);
-        assert!(out.contains(&Output::Sound(ROUND_START_CUE.unwrap())));
-        assert_eq!(e.state().round_kind, RoundKind::FirstTechnical);
         assert_eq!(e.state().round, 9);
-        assert_eq!(e.state().timer, ClockTime::ZERO);
         run_for(&mut e, FIRST_TECHNICAL_ROUND_TOGGLE_TICKS - 1);
         assert_eq!(e.state().round, 9);
         run_for(&mut e, 1);
         assert_eq!(e.state().round, 0);
         run_for(&mut e, FIRST_TECHNICAL_ROUND_TOGGLE_TICKS);
         assert_eq!(e.state().round, 9);
-        let shown = u16::from(FIRST_TECHNICAL_TIMER_RUNS);
-        assert_eq!(e.state().timer, ClockTime::from_seconds(shown));
+        let out = tk(&mut e, TkButton::Start);
+        assert_eq!(e.phase(), Phase::Running);
+        assert!(e.state().flags.main_timer_running);
+        assert!(out.contains(&Output::Sound(ROUND_START_CUE.unwrap())));
+        assert_eq!(e.state().round_kind, RoundKind::FirstTechnical);
+        assert_eq!(e.state().round, 0);
+        assert_eq!(e.state().timer, ClockTime::ZERO);
+        run_for(&mut e, 10 * FIRST_TECHNICAL_ROUND_TOGGLE_TICKS);
+        assert_eq!(e.state().round, 0);
+        assert_eq!(e.state().timer, ClockTime::ZERO);
     }
 
     #[test]
-    fn first_technical_toggle_stops_in_a_pause() {
+    fn first_technical_stands_still_in_a_pause() {
         let mut e = in_first_technical();
+        pt(&mut e, 1, Side::Red, 1);
         tk(&mut e, TkButton::Pause);
         assert_eq!(run_for(&mut e, 1_000), vec![]);
-        assert_eq!(e.state().round, 9);
-        tk(&mut e, TkButton::Start);
-        run_for(&mut e, FIRST_TECHNICAL_ROUND_TOGGLE_TICKS);
         assert_eq!(e.state().round, 0);
+        assert_eq!(e.state().red.points[0], 1); // the window waits too
     }
 
     #[test]
@@ -735,30 +843,41 @@ mod tests {
     }
 
     #[test]
-    fn referee_press_does_not_end_first_technical() {
+    fn a_remark_does_not_end_first_technical() {
         let mut e = in_first_technical();
-        pt(&mut e, PENALTY_HANDSET, Side::Red, REFEREE_REMARK_VALUE);
+        rk(&mut e, Side::Red);
         assert_eq!(e.phase(), Phase::Running);
         assert_eq!(e.state().red.points[4], 0);
         assert_eq!(e.state().red.remarks, 1);
     }
 
     #[test]
-    fn a_warning_in_first_technical_moves_every_card_and_decides() {
+    fn a_warning_in_first_technical_moves_no_card() {
         let mut e = in_first_technical();
-        pt(&mut e, PENALTY_HANDSET, Side::Red, REFEREE_WARNING_VALUE);
-        assert_eq!(e.outcome(), outcome(Side::Blue, WinBy::FirstTechnical));
+        wn(&mut e, Side::Red);
+        assert_eq!(e.outcome(), None);
+        assert_eq!(e.phase(), Phase::Running);
+        assert_eq!(
+            e.state().votes,
+            Votes {
+                red: 0,
+                draw: 4,
+                blue: 0
+            }
+        );
     }
 
     #[test]
-    fn first_technical_finishes_only_while_running() {
+    fn first_technical_finishes_on_a_press_in_ready_too() {
         let mut e = in_first_technical();
         tk(&mut e, TkButton::RoundAbort);
         assert_eq!(e.phase(), Phase::Ready);
         pt(&mut e, 1, Side::Red, 1);
-        pt(&mut e, 2, Side::Red, 1);
         assert_eq!(e.phase(), Phase::Ready);
-        assert_eq!(e.outcome(), None);
+        let out = pt(&mut e, 2, Side::Red, 1);
+        assert_eq!(e.phase(), Phase::Finished);
+        assert_eq!(e.outcome(), outcome(Side::Red, WinBy::FirstTechnical));
+        assert_eq!(count_stops(&out), 1);
     }
 
     #[test]
@@ -773,12 +892,16 @@ mod tests {
     }
 
     #[test]
-    fn stop_from_extra_time_begins_a_regular_bout() {
+    fn stop_from_extra_time_then_start_begins_a_regular_bout() {
         let mut e = in_first_technical();
-        tk(&mut e, TkButton::Stop);
+        let out = tk(&mut e, TkButton::Stop);
+        assert_eq!(count_stops(&out), 1);
+        assert_eq!(e.phase(), Phase::Finished);
+        assert_eq!(e.state().round_kind, RoundKind::FirstTechnical);
+        tk(&mut e, TkButton::Start);
         assert_eq!(e.phase(), Phase::Setup);
         assert_eq!(e.state().round_kind, RoundKind::Regular);
-        assert_eq!(e.state().round, 1);
+        assert_eq!(e.state().round, 1); // 1:00 x 1
         assert_eq!(e.state().timer, time(1, 0));
         tk(&mut e, TkButton::Start);
         run_for(&mut e, 100);
@@ -916,8 +1039,8 @@ mod tests {
     }
 
     #[test]
-    fn restored_power_on_frame_is_not_concluded() {
-        // Ruling T6e: fresh state with the timer forced to 0:00, on a one-round setup.
+    fn a_board_nobody_scored_on_at_zero_is_not_concluded() {
+        // Ruling T6e: with no votes on it the device has compared nothing yet.
         let mut e = one_round();
         let mut frame = e.state().clone();
         frame.timer = ClockTime::ZERO;
@@ -931,7 +1054,7 @@ mod tests {
     }
 
     #[test]
-    fn restored_pointless_tie_differs_from_the_power_on_frame() {
+    fn restored_pointless_tie_differs_from_a_blank_board() {
         // The same board at the end of a real round carries the four draw votes.
         let snapshot = tied().state().clone();
         let mut e = one_round();
@@ -979,8 +1102,6 @@ mod tests {
         assert_eq!(e.phase(), Phase::Running);
         assert_eq!(e.state().round, 9);
         assert_eq!(e.state().timer, ClockTime::ZERO);
-        run_for(&mut e, FIRST_TECHNICAL_ROUND_TOGGLE_TICKS);
-        assert_eq!(e.state().round, 0);
 
         // A tul-like board without votes is not concluded (ruling T7d).
         let mut e =
