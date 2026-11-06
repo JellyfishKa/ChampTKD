@@ -120,19 +120,10 @@ pub(crate) fn restored_loss(e: &mut Engine, loser: Side, by: WinBy) {
 /// snapshot. Fight 6 at 0:00 with a clear board and no votes is the wait for the extra bout, which
 /// has not been held; the bout itself always leaves its votes on the board.
 pub(crate) fn conclude_restored_at_zero(e: &mut Engine) {
-    if e.state.round == TEAM_EXTRA_BOUT_ROUND {
-        let blank = BoutState::blank(e.state.mode);
-        let shown = e.state.votes;
-        if shown == blank.votes && e.state.red == blank.red && e.state.blue == blank.blue {
-            e.phase = Phase::Awaiting(Awaiting::ExtraRound);
-            return;
-        }
-        // The votes on the board also hold a disqualification, which the cards do not show.
-        let current = if shown == blank.votes {
-            votes(&e.state)
-        } else {
-            shown
-        };
+    if shows_extra_bout_wait(&e.state) {
+        e.phase = Phase::Awaiting(Awaiting::ExtraRound);
+    } else if e.state.round == TEAM_EXTRA_BOUT_ROUND {
+        let current = votes(&e.state);
         e.state.votes = current;
         decide_extra_bout(e, current);
     } else if e.state.round >= fights_to_hold(&e.setup.team) {
@@ -147,9 +138,20 @@ pub(crate) fn forget_later_fights(e: &mut Engine) {
         return;
     }
     let round = e.state.round;
-    let concluded = e.state.timer == ClockTime::ZERO && !e.state.flags.in_break;
+    let concluded = e.state.timer == ClockTime::ZERO
+        && !e.state.flags.in_break
+        && !shows_extra_bout_wait(&e.state);
     e.fights
         .retain(|f| f.fight < round || (concluded && f.fight == round));
+}
+
+/// Fight 6 with a clear board and no votes: read at 0:00, the extra bout has not been held.
+fn shows_extra_bout_wait(state: &BoutState) -> bool {
+    let blank = BoutState::blank(state.mode);
+    state.round == TEAM_EXTRA_BOUT_ROUND
+        && state.votes == blank.votes
+        && state.red == blank.red
+        && state.blue == blank.blue
 }
 
 fn push_result(e: &mut Engine, given: Votes, by: Option<WinBy>) {
@@ -182,7 +184,7 @@ fn close_fight(e: &mut Engine, given: Votes, by: Option<WinBy>) {
     e.state.blue = blank.blue;
     e.state.votes = blank.votes;
     e.clear_extra_timer();
-    // The medical allowance is per fighter.
+    // 09 §2.6: the medical allowance is per bout, and each team fight is a bout.
     e.rule_clock = RuleClock::new();
     if e.state.round < fights_to_hold(&e.setup.team) {
         timer::to_break(e);
@@ -953,6 +955,112 @@ mod tests {
             assert_eq!(e.state().votes, original.state().votes);
             assert_eq!(e.state().round, original.state().round);
         }
+    }
+
+    fn assert_stays_won_by_blue(state: BoutState) {
+        let before = state.team;
+        let mut e = restored(state);
+        assert_eq!(e.phase(), Phase::Finished);
+        assert_eq!(e.outcome(), outcome(Side::Blue, WinBy::MatchScore));
+        assert_eq!(e.state().team, before);
+        assert_eq!(e.advance(Ticks(e.now().0 + 10_000)), vec![]);
+        tk(&mut e, TkButton::Start);
+        assert_eq!(e.phase(), Phase::Setup); // a new bout, not a rerun
+    }
+
+    #[test]
+    fn restored_disqualification_at_the_first_action_stays_won() {
+        // Ruling T9c: running, waiting after the tie, and forced with time left on the clock.
+        let mut running = awaiting_first_action();
+        tk(&mut running, TkButton::Start);
+        assert_eq!(running.state().round_kind, RoundKind::FirstTechnical);
+        pt(&mut running, 3, Side::Red, 1);
+        dq(&mut running, Side::Red);
+
+        let mut waiting = awaiting_first_action();
+        dq(&mut waiting, Side::Red);
+
+        let mut forced = in_extra_bout();
+        forced.advance(Ticks(forced.now().0 + 1_000));
+        tk(&mut forced, TkButton::FirstTechnical);
+        assert_ne!(forced.state().timer, ClockTime::ZERO);
+        dq(&mut forced, Side::Red);
+
+        for e in [running, waiting, forced] {
+            assert_stays_won_by_blue(e.state().clone());
+        }
+    }
+
+    #[test]
+    fn restored_disqualification_in_the_extra_bout_stays_won() {
+        let mut e = in_extra_bout();
+        pt(&mut e, 1, Side::Red, 1);
+        dq(&mut e, Side::Red);
+        assert_stays_won_by_blue(e.state().clone());
+    }
+
+    #[test]
+    fn restored_disqualification_with_the_same_cards_in_the_extra_bout_is_still_decided() {
+        // The cards already read 0-0-4; the extra bout's 0:00 decides it all the same.
+        let mut e = in_extra_bout();
+        for judge in 1..=4 {
+            pt(&mut e, judge, Side::Blue, 1);
+        }
+        dq(&mut e, Side::Red);
+        assert_stays_won_by_blue(e.state().clone());
+    }
+
+    #[test]
+    fn four_votes_on_the_board_do_not_end_a_normal_fight_on_restore() {
+        // Ruling T9c names only the extra bout and the first action: a closed fight clears the
+        // votes, so a normal fight never shows these.
+        let mut s = snapshot(2, time(0, 40), tally(1, 0, 3));
+        s.votes = v(4, 0, 0);
+        let e = restored(s);
+        assert!(matches!(e.phase(), Phase::Paused { .. }));
+        assert_eq!(e.outcome(), None);
+        assert_eq!(e.state().team, tally(1, 0, 3));
+    }
+
+    #[test]
+    fn same_engine_restore_of_the_extra_bout_wait_forgets_the_bout() {
+        let mut e = level_match();
+        let wait = e.state().clone();
+        tk(&mut e, TkButton::Start);
+        tk(&mut e, TkButton::Start);
+        pt(&mut e, 1, Side::Red, 1);
+        pt(&mut e, 2, Side::Red, 1);
+        run_out(&mut e);
+        assert_eq!(e.fights().len(), 6);
+
+        e.restore(wait);
+        assert_eq!(e.phase(), Phase::Awaiting(Awaiting::ExtraRound));
+        assert_eq!(e.fights().len(), 5);
+
+        tk(&mut e, TkButton::Start);
+        tk(&mut e, TkButton::Start);
+        pt(&mut e, 1, Side::Blue, 1);
+        pt(&mut e, 2, Side::Blue, 1);
+        run_out(&mut e);
+        let extra: Vec<_> = e
+            .fights()
+            .iter()
+            .filter(|f| f.fight == TEAM_EXTRA_BOUT_ROUND)
+            .collect();
+        assert_eq!(extra.len(), 1);
+        assert_eq!(extra[0].winner, Some(Side::Blue));
+    }
+
+    #[test]
+    fn same_engine_restore_of_a_decided_extra_bout_keeps_it() {
+        let mut e = in_extra_bout();
+        pt(&mut e, 1, Side::Red, 1);
+        pt(&mut e, 2, Side::Red, 1);
+        run_out(&mut e);
+        let decided = e.state().clone();
+        e.restore(decided);
+        assert_eq!(e.fights().len(), 6);
+        assert_eq!(e.outcome(), outcome(Side::Red, WinBy::MatchScore));
     }
 
     #[test]

@@ -7,7 +7,9 @@ use crate::guesses::{
     VOTES_UPDATED_LIVE,
 };
 use crate::input::Output;
-use crate::penalties::{disqualification_reason, disqualify, effective, penalty_disqualifies};
+use crate::penalties::{
+    disqualification_reason, disqualification_winner, disqualify, effective, penalty_disqualifies,
+};
 use crate::setup::EXTRA_ROUND_SECONDS;
 use crate::team;
 use crate::tul;
@@ -171,12 +173,19 @@ pub(crate) fn conclude_restored(e: &mut Engine) {
         let s = e.state.side(side);
         let (remarks, warnings) = (s.remarks, s.warnings);
         if penalty_disqualifies(e.setup.rules, remarks, warnings) {
-            let by = disqualification_reason(remarks, warnings);
-            if e.state.mode == Mode::TeamSparring {
-                team::restored_loss(e, side, by);
-            } else {
-                disqualify(e, side, by);
-            }
+            lost_on_restore(e, side, disqualification_reason(remarks, warnings));
+            return;
+        }
+    }
+    // Ruling T9c: an operator's disqualification shows only in the votes. When the cards already
+    // read the same the snapshot cannot tell it from a round in progress, and the bout resumes; the
+    // journal is the authority on that result. A normal team fight clears its votes as it closes.
+    let shown = e.state.votes;
+    if (e.state.mode != Mode::TeamSparring || team::in_extra_bout(&e.state))
+        && shown != votes(&e.state)
+    {
+        if let Some(winner) = disqualification_winner(shown) {
+            lost_on_restore(e, winner.other(), WinBy::Disqualification);
             return;
         }
     }
@@ -197,6 +206,14 @@ pub(crate) fn conclude_restored(e: &mut Engine) {
     let last_round = e.state.round_kind == RoundKind::Extra || e.state.round >= e.setup.rounds;
     if time_is_up && last_round {
         end_of_last_round(e);
+    }
+}
+
+fn lost_on_restore(e: &mut Engine, loser: Side, by: WinBy) {
+    if e.state.mode == Mode::TeamSparring {
+        team::restored_loss(e, loser, by);
+    } else {
+        disqualify(e, loser, by);
     }
 }
 

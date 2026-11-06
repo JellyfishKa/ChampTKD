@@ -9,6 +9,7 @@ use crate::guesses::{
     TUL_BUTTON_EFFECTS, TUL_CLEAR_BUTTON, TUL_REPEAT_CUE, TUL_TIEBREAK_COUNTS_ALONE,
 };
 use crate::input::{IgnoreReason, JudgeButton, Output, TkButton, TulButton};
+use crate::penalties::{disqualification_winner, disqualify};
 use crate::timer;
 use crate::traditional::{self, TraditionalStage};
 use crate::types::{BoutState, JudgeId, Mode, Side, SoundCue, TulLevel, Votes, JUDGE_COUNT};
@@ -332,7 +333,13 @@ pub(crate) fn conclude_restored(e: &mut Engine) {
         if let Some(run) = e.tul.as_mut().filter(|run| run.traditional.is_some()) {
             run.traditional = Some(TraditionalStage::Done);
         }
-        conclude(e, e.state.votes);
+        // Ruling T9c: five judges always sum to 5, so four votes are a disqualification.
+        match disqualification_winner(e.state.votes) {
+            Some(winner) => disqualify(e, winner.other(), WinBy::Disqualification),
+            None => {
+                conclude(e, e.state.votes);
+            }
+        }
     }
 }
 

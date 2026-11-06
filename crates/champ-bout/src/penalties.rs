@@ -150,6 +150,13 @@ pub(crate) fn votes_on_disqualification(winner: Side) -> Votes {
     votes
 }
 
+/// The winner whose disqualification votes these are, if they are exactly those.
+pub(crate) fn disqualification_winner(votes: Votes) -> Option<Side> {
+    Side::BOTH
+        .into_iter()
+        .find(|side| votes == votes_on_disqualification(*side))
+}
+
 /// Silent, so that `restore` can use it; a live disqualification adds the cue.
 pub(crate) fn disqualify(e: &mut Engine, loser: Side, by: WinBy) {
     let winner = loser.other();
@@ -164,11 +171,12 @@ pub(crate) fn disqualify(e: &mut Engine, loser: Side, by: WinBy) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::engine::{Awaiting, PauseCause, Resume};
     use crate::guesses::PENALTY_HANDSET;
-    use crate::input::{Input, TkButton};
+    use crate::input::{Input, OperatorInput, TkButton};
     use crate::setup::{BoutSetup, ROUND_PRESETS};
     use crate::test_support::{eng, pt, reason, tk};
-    use crate::types::JudgeId;
+    use crate::types::{BoutState, ClockTime, JudgeId, RoundKind, Ticks};
 
     fn press(e: &mut Engine, button: JudgeButton) -> Vec<Output> {
         e.apply(Input::Judge {
@@ -389,6 +397,147 @@ mod tests {
             .filter(|o| **o == Output::Sound(SoundCue::Stop))
             .count();
         assert_eq!(stops, 1);
+    }
+
+    // ---- restore of an operator's disqualification (T9c) ----
+
+    fn dq(e: &mut Engine, side: Side) {
+        e.apply(Input::Operator(OperatorInput::DisqualifyFighter { side }));
+    }
+
+    /// 1:00 x 1.
+    fn one_round() -> Engine {
+        Engine::new(BoutSetup::sparring(ROUND_PRESETS[5])).unwrap()
+    }
+
+    fn assert_stays_disqualified(state: BoutState, fresh: Engine, winner: Side) {
+        let mut e = fresh;
+        e.restore(state);
+        assert_eq!(e.phase(), Phase::Finished);
+        assert_eq!(
+            e.outcome(),
+            Some(Outcome {
+                winner,
+                by: WinBy::Disqualification
+            })
+        );
+        assert!(!e.state().flags.main_timer_running);
+        assert_eq!(e.advance(Ticks(e.now().0 + 10_000)), vec![]);
+    }
+
+    #[test]
+    fn restored_disqualification_stays_finished_in_every_sparring_phase() {
+        let mut setup = one_round();
+        dq(&mut setup, Side::Blue);
+
+        let mut running = one_round();
+        tk(&mut running, TkButton::Start);
+        running.advance(Ticks(1_000));
+        pt(&mut running, 1, Side::Red, 1);
+        dq(&mut running, Side::Blue);
+
+        let mut ready_at_zero = eng();
+        tk(&mut ready_at_zero, TkButton::Start);
+        ready_at_zero.state_mut().timer = ClockTime::ZERO;
+        ready_at_zero.phase = Phase::Ready;
+        dq(&mut ready_at_zero, Side::Blue);
+
+        let mut in_break = eng();
+        tk(&mut in_break, TkButton::Start);
+        in_break.advance(Ticks(12_000));
+        dq(&mut in_break, Side::Blue);
+
+        let mut paused = one_round();
+        tk(&mut paused, TkButton::Start);
+        tk(&mut paused, TkButton::Doctor);
+        dq(&mut paused, Side::Blue);
+
+        for original in [setup, running, ready_at_zero, in_break, paused] {
+            assert_stays_disqualified(original.state().clone(), eng(), Side::Red);
+            assert_stays_disqualified(original.state().clone(), original, Side::Red);
+        }
+    }
+
+    #[test]
+    fn restored_disqualification_stays_finished_in_extra_time() {
+        let mut waiting = one_round();
+        tk(&mut waiting, TkButton::Start);
+        waiting.advance(Ticks(6_000));
+        assert_eq!(waiting.phase(), Phase::Awaiting(Awaiting::ExtraRound));
+
+        let mut extra = waiting.clone();
+        tk(&mut extra, TkButton::Start);
+        tk(&mut extra, TkButton::Start);
+
+        let mut first_action = extra.clone();
+        first_action.advance(Ticks(12_000));
+        tk(&mut first_action, TkButton::Start);
+        assert_eq!(first_action.state().round_kind, RoundKind::FirstTechnical);
+
+        let mut forced = eng();
+        tk(&mut forced, TkButton::Start);
+        tk(&mut forced, TkButton::FirstTechnical);
+
+        for mut original in [waiting, extra, first_action, forced] {
+            dq(&mut original, Side::Red);
+            assert_stays_disqualified(original.state().clone(), eng(), Side::Blue);
+        }
+    }
+
+    #[test]
+    fn restored_disqualification_with_the_same_cards_cannot_be_told_and_resumes() {
+        // The cards already read 4-0-0, the votes a disqualification writes, so the snapshot equals
+        // a round in progress. The journal is the authority on such a bout's result.
+        let mut e = one_round();
+        tk(&mut e, TkButton::Start);
+        for judge in 1..=4 {
+            pt(&mut e, judge, Side::Red, 1);
+        }
+        dq(&mut e, Side::Blue);
+        assert_eq!(e.phase(), Phase::Finished);
+        let snapshot = e.state().clone();
+        let mut restored = one_round();
+        restored.restore(snapshot);
+        assert_eq!(
+            restored.phase(),
+            Phase::Paused {
+                cause: PauseCause::Button,
+                resume_to: Resume::Round
+            }
+        );
+        assert_eq!(restored.outcome(), None);
+    }
+
+    #[test]
+    fn other_votes_differing_from_the_cards_are_not_a_disqualification() {
+        let mut s = BoutState::blank(Mode::Sparring);
+        s.timer = ClockTime {
+            minutes: 0,
+            seconds: 30,
+        };
+        s.votes = Votes {
+            red: 3,
+            draw: 1,
+            blue: 0,
+        };
+        let mut e = eng();
+        e.restore(s);
+        assert_eq!(e.outcome(), None);
+        assert!(matches!(e.phase(), Phase::Paused { .. }));
+    }
+
+    #[test]
+    fn restored_disqualification_stays_finished_in_tul_like_modes() {
+        for mode in [Mode::Tul, Mode::TeamTul, Mode::TraditionalSparring] {
+            let fresh =
+                || Engine::new(BoutSetup::sparring(ROUND_PRESETS[0]).with_mode(mode)).unwrap();
+            let mut e = fresh();
+            tk(&mut e, TkButton::Start);
+            dq(&mut e, Side::Red);
+            let snapshot = e.state().clone();
+            assert_stays_disqualified(snapshot.clone(), fresh(), Side::Blue);
+            assert_stays_disqualified(snapshot, e, Side::Blue);
+        }
     }
 
     #[test]
