@@ -62,3 +62,30 @@ pub const REFEREE_REMARK_VALUE: u8 = 1;
 /// Which button of the penalty handset gives a warning.
 /// Open question: confirmed at hardware capture.
 pub const REFEREE_WARNING_VALUE: u8 = 2;
+
+/// `BoutState::votes` follows every scoring change during a round (frame fields 18-20).
+/// Open question: whether the device refreshes those fields during a round or only at its end [Г].
+pub const VOTES_UPDATED_LIVE: bool = true;
+
+/// The round number on the board during an extra round (07-firmware-analysis 8 [Ф], "раунд = 1").
+/// Open question: read from the firmware only, not yet seen on a device.
+pub const EXTRA_ROUND_DISPLAY_NUMBER: u8 = 1;
+
+/// The main timer in a first-technical round.
+/// Open question: 07-firmware-analysis 8 [В] says only that the bout ends when votes diverge;
+/// whether a clock runs meanwhile is unknown. If it does, it counts up from 0:00.
+pub const FIRST_TECHNICAL_TIMER_RUNS: bool = false;
+
+/// `Start` of a first-technical round clears the board.
+/// Open question: the manual names zeroing only for the extra round; without it a 1-3-0 tie
+/// carries over and one more judge would finish.
+pub const FIRST_TECHNICAL_ZEROES_BOARD: bool = true;
+
+/// Ticks between the 9 and 0 changes of the round number in a first-technical round.
+/// Open question: the manual gives "номер раунда меняется 0/9" but not the speed [Г].
+pub const FIRST_TECHNICAL_ROUND_TOGGLE_TICKS: u64 = 50;
+
+/// Remarks and warnings survive the zeroing of the board before extra time.
+/// Open question: T40 a.v and ФЛ24 п. 10 say they are not carried; the device's behaviour is
+/// unknown (09-judging-rules 10), hardware capture decides.
+pub const PENALTIES_CARRY_INTO_EXTRA_TIME: bool = false;

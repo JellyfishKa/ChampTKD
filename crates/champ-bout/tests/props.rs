@@ -171,6 +171,47 @@ proptest! {
     }
 }
 
+/// The operator's way through any bout: `Start` wherever it is due, two judges in first technical.
+fn drive_to_the_end(e: &mut Engine) -> bool {
+    for _ in 0..30 {
+        if e.phase() == Phase::Finished {
+            return true;
+        }
+        e.advance(step_to(e, 7_000));
+        if matches!(
+            e.phase(),
+            Phase::Setup | Phase::Ready | Phase::Break | Phase::Paused { .. } | Phase::Awaiting(_)
+        ) {
+            e.apply(Input::Timekeeper(TkButton::Start));
+        }
+        if e.phase() == Phase::Running && e.state().round_kind == RoundKind::FirstTechnical {
+            for judge in [1, 2] {
+                e.apply(Input::Judge {
+                    judge: JudgeId::new(judge).unwrap(),
+                    button: JudgeButton::Point {
+                        side: Side::Red,
+                        value: 1,
+                    },
+                });
+            }
+        }
+    }
+    e.phase() == Phase::Finished
+}
+
+proptest! {
+    #[test]
+    fn bout_always_terminates(seq in vec(any_bout_input(), 0..60)) {
+        let mut e = Engine::new(BoutSetup::sparring(ROUND_PRESETS[5])).unwrap();
+        for input in seq {
+            e.apply(input);
+            e.advance(step_to(&e, 50));
+        }
+        prop_assert!(drive_to_the_end(&mut e));
+        prop_assert!(e.outcome().is_some());
+    }
+}
+
 fn points_in_range(state: &BoutState) -> bool {
     [&state.red, &state.blue]
         .iter()

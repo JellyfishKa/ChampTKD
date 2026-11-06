@@ -1,5 +1,6 @@
 //! Per-judge sparring points and cancel.
 
+use crate::decision;
 use crate::engine::{Engine, Phase};
 use crate::guesses::{PENALTY_HANDSET, POINTS_ACCEPTED_WHEN_TIMER_STOPPED};
 use crate::input::{IgnoreReason, JudgeButton, Output};
@@ -28,12 +29,12 @@ pub(crate) fn on_judge(
                 return Err(IgnoreReason::NotInTheseRules);
             }
             check_phase(e.phase)?;
-            score(e, judge, side, value as i8)
+            score(e, judge, side, value as i8, out)
         }
         JudgeButton::Cancel { side, value } => {
             check_value(value)?;
             check_phase(e.phase)?;
-            score(e, judge, side, -(value as i8))
+            score(e, judge, side, -(value as i8), out)
         }
         JudgeButton::Tul { .. } | JudgeButton::TulCancel { .. } => Err(IgnoreReason::NotInThisMode),
     }
@@ -60,7 +61,13 @@ fn check_phase(phase: Phase) -> Result<(), IgnoreReason> {
 }
 
 /// Adds `delta` to the judge's cell, saturating at `0` and `MAX_POINTS`.
-fn score(e: &mut Engine, judge: JudgeId, side: Side, delta: i8) -> Result<(), IgnoreReason> {
+fn score(
+    e: &mut Engine,
+    judge: JudgeId,
+    side: Side,
+    delta: i8,
+    out: &mut Vec<Output>,
+) -> Result<(), IgnoreReason> {
     let cell = &mut e.state.side_mut(side).points[judge.index()];
     if delta > 0 {
         if *cell >= MAX_POINTS {
@@ -73,6 +80,7 @@ fn score(e: &mut Engine, judge: JudgeId, side: Side, delta: i8) -> Result<(), Ig
         }
         *cell = cell.saturating_sub(delta.unsigned_abs());
     }
+    decision::after_scoring_change(e, out);
     Ok(())
 }
 

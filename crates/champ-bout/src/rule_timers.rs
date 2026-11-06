@@ -335,6 +335,8 @@ mod tests {
         ))
         .unwrap();
         tk(&mut e, TkButton::Start);
+        crate::test_support::pt(&mut e, 1, Side::Red, 1);
+        crate::test_support::pt(&mut e, 2, Side::Red, 1);
         e.advance(Ticks(6_000));
         assert_eq!(e.phase(), Phase::Finished);
         assert_eq!(

@@ -2,6 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::decision;
 use crate::engine::{Engine, Outcome, Phase, WinBy};
 use crate::guesses::{REFEREE_REMARK_VALUE, REFEREE_WARNING_VALUE};
 use crate::input::{IgnoreReason, JudgeButton, Output};
@@ -102,12 +103,16 @@ pub(crate) fn penalty(
     }
     let (remarks, warnings) = (s.remarks, s.warnings);
     if delta > 0 && penalty_disqualifies(e.setup.rules, remarks, warnings) {
-        disqualify(e, side, remarks, warnings, out);
+        disqualify(e, side, remarks, warnings);
+        out.push(Output::Sound(SoundCue::Stop));
+    } else {
+        decision::after_scoring_change(e, out);
     }
     Ok(())
 }
 
-fn disqualify(e: &mut Engine, loser: Side, remarks: u8, warnings: u8, out: &mut Vec<Output>) {
+/// Silent, so that `restore` can use it; a live disqualification adds the cue.
+pub(crate) fn disqualify(e: &mut Engine, loser: Side, remarks: u8, warnings: u8) {
     let winner = loser.other();
     e.phase = Phase::Finished;
     e.outcome = Some(Outcome {
@@ -122,7 +127,6 @@ fn disqualify(e: &mut Engine, loser: Side, remarks: u8, warnings: u8, out: &mut 
     }
     e.state.flags.main_timer_running = false;
     e.state.flags.in_break = false;
-    out.push(Output::Sound(SoundCue::Stop));
 }
 
 #[cfg(test)]

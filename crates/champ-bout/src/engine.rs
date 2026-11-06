@@ -2,6 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::decision;
 use crate::guesses::{
     ROUND_START_CUE, START_AFTER_FINISH_RESETS, START_SKIPS_BREAK, TECH_PAUSE_SECONDS,
 };
@@ -98,6 +99,8 @@ pub struct Engine {
     pub(crate) rule_clock: RuleClock,
     pub(crate) outcome: Option<Outcome>,
     pub(crate) round_seconds_current: u16,
+    /// Running ticks since the round number last changed in a first-technical round.
+    pub(crate) round_toggle_ticks: u64,
 }
 
 impl Engine {
@@ -112,6 +115,7 @@ impl Engine {
             rule_clock: RuleClock::new(),
             outcome: None,
             round_seconds_current: setup.round_seconds,
+            round_toggle_ticks: 0,
             setup,
         };
         engine.new_bout();
@@ -179,7 +183,8 @@ impl Engine {
     }
 
     /// Continues from a snapshot, paused until `Start`. The running fraction of a second and
-    /// any active timer are not in the snapshot and are dropped.
+    /// any active timer are not in the snapshot and are dropped. A snapshot of a concluded bout
+    /// stays concluded (ruling T6c).
     pub fn restore(&mut self, state: BoutState) {
         self.state = state;
         self.state.flags.main_timer_running = false;
@@ -205,6 +210,8 @@ impl Engine {
             RoundKind::Extra => EXTRA_ROUND_SECONDS,
             RoundKind::Regular | RoundKind::FirstTechnical => self.setup.round_seconds,
         };
+        self.round_toggle_ticks = 0;
+        decision::conclude_restored(self);
     }
 
     /// The start-of-bout board (ruling T3c): every new-bout path comes through here.
@@ -227,9 +234,10 @@ impl Engine {
         self.round_seconds_current = self.setup.round_seconds;
     }
 
-    /// The length of the current round as shown on the board; 0:00 in tul-like modes.
+    /// The length of the current round as shown on the board; 0:00 in tul-like modes and in a
+    /// first-technical round.
     pub(crate) fn round_length(&self) -> ClockTime {
-        if self.state.mode.is_tul_like() {
+        if self.state.mode.is_tul_like() || self.state.round_kind == RoundKind::FirstTechnical {
             ClockTime::ZERO
         } else {
             ClockTime::from_seconds(self.round_seconds_current)
@@ -257,8 +265,7 @@ impl Engine {
             TkButton::TechPause => {
                 self.start_extra_button(ExtraTimerKind::TechPause, TECH_PAUSE_SECONDS)
             }
-            // The first-technical regulation is not built yet.
-            TkButton::FirstTechnical => Err(IgnoreReason::NotInThisMode),
+            TkButton::FirstTechnical => self.on_first_technical(),
             TkButton::F1 | TkButton::F2 | TkButton::F3 | TkButton::F4 => self.on_f_key(button),
         }
     }
@@ -269,7 +276,17 @@ impl Engine {
                 self.begin_round(out);
                 Ok(())
             }
-            Phase::Running | Phase::Awaiting(_) => Err(IgnoreReason::NotInThisPhase),
+            Phase::Awaiting(Awaiting::ExtraRound) => {
+                decision::prepare_extra_round(self);
+                Ok(())
+            }
+            Phase::Awaiting(Awaiting::FirstTechnical) => {
+                decision::begin_first_technical(self, out);
+                Ok(())
+            }
+            Phase::Running | Phase::Awaiting(Awaiting::AnotherTul) => {
+                Err(IgnoreReason::NotInThisPhase)
+            }
             Phase::Paused { cause, resume_to } => {
                 self.resume(cause, resume_to);
                 Ok(())
@@ -289,12 +306,13 @@ impl Engine {
     }
 
     /// A fresh `Start` of a round.
-    fn begin_round(&mut self, out: &mut Vec<Output>) {
+    pub(crate) fn begin_round(&mut self, out: &mut Vec<Output>) {
         if self.state.round_kind == RoundKind::Regular && self.state.timer == ClockTime::ZERO {
             self.state.timer = self.round_length();
         }
         self.state.flags.main_timer_running = true;
         self.sub_second = 0;
+        self.round_toggle_ticks = 0;
         self.phase = Phase::Running;
         if let Some(cue) = ROUND_START_CUE {
             out.push(Output::Sound(cue));
@@ -347,6 +365,23 @@ impl Engine {
             }
             _ => Err(IgnoreReason::NotInThisPhase),
         }
+    }
+
+    /// The cup regulation: straight to the first technical action from any open phase.
+    fn on_first_technical(&mut self) -> Result<(), IgnoreReason> {
+        if self.state.mode.is_tul_like() {
+            return Err(IgnoreReason::NotInThisMode);
+        }
+        if self.phase == Phase::Finished {
+            return Err(IgnoreReason::Finished);
+        }
+        self.extra = None;
+        self.rule_clock.stop();
+        self.state.flags.main_timer_running = false;
+        self.state.flags.extra_timer_running = false;
+        self.state.flags.in_break = false;
+        self.phase = Phase::Awaiting(Awaiting::FirstTechnical);
+        Ok(())
     }
 
     fn start_extra_button(

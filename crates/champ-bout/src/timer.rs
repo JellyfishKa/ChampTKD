@@ -1,7 +1,11 @@
 //! Ticks, countdowns, round ends and the new-bout reset.
 
+use crate::decision::{self, FIRST_TECHNICAL_ROUND_NUMBERS};
 use crate::engine::{Engine, ExtraTimerKind, PauseCause, Phase, Resume};
-use crate::guesses::{LAST_SECONDS_BELOW, ROUND_END_CUE};
+use crate::guesses::{
+    FIRST_TECHNICAL_ROUND_TOGGLE_TICKS, FIRST_TECHNICAL_TIMER_RUNS, LAST_SECONDS_BELOW,
+    ROUND_END_CUE,
+};
 use crate::input::Output;
 use crate::types::{ClockTime, RoundKind, SoundCue, TICKS_PER_SECOND};
 
@@ -12,6 +16,9 @@ pub(crate) fn tick(e: &mut Engine, out: &mut Vec<Output>) {
         // A break with nothing on the clock (zero-length, or restored at 0:00) has already ended.
         to_ready(e);
         return;
+    }
+    if e.phase == Phase::Running && e.state.round_kind == RoundKind::FirstTechnical {
+        toggle_first_technical_round(e);
     }
     if !is_counting(e) {
         return;
@@ -32,14 +39,26 @@ pub(crate) fn tick(e: &mut Engine, out: &mut Vec<Output>) {
     }
 }
 
-/// Whether a countdown runs. The main timer never runs at 0:00, in tul-like modes or in a
-/// first-technical round (ruling T3b).
+/// The board alternates the two round numbers while the first technical action runs.
+fn toggle_first_technical_round(e: &mut Engine) {
+    e.round_toggle_ticks += 1;
+    if e.round_toggle_ticks >= FIRST_TECHNICAL_ROUND_TOGGLE_TICKS {
+        e.round_toggle_ticks = 0;
+        let [nine, zero] = FIRST_TECHNICAL_ROUND_NUMBERS;
+        e.state.round = if e.state.round == nine { zero } else { nine };
+    }
+}
+
+/// Whether a timer runs. A countdown stops at 0:00 and never runs in tul-like modes (ruling T3b);
+/// a first-technical round has no countdown, only the count-up of `FIRST_TECHNICAL_TIMER_RUNS`.
 fn is_counting(e: &Engine) -> bool {
     match e.phase {
         Phase::Running => {
             !e.state.mode.is_tul_like()
-                && e.state.round_kind != RoundKind::FirstTechnical
-                && e.state.timer != ClockTime::ZERO
+                && match e.state.round_kind {
+                    RoundKind::FirstTechnical => FIRST_TECHNICAL_TIMER_RUNS,
+                    RoundKind::Regular | RoundKind::Extra => e.state.timer != ClockTime::ZERO,
+                }
         }
         Phase::Break => true,
         Phase::Paused {
@@ -57,6 +76,10 @@ fn decrement_timer(e: &mut Engine) -> u16 {
 }
 
 fn round_second(e: &mut Engine, out: &mut Vec<Output>) {
+    if e.state.round_kind == RoundKind::FirstTechnical {
+        e.state.timer = ClockTime::from_seconds(e.state.timer.total_seconds() + 1);
+        return;
+    }
     let left = decrement_timer(e);
     if (1..LAST_SECONDS_BELOW).contains(&left) {
         out.push(Output::Sound(SoundCue::LastSeconds));
@@ -117,15 +140,14 @@ pub(crate) fn end_round(e: &mut Engine, out: &mut Vec<Output>) {
     if let Some(cue) = ROUND_END_CUE {
         out.push(Output::Sound(cue));
     }
-    if e.state.round < e.setup.rounds {
+    if e.state.round_kind == RoundKind::Regular && e.state.round < e.setup.rounds {
         e.state.round += 1;
         e.state.timer = ClockTime::from_seconds(e.setup.break_seconds);
         e.state.flags.in_break = true;
         e.sub_second = 0;
         e.phase = Phase::Break;
     } else {
-        e.state.flags.main_timer_running = false;
-        e.phase = Phase::Finished;
+        decision::end_of_last_round(e);
     }
 }
 
@@ -150,7 +172,7 @@ mod tests {
     use crate::input::*;
     use crate::rule_timers::RuleTimerKind;
     use crate::setup::*;
-    use crate::test_support::{eng, reason, tk};
+    use crate::test_support::{eng, pt, reason, tk};
     use crate::types::*;
 
     fn time(minutes: u8, seconds: u8) -> ClockTime {
@@ -334,12 +356,12 @@ mod tests {
     }
 
     #[test]
-    fn last_round_end_finishes_without_outcome() {
+    fn last_round_end_without_points_awaits_the_extra_round() {
         let mut e = Engine::new(BoutSetup::sparring(ROUND_PRESETS[5])).unwrap(); // 1:00 x 1
         tk(&mut e, TkButton::Start);
         let out = e.advance(Ticks(6_000));
         assert_eq!(count_sound(&out, SoundCue::Stop), 1);
-        assert_eq!(e.phase(), Phase::Finished);
+        assert_eq!(e.phase(), Phase::Awaiting(Awaiting::ExtraRound));
         assert_eq!(e.outcome(), None);
         assert_eq!(e.state().round, 1);
         assert_eq!(e.state().timer, ClockTime::ZERO);
@@ -385,7 +407,10 @@ mod tests {
     fn start_in_finished_begins_a_new_bout() {
         let mut e = Engine::new(BoutSetup::sparring(ROUND_PRESETS[5])).unwrap();
         tk(&mut e, TkButton::Start);
+        pt(&mut e, 1, Side::Red, 1);
+        pt(&mut e, 2, Side::Red, 1);
         e.advance(Ticks(6_000));
+        assert_eq!(e.phase(), Phase::Finished);
         tk(&mut e, TkButton::Start);
         assert_eq!(e.phase(), Phase::Setup);
         assert_eq!(e.state().timer, time(1, 0));
@@ -432,11 +457,17 @@ mod tests {
         tk(&mut ready, TkButton::Start);
         tk(&mut ready, TkButton::RoundAbort);
 
+        let mut awaiting = Engine::new(BoutSetup::sparring(ROUND_PRESETS[5])).unwrap();
+        tk(&mut awaiting, TkButton::Start);
+        awaiting.advance(Ticks(6_000));
+
         let mut finished = Engine::new(BoutSetup::sparring(ROUND_PRESETS[5])).unwrap();
         tk(&mut finished, TkButton::Start);
+        pt(&mut finished, 1, Side::Red, 1);
+        pt(&mut finished, 2, Side::Red, 1);
         finished.advance(Ticks(6_000));
 
-        for mut e in [in_break, paused, extra, ready, finished] {
+        for mut e in [in_break, paused, extra, ready, awaiting, finished] {
             let now = e.now();
             let out = tk(&mut e, TkButton::Stop);
             assert_eq!(count_sound(&out, SoundCue::Stop), 1);
@@ -958,8 +989,10 @@ mod tests {
 
     #[test]
     fn restore_with_zero_timer_is_ready_and_start_takes_the_round_length() {
+        let mut s = restored_state(ClockTime::ZERO);
+        s.round = 1; // round 2 of 2 at 0:00 would be a concluded bout (ruling T6c)
         let mut e = eng();
-        e.restore(restored_state(ClockTime::ZERO));
+        e.restore(s);
         assert_eq!(e.phase(), Phase::Ready);
         tk(&mut e, TkButton::Start);
         assert_eq!(e.state().timer, time(2, 0));

@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+mod decision;
 pub mod engine;
 pub mod guesses;
 pub mod input;
@@ -9,6 +10,7 @@ mod scoring;
 pub mod setup;
 mod timer;
 pub mod types;
+pub use decision::*;
 pub use engine::*;
 pub use input::*;
 pub use penalties::*;
