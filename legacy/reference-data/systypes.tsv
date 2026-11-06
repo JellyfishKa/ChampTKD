@@ -1,0 +1,40 @@
+Type	Name	Icon	Once
+182	Команда	community	NULL
+176	Программа	p-list	NULL
+180	Участник	com_men	NULL
+140	Заявка на участие в традиционном спарринге	pair	NULL
+141	Участник пары	oneofpair	NULL
+173	Квалификационная категория	q-list	NULL
+110	Каталог соревнований	folder_bookmark	NULL
+111	Соревнования	bookmark	NULL
+112	Заявитель	book_open_mark	NULL
+113	Заявка участника соревнований	user-white	NULL
+150	ДСО, ведомство	map	NULL
+151	Область, край, республика	map-pin	NULL
+152	СК, ДЮСШ, СДЮСШОР	maps	NULL
+115	Папка "Заявки"	bookmark_edit	1
+116	Папка "Группы"	window_cascade	1
+117	Группа	text_field	NULL
+170	Схема возрастных групп	u-list	NULL
+171	Возрастная группа	g-list	NULL
+172	Весовая категория	w-list	NULL
+130	Заявка на участие команды	community	NULL
+131	Участник команды	com_men	NULL
+114	NULL	user-white-female	NULL
+132		com_female	NULL
+133	NULL	com_men_cap	NULL
+184	Пара	pair	NULL
+134	NULL	com_female_cap	NULL
+178	Вид соревнований	m-list	NULL
+118	NULL	text_field_remove	NULL
+200	Ковер	shape	NULL
+210	NULL	text_field_link	NULL
+211	NULL	text_field_read_only	NULL
+119	Папка "Судьи"	judge-folder	1
+120	Бригада судей	judge-group	0
+121	Судья	judge	0
+122	Участник бригады	judge-ing	0
+250		bookmark_gray	NULL
+251		bookmark_edit_gray	NULL
+252		window_cascade_gray	NULL
+253		judge-folder_gray	NULL

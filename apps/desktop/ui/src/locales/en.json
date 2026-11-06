@@ -1,0 +1,15 @@
+{
+  "app": {
+    "title": "ChampTKD",
+    "version": "Version {{version}}"
+  },
+  "startup": {
+    "failedTitle": "ChampTKD cannot start",
+    "failedBody": "The application could not start. Make sure Microsoft Edge WebView2 Runtime is installed, then try again. Details are in the log folder:\n{{path}}"
+  },
+  "language": {
+    "label": "Language",
+    "ru": "Русский",
+    "en": "English"
+  }
+}
