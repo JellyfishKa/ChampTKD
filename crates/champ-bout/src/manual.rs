@@ -104,11 +104,13 @@ impl JudgingDevice for ManualDevice {
                 let mut engine = Engine::new(setup)?;
                 engine.advance(self.now);
                 self.engine = engine;
+                self.held.clear();
                 self.queue
                     .push_back(DeviceEvent::State(self.engine.power_on_frame()));
             }
             DeviceCommand::RestoreState(state) => {
                 self.engine.restore(state.clone());
+                self.held.clear();
                 let normalised = self.engine.state().clone();
                 self.queue.push_back(DeviceEvent::State(state.clone()));
                 if normalised != state {
@@ -1041,6 +1043,21 @@ mod tests {
             .unwrap_err();
         assert_eq!(expiries(&m.advance(expiry)), 1);
         assert_eq!(expiries(&m.advance(expiry)), 0);
+    }
+
+    #[test]
+    fn a_command_forgets_what_a_refused_edit_held() {
+        let commands = [
+            DeviceCommand::SetupBout(BoutSetup::sparring(ROUND_PRESETS[1])),
+            DeviceCommand::RestoreState(BoutState::blank(Mode::Sparring)),
+        ];
+        for command in commands {
+            let (mut m, expiry) = no_show_running();
+            m.act(ManualAction::Edit(Edit::Round(3)), expiry)
+                .unwrap_err();
+            m.command(command.clone()).unwrap();
+            assert_eq!(m.advance(expiry), vec![], "{command:?}");
+        }
     }
 
     #[test]

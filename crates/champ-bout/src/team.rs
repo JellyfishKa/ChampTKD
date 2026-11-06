@@ -136,10 +136,11 @@ pub(crate) fn conclude_restored_at_zero(e: &mut Engine) {
 /// number and comes after them all.
 pub(crate) fn forget_later_fights(e: &mut Engine) {
     let first_action = e.state.round_kind == RoundKind::FirstTechnical;
-    // The first action's own entry stands only on a board that holds its majority.
-    if !first_action || decide(votes(&e.state)).is_none() {
-        e.fights.retain(|f| f.by != Some(WinBy::FirstTechnical));
-    }
+    // The first action's own entry stands only on the very board it was decided on.
+    let (red, blue) = (e.state.red, e.state.blue);
+    e.fights.retain(|f| {
+        f.by != Some(WinBy::FirstTechnical) || (first_action && f.red == red && f.blue == blue)
+    });
     if first_action {
         return;
     }
@@ -893,6 +894,22 @@ mod tests {
         pt(&mut e, 2, Side::Red, 1);
         assert_eq!(e.fights().len(), 6);
         assert_eq!(e.fights()[5].by, Some(WinBy::FirstTechnical));
+    }
+
+    #[test]
+    fn a_restore_to_another_majority_forgets_the_first_action_of_the_old_one() {
+        let mut e = first_action_won_by_blue();
+        let mut other = e.state().clone();
+        other.blue.points = [0; JUDGE_COUNT];
+        other.red.points = [1, 1, 0, 0, 0];
+        other.votes = v(2, 2, 0);
+        e.restore(other);
+        assert_eq!(e.outcome(), outcome(Side::Red, WinBy::MatchScore));
+        assert_eq!(e.fights().len(), 6);
+        assert!(e
+            .fights()
+            .iter()
+            .all(|f| f.by != Some(WinBy::FirstTechnical)));
     }
 
     #[test]

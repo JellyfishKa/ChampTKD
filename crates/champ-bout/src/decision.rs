@@ -112,9 +112,11 @@ pub(crate) fn check_first_technical(e: &mut Engine, out: &mut Vec<Output>) {
     }
 }
 
-/// A card corrected during the wait the horn left: the decision is taken again, silently. Only a wait
-/// that came from the cards qualifies, not a first technical action sent by its button. A team match
-/// stays as it is: its tally closed with the fight, and the board no longer holds what it counted.
+/// A card corrected during the wait the horn left: the decision is taken again, silently. A first
+/// technical action sent by its button out of a regular round or a stopped first action stands. Sent
+/// from an extra round whose clock was typed to 0:00 it does not: that extra round is over, so a later
+/// correction can finish the bout by `ExtraRound`. A team match stays as it is: its tally closed with
+/// the fight, and the board no longer holds what it counted.
 pub(crate) fn recheck_after_the_horn(e: &mut Engine) {
     let waiting_on_the_cards = matches!(
         (e.phase, e.state.round_kind),
