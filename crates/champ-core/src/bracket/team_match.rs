@@ -9,6 +9,7 @@ use crate::{EntryId, JudgeTotal, Side, SideStats, VoteDecision, VoteTally};
 pub const TEAM_REGULAR_BOUTS: u8 = 5;
 /// Withdrawn, injured, disqualified, three warnings: SP6 d, К26 п. 3; the +15 penalty is gone.
 pub const TEAM_FORFEIT_VOTES: u16 = 4;
+const TEAM_JUDGES: u8 = 4;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum ForfeitReason {
@@ -106,6 +107,25 @@ pub enum TeamMatchStatus {
         score: TeamScore,
         method: WinMethod,
     },
+}
+
+/// Ruling P27: exactly four votes, from four judges or from a manual entry with none. The tally is
+/// taken as entered, not recomputed from the judges.
+fn check_team_card(judges: &[JudgeTotal], tally: VoteTally) -> Result<(), BracketError> {
+    let votes = u16::from(tally.red) + u16::from(tally.tie) + u16::from(tally.blue);
+    let got = if judges.is_empty() || judges.len() == usize::from(TEAM_JUDGES) {
+        usize::from(votes)
+    } else {
+        judges.len()
+    };
+    if got == usize::from(TEAM_JUDGES) {
+        Ok(())
+    } else {
+        Err(BracketError::WrongJudgeCount {
+            expected: TEAM_JUDGES,
+            got: u8::try_from(got).unwrap_or(u8::MAX),
+        })
+    }
 }
 
 impl TeamMatch {
@@ -231,8 +251,9 @@ impl Bracket {
     }
 
     /// Idempotent by seq: an equal stored bout changes nothing, a different one gives
-    /// `AlreadyDecided`. A seq outside `1..=regular_bouts` gives `ExtraBoutNotDue`. A bout entered
-    /// late takes its place by seq. On any error the bracket is unchanged.
+    /// `AlreadyDecided`. A voted card that is not valid gives `WrongJudgeCount`. A seq outside
+    /// `1..=regular_bouts` gives `ExtraBoutNotDue`. A bout entered late takes its place by seq. On
+    /// any error the bracket is unchanged.
     pub fn record_team_bout(
         &mut self,
         key: BoutKey,
@@ -250,6 +271,9 @@ impl Bracket {
             } else {
                 Err(BracketError::AlreadyDecided(key))
             };
+        }
+        if let TeamBoutResult::Voted { judges, tally, .. } = &bout.result {
+            check_team_card(judges, *tally)?;
         }
         if !(1..=team.regular_bouts()).contains(&bout.seq) {
             return Err(BracketError::ExtraBoutNotDue(key));
@@ -281,6 +305,9 @@ impl Bracket {
             } else {
                 Err(BracketError::AlreadyDecided(key))
             };
+        }
+        if let TeamExtraResult::Votes { judges, tally, .. } = &extra.result {
+            check_team_card(judges, *tally)?;
         }
         let due = match team.status() {
             TeamMatchStatus::NeedsExtraBout { .. } => {
@@ -1042,6 +1069,105 @@ mod tests {
             Err(BracketError::AlreadyDecided(FINAL))
         );
         assert_eq!(b, before);
+    }
+
+    fn card(judges: usize, votes: VoteTally) -> TeamBoutResult {
+        TeamBoutResult::Voted {
+            judges: vec![JudgeTotal::default(); judges],
+            red: SideStats::default(),
+            blue: SideStats::default(),
+            tally: votes,
+        }
+    }
+
+    fn extra_card(judges: usize, votes: VoteTally) -> TeamExtraResult {
+        TeamExtraResult::Votes {
+            judges: vec![JudgeTotal::default(); judges],
+            red: SideStats::default(),
+            blue: SideStats::default(),
+            tally: votes,
+        }
+    }
+
+    fn wrong_count(got: u8) -> Result<TeamMatchStatus, BracketError> {
+        Err(BracketError::WrongJudgeCount { expected: 4, got })
+    }
+
+    #[test]
+    fn a_regular_bout_needs_four_votes_and_zero_or_four_judges() {
+        let mut b = team_bracket();
+        b.start_team_match(FINAL, None, None, 0, 0, 5).unwrap();
+        let before = b.clone();
+        let bout = |result| TeamBout {
+            result,
+            ..voted(1, 2, 0, 2)
+        };
+        for (result, got) in [
+            (card(4, tally(3, 1, 1)), 5),
+            (card(0, tally(3, 1, 1)), 5),
+            (card(4, tally(0, 0, 0)), 0),
+            (card(0, tally(0, 0, 0)), 0),
+            (card(4, tally(1, 1, 1)), 3),
+            (card(0, tally(255, 255, 255)), u8::MAX),
+            (card(3, tally(2, 0, 2)), 3),
+            (card(5, tally(2, 0, 2)), 5),
+        ] {
+            assert_eq!(b.record_team_bout(FINAL, bout(result)), wrong_count(got));
+            assert_eq!(b, before);
+        }
+        for judges in [0, 4] {
+            let mut b = before.clone();
+            let st = b.record_team_bout(FINAL, bout(card(judges, tally(2, 1, 1))));
+            assert!(matches!(
+                st,
+                Ok(TeamMatchStatus::InProgress { played: 1, .. })
+            ));
+            let team = b.bout(FINAL).unwrap().team.as_ref().unwrap();
+            assert_eq!(team.bouts[0].result, card(judges, tally(2, 1, 1)));
+        }
+    }
+
+    #[test]
+    fn an_extra_bout_needs_four_votes_and_zero_or_four_judges() {
+        let before = tied_match();
+        let bout = |result| extra(6, EntryId(11), EntryId(21), result);
+        for (result, got) in [
+            (extra_card(4, tally(3, 1, 1)), 5),
+            (extra_card(4, tally(0, 0, 0)), 0),
+            (extra_card(0, tally(0, 0, 0)), 0),
+            (extra_card(3, tally(2, 0, 2)), 3),
+        ] {
+            let mut b = before.clone();
+            assert_eq!(b.record_team_extra(FINAL, bout(result)), wrong_count(got));
+            assert_eq!(b, before);
+        }
+        for judges in [0, 4] {
+            let mut b = before.clone();
+            let st = b.record_team_extra(FINAL, bout(extra_card(judges, tally(3, 0, 1))));
+            assert!(matches!(
+                st,
+                Ok(TeamMatchStatus::Decided {
+                    side: Side::Red,
+                    ..
+                })
+            ));
+        }
+    }
+
+    #[test]
+    fn results_without_votes_carry_no_card_to_check() {
+        let mut b = team_bracket();
+        b.start_team_match(FINAL, None, None, 0, 0, 5).unwrap();
+        assert!(b.record_team_bout(FINAL, forfeit(1, Side::Red)).is_ok());
+
+        let mut b = tied_match();
+        let result = TeamExtraResult::Forfeit {
+            loser: Side::Blue,
+            reason: ForfeitReason::ThreeWarnings,
+        };
+        assert!(b
+            .record_team_extra(FINAL, extra(6, EntryId(11), EntryId(21), result))
+            .is_ok());
     }
 
     #[test]
