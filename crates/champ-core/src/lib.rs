@@ -15,7 +15,10 @@ pub mod weight;
 pub mod weight_tables;
 
 pub use age::{age_on, AgeRange, AgeRule, Date, TimeOfDay, Timestamp};
-pub use division::{Division, DivisionEntry, DivisionFormat, DivisionState, Participant};
+pub use division::{
+    move_entrant, Division, DivisionEntry, DivisionError, DivisionFormat, DivisionState,
+    Participant,
+};
 pub use entry::{
     apply_delegation_defaults, Affiliation, AthleteDocument, AthleteEntry, Delegation, Discipline,
     Mode, Sex, SparringVariant, Team, TeamMember, FEDERAL_DISTRICTS,
