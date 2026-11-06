@@ -461,6 +461,10 @@ version = "0.1.0"
 [[package]]
 name = "champ-core"
 version = "0.1.0"
+dependencies = [
+ "serde",
+ "thiserror",
+]
 
 [[package]]
 name = "champ-store"
