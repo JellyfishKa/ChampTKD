@@ -147,7 +147,7 @@ impl Engine {
         let before = self.state.clone();
         let mut out = Vec::new();
         let result = match &input {
-            Input::Judge { judge, button } => scoring::on_judge(self, *judge, button),
+            Input::Judge { judge, button } => scoring::on_judge(self, *judge, button, &mut out),
             Input::Timekeeper(button) => self.on_timekeeper(*button, &mut out),
             Input::Operator(OperatorInput::RuleTimer { kind, side }) => {
                 self.start_rule_timer(*kind, *side)

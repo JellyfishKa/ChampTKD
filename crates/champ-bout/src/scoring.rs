@@ -2,19 +2,24 @@
 
 use crate::engine::{Engine, Phase};
 use crate::guesses::{PENALTY_HANDSET, POINTS_ACCEPTED_WHEN_TIMER_STOPPED};
-use crate::input::{IgnoreReason, JudgeButton};
+use crate::input::{IgnoreReason, JudgeButton, Output};
+use crate::penalties;
 use crate::setup::{RuleSet, MAX_POINTS};
 use crate::types::{JudgeId, Side};
 
 /// `Point` and `Cancel` of judges 1-4 in the sparring modes; every other judge press is not
-/// scoring (the penalty handset is routed in Task 5, tul buttons in Task 7).
+/// scoring (the penalty handset goes to `penalties`, tul buttons are routed in Task 7).
 pub(crate) fn on_judge(
     e: &mut Engine,
     judge: JudgeId,
     button: &JudgeButton,
+    out: &mut Vec<Output>,
 ) -> Result<(), IgnoreReason> {
-    if e.state.mode.is_tul_like() || judge.number() == PENALTY_HANDSET {
+    if e.state.mode.is_tul_like() {
         return Err(IgnoreReason::NotInThisMode);
+    }
+    if judge.number() == PENALTY_HANDSET {
+        return penalties::on_referee(e, button, out);
     }
     match *button {
         JudgeButton::Point { side, value } => {
@@ -239,9 +244,9 @@ mod tests {
     fn referee_handset_adds_no_points() {
         let mut e = eng();
         tk(&mut e, TkButton::Start);
-        let out = pt(&mut e, PENALTY_HANDSET, Side::Red, 1);
-        assert_eq!(reason(&out), IgnoreReason::NotInThisMode);
-        assert_eq!(e.state().red.points[4], 0);
+        pt(&mut e, PENALTY_HANDSET, Side::Red, 1);
+        assert_eq!(e.state().red.points, [0; 5]);
+        assert_eq!(e.state().red.remarks, 1);
     }
 
     #[test]

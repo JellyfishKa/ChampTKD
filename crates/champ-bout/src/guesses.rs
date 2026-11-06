@@ -54,3 +54,11 @@ pub const POINTS_ACCEPTED_WHEN_TIMER_STOPPED: bool = true;
 /// Open question: 07-firmware-analysis 6 only shows that they reach DA3 from DA4; the handset
 /// number is confirmed at hardware capture.
 pub const PENALTY_HANDSET: u8 = 5;
+
+/// Which button of the penalty handset gives a remark.
+/// Open question: confirmed at hardware capture.
+pub const REFEREE_REMARK_VALUE: u8 = 1;
+
+/// Which button of the penalty handset gives a warning.
+/// Open question: confirmed at hardware capture.
+pub const REFEREE_WARNING_VALUE: u8 = 2;
