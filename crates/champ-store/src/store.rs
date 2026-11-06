@@ -6,8 +6,8 @@ use champ_core::{
     apply_protest_decision, record_protest_on_scored, AthleteEntry, Attempt, BoutKey, Bracket,
     Brigade, CategoryScheme, Correction, Delegation, Disqualification, Division, DivisionEntryId,
     DivisionId, DqEffect, DqWorld, Judge, LdjFile, Mat, MedicalAdmission, Protest, ProtestDecision,
-    ProtestEffect, ProtestId, SchemeId, ScoredList, Side, StrikeResult, Team, Timestamp,
-    TournamentSettings, TulMeetingStatus, TulPass, WeighIn,
+    ProtestEffect, ProtestError, ProtestId, SchemeId, ScoredList, Side, StrikeResult, Team,
+    Timestamp, TournamentSettings, TulMeetingStatus, TulPass, WeighIn,
 };
 use rusqlite::{Connection, TransactionBehavior};
 use thiserror::Error;
@@ -65,6 +65,18 @@ const ID_TABLES: [&str; 17] = [
     "judge",
     "brigade",
     "ldj_file",
+];
+
+/// `(table, source, column)`: `source.column` keeps ids of `table` with no foreign key, so it can
+/// outlive the row. Such an id must not be issued again, or a new row would inherit the old records
+/// (ruling P42).
+const UNKEYED_REFERENCES: [(&str, &str, &str); 6] = [
+    ("division", "protest", "division_id"),
+    ("division", "disqualification", "origin_division_id"),
+    ("athlete_entry", "medical_admission", "entry_id"),
+    ("athlete_entry", "entry_correction", "entry_id"),
+    ("athlete_entry", "disqualification", "entry_id"),
+    ("ldj_file", "athlete_entry", "source_file_id"),
 ];
 
 /// What SQLite reports for a file opened in WAL, and for a database in memory, which has no WAL.
@@ -293,8 +305,19 @@ impl Store {
         self.read(mapping::read_corrections)
     }
 
+    /// A stored protest that holds a ruling takes no change (ruling P41): a different copy is
+    /// `AlreadyDecided` and an equal one does nothing.
     pub fn save_protest(&mut self, p: &Protest) -> Result<(), StoreError> {
-        self.write(|c| mapping::write_protest(c, p))
+        self.write(|c| {
+            match mapping::read_protest(c, p.id)? {
+                Some(stored) if stored.ruling.is_some() && stored == *p => return Ok(()),
+                Some(stored) if stored.ruling.is_some() => {
+                    return Err(ProtestError::AlreadyDecided(p.id).into());
+                }
+                _ => {}
+            }
+            mapping::write_protest(c, p)
+        })
     }
 
     pub fn load_protests(&self) -> Result<Vec<Protest>, StoreError> {
@@ -313,7 +336,8 @@ impl Store {
         at: Timestamp,
     ) -> Result<ProtestEffect, StoreError> {
         self.write(|c| {
-            let mut protest = mapping::read_protest(c, id)?;
+            let mut protest = mapping::read_protest(c, id)?
+                .ok_or_else(|| StoreError::NotFound(format!("protest {}", id.0)))?;
             let effect = if protest.bout.is_some() {
                 let mut bracket = existing_bracket(c, protest.division_id)?;
                 let effect = apply_protest_decision(
@@ -429,15 +453,23 @@ impl Store {
         self.read(mapping::read_ldj_files)
     }
 
-    /// `max(id) + 1` of a table in `ID_TABLES`; any other name is `NotFound` and never reaches SQL.
+    /// One above the highest id of a table in `ID_TABLES` and of every `UNKEYED_REFERENCES` column
+    /// pointing at it; any other name is `NotFound` and never reaches SQL.
     pub fn next_id(&mut self, table: &str) -> Result<i64, StoreError> {
         let table = ID_TABLES
             .iter()
             .find(|known| **known == table)
             .ok_or_else(|| StoreError::NotFound(format!("table {table}")))?;
         self.read(|c| {
-            let sql = format!("SELECT COALESCE(MAX(id), 0) + 1 FROM {table}");
-            Ok(c.query_row(&sql, [], |row| row.get(0))?)
+            let highest = |source: &str, column: &str| -> Result<i64, StoreError> {
+                let sql = format!("SELECT COALESCE(MAX({column}), 0) FROM {source}");
+                Ok(c.query_row(&sql, [], |row| row.get(0))?)
+            };
+            let mut top = highest(table, "id")?;
+            for (_, source, column) in UNKEYED_REFERENCES.iter().filter(|(t, ..)| t == table) {
+                top = top.max(highest(source, column)?);
+            }
+            Ok(top + 1)
         })
     }
 }

@@ -1406,7 +1406,7 @@ fn corrupt_values_give_a_store_error() {
     corrupted(&path, "UPDATE bout_attempt SET scores_json = '{'");
     assert!(matches!(
         store.load_division(d.id).unwrap_err(),
-        StoreError::Json(_)
+        StoreError::Corrupt(_)
     ));
 
     let (mut b, numbers, _) = draw(&draw_entrants(2), DrawMode::Spread, 3).unwrap();

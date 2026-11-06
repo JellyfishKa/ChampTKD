@@ -1021,8 +1021,193 @@ fn corrupt_journal_values_name_the_column() {
     corrupt_column(store.load_protests().unwrap_err(), "bout_key");
 
     corrupted("UPDATE protest SET bout_key = NULL, ruling_json = 'nope'");
-    assert!(matches!(
-        store.load_protests().unwrap_err(),
-        StoreError::Json(_)
-    ));
+    corrupt_column(store.load_protests().unwrap_err(), "ruling_json");
+
+    // Well-formed JSON of the wrong shape: the parser would quote the value.
+    corrupted(r#"UPDATE protest SET ruling_json = '{"decision":"секретное значение"}'"#);
+    let err = store.load_protests().unwrap_err();
+    assert!(!format!("{err} {err:?}").contains("секретное"));
+    corrupt_column(err, "ruling_json");
+
+    corrupted("UPDATE protest SET ruling_json = NULL");
+    corrupted(r#"UPDATE entry_correction SET impact_json = '"секретное значение"'"#);
+    corrupted("UPDATE entry_correction_change SET field = 'full_name'");
+    let err = store.load_corrections().unwrap_err();
+    assert!(!format!("{err} {err:?}").contains("секретное"));
+    corrupt_column(err, "impact_json");
+}
+
+#[test]
+fn corrupt_json_read_outside_the_row_helpers_names_the_column() {
+    let (_dir, path) = temp_db();
+    let mut store = Store::open(&path).unwrap();
+    let d = division(1, STANDARD, &[1, 2]);
+    store.save_division(&d, Some(&drawn(&d)), None).unwrap();
+    let listed = division(2, Discipline::Breaking, &[1, 2]);
+    let ids: Vec<DivisionEntryId> = listed.entrants.iter().map(|entry| entry.id).collect();
+    let format = ScoredFormat {
+        strikes: 1,
+        strike_names: vec!["Йоп-чаги".to_string()],
+    };
+    let list = ScoredList::new(format, TiedThird::ShareTwoBronzes, &ids, 3);
+    store.save_division(&listed, None, Some(&list)).unwrap();
+    drop(store);
+
+    let corrupted = |sql: &str| Connection::open(&path).unwrap().execute(sql, []).unwrap();
+    corrupted(r#"UPDATE bracket SET festival_json = '"секретное значение"'"#);
+    corrupted(r#"UPDATE scored_list SET strike_names_json = '"секретное значение"'"#);
+    let store = Store::open(&path).unwrap();
+    for (id, column) in [(1, "festival_json"), (2, "strike_names_json")] {
+        let err = store.load_division(DivisionId(id)).unwrap_err();
+        assert!(!format!("{err} {err:?}").contains("секретное"));
+        match err {
+            StoreError::Corrupt(text) => assert!(text.contains(column), "{text}"),
+            other => panic!("{other:?}"),
+        }
+    }
+}
+
+#[test]
+fn a_ruled_protest_refuses_any_change_on_save() {
+    let mut store = mem();
+    let d = division(1, STANDARD, &[1, 2]);
+    let mut b = drawn(&d);
+    b.record_attempt(FINAL, voted_attempt(1, Side::Red))
+        .unwrap();
+    store.save_division(&d, Some(&b), None).unwrap();
+    let unruled = protest(1, 1, Some(FINAL));
+    store.save_protest(&unruled).unwrap();
+    store
+        .decide_protest(
+            ProtestId(1),
+            ProtestDecision::RepeatBout,
+            "Главный Судья".to_string(),
+            true,
+            ts(16, 0),
+        )
+        .unwrap();
+    let ruled = store.load_protests().unwrap().remove(0);
+    let bracket = store.load_division(DivisionId(1)).unwrap().1;
+    let refused = |result: Result<(), StoreError>| {
+        assert!(matches!(
+            result,
+            Err(StoreError::Protest(ProtestError::AlreadyDecided(
+                ProtestId(1)
+            )))
+        ));
+    };
+
+    // A stale copy from before the decision.
+    refused(store.save_protest(&unruled));
+    assert_eq!(store.load_protests().unwrap(), vec![ruled.clone()]);
+
+    // A change outside the ruling, inside it, and in the athletes.
+    let mut content = ruled.clone();
+    content.content = "Уточнено".to_string();
+    refused(store.save_protest(&content));
+    let mut decision = ruled.clone();
+    decision.ruling.as_mut().unwrap().decided_by = "Другой Судья".to_string();
+    refused(store.save_protest(&decision));
+    let mut athletes = ruled.clone();
+    athletes.athletes.pop();
+    refused(store.save_protest(&athletes));
+    assert_eq!(store.load_protests().unwrap(), vec![ruled.clone()]);
+    assert_eq!(store.load_division(DivisionId(1)).unwrap().1, bracket);
+
+    // An equal save does nothing and succeeds.
+    store.save_protest(&ruled).unwrap();
+    assert_eq!(store.load_protests().unwrap(), vec![ruled]);
+
+    // A protest with no ruling stays editable.
+    let mut open = protest(2, 1, None);
+    store.save_protest(&open).unwrap();
+    open.content = "Уточнено".to_string();
+    store.save_protest(&open).unwrap();
+    assert_eq!(store.load_protests().unwrap()[1], open);
+}
+
+#[test]
+fn next_id_does_not_reissue_a_division_a_journal_points_at() {
+    let mut store = mem();
+    for id in [1, 5] {
+        store
+            .save_division(&division(id, STANDARD, &[1, 2]), None, None)
+            .unwrap();
+    }
+    store.save_protest(&protest(1, 5, Some(FINAL))).unwrap();
+    store.delete_division(DivisionId(5)).unwrap();
+    assert_eq!(store.next_id("division").unwrap(), 6);
+
+    let mut other = mem();
+    for id in [1, 5] {
+        let d = division(id, STANDARD, &[1, 2]);
+        other.save_division(&d, Some(&drawn(&d)), None).unwrap();
+    }
+    other
+        .apply_disqualification(&disqualification(
+            1,
+            DqScope::Discipline,
+            Some((DivisionId(5), FINAL)),
+        ))
+        .unwrap();
+    other.delete_division(DivisionId(5)).unwrap();
+    assert_eq!(other.next_id("division").unwrap(), 6);
+
+    // A live row above every journal row still decides.
+    other
+        .save_division(&division(9, STANDARD, &[]), None, None)
+        .unwrap();
+    assert_eq!(other.next_id("division").unwrap(), 10);
+}
+
+#[test]
+fn next_id_does_not_reissue_an_entry_a_journal_points_at() {
+    let with_entries = || {
+        let mut store = mem();
+        store.save_delegations(&[delegation()]).unwrap();
+        store.save_entries(&[entry(1), entry(2), entry(3)]).unwrap();
+        store
+    };
+    let forget_last = |store: &mut Store| {
+        store.save_entries(&[entry(1), entry(2)]).unwrap();
+        assert_eq!(store.next_id("athlete_entry").unwrap(), 4);
+    };
+
+    let mut store = with_entries();
+    let mut admission = medical(1, MedicalDocType::EntryVisa, None);
+    admission.entry_id = EntryId(3);
+    store.save_medical(&admission).unwrap();
+    forget_last(&mut store);
+
+    let mut store = with_entries();
+    let mut change = correction(1, "Ёлкин");
+    change.entry_id = EntryId(3);
+    store.append_correction(&change).unwrap();
+    forget_last(&mut store);
+
+    let mut store = with_entries();
+    let mut dq = disqualification(1, DqScope::Tournament, None);
+    dq.participant = EntryId(3);
+    store.apply_disqualification(&dq).unwrap();
+    forget_last(&mut store);
+}
+
+#[test]
+fn next_id_does_not_reissue_an_ldj_file_an_entry_came_from() {
+    let mut store = mem();
+    store.save_delegations(&[delegation()]).unwrap();
+    let file = LdjFile {
+        id: LdjFileId(1),
+        source_name: "Клуб.xlsx".to_string(),
+        region: "Область".to_string(),
+        rows: Vec::new(),
+    };
+    let mut second = file.clone();
+    second.id = LdjFileId(2);
+    store.save_ldj_files(&[file.clone(), second]).unwrap();
+    let mut from_file = entry(1);
+    from_file.source_file = Some(LdjFileId(2));
+    store.save_entries(&[from_file]).unwrap();
+    store.save_ldj_files(&[file]).unwrap();
+    assert_eq!(store.next_id("ldj_file").unwrap(), 3);
 }

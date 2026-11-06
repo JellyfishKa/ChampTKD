@@ -247,9 +247,14 @@ fn opt_enum_col<T: TextEnum>(row: &Row, column: &str) -> Result<Option<T>, Store
         .transpose()
 }
 
+/// The parser's message can quote the value, which may be personal data, so it is dropped.
+fn parse_json<T: serde::de::DeserializeOwned>(text: &str, column: &str) -> Result<T, StoreError> {
+    from_str(text).map_err(|_| corrupt(column))
+}
+
 fn json_col<T: serde::de::DeserializeOwned>(row: &Row, column: &str) -> Result<T, StoreError> {
     let text: String = row.get(column)?;
-    Ok(from_str(&text)?)
+    parse_json(&text, column)
 }
 
 fn opt_json_col<T: serde::de::DeserializeOwned>(
@@ -257,7 +262,7 @@ fn opt_json_col<T: serde::de::DeserializeOwned>(
     column: &str,
 ) -> Result<Option<T>, StoreError> {
     row.get::<_, Option<String>>(column)?
-        .map(|text| Ok(from_str(&text)?))
+        .map(|text| parse_json(&text, column))
         .transpose()
 }
 
@@ -1265,7 +1270,9 @@ pub(crate) fn read_bracket(c: &Connection, id: DivisionId) -> Result<Option<Brac
         outcome: Outcome::None,
     };
     bracket.third_place = third_place.then(|| [empty(), empty()]);
-    bracket.festival = festival.map(|text| from_str(&text)).transpose()?;
+    bracket.festival = festival
+        .map(|text| parse_json(&text, "festival_json"))
+        .transpose()?;
     read_slots(c, id, &mut bracket)?;
     bracket.tul_changes = collect(
         c,
@@ -1593,7 +1600,7 @@ pub(crate) fn read_scored(
     Ok(Some(ScoredList {
         format: ScoredFormat {
             strikes,
-            strike_names: from_str(&strike_names)?,
+            strike_names: parse_json(&strike_names, "strike_names_json")?,
         },
         tied_third: TiedThird::from_text(&tied_third).ok_or_else(|| corrupt("tied_third"))?,
         entrants,
@@ -1854,12 +1861,13 @@ pub(crate) fn read_protests(c: &Connection) -> Result<Vec<Protest>, StoreError> 
     })
 }
 
-pub(crate) fn read_protest(c: &Connection, id: ProtestId) -> Result<Protest, StoreError> {
-    collect(c, "SELECT * FROM protest WHERE id = ?1", [id.0], |row| {
-        protest_col(c, row)
-    })?
-    .pop()
-    .ok_or_else(|| StoreError::NotFound(format!("protest {}", id.0)))
+pub(crate) fn read_protest(c: &Connection, id: ProtestId) -> Result<Option<Protest>, StoreError> {
+    Ok(
+        collect(c, "SELECT * FROM protest WHERE id = ?1", [id.0], |row| {
+            protest_col(c, row)
+        })?
+        .pop(),
+    )
 }
 
 // --- Disqualifications ---
