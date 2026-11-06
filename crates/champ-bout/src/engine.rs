@@ -199,6 +199,12 @@ impl Engine {
     /// any active timer are not in the snapshot and are dropped. A snapshot of a concluded bout
     /// stays concluded (ruling T6c).
     pub fn restore(&mut self, state: BoutState) {
+        if state.mode != self.setup.mode {
+            // The snapshot wins over the setup (ruling T12d); the fights of the other mode are gone.
+            self.switch_mode(state.mode);
+            self.tul = None;
+            self.fights.clear();
+        }
         self.state = state;
         self.state.flags.main_timer_running = false;
         self.state.flags.extra_timer_running = false;
@@ -521,8 +527,12 @@ impl Engine {
     }
 
     fn next_mode(&mut self) {
+        self.switch_mode(self.setup.mode.next());
+    }
+
+    /// Takes `new` as the setup's mode and repairs the fields that depend on it.
+    fn switch_mode(&mut self, new: Mode) {
         let old = self.setup.mode;
-        let new = old.next();
         self.setup.mode = new;
         if new == Mode::TeamSparring {
             self.set_round_preset(TEAM_ROUND_PRESETS[0]);

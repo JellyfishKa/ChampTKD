@@ -1082,6 +1082,36 @@ mod tests {
         assert_eq!(e.state().timer.total_seconds(), EXTRA_ROUND_SECONDS);
     }
 
+    #[test]
+    fn restore_of_another_mode_takes_the_snapshots_mode() {
+        let mut e =
+            Engine::new(BoutSetup::sparring(TEAM_ROUND_PRESETS[0]).with_mode(Mode::TeamSparring))
+                .unwrap();
+        e.fights.push(crate::team::FightResult {
+            fight: 1,
+            winner: Some(Side::Red),
+            by: None,
+            votes: Votes {
+                red: 3,
+                draw: 0,
+                blue: 1,
+            },
+            red: BoutState::blank(Mode::Sparring).red,
+            blue: BoutState::blank(Mode::Sparring).blue,
+        });
+        e.restore(restored_state(time(1, 5)));
+        assert_eq!(e.setup().mode, Mode::Sparring);
+        assert_eq!(e.setup().validate(), Ok(()));
+        assert_eq!(e.setup().rules, RuleSet::Standard);
+        assert_eq!(
+            (e.setup().round_seconds, e.setup().rounds),
+            (ROUND_PRESETS[0].seconds, ROUND_PRESETS[0].rounds)
+        );
+        assert!(e.fights.is_empty());
+        assert!(e.tul().is_none());
+        assert_eq!(e.phase(), paused_button(Resume::Round));
+    }
+
     // ---- outputs ----
 
     #[test]

@@ -2,6 +2,7 @@
 
 mod decision;
 pub mod device;
+pub mod emulator;
 pub mod engine;
 pub mod guesses;
 pub mod input;
@@ -17,6 +18,7 @@ pub mod tul;
 pub mod types;
 pub use decision::*;
 pub use device::*;
+pub use emulator::*;
 pub use engine::*;
 pub use input::*;
 pub use penalties::*;
