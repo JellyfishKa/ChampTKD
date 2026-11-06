@@ -29,9 +29,12 @@ test("starts in Russian and switches to English, persisting the choice", async (
 
 test("if saving fails the UI stays in the previous language", async () => {
   getSettings.mockResolvedValue({ schema: 1, language: "ru" });
+  const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
   setLanguage.mockRejectedValue("disk full");
   render(<App />);
   await userEvent.click(await screen.findByRole("button", { name: "English" }));
   expect(await screen.findByText("Язык")).toBeInTheDocument();
   expect(screen.getByRole("button", { name: "English" })).toHaveAttribute("aria-pressed", "false");
+  expect(errorSpy).toHaveBeenCalled();
+  errorSpy.mockRestore();
 });

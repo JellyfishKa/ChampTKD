@@ -13,10 +13,18 @@ export default function App() {
     let cancelled = false;
     (async () => {
       // Settings failure falls back to the default language, Russian.
-      const language: Language = await getSettings()
-        .then((s) => s.language)
-        .catch(() => "ru" as const);
-      await initI18n(language);
+      let language: Language = "ru";
+      try {
+        language = (await getSettings()).language;
+      } catch (e) {
+        console.error("Failed to load settings", e);
+      }
+      try {
+        await initI18n(language);
+      } catch (e) {
+        console.error("Failed to initialise i18n", e);
+      }
+      // Always render: the user must never see an empty window.
       if (!cancelled) setReady(true);
     })();
     appVersion()
