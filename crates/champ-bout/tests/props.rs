@@ -65,12 +65,21 @@ fn any_input() -> impl Strategy<Value = Input> {
 
 /// `any_input()` without the setup keys `F1`-`F4`.
 fn any_bout_input() -> impl Strategy<Value = Input> {
-    any_input().prop_filter("no F keys", |input| {
-        !matches!(
-            input,
-            Input::Timekeeper(TkButton::F1 | TkButton::F2 | TkButton::F3 | TkButton::F4)
-        )
-    })
+    let timekeeper = select(vec![
+        TkButton::Start,
+        TkButton::Stop,
+        TkButton::Pause,
+        TkButton::RoundAbort,
+        TkButton::TechPause,
+        TkButton::Equipment,
+        TkButton::Doctor,
+        TkButton::FirstTechnical,
+    ]);
+    prop_oneof![
+        any_judge_input(),
+        timekeeper.prop_map(Input::Timekeeper),
+        any_operator_input().prop_map(Input::Operator),
+    ]
 }
 
 fn small_ticks() -> impl Strategy<Value = u64> {

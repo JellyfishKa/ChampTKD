@@ -3,7 +3,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::decision::{decide, votes, votes_by, VOTING_JUDGES};
+use crate::decision::{decide, votes_by, VOTING_JUDGES};
 use crate::engine::{Outcome, WinBy};
 use crate::guesses::{
     PENALTIES_CARRY_INTO_EXTRA_TIME, TEAM_EXTRA_BOUT_VOTES_ADDED, VOTES_UPDATED_LIVE,
@@ -209,8 +209,9 @@ pub fn derive(
             winner: loser.other(),
             by: disqualification_reason(remarks, warnings),
         });
-        // 07 section 8: a device that stopped for this has written the four votes itself.
-        if result.device_votes != result.votes {
+        // 07 section 8: a device that stopped for this has written the four votes itself. A running
+        // one may show the same four as live votes, and has not stopped.
+        if last.flags.main_timer_running || result.device_votes != result.votes {
             result.prompts.push(Prompt::DisqualifyNow {
                 side: loser,
                 remarks,
@@ -304,14 +305,28 @@ fn tally_jump(before: &BoutState, after: &BoutState) -> Option<Votes> {
 
 /// The loser of a first action lost by disqualification, or of its wait: it joins no tally, so only
 /// the votes on the last frame show it, as in ruling T9c.
-fn lost_first_action(this_match: &[BoutState]) -> Option<Side> {
+fn lost_first_action(
+    setup: &BoutSetup,
+    storage: DevicePointStorage,
+    this_match: &[BoutState],
+) -> Option<Side> {
     let [.., before, last] = this_match else {
         return None;
     };
-    if !in_extra_bout(last) || last.votes == votes(last) || tally_jump(before, last).is_some() {
+    if !in_extra_bout(last) || tally_jump(before, last).is_some() {
         return None;
     }
-    disqualification_winner(last.votes).map(Side::other)
+    let shown_loser = disqualification_winner(last.votes)?.other();
+    // The first action shows 9 and 0 for a number, and its period starts by itself.
+    let cards = if last.round_kind == RoundKind::FirstTechnical {
+        this_match
+    } else {
+        this_match
+            .chunk_by(|a, b| a.round == b.round)
+            .next_back()
+            .unwrap_or(this_match)
+    };
+    (current_period(setup, storage, cards).votes != last.votes).then_some(shown_loser)
 }
 
 /// A team match from its snapshots, grouped by fight number. The device's own tally is reported
@@ -336,7 +351,7 @@ pub fn derive_team_match(
         .position(first_action)
         .unwrap_or(this_match.len());
     let (fight_frames, first_action_frames) = this_match.split_at(fights_end);
-    let lost_action = lost_first_action(this_match);
+    let lost_action = lost_first_action(setup, storage, this_match);
     // Waiting for the first action the loss shows on a frame of fight 6; it is no part of that fight.
     let fight_frames = match fight_frames {
         [frames @ .., _] if lost_action.is_some() && first_action_frames.is_empty() => frames,
@@ -741,6 +756,22 @@ mod tests {
     }
 
     #[test]
+    fn a_running_device_whose_live_votes_read_four_has_not_stopped() {
+        let mut s = st([0; 4], [1; 4], 3, 2, 0, 0);
+        s.votes = v(0, 0, 4);
+        let d = derive(
+            &one_round().with_rules(RuleSet::FullLight),
+            DevicePointStorage::Raw,
+            &[s],
+        );
+        assert!(d.prompts.contains(&Prompt::DisqualifyNow {
+            side: Side::Red,
+            remarks: 3,
+            warnings: 2
+        }));
+    }
+
+    #[test]
     fn a_paused_device_over_the_limit_still_needs_the_operator() {
         let mut s = st([0; 4], [0; 4], 9, 0, 0, 0);
         s.flags.main_timer_running = false;
@@ -1006,6 +1037,24 @@ mod tests {
         states.push(action);
         let d = derive_team_match(&team_setup(), DevicePointStorage::Raw, &states);
         assert_eq!(d.winner, Some(Side::Red));
+    }
+
+    #[test]
+    fn live_votes_in_the_extra_bout_are_no_loss_when_penalties_are_applied() {
+        // Red pressed 2 on every card and took a warning: the cells show 1, the device's votes
+        // 4-0-0 are the true ones, and the bout runs on.
+        let frame = |red, warnings, votes| {
+            let mut s = cards(Mode::TeamSparring, red, [0; 4]);
+            s.round = TEAM_EXTRA_BOUT_ROUND;
+            s.red.warnings = warnings;
+            s.votes = votes;
+            s
+        };
+        let mut states = worked_example();
+        states.push(frame([2; 4], 0, v(4, 0, 0)));
+        states.push(frame([1; 4], 1, v(4, 0, 0)));
+        let d = derive_team_match(&team_setup(), DevicePointStorage::PenaltiesApplied, &states);
+        assert_eq!(d.winner, None);
     }
 
     #[test]
