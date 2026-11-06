@@ -223,7 +223,7 @@ pub enum BracketError {
     NoSuchSlot(SlotRef),
     #[error("slot already occupied")]
     Occupied(SlotRef),
-    #[error("every remaining entrant has already played: a late entrant cannot join without changing played bouts")]
+    #[error("no entrant is free to meet a late entrant without changing played bouts")]
     NoLateEntryPoint,
     #[error("entrant not in bracket")]
     UnknownEntrant(DivisionEntryId),
@@ -394,7 +394,7 @@ impl Bracket {
     ///    most byes plays first, then lowest position. That entrant moves to `(r+1, 2p)` and the new
     ///    one to `(r+1, 2p+1)`: a new preliminary bout whose winner goes to `(r, p)`. Past the last
     ///    round the bracket grows by one, up to `MAX_BRACKET_DEPTH`.
-    /// 3. `NoLateEntryPoint`, the bracket unchanged: every remaining entrant has already played.
+    /// 3. `NoLateEntryPoint`, the bracket unchanged: nobody is free to meet the new entrant.
     ///
     /// A festival bracket has its own order of seats: see `add_festival_entrant`.
     pub fn add_entrant(&mut self, e: DivisionEntryId) -> Result<SlotRef, BracketError> {
@@ -406,7 +406,7 @@ impl Bracket {
         }
         match self.take_first_seat(self.free_slots_in_round(self.depth), e)? {
             Some(seat) => Ok(seat),
-            None => self.push_down_for(e),
+            None => self.push_down_at_first_of(self.push_down_sites(), e),
         }
     }
 
@@ -441,12 +441,19 @@ impl Bracket {
             .collect()
     }
 
-    /// Step 2 of `add_entrant`. A site a played bout refuses is passed over.
-    pub(super) fn push_down_for(&mut self, e: DivisionEntryId) -> Result<SlotRef, BracketError> {
-        let sites: Vec<SlotRef> = self
-            .all_slots()
+    /// Everyone who can be pushed down, smallest round first, then lowest position.
+    pub(super) fn push_down_sites(&self) -> Vec<SlotRef> {
+        self.all_slots()
             .filter(|&r| self.can_be_pushed_down(r))
-            .collect();
+            .collect()
+    }
+
+    /// Step 2 of `add_entrant`. A site a played bout refuses is passed over.
+    pub(super) fn push_down_at_first_of(
+        &mut self,
+        sites: Vec<SlotRef>,
+        e: DivisionEntryId,
+    ) -> Result<SlotRef, BracketError> {
         for site in sites {
             let held = self.slot(site)?.clone();
             let [stays, joins] = site.children();
@@ -474,8 +481,10 @@ impl Bracket {
     }
 
     /// `r` is the starting slot of an entrant who has played nothing, with room below, and neither
-    /// it nor any walkover copy of it waits on a `Withdrawn` or `Vacant` neighbour. A result on its
-    /// current bout is left to `commit_edit`, which refuses to touch the subtree of a played bout.
+    /// it nor any walkover copy of it waits on a `Withdrawn` neighbour, whose settlement is pending.
+    /// A `Vacant` neighbour holds nothing up: nobody is coming from there (ruling P57). A result on
+    /// its current bout is left to `commit_edit`, which refuses to touch the subtree of a played
+    /// bout.
     fn can_be_pushed_down(&self, r: SlotRef) -> bool {
         let Ok(&Slot {
             entrant: Some(e),
@@ -490,7 +499,7 @@ impl Bracket {
         });
         let neighbour_gone = |at: SlotRef| {
             self.slot(at.sibling())
-                .is_ok_and(|s| matches!(s.outcome, Outcome::Withdrawn | Outcome::Vacant))
+                .is_ok_and(|s| s.outcome == Outcome::Withdrawn)
         };
         let waits_on_a_neighbour = std::iter::successors(Some(r), |at| at.parent())
             .take_while(|&at| self.holds(at, e))
@@ -2343,7 +2352,7 @@ mod tests {
     }
 
     #[test]
-    fn a_withdrawn_entrant_or_one_waiting_on_a_gone_neighbour_is_not_pushed_down() {
+    fn a_withdrawn_entrant_or_one_waiting_on_a_withdrawn_neighbour_is_not_pushed_down() {
         // The right pair is settled by a withdrawal, so its winner has played: the left pair goes.
         let mut b = filled(2, 4);
         b.withdraw_entrant(e(3), WinMethod::OpponentWithdrew)
@@ -2354,14 +2363,15 @@ mod tests {
         assert_eq!(holder(&b, s(3, 0)), Some(e(1)));
         assert_plays_out_without_the_withdrawn(&b);
 
-        // The neighbour of a walkover copy is `Vacant`: its holder waits on it.
+        // The neighbour of a walkover copy is `Vacant`: nobody is coming, so nothing is held up
+        // (ruling P57).
         let mut b = Bracket::empty(2);
         b.place_entrant(s(2, 0), e(1)).unwrap();
         assert!(b.can_be_pushed_down(s(2, 0)));
         b.slots[1][1].outcome = Outcome::Vacant;
         b.derive_walkovers();
         assert_eq!(outcome(&b, s(1, 0)), Outcome::Walkover);
-        assert!(!b.can_be_pushed_down(s(2, 0)));
+        assert!(b.can_be_pushed_down(s(2, 0)));
 
         // A walkover copy beside a `Withdrawn` slot, and the withdrawn entrant itself.
         let mut b = Bracket::empty(2);
@@ -2371,6 +2381,31 @@ mod tests {
         b.slots[1][1].outcome = Outcome::Withdrawn;
         assert!(!b.can_be_pushed_down(s(2, 0)));
         assert!(!b.can_be_pushed_down(s(2, 2)));
+    }
+
+    #[test]
+    fn a_vacant_neighbour_does_not_stop_a_late_entrant() {
+        let mut b = drawn_by(3, DrawMode::Legacy);
+        let waiting = holder(&b, s(1, 1)).unwrap();
+        red_wins(&mut b, pair(2, 0));
+        b.disqualify_both(pair(2, 0), RevertCause::Protest(ProtestId(1)))
+            .unwrap();
+        assert_eq!(outcome(&b, s(1, 0)), Outcome::Vacant);
+
+        assert_eq!(add_keeping_played(&mut b, 4), s(2, 3));
+        assert_eq!(holder(&b, s(2, 2)), Some(waiting));
+        assert_eq!(b.pending_bouts(), vec![pair(2, 1)]);
+        red_wins(&mut b, pair(2, 1));
+        assert_eq!(holder(&b, s(0, 0)), Some(waiting));
+        assert_eq!(places(&b).get(&waiting), Some(&Place::Exact(1)));
+    }
+
+    #[test]
+    fn the_refusal_says_nobody_is_free_to_meet_a_late_entrant() {
+        assert_eq!(
+            BracketError::NoLateEntryPoint.to_string(),
+            "no entrant is free to meet a late entrant without changing played bouts"
+        );
     }
 
     /// As `assert_plays_out`, for a bracket with a withdrawal: its entrant is placed as `Withdrawn`.

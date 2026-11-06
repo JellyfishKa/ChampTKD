@@ -17,7 +17,7 @@ use super::draw::{
     check_entrants, grouped_order, move_seeded_pair, pair_order, place_spread_layout, DrawEntrant,
     Drawn,
 };
-use super::tul_meeting::TulCountScope;
+use super::tul_meeting::{TulCountChange, TulCountScope};
 use super::{BoutKey, Bracket, BracketError, ManualSeed, Outcome, Slot, SlotRef};
 use crate::DivisionEntryId;
 
@@ -265,8 +265,8 @@ impl Bracket {
     /// member meets the first in the part's final, as `draw_festival` seats a part of two. A seat a
     /// played bout refuses gives way to the next choice. With
     /// every main slot taken: while nothing is played the whole bracket is laid anew for one more
-    /// entrant; once bouts are played an unplayed entrant is pushed down inside a part, which then
-    /// holds five; if nobody is unplayed, `NoLateEntryPoint`.
+    /// entrant; once bouts are played an unplayed entrant is pushed down inside the smallest part
+    /// that has one, which then holds one more; if nobody is free, `NoLateEntryPoint`.
     pub(super) fn add_festival_entrant(
         &mut self,
         e: DivisionEntryId,
@@ -290,7 +290,16 @@ impl Bracket {
             .flatten()
             .any(|slot| matches!(slot.outcome, Outcome::Withdrawn | Outcome::Vacant));
         if self.has_played_bouts() || settled {
-            self.push_down_for(e)
+            let mut sites = self.push_down_sites();
+            sites.sort_by_key(|site| {
+                let root = site.position >> site.round.saturating_sub(main_round);
+                let size = parts
+                    .iter()
+                    .find(|part| part.root.position == root)
+                    .map_or(usize::MAX, |part| part.entrants.len());
+                (size, site.round, site.position)
+            });
+            self.push_down_at_first_of(sites, e)
         } else {
             self.lay_festival_anew(e)
         }
@@ -323,13 +332,7 @@ impl Bracket {
             }
         }
         next.festival = Some(FestivalLayout { main_round, roots });
-        // As in a redraw: the pair a bout row names is gone, and the depth only grew.
-        next.tul_changes = self
-            .tul_changes
-            .iter()
-            .filter(|change| !matches!(change.scope, TulCountScope::Bout(_)))
-            .cloned()
-            .collect();
+        next.tul_changes = self.tul_changes_after_laying_anew(main_round);
         next.derive_walkovers();
         next.sync_bouts();
         if self.third_place.is_some() {
@@ -341,6 +344,27 @@ impl Bracket {
             .ok_or(BracketError::UnknownEntrant(e))?;
         *self = next;
         Ok(seat)
+    }
+
+    /// As in a redraw the pair a bout row names is gone. A main round keeps its meaning, counted from
+    /// the final. A part's round moves with the part, so a row for the part semifinals still means
+    /// them.
+    fn tul_changes_after_laying_anew(&self, new_main_round: u8) -> Vec<TulCountChange> {
+        let old_main_round = self.festival.as_ref().map_or(0, |f| f.main_round);
+        self.tul_changes
+            .iter()
+            .filter(|change| !matches!(change.scope, TulCountScope::Bout(_)))
+            .cloned()
+            .map(|mut change| {
+                if let TulCountScope::Round(round) = change.scope {
+                    if round > old_main_round {
+                        let moved = round + new_main_round - old_main_round;
+                        change.scope = TulCountScope::Round(moved);
+                    }
+                }
+                change
+            })
+            .collect()
     }
 
     /// An edit can bring an entrant under a main slot no part holds yet; it opens the next part, so
@@ -401,7 +425,10 @@ mod tests {
     use super::*;
     use crate::bracket::places::{places, Place};
     use crate::bracket::{draw, BoutPosition, DrawReport, RoundStage};
-    use crate::{DivisionEntryId, DrawMode, MatchKey, Side, WinMethod};
+    use crate::{
+        Date, DivisionEntryId, DrawMode, MatchKey, Side, TimeOfDay, Timestamp, TulsPerMeeting,
+        WinMethod,
+    };
 
     fn id(i: i64) -> DivisionEntryId {
         DivisionEntryId(i)
@@ -1126,6 +1153,15 @@ mod tests {
 
     // --- Late entrants with every main slot taken ---
 
+    fn change_count(b: &mut Bracket, scope: TulCountScope) {
+        let at = Timestamp {
+            date: Date::new(2025, 11, 16).unwrap(),
+            time: TimeOfDay::new(10, 0).unwrap(),
+        };
+        b.change_tul_count(scope, TulsPerMeeting::Two, at, "c".into(), String::new())
+            .unwrap();
+    }
+
     fn numbers_are_canonical(b: &Bracket) -> bool {
         b.canonical_numbers()
             .into_iter()
@@ -1200,23 +1236,68 @@ mod tests {
 
     #[test]
     fn laying_anew_keeps_the_journal_rows_that_still_mean_the_same() {
-        use crate::{Date, TimeOfDay, Timestamp, TulCountScope, TulsPerMeeting};
-        let mut b = drawn(4);
-        let at = Timestamp {
-            date: Date::new(2025, 11, 16).unwrap(),
-            time: TimeOfDay::new(10, 0).unwrap(),
-        };
+        let mut b = drawn(8);
         for scope in [
             TulCountScope::Division,
             TulCountScope::Round(1),
-            TulCountScope::Bout(pair(2, 0)),
+            TulCountScope::Round(2),
+            TulCountScope::Round(3),
+            TulCountScope::Bout(pair(3, 0)),
         ] {
-            b.change_tul_count(scope, TulsPerMeeting::Two, at, "c".into(), String::new())
-                .unwrap();
+            change_count(&mut b, scope);
         }
         let rows = b.tul_changes.clone();
-        b.add_entrant(id(5)).unwrap();
-        assert_eq!(b.tul_changes, vec![rows[0].clone(), rows[1].clone()]);
+        b.add_entrant(id(9)).unwrap();
+        assert_eq!(b.festival.as_ref().unwrap().main_round, 2);
+
+        // Main rounds stay; part rounds follow the part down, and the bout row's pair is gone.
+        let moved = |row: &TulCountChange, round: u8| TulCountChange {
+            scope: TulCountScope::Round(round),
+            ..row.clone()
+        };
+        assert_eq!(
+            b.tul_changes,
+            vec![
+                rows[0].clone(),
+                rows[1].clone(),
+                moved(&rows[2], 3),
+                moved(&rows[3], 4),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_count_for_the_part_semifinals_still_means_them_after_laying_anew() {
+        let mut b = drawn(8);
+        change_count(&mut b, TulCountScope::Round(3));
+        b.add_entrant(id(9)).unwrap();
+        let one = TulsPerMeeting::One;
+        assert_eq!(b.tuls_for(pair(4, 0), one), Ok(TulsPerMeeting::Two));
+        assert_eq!(b.tuls_for(pair(3, 0), one), Ok(one), "the part's final");
+    }
+
+    #[test]
+    fn repeated_late_entrants_go_to_the_smallest_part() {
+        let mut b = drawn(16);
+        let first = b.pending_bouts()[0];
+        b.decide(first, Side::Red, WinMethod::ManualEntry).unwrap();
+        for (late, wanted) in [(17, [5, 4, 4, 4]), (18, [5, 5, 4, 4]), (19, [5, 5, 5, 4])] {
+            let before = played(&b);
+            b.add_entrant(id(late)).unwrap();
+            assert_unchanged(&before, &b);
+            let mut part_sizes = sizes(&b);
+            part_sizes.sort_unstable_by(|x, y| y.cmp(x));
+            assert_eq!(part_sizes, wanted);
+        }
+        assert_eq!(play_out(b).festival_medals().len(), 19);
+    }
+
+    #[test]
+    fn a_main_range_counts_part_winners_and_main_pairs() {
+        // Five parts: one main bout in round 3, whose loser is fifth among the five part winners.
+        let table = places(&play_out(drawn(20)));
+        assert_eq!(count(&table, Place::Range { from: 5, to: 8 }), 1);
+        assert_eq!(count(&table, Place::Eliminated), 15);
     }
 
     #[test]

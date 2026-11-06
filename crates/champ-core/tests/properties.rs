@@ -178,8 +178,7 @@ fn check_late_entry(b: &Bracket) -> Result<(), TestCaseError> {
                 prop_assert_eq!(after.festival_medals().len(), n + 1);
                 prop_assert_eq!(places(&after).len(), n + 1);
             } else {
-                let held = places_held(&after, n + 1)?;
-                prop_assert!(held.values().all(|&holders| holders == 1));
+                assert_places_contiguous(&after, n + 1)?;
             }
         }
         Err(refused) => {
@@ -239,8 +238,7 @@ proptest! {
         while let Some(&key) = b.pending_bouts().first() {
             b.decide(key, Side::Blue, WinMethod::ManualEntry).unwrap();
         }
-        let held = places_held(&b, n as usize + added)?;
-        prop_assert!(held.values().all(|&holders| holders == 1));
+        assert_places_contiguous(&b, n as usize + added)?;
     }
 
     #[test]
@@ -447,18 +445,13 @@ proptest! {
         for entrant in &entrants {
             prop_assert!(table.contains_key(&entrant.id));
         }
-        // A fresh draw is level: every value 1..=n is covered exactly once.
-        let mut held = places_held(&played, n)?;
-        held.retain(|&k, _| k as usize <= n);
-        let expected: BTreeMap<u32, u32> = (1..=n as u32).map(|k| (k, 1)).collect();
-        prop_assert_eq!(held, expected);
+        assert_places_contiguous(&played, n)?;
     }
 }
 
-/// `n` entrants placed: one gold, one silver, the bronze as the bouts gave it. Returns how many hold
-/// each place value, a range counted from its start, where `SharedThird` covers 3 and 4. A bracket
-/// with a late preliminary can leave a gap: a loser in its round is 9-16 however few are below 9.
-fn places_held(played: &Bracket, n: usize) -> Result<BTreeMap<u32, u32>, TestCaseError> {
+/// `n` entrants placed: one gold, one silver, the bronze as the bouts gave it, and every value
+/// `1..=n` held exactly once, a range counted from its start, where `SharedThird` covers 3 and 4.
+fn assert_places_contiguous(played: &Bracket, n: usize) -> Result<(), TestCaseError> {
     let table = places(played);
     prop_assert_eq!(table.len(), n);
     let holders = |wanted: Place| table.values().filter(|&&p| p == wanted).count();
@@ -496,5 +489,8 @@ fn places_held(played: &Bracket, n: usize) -> Result<BTreeMap<u32, u32>, TestCas
             *covered.entry(k).or_default() += 1;
         }
     }
-    Ok(covered)
+    covered.retain(|&k, _| k as usize <= n);
+    let expected: BTreeMap<u32, u32> = (1..=n as u32).map(|k| (k, 1)).collect();
+    prop_assert_eq!(covered, expected);
+    Ok(())
 }

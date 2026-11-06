@@ -1947,10 +1947,6 @@ pub(crate) fn read_disqualification(
     Ok(rows.into_iter().next())
 }
 
-// --- Mats, judges, brigades ---
-
-/// Updates in place and removes only the mats no longer listed: a blanket delete would clear
-/// `mat_id` of every division and brigade through `ON DELETE SET NULL`.
 pub(crate) fn write_auto_placements(
     c: &Connection,
     list: &[AutoPlacement],
@@ -1996,6 +1992,10 @@ pub(crate) fn read_auto_placements(c: &Connection) -> Result<Vec<AutoPlacement>,
     )
 }
 
+// --- Mats, judges, brigades ---
+
+/// Updates in place and removes only the mats no longer listed: a blanket delete would clear
+/// `mat_id` of every division and brigade through `ON DELETE SET NULL`.
 pub(crate) fn write_mats(c: &Connection, list: &[Mat]) -> Result<(), StoreError> {
     let stored = collect(c, "SELECT id FROM mat", [], |row| Ok(MatId(row.get("id")?)))?;
     for id in stored {

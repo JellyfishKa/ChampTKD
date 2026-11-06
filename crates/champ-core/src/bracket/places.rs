@@ -62,6 +62,7 @@ pub fn places(b: &Bracket) -> BTreeMap<DivisionEntryId, Place> {
     let third_place_bout = b.third_place.is_some() && b.bout_position(BoutKey::ThirdPlace).is_ok();
     // Third-place enabled over a single real semifinal: that loser is third (ruling P15).
     let lone_semifinal_loser = b.third_place.is_some() && !third_place_bout;
+    let range_starts = RangeStarts::of(b);
 
     if let Some(champion) = champion(b) {
         out.insert(champion, Place::Exact(1));
@@ -78,7 +79,7 @@ pub fn places(b: &Bracket) -> BTreeMap<DivisionEntryId, Place> {
                     1 => Place::Exact(2),
                     2 if lone_semifinal_loser => Place::Exact(3),
                     2 => Place::SharedThird,
-                    r => range_of_round(r),
+                    r => range_of_round(r, &range_starts),
                 },
                 _ => continue,
             };
@@ -125,12 +126,68 @@ fn champion(b: &Bracket) -> Option<DivisionEntryId> {
     (!final_pending).then_some(entrant)
 }
 
-/// Round 3 is 5-8, round 4 is 9-16, round `r` is `2^(r-1)+1 ..= 2^r`.
-fn range_of_round(round: usize) -> Place {
+/// What a range starts from, read off the structure so it does not move during play: a pair counts
+/// when both its sides hold an entrant, whatever has become of them since.
+struct RangeStarts {
+    /// Who competes: every entrant, or the part winners on a festival with a main bracket.
+    participants: usize,
+    /// Index `r`: the pairs those participants meet in rounds `>= r`.
+    pairs_from_round: Vec<usize>,
+}
+
+impl RangeStarts {
+    fn of(b: &Bracket) -> RangeStarts {
+        let main_round = b.festival.as_ref().map_or(0, |f| usize::from(f.main_round));
+        let depth = usize::from(b.depth);
+        let mut pairs_from_round = vec![0; depth + 2];
+        let mut main_participants = 0;
+        let mut below_main = 0;
+        let mut held: Vec<bool> = b.slots.get(depth).map_or_else(Vec::new, |slots| {
+            slots.iter().map(|slot| slot.entrant.is_some()).collect()
+        });
+        for round in (1..=depth).rev() {
+            if round == main_round {
+                main_participants = held.iter().filter(|side| **side).count();
+                below_main = pairs_from_round[round + 1];
+            }
+            let pairs = held
+                .chunks(2)
+                .filter(|sides| sides.iter().all(|side| *side))
+                .count();
+            pairs_from_round[round] = pairs_from_round[round + 1] + pairs;
+            held = b.slots[round - 1]
+                .iter()
+                .zip(held.chunks(2))
+                .map(|(slot, sides)| slot.entrant.is_some() || sides.iter().any(|side| *side))
+                .collect();
+        }
+        for pairs in &mut pairs_from_round {
+            *pairs = pairs.saturating_sub(below_main);
+        }
+        RangeStarts {
+            participants: if main_round > 0 {
+                main_participants
+            } else {
+                b.entrants().len()
+            },
+            pairs_from_round,
+        }
+    }
+
+    fn start_of(&self, round: usize) -> usize {
+        let pairs = self.pairs_from_round.get(round).copied().unwrap_or(0);
+        1 + self.participants.saturating_sub(pairs)
+    }
+}
+
+/// `to` is by the round table, `2^r`. `from` is what is left above this round: `2^(r-1)+1` on a
+/// level bracket, so round 3 is 5-8 and round 4 is 9-16, and lower on one a late entrant made
+/// uneven, where the last of seven is 7-16.
+fn range_of_round(round: usize, starts: &RangeStarts) -> Place {
     let clamp = |n: u64| u16::try_from(n).unwrap_or(u16::MAX - 2);
     let exponent = round.saturating_sub(1).min(14) as u32;
     Place::Range {
-        from: clamp((1u64 << exponent) + 1),
+        from: clamp(starts.start_of(round) as u64),
         to: clamp(1u64 << (exponent + 1)),
     }
 }
@@ -138,7 +195,8 @@ fn range_of_round(round: usize) -> Place {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{BracketError, Side, WinMethod};
+    use crate::bracket::{draw, DrawEntrant, RevertCause};
+    use crate::{BracketError, DrawMode, ProtestId, Side, WinMethod};
 
     fn e(i: i64) -> DivisionEntryId {
         DivisionEntryId(i)
@@ -171,6 +229,79 @@ mod tests {
 
     fn count(map: &BTreeMap<DivisionEntryId, Place>, place: Place) -> usize {
         map.values().filter(|&&p| p == place).count()
+    }
+
+    fn drawn(n: i64, mode: DrawMode, seed: u64) -> Bracket {
+        let field: Vec<DrawEntrant> = (1..=n)
+            .map(|i| DrawEntrant {
+                id: e(i),
+                key: None,
+                seed: None,
+            })
+            .collect();
+        draw(&field, mode, seed).unwrap().0
+    }
+
+    #[test]
+    fn a_fresh_draw_keeps_the_ranges_of_the_round_table() {
+        for mode in [DrawMode::Spread, DrawMode::Legacy] {
+            for n in 1..=70 {
+                let mut b = drawn(n, mode, 5);
+                play(&mut b, usize::MAX);
+                for place in places(&b).into_values() {
+                    if let Place::Range { from, to } = place {
+                        assert_eq!(from, to / 2 + 1, "{mode:?} n = {n}");
+                    }
+                }
+            }
+        }
+        for (n, round_from, round_to) in [(8, 5, 8), (33, 33, 64), (5, 5, 8), (9, 9, 16)] {
+            let mut b = drawn(n, DrawMode::Spread, 5);
+            play(&mut b, 1);
+            let wanted = Place::Range {
+                from: round_from,
+                to: round_to,
+            };
+            assert_eq!(count(&places(&b), wanted), 1, "n = {n}");
+        }
+    }
+
+    #[test]
+    fn a_range_starts_inside_the_field_after_late_entrants() {
+        let mut b = drawn(5, DrawMode::Spread, 631);
+        b.add_entrant(e(6)).unwrap();
+        let bye_against_bye = BoutKey::Main { round: 2, pair: 1 };
+        assert!(b.pending_bouts().contains(&bye_against_bye));
+        b.decide(bye_against_bye, Side::Red, WinMethod::ManualEntry)
+            .unwrap();
+        assert_eq!(b.add_entrant(e(7)).unwrap().round, 4);
+
+        // Stable from the first bout on: the structure gives it, not how far play has come.
+        play(&mut b, 1);
+        let last_of_seven = Place::Range { from: 7, to: 16 };
+        assert_eq!(count(&places(&b), last_of_seven), 1);
+
+        play(&mut b, usize::MAX);
+        let table = places(&b);
+        assert_eq!(table.len(), 7);
+        assert_eq!(count(&table, Place::Exact(1)), 1);
+        assert_eq!(count(&table, Place::Exact(2)), 1);
+        assert_eq!(count(&table, Place::SharedThird), 2);
+        assert_eq!(count(&table, Place::Range { from: 5, to: 8 }), 2);
+        assert_eq!(count(&table, last_of_seven), 1);
+    }
+
+    #[test]
+    fn a_disqualified_pair_does_not_move_the_ranges() {
+        let mut b = filled(4, 16);
+        let first = BoutKey::Main { round: 4, pair: 0 };
+        b.decide(first, Side::Red, WinMethod::ManualEntry).unwrap();
+        b.disqualify_both(first, RevertCause::Protest(ProtestId(1)))
+            .unwrap();
+        play(&mut b, usize::MAX);
+        let table = places(&b);
+        assert_eq!(count(&table, Place::Range { from: 5, to: 8 }), 3);
+        assert_eq!(count(&table, Place::Range { from: 9, to: 16 }), 7);
     }
 
     #[test]
@@ -245,7 +376,7 @@ mod tests {
 
     #[test]
     fn thirty_three_entrants_entry_round_loser() {
-        let mut b = filled(6, 33);
+        let mut b = drawn(33, DrawMode::Spread, 3);
         play(&mut b, 1);
         let p = places(&b);
         assert_eq!(p.len(), 1);
