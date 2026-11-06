@@ -1,0 +1,1624 @@
+//! Rows to aggregates and back, and the enum-to-text tables. Nothing here decides anything: every
+//! value read is checked by the core's own constructors or reported as `StoreError::Corrupt`.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use champ_core::{
+    Affiliation, AgeGroup, AgeGroupId, AgeRange, AgeRule, AthleteDocument, AthleteEntry, Attempt,
+    AttemptOutcome, Bout, BoutKey, Bracket, Category, CategoryId, CategoryScheme, Date, Delegation,
+    DelegationId, Discipline, Division, DivisionEntry, DivisionEntryId, DivisionFormat, DivisionId,
+    DrawMode, EntryId, FlRemarkDeduction, LdjFileId, Mode, Outcome, Participant, PlacePoints,
+    QualRange, Qualification, Reporting, RevertedResult, RoundRules, SchemeId, ScoredEntrant,
+    ScoredFormat, ScoredList, ScoredRound, ScoredRow, SeparationLevel, Sex, Side, Slot,
+    SparringTieBreak, SparringVariant, StandingsOrder, StandingsSettings, StrikeResult, Team,
+    TeamBout, TeamExtraBout, TeamId, TeamMatch, TeamMember, TiedThird, TimeOfDay, Timestamp,
+    TournamentSettings, TournamentStatus, TulCountChange, TulFormat, TulsPerMeeting, Weight,
+    WeightClass, WeightTransferRule, WinMethod,
+};
+use rusqlite::{params, Connection, OptionalExtension, Params, Row};
+use serde_json::{from_str, to_string};
+
+use crate::store::StoreError;
+
+/// Beyond this a bracket would hold millions of slots; a larger stored depth is corruption, and
+/// building it from the value alone could exhaust memory.
+const MAX_BRACKET_DEPTH: u8 = 20;
+/// `bracket_slot.round` of the third-place slots.
+const THIRD_PLACE_ROUND: i64 = -1;
+
+// --- Enum tables ---
+
+pub(crate) trait TextEnum: Sized + 'static {
+    /// Every variant: `to_text` matches on the same list, so the compiler keeps it complete.
+    #[cfg(test)]
+    const ALL: &'static [Self];
+    fn to_text(&self) -> &'static str;
+    fn from_text(text: &str) -> Option<Self>;
+}
+
+macro_rules! text_enum {
+    ($ty:ty { $([$($variant:tt)+] => $text:literal,)+ }) => {
+        impl TextEnum for $ty {
+            #[cfg(test)]
+            const ALL: &'static [Self] = &[$($($variant)+,)+];
+
+            fn to_text(&self) -> &'static str {
+                match self {
+                    $($($variant)+ => $text,)+
+                }
+            }
+
+            fn from_text(text: &str) -> Option<Self> {
+                match text {
+                    $($text => Some($($variant)+),)+
+                    _ => None,
+                }
+            }
+        }
+    };
+}
+
+text_enum!(Discipline {
+    [Discipline::Sparring(SparringVariant::Standard)] => "sparring_standard",
+    [Discipline::Sparring(SparringVariant::FullLight)] => "sparring_full_light",
+    [Discipline::Sparring(SparringVariant::LightLow)] => "sparring_light_low",
+    [Discipline::Tul] => "tul",
+    [Discipline::Traditional] => "traditional",
+    [Discipline::Breaking] => "breaking",
+    [Discipline::PowerMeter] => "power_meter",
+    [Discipline::ChildPower] => "child_power",
+    [Discipline::SpecialTechnique] => "special_technique",
+});
+text_enum!(Sex {
+    [Sex::Male] => "male",
+    [Sex::Female] => "female",
+});
+text_enum!(Mode {
+    [Mode::Individual] => "individual",
+    [Mode::Team] => "team",
+    [Mode::Pair] => "pair",
+});
+text_enum!(AgeRule {
+    [AgeRule::ByYear] => "by_year",
+    [AgeRule::FullYearsOnDate] => "full_years_on_date",
+    [AgeRule::ItfMinusOne] => "itf_minus_one",
+});
+text_enum!(TournamentStatus {
+    [TournamentStatus::AllRussian] => "all_russian",
+    [TournamentStatus::Championship] => "championship",
+    [TournamentStatus::YouthChampionship] => "youth_championship",
+    [TournamentStatus::Interregional] => "interregional",
+    [TournamentStatus::Other] => "other",
+});
+text_enum!(SeparationLevel {
+    [SeparationLevel::None] => "none",
+    [SeparationLevel::Club] => "club",
+    [SeparationLevel::Region] => "region",
+    [SeparationLevel::ClubAndRegion] => "club_and_region",
+    [SeparationLevel::Department] => "department",
+    [SeparationLevel::District] => "district",
+    [SeparationLevel::Coach] => "coach",
+});
+text_enum!(DrawMode {
+    [DrawMode::Spread] => "spread",
+    [DrawMode::Legacy] => "legacy",
+});
+text_enum!(StandingsOrder {
+    [StandingsOrder::Medals] => "medals",
+    [StandingsOrder::Points] => "points",
+});
+text_enum!(WeightTransferRule {
+    [WeightTransferRule::ByCorrection] => "by_correction",
+    [WeightTransferRule::Forbidden] => "forbidden",
+});
+text_enum!(FlRemarkDeduction {
+    [FlRemarkDeduction::EachTime] => "each_time",
+    [FlRemarkDeduction::Once] => "once",
+});
+text_enum!(TiedThird {
+    [TiedThird::ShareTwoBronzes] => "share_two_bronzes",
+    [TiedThird::Reround] => "reround",
+});
+text_enum!(SparringTieBreak {
+    [SparringTieBreak::ExtraRoundThenFirstTechnique] => "extra_round_then_first_technique",
+    [SparringTieBreak::FirstTechniqueOnly] => "first_technique_only",
+});
+text_enum!(Reporting {
+    [Reporting::Reporting] => "reporting",
+    [Reporting::NonReporting] => "non_reporting",
+});
+text_enum!(TulsPerMeeting {
+    [TulsPerMeeting::One] => "one",
+    [TulsPerMeeting::Two] => "two",
+});
+text_enum!(TulFormat {
+    [TulFormat::Standard] => "standard",
+    [TulFormat::Festival] => "festival",
+});
+text_enum!(DivisionFormat {
+    [DivisionFormat::Bracket] => "bracket",
+    [DivisionFormat::ScoredList] => "scored_list",
+});
+text_enum!(Outcome {
+    [Outcome::None] => "none",
+    [Outcome::Win] => "win",
+    [Outcome::Loss] => "loss",
+    [Outcome::Walkover] => "walkover",
+    [Outcome::Withdrawn] => "withdrawn",
+    [Outcome::Vacant] => "vacant",
+});
+text_enum!(Side {
+    [Side::Red] => "red",
+    [Side::Blue] => "blue",
+});
+text_enum!(WinMethod {
+    [WinMethod::JudgesVotes] => "judges_votes",
+    [WinMethod::ExtraRound] => "extra_round",
+    [WinMethod::FirstTechnique] => "first_technique",
+    [WinMethod::OpponentAccumulatedPenalties] => "opponent_accumulated_penalties",
+    [WinMethod::OpponentDisqualified] => "opponent_disqualified",
+    [WinMethod::OpponentNoShow] => "opponent_no_show",
+    [WinMethod::OpponentEquipmentNotReplaced] => "opponent_equipment_not_replaced",
+    [WinMethod::OpponentCoachNotReplaced] => "opponent_coach_not_replaced",
+    [WinMethod::OpponentMedicalTimeExceeded] => "opponent_medical_time_exceeded",
+    [WinMethod::OpponentUnableToContinue] => "opponent_unable_to_continue",
+    [WinMethod::InjuredByOpponentFault] => "injured_by_opponent_fault",
+    [WinMethod::BothInjuredPointsAtStop] => "both_injured_points_at_stop",
+    [WinMethod::BothInjuredBrigadeDecision] => "both_injured_brigade_decision",
+    [WinMethod::OpponentRefusedMedicalOrders] => "opponent_refused_medical_orders",
+    [WinMethod::OpponentWithdrew] => "opponent_withdrew",
+    [WinMethod::OpponentRemovedAtWeighIn] => "opponent_removed_at_weigh_in",
+    [WinMethod::TeamVotes] => "team_votes",
+    [WinMethod::TeamExtraBout] => "team_extra_bout",
+    [WinMethod::ProtestDecision] => "protest_decision",
+    [WinMethod::ManualEntry] => "manual_entry",
+});
+
+// --- Column helpers ---
+
+fn corrupt(column: &str) -> StoreError {
+    StoreError::Corrupt(format!("bad value in column {column}"))
+}
+
+fn enum_col<T: TextEnum>(row: &Row, column: &str) -> Result<T, StoreError> {
+    let text: String = row.get(column)?;
+    T::from_text(&text).ok_or_else(|| corrupt(column))
+}
+
+fn opt_enum_col<T: TextEnum>(row: &Row, column: &str) -> Result<Option<T>, StoreError> {
+    row.get::<_, Option<String>>(column)?
+        .map(|text| T::from_text(&text).ok_or_else(|| corrupt(column)))
+        .transpose()
+}
+
+fn json_col<T: serde::de::DeserializeOwned>(row: &Row, column: &str) -> Result<T, StoreError> {
+    let text: String = row.get(column)?;
+    Ok(from_str(&text)?)
+}
+
+fn opt_json_col<T: serde::de::DeserializeOwned>(
+    row: &Row,
+    column: &str,
+) -> Result<Option<T>, StoreError> {
+    row.get::<_, Option<String>>(column)?
+        .map(|text| Ok(from_str(&text)?))
+        .transpose()
+}
+
+fn opt_json<T: serde::Serialize>(value: Option<&T>) -> Result<Option<String>, StoreError> {
+    value.map(|v| Ok(to_string(v)?)).transpose()
+}
+
+fn format_date(d: Date) -> String {
+    format!("{:04}-{:02}-{:02}", d.year, d.month, d.day)
+}
+
+fn parse_two_digits(text: &str) -> Option<u8> {
+    (text.len() == 2).then(|| text.parse().ok()).flatten()
+}
+
+fn parse_date(text: &str) -> Option<Date> {
+    let mut parts = text.rsplitn(3, '-');
+    let day = parse_two_digits(parts.next()?)?;
+    let month = parse_two_digits(parts.next()?)?;
+    let year = parts.next()?.parse().ok()?;
+    Date::new(year, month, day)
+}
+
+fn date_col(row: &Row, column: &str) -> Result<Date, StoreError> {
+    let text: String = row.get(column)?;
+    parse_date(&text).ok_or_else(|| corrupt(column))
+}
+
+fn opt_date_col(row: &Row, column: &str) -> Result<Option<Date>, StoreError> {
+    row.get::<_, Option<String>>(column)?
+        .map(|text| parse_date(&text).ok_or_else(|| corrupt(column)))
+        .transpose()
+}
+
+fn format_timestamp(t: Timestamp) -> String {
+    format!(
+        "{}T{:02}:{:02}",
+        format_date(t.date),
+        t.time.hour,
+        t.time.minute
+    )
+}
+
+fn parse_timestamp(text: &str) -> Option<Timestamp> {
+    let (date, time) = text.split_once('T')?;
+    let (hour, minute) = time.split_once(':')?;
+    Some(Timestamp {
+        date: parse_date(date)?,
+        time: TimeOfDay::new(parse_two_digits(hour)?, parse_two_digits(minute)?)?,
+    })
+}
+
+fn qual_col(row: &Row, column: &str) -> Result<Option<Qualification>, StoreError> {
+    row.get::<_, Option<u8>>(column)?
+        .map(|index| Qualification::from_index(index).ok_or_else(|| corrupt(column)))
+        .transpose()
+}
+
+fn weight_col(row: &Row, column: &str) -> Result<Option<Weight>, StoreError> {
+    Ok(row.get::<_, Option<u32>>(column)?.map(Weight::grams))
+}
+
+fn qual_index(q: Option<Qualification>) -> Option<u8> {
+    q.map(Qualification::index)
+}
+
+fn grams(w: Option<Weight>) -> Option<u32> {
+    w.map(Weight::as_grams)
+}
+
+fn qual_range_col(row: &Row) -> Result<QualRange, StoreError> {
+    Ok(QualRange {
+        from: qual_col(row, "qual_from")?,
+        to: qual_col(row, "qual_to")?,
+    })
+}
+
+fn opt_qual_range_col(row: &Row) -> Result<Option<QualRange>, StoreError> {
+    if row.get("has_qual")? {
+        qual_range_col(row).map(Some)
+    } else {
+        Ok(None)
+    }
+}
+
+fn opt_weight_class_col(row: &Row) -> Result<Option<WeightClass>, StoreError> {
+    if row.get("has_weight")? {
+        Ok(Some(WeightClass {
+            over: weight_col(row, "weight_over_g")?,
+            upto: weight_col(row, "weight_upto_g")?,
+        }))
+    } else {
+        Ok(None)
+    }
+}
+
+fn opt_age_col(row: &Row) -> Result<Option<AgeRange>, StoreError> {
+    let Some(from) = row.get("age_from")? else {
+        return Ok(None);
+    };
+    Ok(Some(AgeRange {
+        from,
+        to: row.get("age_to")?,
+    }))
+}
+
+fn round_rules_col(row: &Row) -> Result<Option<RoundRules>, StoreError> {
+    let Some(tie_break) = opt_enum_col(row, "tie_break")? else {
+        return Ok(None);
+    };
+    Ok(Some(RoundRules {
+        round_seconds: row.get("round_seconds")?,
+        break_seconds: row.get("break_seconds")?,
+        rounds: row.get("rounds")?,
+        tie_break,
+    }))
+}
+
+fn affiliation_col(row: &Row) -> Result<Affiliation, StoreError> {
+    Ok(Affiliation {
+        district: row.get("district")?,
+        region: row.get("region")?,
+        department: row.get("department")?,
+        club: row.get("club")?,
+        city: row.get("city")?,
+        coach: row.get("coach")?,
+    })
+}
+
+fn format_bout_key(key: BoutKey) -> String {
+    match key {
+        BoutKey::Main { round, pair } => format!("{round}:{pair}"),
+        BoutKey::ThirdPlace => "third".to_string(),
+    }
+}
+
+fn bout_key_col(row: &Row, column: &str) -> Result<BoutKey, StoreError> {
+    let text: String = row.get(column)?;
+    if text == "third" {
+        return Ok(BoutKey::ThirdPlace);
+    }
+    text.split_once(':')
+        .and_then(|(round, pair)| {
+            Some(BoutKey::Main {
+                round: round.parse().ok()?,
+                pair: pair.parse().ok()?,
+            })
+        })
+        .ok_or_else(|| corrupt(column))
+}
+
+/// Runs a query and maps every row; the mapper may run further queries.
+fn collect<T>(
+    c: &Connection,
+    sql: &str,
+    params: impl Params,
+    mut from_row: impl FnMut(&Row) -> Result<T, StoreError>,
+) -> Result<Vec<T>, StoreError> {
+    let mut statement = c.prepare_cached(sql)?;
+    let mut rows = statement.query(params)?;
+    let mut out = Vec::new();
+    while let Some(row) = rows.next()? {
+        out.push(from_row(row)?);
+    }
+    Ok(out)
+}
+
+fn disciplines_col(
+    c: &Connection,
+    sql: &str,
+    owner: i64,
+) -> Result<BTreeSet<Discipline>, StoreError> {
+    Ok(collect(c, sql, [owner], |row| enum_col(row, "discipline"))?
+        .into_iter()
+        .collect())
+}
+
+// --- Settings ---
+
+pub(crate) fn write_settings(c: &Connection, s: &TournamentSettings) -> Result<(), StoreError> {
+    c.execute_batch("DELETE FROM tournament_power_event; DELETE FROM standings_points;")?;
+    c.execute(
+        "INSERT OR REPLACE INTO tournament (id, name, place, start_date, end_date, status,
+             age_rule, scheme_id, separation, draw_mode, standings_order, standings_level,
+             medal_min_entrants, count_festival_medals, team_absent_penalty, weigh_in_tolerance_g,
+             weight_transfer, fl_remark_deduction, tied_third, power_format_json)
+         VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18,
+             ?19)",
+        params![
+            s.name,
+            s.place,
+            format_date(s.start_date),
+            format_date(s.end_date),
+            s.status.to_text(),
+            s.age_rule.to_text(),
+            s.scheme_id.0,
+            s.separation.to_text(),
+            s.draw_mode.to_text(),
+            s.standings.order.to_text(),
+            s.standings.level.to_text(),
+            s.standings.medal_min_entrants,
+            s.standings.count_festival_medals,
+            s.team_absent_penalty,
+            s.weigh_in_tolerance.as_grams(),
+            s.weight_transfer.to_text(),
+            s.fl_remark_deduction.to_text(),
+            s.tied_third.to_text(),
+            to_string(&s.power_format)?,
+        ],
+    )?;
+    for (pos, discipline) in (0i64..).zip(s.power_events.iter()) {
+        c.execute(
+            "INSERT INTO tournament_power_event (discipline, pos) VALUES (?1, ?2)",
+            params![discipline.to_text(), pos],
+        )?;
+    }
+    for (pos, entry) in (0i64..).zip(s.standings.points.iter()) {
+        c.execute(
+            "INSERT INTO standings_points (place, points, pos) VALUES (?1, ?2, ?3)",
+            params![entry.place, entry.points, pos],
+        )?;
+    }
+    Ok(())
+}
+
+pub(crate) fn read_settings(c: &Connection) -> Result<TournamentSettings, StoreError> {
+    let points = collect(
+        c,
+        "SELECT place, points FROM standings_points ORDER BY pos",
+        [],
+        |row| {
+            Ok(PlacePoints {
+                place: row.get("place")?,
+                points: row.get("points")?,
+            })
+        },
+    )?;
+    let power_events = collect(
+        c,
+        "SELECT discipline FROM tournament_power_event ORDER BY pos",
+        [],
+        |row| enum_col(row, "discipline"),
+    )?;
+    let mut settings = collect(c, "SELECT * FROM tournament WHERE id = 1", [], |row| {
+        Ok(TournamentSettings {
+            name: row.get("name")?,
+            place: row.get("place")?,
+            start_date: date_col(row, "start_date")?,
+            end_date: date_col(row, "end_date")?,
+            status: enum_col(row, "status")?,
+            age_rule: enum_col(row, "age_rule")?,
+            scheme_id: SchemeId(row.get("scheme_id")?),
+            separation: enum_col(row, "separation")?,
+            draw_mode: enum_col(row, "draw_mode")?,
+            standings: StandingsSettings {
+                order: enum_col(row, "standings_order")?,
+                points: points.clone(),
+                medal_min_entrants: row.get("medal_min_entrants")?,
+                level: enum_col(row, "standings_level")?,
+                count_festival_medals: row.get("count_festival_medals")?,
+            },
+            team_absent_penalty: row.get("team_absent_penalty")?,
+            weigh_in_tolerance: Weight::grams(row.get("weigh_in_tolerance_g")?),
+            weight_transfer: enum_col(row, "weight_transfer")?,
+            fl_remark_deduction: enum_col(row, "fl_remark_deduction")?,
+            tied_third: enum_col(row, "tied_third")?,
+            power_events: power_events.clone(),
+            power_format: json_col(row, "power_format_json")?,
+        })
+    })?;
+    settings
+        .pop()
+        .ok_or_else(|| StoreError::NotFound("tournament settings".to_string()))
+}
+
+// --- Scheme ---
+
+pub(crate) fn write_scheme(c: &Connection, s: &CategoryScheme) -> Result<(), StoreError> {
+    c.execute(
+        "INSERT INTO category_scheme (id, name) VALUES (?1, ?2)
+         ON CONFLICT (id) DO UPDATE SET name = excluded.name",
+        params![s.id.0, s.name],
+    )?;
+    c.execute("DELETE FROM age_group WHERE scheme_id = ?1", [s.id.0])?;
+    for (pos, g) in (0i64..).zip(s.age_groups.iter()) {
+        let rules = g.round_rules.as_ref();
+        c.execute(
+            "INSERT INTO age_group (id, scheme_id, mode, name, sex, age_from, age_to,
+                 round_seconds, break_seconds, rounds, tie_break, seq, pos)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+            params![
+                g.id.0,
+                s.id.0,
+                g.mode.to_text(),
+                g.name,
+                g.sex.to_text(),
+                g.age.from,
+                g.age.to,
+                rules.map(|r| r.round_seconds),
+                rules.map(|r| r.break_seconds),
+                rules.map(|r| r.rounds),
+                rules.map(|r| r.tie_break.to_text()),
+                g.seq,
+                pos,
+            ],
+        )?;
+        for (pos, category) in (0i64..).zip(g.categories.iter()) {
+            write_category(c, g.id, category, pos)?;
+        }
+    }
+    Ok(())
+}
+
+fn write_category(
+    c: &Connection,
+    group: AgeGroupId,
+    category: &Category,
+    pos: i64,
+) -> Result<(), StoreError> {
+    c.execute(
+        "INSERT INTO category (id, age_group_id, discipline, qual_from, qual_to, has_weight,
+             weight_over_g, weight_upto_g, reporting, tuls_per_meeting, tul_format,
+             scored_format_json, power_event, seq, pos)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
+        params![
+            category.id.0,
+            group.0,
+            category.discipline.to_text(),
+            qual_index(category.qual.from),
+            qual_index(category.qual.to),
+            category.weight.is_some(),
+            grams(category.weight.and_then(|w| w.over)),
+            grams(category.weight.and_then(|w| w.upto)),
+            category.reporting.to_text(),
+            category.tuls_per_meeting.to_text(),
+            category.tul_format.to_text(),
+            opt_json(category.scored_format.as_ref())?,
+            category.power_event,
+            category.seq,
+            pos,
+        ],
+    )?;
+    Ok(())
+}
+
+pub(crate) fn read_scheme(c: &Connection, id: SchemeId) -> Result<CategoryScheme, StoreError> {
+    let mut names = collect(
+        c,
+        "SELECT name FROM category_scheme WHERE id = ?1",
+        [id.0],
+        |row| Ok(row.get::<_, String>("name")?),
+    )?;
+    let name = names
+        .pop()
+        .ok_or_else(|| StoreError::NotFound(format!("scheme {}", id.0)))?;
+    let age_groups = collect(
+        c,
+        "SELECT * FROM age_group WHERE scheme_id = ?1 ORDER BY pos",
+        [id.0],
+        |row| {
+            let group = AgeGroupId(row.get("id")?);
+            Ok(AgeGroup {
+                id: group,
+                mode: enum_col(row, "mode")?,
+                name: row.get("name")?,
+                sex: enum_col(row, "sex")?,
+                age: AgeRange {
+                    from: row.get("age_from")?,
+                    to: row.get("age_to")?,
+                },
+                round_rules: round_rules_col(row)?,
+                seq: row.get("seq")?,
+                categories: read_categories(c, group)?,
+            })
+        },
+    )?;
+    Ok(CategoryScheme {
+        id,
+        name,
+        age_groups,
+    })
+}
+
+fn read_categories(c: &Connection, group: AgeGroupId) -> Result<Vec<Category>, StoreError> {
+    collect(
+        c,
+        "SELECT * FROM category WHERE age_group_id = ?1 ORDER BY pos",
+        [group.0],
+        |row| {
+            Ok(Category {
+                id: CategoryId(row.get("id")?),
+                discipline: enum_col(row, "discipline")?,
+                qual: qual_range_col(row)?,
+                weight: opt_weight_class_col(row)?,
+                seq: row.get("seq")?,
+                reporting: enum_col(row, "reporting")?,
+                tuls_per_meeting: enum_col(row, "tuls_per_meeting")?,
+                tul_format: enum_col(row, "tul_format")?,
+                scored_format: opt_json_col(row, "scored_format_json")?,
+                power_event: row.get("power_event")?,
+            })
+        },
+    )
+}
+
+// --- Delegations, entries, teams ---
+
+pub(crate) fn write_delegations(c: &Connection, list: &[Delegation]) -> Result<(), StoreError> {
+    c.execute("DELETE FROM delegation", [])?;
+    for (pos, d) in (0i64..).zip(list.iter()) {
+        let a = &d.affiliation;
+        c.execute(
+            "INSERT INTO delegation (id, name, district, region, department, club, city, coach, pos)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            params![
+                d.id.0,
+                d.name,
+                a.district,
+                a.region,
+                a.department,
+                a.club,
+                a.city,
+                a.coach,
+                pos
+            ],
+        )?;
+    }
+    Ok(())
+}
+
+pub(crate) fn read_delegations(c: &Connection) -> Result<Vec<Delegation>, StoreError> {
+    collect(c, "SELECT * FROM delegation ORDER BY pos", [], |row| {
+        Ok(Delegation {
+            id: DelegationId(row.get("id")?),
+            name: row.get("name")?,
+            affiliation: affiliation_col(row)?,
+        })
+    })
+}
+
+pub(crate) fn write_entries(c: &Connection, list: &[AthleteEntry]) -> Result<(), StoreError> {
+    c.execute("DELETE FROM athlete_entry", [])?;
+    for (pos, e) in (0i64..).zip(list.iter()) {
+        let a = &e.affiliation;
+        let (document_kind, document_number) = match &e.document {
+            None => (None, None),
+            Some(AthleteDocument::Pending) => (Some("pending"), None),
+            Some(AthleteDocument::Numbered(number)) => (Some("numbered"), Some(number.as_str())),
+        };
+        c.execute(
+            "INSERT INTO athlete_entry (id, delegation_id, full_name, sex, birth_date, sport_rank,
+                 tech_qual, tul_qual, weight_g, weight_text, district, region, department, club,
+                 city, coach, is_judge, document_kind, document_number, source_file_id, pos)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17,
+                 ?18, ?19, ?20, ?21)",
+            params![
+                e.id.0,
+                e.delegation_id.0,
+                e.full_name,
+                e.sex.to_text(),
+                e.birth_date.map(format_date),
+                e.sport_rank,
+                qual_index(e.tech_qual),
+                qual_index(e.tul_qual),
+                grams(e.weight),
+                e.weight_text,
+                a.district,
+                a.region,
+                a.department,
+                a.club,
+                a.city,
+                a.coach,
+                e.is_judge,
+                document_kind,
+                document_number,
+                e.source_file.map(|f| f.0),
+                pos,
+            ],
+        )?;
+        for discipline in &e.disciplines {
+            c.execute(
+                "INSERT INTO entry_discipline (entry_id, discipline) VALUES (?1, ?2)",
+                params![e.id.0, discipline.to_text()],
+            )?;
+        }
+    }
+    Ok(())
+}
+
+fn document_col(row: &Row) -> Result<Option<AthleteDocument>, StoreError> {
+    let kind: Option<String> = row.get("document_kind")?;
+    match kind.as_deref() {
+        None => Ok(None),
+        Some("pending") => Ok(Some(AthleteDocument::Pending)),
+        Some("numbered") => row
+            .get::<_, Option<String>>("document_number")?
+            .map(|number| Some(AthleteDocument::Numbered(number)))
+            .ok_or_else(|| corrupt("document_number")),
+        Some(_) => Err(corrupt("document_kind")),
+    }
+}
+
+pub(crate) fn read_entries(c: &Connection) -> Result<Vec<AthleteEntry>, StoreError> {
+    collect(c, "SELECT * FROM athlete_entry ORDER BY pos", [], |row| {
+        let id: i64 = row.get("id")?;
+        Ok(AthleteEntry {
+            id: EntryId(id),
+            delegation_id: DelegationId(row.get("delegation_id")?),
+            full_name: row.get("full_name")?,
+            sex: enum_col(row, "sex")?,
+            birth_date: opt_date_col(row, "birth_date")?,
+            sport_rank: row.get("sport_rank")?,
+            tech_qual: qual_col(row, "tech_qual")?,
+            tul_qual: qual_col(row, "tul_qual")?,
+            weight: weight_col(row, "weight_g")?,
+            weight_text: row.get("weight_text")?,
+            affiliation: affiliation_col(row)?,
+            is_judge: row.get("is_judge")?,
+            document: document_col(row)?,
+            source_file: row.get::<_, Option<i64>>("source_file_id")?.map(LdjFileId),
+            disciplines: disciplines_col(
+                c,
+                "SELECT discipline FROM entry_discipline WHERE entry_id = ?1",
+                id,
+            )?,
+        })
+    })
+}
+
+pub(crate) fn write_teams(c: &Connection, list: &[Team]) -> Result<(), StoreError> {
+    c.execute("DELETE FROM team", [])?;
+    for (pos, t) in (0i64..).zip(list.iter()) {
+        let a = &t.affiliation;
+        c.execute(
+            "INSERT INTO team (id, delegation_id, mode, name, sex, age_from, age_to, has_qual,
+                 qual_from, qual_to, district, region, department, club, city, coach, pos)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
+            params![
+                t.id.0,
+                t.delegation_id.0,
+                t.mode.to_text(),
+                t.name,
+                t.sex.map(|s| s.to_text()),
+                t.age.map(|r| r.from),
+                t.age.and_then(|r| r.to),
+                t.qual.is_some(),
+                qual_index(t.qual.and_then(|q| q.from)),
+                qual_index(t.qual.and_then(|q| q.to)),
+                a.district,
+                a.region,
+                a.department,
+                a.club,
+                a.city,
+                a.coach,
+                pos,
+            ],
+        )?;
+        for discipline in &t.disciplines {
+            c.execute(
+                "INSERT INTO team_discipline (team_id, discipline) VALUES (?1, ?2)",
+                params![t.id.0, discipline.to_text()],
+            )?;
+        }
+        for (seq, m) in (0i64..).zip(t.members.iter()) {
+            c.execute(
+                "INSERT INTO team_member (team_id, entry_id, is_captain, is_reserve, seq)
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![t.id.0, m.entry_id.0, m.is_captain, m.is_reserve, seq],
+            )?;
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn read_teams(c: &Connection) -> Result<Vec<Team>, StoreError> {
+    collect(c, "SELECT * FROM team ORDER BY pos", [], |row| {
+        let id: i64 = row.get("id")?;
+        Ok(Team {
+            id: TeamId(id),
+            delegation_id: DelegationId(row.get("delegation_id")?),
+            mode: enum_col(row, "mode")?,
+            name: row.get("name")?,
+            sex: opt_enum_col(row, "sex")?,
+            age: opt_age_col(row)?,
+            qual: opt_qual_range_col(row)?,
+            disciplines: disciplines_col(
+                c,
+                "SELECT discipline FROM team_discipline WHERE team_id = ?1",
+                id,
+            )?,
+            members: collect(
+                c,
+                "SELECT * FROM team_member WHERE team_id = ?1 ORDER BY seq",
+                [id],
+                |row| {
+                    Ok(TeamMember {
+                        entry_id: EntryId(row.get("entry_id")?),
+                        is_captain: row.get("is_captain")?,
+                        is_reserve: row.get("is_reserve")?,
+                    })
+                },
+            )?,
+            affiliation: affiliation_col(row)?,
+        })
+    })
+}
+
+// --- Division ---
+
+/// An upsert, not a replace: `mat_id` is not in the aggregate and has to stay (ruling P18).
+pub(crate) fn write_division(c: &Connection, d: &Division) -> Result<(), StoreError> {
+    let rules = d.round_rules.as_ref();
+    c.execute(
+        "INSERT INTO division (id, name, source_category_id, mode, discipline, sex, age_from,
+             age_to, has_qual, qual_from, qual_to, has_weight, weight_over_g, weight_upto_g,
+             round_seconds, break_seconds, rounds, tie_break, format, reporting, tuls_per_meeting,
+             tul_format, scored_format_json, third_place_match, seq)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18,
+             ?19, ?20, ?21, ?22, ?23, ?24, ?25)
+         ON CONFLICT (id) DO UPDATE SET
+             name = excluded.name,
+             source_category_id = excluded.source_category_id,
+             mode = excluded.mode,
+             discipline = excluded.discipline,
+             sex = excluded.sex,
+             age_from = excluded.age_from,
+             age_to = excluded.age_to,
+             has_qual = excluded.has_qual,
+             qual_from = excluded.qual_from,
+             qual_to = excluded.qual_to,
+             has_weight = excluded.has_weight,
+             weight_over_g = excluded.weight_over_g,
+             weight_upto_g = excluded.weight_upto_g,
+             round_seconds = excluded.round_seconds,
+             break_seconds = excluded.break_seconds,
+             rounds = excluded.rounds,
+             tie_break = excluded.tie_break,
+             format = excluded.format,
+             reporting = excluded.reporting,
+             tuls_per_meeting = excluded.tuls_per_meeting,
+             tul_format = excluded.tul_format,
+             scored_format_json = excluded.scored_format_json,
+             third_place_match = excluded.third_place_match,
+             seq = excluded.seq",
+        params![
+            d.id.0,
+            d.name,
+            d.source_category.map(|id| id.0),
+            d.mode.to_text(),
+            d.discipline.to_text(),
+            d.sex.map(|s| s.to_text()),
+            d.age.map(|r| r.from),
+            d.age.and_then(|r| r.to),
+            d.qual.is_some(),
+            qual_index(d.qual.and_then(|q| q.from)),
+            qual_index(d.qual.and_then(|q| q.to)),
+            d.weight.is_some(),
+            grams(d.weight.and_then(|w| w.over)),
+            grams(d.weight.and_then(|w| w.upto)),
+            rules.map(|r| r.round_seconds),
+            rules.map(|r| r.break_seconds),
+            rules.map(|r| r.rounds),
+            rules.map(|r| r.tie_break.to_text()),
+            d.format.to_text(),
+            d.reporting.to_text(),
+            d.tuls_per_meeting.to_text(),
+            d.tul_format.to_text(),
+            opt_json(d.scored_format.as_ref())?,
+            d.third_place_match,
+            d.seq,
+        ],
+    )?;
+    c.execute(
+        "DELETE FROM division_entry WHERE division_id = ?1",
+        [d.id.0],
+    )?;
+    for (pos, entrant) in (0i64..).zip(d.entrants.iter()) {
+        let (kind, participant) = match entrant.participant {
+            Participant::Athlete(id) => ("athlete", id.0),
+            Participant::Team(id) => ("team", id.0),
+        };
+        c.execute(
+            "INSERT INTO division_entry (id, division_id, participant_kind, participant_id,
+                 draw_number, pos)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![
+                entrant.id.0,
+                d.id.0,
+                kind,
+                participant,
+                entrant.draw_number,
+                pos
+            ],
+        )?;
+    }
+    Ok(())
+}
+
+fn participant_col(row: &Row) -> Result<Participant, StoreError> {
+    let id: i64 = row.get("participant_id")?;
+    match row.get::<_, String>("participant_kind")?.as_str() {
+        "athlete" => Ok(Participant::Athlete(EntryId(id))),
+        "team" => Ok(Participant::Team(TeamId(id))),
+        _ => Err(corrupt("participant_kind")),
+    }
+}
+
+pub(crate) fn read_division(c: &Connection, id: DivisionId) -> Result<Division, StoreError> {
+    let entrants = collect(
+        c,
+        "SELECT * FROM division_entry WHERE division_id = ?1 ORDER BY pos",
+        [id.0],
+        |row| {
+            Ok(DivisionEntry {
+                id: DivisionEntryId(row.get("id")?),
+                participant: participant_col(row)?,
+                draw_number: row.get("draw_number")?,
+            })
+        },
+    )?;
+    let mut found = collect(c, "SELECT * FROM division WHERE id = ?1", [id.0], |row| {
+        Ok(Division {
+            id,
+            name: row.get("name")?,
+            source_category: row
+                .get::<_, Option<i64>>("source_category_id")?
+                .map(CategoryId),
+            mode: enum_col(row, "mode")?,
+            discipline: enum_col(row, "discipline")?,
+            sex: opt_enum_col(row, "sex")?,
+            age: opt_age_col(row)?,
+            qual: opt_qual_range_col(row)?,
+            weight: opt_weight_class_col(row)?,
+            round_rules: round_rules_col(row)?,
+            format: enum_col(row, "format")?,
+            reporting: enum_col(row, "reporting")?,
+            tuls_per_meeting: enum_col(row, "tuls_per_meeting")?,
+            tul_format: enum_col(row, "tul_format")?,
+            scored_format: opt_json_col(row, "scored_format_json")?,
+            third_place_match: row.get("third_place_match")?,
+            entrants: entrants.clone(),
+            seq: row.get("seq")?,
+        })
+    })?;
+    found
+        .pop()
+        .ok_or_else(|| StoreError::NotFound(format!("division {}", id.0)))
+}
+
+pub(crate) fn read_division_ids(c: &Connection) -> Result<Vec<DivisionId>, StoreError> {
+    collect(c, "SELECT id FROM division ORDER BY id", [], |row| {
+        Ok(DivisionId(row.get("id")?))
+    })
+}
+
+// --- Bracket ---
+
+/// Replaces every bracket row of the division; `None` leaves it without one.
+pub(crate) fn write_bracket(
+    c: &Connection,
+    id: DivisionId,
+    bracket: Option<&Bracket>,
+) -> Result<(), StoreError> {
+    c.execute("DELETE FROM bracket WHERE division_id = ?1", [id.0])?;
+    let Some(b) = bracket else {
+        return Ok(());
+    };
+    if b.depth > MAX_BRACKET_DEPTH {
+        return Err(corrupt("bracket.depth"));
+    }
+    c.execute(
+        "INSERT INTO bracket (division_id, depth, third_place, festival_json)
+         VALUES (?1, ?2, ?3, ?4)",
+        params![
+            id.0,
+            b.depth,
+            b.third_place.is_some(),
+            opt_json(b.festival.as_ref())?,
+        ],
+    )?;
+    write_slots(c, id, b)?;
+    for change in &b.tul_changes {
+        c.execute(
+            "INSERT INTO bracket_tul_change (division_id, seq, scope_json, count, \"at\", by_name,
+                 note)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![
+                id.0,
+                change.seq,
+                to_string(&change.scope)?,
+                change.count.to_text(),
+                format_timestamp(change.at),
+                change.by,
+                change.note,
+            ],
+        )?;
+    }
+    for bout in b.bouts.values() {
+        write_bout(c, id, bout)?;
+    }
+    Ok(())
+}
+
+/// An empty slot has no row. A kept withdraw method lives on the entrant's `Withdrawn` slot (ruling
+/// P13); one with no such slot has nowhere to go and is refused rather than lost.
+fn write_slots(c: &Connection, id: DivisionId, b: &Bracket) -> Result<(), StoreError> {
+    let main = b.slots.iter().zip(0i64..).flat_map(|(slots, round)| {
+        slots
+            .iter()
+            .zip(0i64..)
+            .map(move |(slot, position)| (round, position, slot))
+    });
+    let third = b
+        .third_place
+        .iter()
+        .flatten()
+        .zip(0i64..)
+        .map(|(slot, position)| (THIRD_PLACE_ROUND, position, slot));
+    let mut unplaced: BTreeSet<DivisionEntryId> = b.withdraw_methods.keys().copied().collect();
+    for (round, position, slot) in main.chain(third) {
+        if slot.entrant.is_none() && slot.outcome == Outcome::None {
+            continue;
+        }
+        let method = slot
+            .entrant
+            .filter(|_| slot.outcome == Outcome::Withdrawn)
+            .and_then(|entrant| {
+                unplaced.remove(&entrant);
+                b.withdraw_methods.get(&entrant)
+            });
+        c.execute(
+            "INSERT INTO bracket_slot (division_id, round, position, division_entry_id, outcome,
+                 withdraw_method)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![
+                id.0,
+                round,
+                position,
+                slot.entrant.map(|e| e.0),
+                slot.outcome.to_text(),
+                method.map(|m| m.to_text()),
+            ],
+        )?;
+    }
+    if unplaced.is_empty() {
+        Ok(())
+    } else {
+        Err(StoreError::Corrupt(
+            "a withdraw method without a withdrawn slot".to_string(),
+        ))
+    }
+}
+
+fn write_bout(c: &Connection, id: DivisionId, bout: &Bout) -> Result<(), StoreError> {
+    let key = format_bout_key(bout.key);
+    c.execute(
+        "INSERT INTO bout (division_id, \"key\", number, winner, tuls_required, planned_tuls_json)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        params![
+            id.0,
+            key,
+            bout.number,
+            bout.winner.map(|s| s.to_text()),
+            bout.tuls_required.map(|t| t.to_text()),
+            to_string(&bout.planned_tuls)?,
+        ],
+    )?;
+    for attempt in &bout.attempts {
+        let (kind, side, method) = match attempt.outcome {
+            AttemptOutcome::Winner { side, method } => {
+                ("winner", Some(side.to_text()), Some(method.to_text()))
+            }
+            AttemptOutcome::Tie => ("tie", None, None),
+            AttemptOutcome::Continues => ("continues", None, None),
+        };
+        c.execute(
+            "INSERT INTO bout_attempt (division_id, bout_key, seq, scores_json, outcome_kind,
+                 outcome_side, outcome_method, duration_seconds)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            params![
+                id.0,
+                key,
+                attempt.seq,
+                to_string(&attempt.scores)?,
+                kind,
+                side,
+                method,
+                attempt.duration_seconds,
+            ],
+        )?;
+    }
+    if let Some(team) = &bout.team {
+        write_team_match(c, id, &key, team)?;
+    }
+    for (seq, reverted) in (0i64..).zip(bout.reverted.iter()) {
+        c.execute(
+            "INSERT INTO bout_reverted (division_id, bout_key, seq, cause_json, snapshot_json)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![
+                id.0,
+                key,
+                seq,
+                to_string(&reverted.cause)?,
+                to_string(&(&reverted.attempts, &reverted.team, &reverted.winner))?,
+            ],
+        )?;
+    }
+    Ok(())
+}
+
+fn write_team_match(
+    c: &Connection,
+    id: DivisionId,
+    key: &str,
+    team: &TeamMatch,
+) -> Result<(), StoreError> {
+    c.execute(
+        "INSERT INTO team_match (division_id, bout_key, coin_winner, first_out, red_absent,
+             blue_absent, absent_penalty)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        params![
+            id.0,
+            key,
+            team.coin_winner.map(|s| s.to_text()),
+            team.first_out.map(|s| s.to_text()),
+            team.red_absent,
+            team.blue_absent,
+            team.absent_penalty,
+        ],
+    )?;
+    for bout in &team.bouts {
+        c.execute(
+            "INSERT INTO team_bout (division_id, bout_key, seq, red_fighter, blue_fighter,
+                 result_json)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![
+                id.0,
+                key,
+                bout.seq,
+                bout.red_fighter.map(|f| f.0),
+                bout.blue_fighter.map(|f| f.0),
+                to_string(&bout.result)?,
+            ],
+        )?;
+    }
+    for extra in &team.extra {
+        c.execute(
+            "INSERT INTO team_extra_bout (division_id, bout_key, seq, red_fighter, blue_fighter,
+                 result_json)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![
+                id.0,
+                key,
+                extra.seq,
+                extra.red_fighter.0,
+                extra.blue_fighter.0,
+                to_string(&extra.result)?,
+            ],
+        )?;
+    }
+    Ok(())
+}
+
+pub(crate) fn read_bracket(c: &Connection, id: DivisionId) -> Result<Option<Bracket>, StoreError> {
+    let header = c
+        .query_row(
+            "SELECT depth, third_place, festival_json FROM bracket WHERE division_id = ?1",
+            [id.0],
+            |row| {
+                Ok((
+                    row.get::<_, u8>("depth")?,
+                    row.get::<_, bool>("third_place")?,
+                    row.get::<_, Option<String>>("festival_json")?,
+                ))
+            },
+        )
+        .optional()?;
+    let Some((depth, third_place, festival)) = header else {
+        return Ok(None);
+    };
+    if depth > MAX_BRACKET_DEPTH {
+        return Err(corrupt("bracket.depth"));
+    }
+    let mut bracket = Bracket::empty(depth);
+    let empty = || Slot {
+        entrant: None,
+        outcome: Outcome::None,
+    };
+    bracket.third_place = third_place.then(|| [empty(), empty()]);
+    bracket.festival = festival.map(|text| from_str(&text)).transpose()?;
+    read_slots(c, id, &mut bracket)?;
+    bracket.tul_changes = collect(
+        c,
+        "SELECT * FROM bracket_tul_change WHERE division_id = ?1 ORDER BY seq",
+        [id.0],
+        |row| {
+            let at: String = row.get("at")?;
+            Ok(TulCountChange {
+                seq: row.get("seq")?,
+                scope: json_col(row, "scope_json")?,
+                count: enum_col(row, "count")?,
+                at: parse_timestamp(&at).ok_or_else(|| corrupt("at"))?,
+                by: row.get("by_name")?,
+                note: row.get("note")?,
+            })
+        },
+    )?;
+    bracket.bouts = read_bouts(c, id)?;
+    Ok(Some(bracket))
+}
+
+fn read_slots(c: &Connection, id: DivisionId, bracket: &mut Bracket) -> Result<(), StoreError> {
+    let rows = collect(
+        c,
+        "SELECT * FROM bracket_slot WHERE division_id = ?1",
+        [id.0],
+        |row| {
+            let slot = Slot {
+                entrant: row
+                    .get::<_, Option<i64>>("division_entry_id")?
+                    .map(DivisionEntryId),
+                outcome: enum_col(row, "outcome")?,
+            };
+            Ok((
+                row.get::<_, i64>("round")?,
+                row.get::<_, i64>("position")?,
+                slot,
+                opt_enum_col::<WinMethod>(row, "withdraw_method")?,
+            ))
+        },
+    )?;
+    for (round, position, slot, method) in rows {
+        if let Some(method) = method {
+            let entrant = slot.entrant.ok_or_else(|| corrupt("withdraw_method"))?;
+            bracket.withdraw_methods.insert(entrant, method);
+        }
+        let place = usize::try_from(position).ok().and_then(|position| {
+            if round == THIRD_PLACE_ROUND {
+                bracket.third_place.as_mut()?.get_mut(position)
+            } else {
+                let round = usize::try_from(round).ok()?;
+                bracket.slots.get_mut(round)?.get_mut(position)
+            }
+        });
+        *place.ok_or_else(|| corrupt("bracket_slot.position"))? = slot;
+    }
+    Ok(())
+}
+
+fn read_bouts(c: &Connection, id: DivisionId) -> Result<BTreeMap<BoutKey, Bout>, StoreError> {
+    let bouts = collect(
+        c,
+        "SELECT * FROM bout WHERE division_id = ?1",
+        [id.0],
+        |row| {
+            let key = bout_key_col(row, "key")?;
+            let text = format_bout_key(key);
+            Ok(Bout {
+                key,
+                number: row.get("number")?,
+                attempts: read_attempts(c, id, &text)?,
+                team: read_team_match(c, id, &text)?,
+                winner: opt_enum_col(row, "winner")?,
+                reverted: read_reverted(c, id, &text)?,
+                tuls_required: opt_enum_col(row, "tuls_required")?,
+                planned_tuls: json_col(row, "planned_tuls_json")?,
+            })
+        },
+    )?;
+    Ok(bouts.into_iter().map(|bout| (bout.key, bout)).collect())
+}
+
+fn read_attempts(c: &Connection, id: DivisionId, key: &str) -> Result<Vec<Attempt>, StoreError> {
+    collect(
+        c,
+        "SELECT * FROM bout_attempt WHERE division_id = ?1 AND bout_key = ?2 ORDER BY seq",
+        params![id.0, key],
+        |row| {
+            let outcome = match row.get::<_, String>("outcome_kind")?.as_str() {
+                "winner" => AttemptOutcome::Winner {
+                    side: enum_col(row, "outcome_side")?,
+                    method: enum_col(row, "outcome_method")?,
+                },
+                "tie" => AttemptOutcome::Tie,
+                "continues" => AttemptOutcome::Continues,
+                _ => return Err(corrupt("outcome_kind")),
+            };
+            Ok(Attempt {
+                seq: row.get("seq")?,
+                scores: json_col(row, "scores_json")?,
+                outcome,
+                duration_seconds: row.get("duration_seconds")?,
+            })
+        },
+    )
+}
+
+fn read_team_match(
+    c: &Connection,
+    id: DivisionId,
+    key: &str,
+) -> Result<Option<TeamMatch>, StoreError> {
+    let mut found = collect(
+        c,
+        "SELECT * FROM team_match WHERE division_id = ?1 AND bout_key = ?2",
+        params![id.0, key],
+        |row| {
+            Ok(TeamMatch {
+                coin_winner: opt_enum_col(row, "coin_winner")?,
+                first_out: opt_enum_col(row, "first_out")?,
+                red_absent: row.get("red_absent")?,
+                blue_absent: row.get("blue_absent")?,
+                absent_penalty: row.get("absent_penalty")?,
+                bouts: collect(
+                    c,
+                    "SELECT * FROM team_bout WHERE division_id = ?1 AND bout_key = ?2 ORDER BY seq",
+                    params![id.0, key],
+                    |row| {
+                        Ok(TeamBout {
+                            seq: row.get("seq")?,
+                            red_fighter: row.get::<_, Option<i64>>("red_fighter")?.map(EntryId),
+                            blue_fighter: row.get::<_, Option<i64>>("blue_fighter")?.map(EntryId),
+                            result: json_col(row, "result_json")?,
+                        })
+                    },
+                )?,
+                extra: collect(
+                    c,
+                    "SELECT * FROM team_extra_bout WHERE division_id = ?1 AND bout_key = ?2
+                     ORDER BY seq",
+                    params![id.0, key],
+                    |row| {
+                        Ok(TeamExtraBout {
+                            seq: row.get("seq")?,
+                            red_fighter: EntryId(row.get("red_fighter")?),
+                            blue_fighter: EntryId(row.get("blue_fighter")?),
+                            result: json_col(row, "result_json")?,
+                        })
+                    },
+                )?,
+            })
+        },
+    )?;
+    Ok(found.pop())
+}
+
+fn read_reverted(
+    c: &Connection,
+    id: DivisionId,
+    key: &str,
+) -> Result<Vec<RevertedResult>, StoreError> {
+    collect(
+        c,
+        "SELECT * FROM bout_reverted WHERE division_id = ?1 AND bout_key = ?2 ORDER BY seq",
+        params![id.0, key],
+        |row| {
+            let (attempts, team, winner) = json_col(row, "snapshot_json")?;
+            Ok(RevertedResult {
+                attempts,
+                team,
+                winner,
+                cause: json_col(row, "cause_json")?,
+            })
+        },
+    )
+}
+
+// --- Scored list ---
+
+/// Replaces every scored row of the division; `None` leaves it without a list.
+pub(crate) fn write_scored(
+    c: &Connection,
+    id: DivisionId,
+    list: Option<&ScoredList>,
+) -> Result<(), StoreError> {
+    c.execute("DELETE FROM scored_list WHERE division_id = ?1", [id.0])?;
+    let Some(l) = list else {
+        return Ok(());
+    };
+    c.execute(
+        "INSERT INTO scored_list (division_id, strikes, strike_names_json, tied_third)
+         VALUES (?1, ?2, ?3, ?4)",
+        params![
+            id.0,
+            l.format.strikes,
+            to_string(&l.format.strike_names)?,
+            l.tied_third.to_text(),
+        ],
+    )?;
+    for (pos, entrant) in (0i64..).zip(l.entrants.iter()) {
+        c.execute(
+            "INSERT INTO scored_entrant (division_entry_id, division_id, perf_order, withdrawn, pos)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![entrant.id.0, id.0, entrant.order, entrant.withdrawn, pos],
+        )?;
+    }
+    for round in &l.rounds {
+        c.execute(
+            "INSERT INTO scored_round (division_id, round_no, contested_place, basis_json,
+                 target_boards, participants_json)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![
+                id.0,
+                round.round_no,
+                round.contested_place,
+                opt_json(round.basis.as_ref())?,
+                round.target_boards,
+                to_string(&round.participants)?,
+            ],
+        )?;
+    }
+    for (pos, row) in (0i64..).zip(l.rows.iter()) {
+        c.execute(
+            "INSERT INTO scored_row (division_id, round_no, division_entry_id, place_before, pos)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![id.0, row.round_no, row.entrant.0, row.place_before, pos],
+        )?;
+        for (strike_no, result) in &row.strikes {
+            let (kind, points) = match result {
+                StrikeResult::Points(points) => ("points", Some(*points)),
+                StrikeResult::Refused => ("refused", None),
+                StrikeResult::Void => ("void", None),
+            };
+            c.execute(
+                "INSERT INTO scored_strike (division_id, round_no, division_entry_id, strike_no,
+                     kind, points)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                params![id.0, row.round_no, row.entrant.0, strike_no, kind, points],
+            )?;
+        }
+    }
+    Ok(())
+}
+
+fn strike_col(row: &Row) -> Result<StrikeResult, StoreError> {
+    match row.get::<_, String>("kind")?.as_str() {
+        "points" => row
+            .get::<_, Option<u32>>("points")?
+            .map(StrikeResult::Points)
+            .ok_or_else(|| corrupt("points")),
+        "refused" => Ok(StrikeResult::Refused),
+        "void" => Ok(StrikeResult::Void),
+        _ => Err(corrupt("kind")),
+    }
+}
+
+pub(crate) fn read_scored(
+    c: &Connection,
+    id: DivisionId,
+) -> Result<Option<ScoredList>, StoreError> {
+    let header = c
+        .query_row(
+            "SELECT strikes, strike_names_json, tied_third FROM scored_list WHERE division_id = ?1",
+            [id.0],
+            |row| {
+                Ok((
+                    row.get::<_, u8>("strikes")?,
+                    row.get::<_, String>("strike_names_json")?,
+                    row.get::<_, String>("tied_third")?,
+                ))
+            },
+        )
+        .optional()?;
+    let Some((strikes, strike_names, tied_third)) = header else {
+        return Ok(None);
+    };
+    let entrants = collect(
+        c,
+        "SELECT * FROM scored_entrant WHERE division_id = ?1 ORDER BY pos",
+        [id.0],
+        |row| {
+            Ok(ScoredEntrant {
+                id: DivisionEntryId(row.get("division_entry_id")?),
+                order: row.get("perf_order")?,
+                withdrawn: row.get("withdrawn")?,
+            })
+        },
+    )?;
+    let rounds = collect(
+        c,
+        "SELECT * FROM scored_round WHERE division_id = ?1 ORDER BY round_no",
+        [id.0],
+        |row| {
+            Ok(ScoredRound {
+                round_no: row.get("round_no")?,
+                contested_place: row.get("contested_place")?,
+                basis: opt_json_col(row, "basis_json")?,
+                target_boards: row.get("target_boards")?,
+                participants: json_col(row, "participants_json")?,
+            })
+        },
+    )?;
+    let rows = collect(
+        c,
+        "SELECT * FROM scored_row WHERE division_id = ?1 ORDER BY pos",
+        [id.0],
+        |row| {
+            let round_no: u16 = row.get("round_no")?;
+            let entrant: i64 = row.get("division_entry_id")?;
+            let strikes = collect(
+                c,
+                "SELECT * FROM scored_strike
+                 WHERE division_id = ?1 AND round_no = ?2 AND division_entry_id = ?3",
+                params![id.0, round_no, entrant],
+                |row| Ok((row.get::<_, u8>("strike_no")?, strike_col(row)?)),
+            )?;
+            Ok(ScoredRow {
+                entrant: DivisionEntryId(entrant),
+                round_no,
+                place_before: row.get("place_before")?,
+                strikes: strikes.into_iter().collect(),
+            })
+        },
+    )?;
+    Ok(Some(ScoredList {
+        format: ScoredFormat {
+            strikes,
+            strike_names: from_str(&strike_names)?,
+        },
+        tied_third: TiedThird::from_text(&tied_third).ok_or_else(|| corrupt("tied_third"))?,
+        entrants,
+        rounds,
+        rows,
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn every_variant_round_trips<T: TextEnum + PartialEq + std::fmt::Debug>() {
+        for variant in T::ALL {
+            let text = variant.to_text();
+            assert_eq!(T::from_text(text).as_ref(), Some(variant));
+            assert!(
+                text.chars().all(|ch| ch.is_ascii_lowercase() || ch == '_'),
+                "{text}"
+            );
+        }
+        assert_eq!(T::from_text("no_such_value"), None);
+    }
+
+    #[test]
+    fn enum_tables_round_trip_every_variant() {
+        every_variant_round_trips::<Discipline>();
+        every_variant_round_trips::<Sex>();
+        every_variant_round_trips::<Mode>();
+        every_variant_round_trips::<AgeRule>();
+        every_variant_round_trips::<TournamentStatus>();
+        every_variant_round_trips::<SeparationLevel>();
+        every_variant_round_trips::<DrawMode>();
+        every_variant_round_trips::<StandingsOrder>();
+        every_variant_round_trips::<WeightTransferRule>();
+        every_variant_round_trips::<FlRemarkDeduction>();
+        every_variant_round_trips::<TiedThird>();
+        every_variant_round_trips::<SparringTieBreak>();
+        every_variant_round_trips::<Reporting>();
+        every_variant_round_trips::<TulsPerMeeting>();
+        every_variant_round_trips::<TulFormat>();
+        every_variant_round_trips::<DivisionFormat>();
+        every_variant_round_trips::<Outcome>();
+        every_variant_round_trips::<Side>();
+        every_variant_round_trips::<WinMethod>();
+    }
+
+    #[test]
+    fn dates_go_through_the_core_constructors() {
+        for date in [
+            Date::new(2024, 2, 29).unwrap(),
+            Date::new(1, 1, 1).unwrap(),
+            Date::new(-1, 12, 31).unwrap(),
+            Date::new(12345, 6, 7).unwrap(),
+        ] {
+            assert_eq!(parse_date(&format_date(date)), Some(date));
+        }
+        for bad in [
+            "2025-02-29",
+            "2025-00-10",
+            "2025-1-01",
+            "2025-01-1",
+            "20250101",
+            "",
+        ] {
+            assert_eq!(parse_date(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn timestamps_go_through_the_core_constructors() {
+        let at = Timestamp {
+            date: Date::new(2026, 11, 6).unwrap(),
+            time: TimeOfDay::new(0, 59).unwrap(),
+        };
+        assert_eq!(format_timestamp(at), "2026-11-06T00:59");
+        assert_eq!(parse_timestamp(&format_timestamp(at)), Some(at));
+        for bad in [
+            "2026-11-06T24:00",
+            "2026-11-06T10:60",
+            "2026-11-06",
+            "2026-13-06T10:00",
+        ] {
+            assert_eq!(parse_timestamp(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn bout_keys_read_back() {
+        let conn = Connection::open_in_memory().unwrap();
+        let read = |text: &str| {
+            conn.query_row("SELECT ?1 AS k", [text], |row| Ok(bout_key_col(row, "k")))
+                .unwrap()
+        };
+        for key in [BoutKey::Main { round: 6, pair: 31 }, BoutKey::ThirdPlace] {
+            assert_eq!(read(&format_bout_key(key)).unwrap(), key);
+        }
+        for bad in ["", "third-place", "1", "a:b", "300:0", "1:-1"] {
+            assert!(read(bad).is_err(), "{bad}");
+        }
+    }
+}

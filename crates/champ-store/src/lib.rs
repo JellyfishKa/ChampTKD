@@ -1,4 +1,15 @@
+//! SQLite persistence for the champ-core aggregates. The store maps, it holds no rules.
+
 #![forbid(unsafe_code)]
+#![deny(clippy::unwrap_used, clippy::expect_used)]
+#![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used))]
+
+mod mapping;
+mod migrations;
+mod store;
+
+pub use migrations::SCHEMA_VERSION;
+pub use store::{Store, StoreError};
 
 pub const CRATE_NAME: &str = env!("CARGO_PKG_NAME");
 
