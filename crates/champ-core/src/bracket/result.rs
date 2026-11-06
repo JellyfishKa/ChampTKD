@@ -1813,6 +1813,51 @@ mod tests {
     }
 
     #[test]
+    fn swap_refuses_an_entrant_with_a_withdrawn_copy() {
+        let b = withdrawn_bye_holder();
+        for force in [false, true] {
+            for (x, y) in [
+                (s(3, 7), s(3, 2)),
+                (s(3, 2), s(3, 7)),
+                (s(3, 7), s(3, 6)),
+                (s(3, 7), s(3, 0)),
+            ] {
+                let mut swapped = b.clone();
+                assert_eq!(swapped.swap(x, y, force), Err(BracketError::BoutsPlayed));
+                assert_eq!(swapped, b);
+            }
+        }
+    }
+
+    #[test]
+    fn swap_refuses_a_loser_withdrawn_from_the_third_place_bout() {
+        let mut b = filled(2, 4);
+        b.set_third_place_match(true).unwrap();
+        b.decide(pair(2, 0), Side::Red, WinMethod::FirstTechnique)
+            .unwrap();
+        b.withdraw_entrant(e(2), WinMethod::OpponentWithdrew)
+            .unwrap();
+        assert_eq!(
+            b.third_place.as_ref().unwrap()[0].outcome,
+            Outcome::Withdrawn
+        );
+        let before = b.clone();
+        assert_eq!(
+            b.swap(s(2, 1), s(2, 2), true),
+            Err(BracketError::BoutsPlayed)
+        );
+        assert_eq!(b, before);
+    }
+
+    #[test]
+    fn swap_still_moves_entrants_with_no_withdrawn_copy() {
+        let mut b = withdrawn_bye_holder();
+        b.swap(s(3, 0), s(3, 2), false).unwrap();
+        assert_eq!(holder(&b, s(3, 2)), Some(e(1)));
+        assert_eq!(outcome(&b, s(1, 1)), Outcome::Withdrawn);
+    }
+
+    #[test]
     fn a_withdrawn_slot_overwritten_by_a_winner_leaves_no_stale_method() {
         let mut b = filled(2, 2);
         b.place_entrant(s(2, 3), e(4)).unwrap();

@@ -408,8 +408,9 @@ impl Bracket {
     }
 
     /// `BoutsPlayed` unless `force`; with `force` both slots must have `Outcome::None` and not be
-    /// in a decided bout. Only starting positions move: an entrant's own slot, or an empty entry
-    /// slot. Copies and empty higher slots are derived, so they give `NoSuchSlot`.
+    /// in a decided bout. An entrant with a `Withdrawn` copy gives `BoutsPlayed` either way (ruling
+    /// P40). Only starting positions move: an entrant's own slot, or an empty entry slot. Copies
+    /// and empty higher slots are derived, so they give `NoSuchSlot`.
     pub fn swap(&mut self, a: SlotRef, b: SlotRef, force: bool) -> Result<(), BracketError> {
         let slot_a = self.slot(a)?.clone();
         let slot_b = self.slot(b)?.clone();
@@ -808,8 +809,21 @@ impl Bracket {
         })
     }
 
+    /// A withdrawn entrant stays where it withdrew: a swap would split it across branches (ruling
+    /// P40).
+    fn has_withdrawn_copy(&self, e: DivisionEntryId) -> bool {
+        self.slots
+            .iter()
+            .flatten()
+            .chain(self.third_place.iter().flatten())
+            .any(|slot| slot.entrant == Some(e) && slot.outcome == Outcome::Withdrawn)
+    }
+
     fn check_swappable(&self, r: SlotRef, force: bool) -> Result<(), BracketError> {
         let slot = self.slot(r)?;
+        if slot.entrant.is_some_and(|e| self.has_withdrawn_copy(e)) {
+            return Err(BracketError::BoutsPlayed);
+        }
         let own_bout = BoutKey::Main {
             round: r.round,
             pair: r.position / 2,
