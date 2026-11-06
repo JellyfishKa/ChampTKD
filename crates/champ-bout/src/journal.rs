@@ -1,0 +1,584 @@
+use serde::{Deserialize, Serialize};
+
+use crate::diff::{apply, diff as diff_states};
+use crate::guesses::DEVICE_POINT_STORAGE;
+use crate::rules::{derive, DerivedResult};
+use crate::{
+    effective, BoutSetup, BoutState, Change, ClockTime, JudgeId, LinkEvent, ManualAction,
+    RoundKind, Side, SideState, SoundCue, StateDiff, WinBy, VOTING_JUDGES,
+};
+
+/// Milliseconds since the Unix epoch; supplied by the caller, never read here.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub struct UnixMillis(pub i64);
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum OperatorAction {
+    BoutSelected { bout_number: u16 },
+    WinnerConfirmed { winner: Side, by: WinBy },
+    ResultCancelled,
+    Manual(ManualAction),
+    TulChosen { number: u8, name: String },
+    ExtraBoutFighters { red: String, blue: String },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RecordBody {
+    Setup(BoutSetup),
+    Snapshot { state: BoutState, diff: StateDiff },
+    Operator(OperatorAction),
+    Link(LinkEvent),
+    Sound(SoundCue),
+}
+
+/// `seq` starts at 1 and grows by 1 per record; the order of records is the order of `seq`,
+/// whatever `at` says.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct JournalRecord {
+    pub seq: u64,
+    pub at: UnixMillis,
+    pub body: RecordBody,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, thiserror::Error)]
+pub enum ReplayError {
+    #[error("record {found} found where {expected} was expected")]
+    SeqGap { expected: u64, found: u64 },
+    #[error("record {seq} is a snapshot before any setup")]
+    SnapshotBeforeSetup { seq: u64 },
+    #[error("the stored diff of record {seq} does not match the snapshots")]
+    DiffMismatch { seq: u64 },
+}
+
+/// Append-only: records are only ever added at the end.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Journal {
+    records: Vec<JournalRecord>,
+}
+
+impl Journal {
+    pub fn new() -> Journal {
+        Journal::default()
+    }
+
+    fn push(&mut self, at: UnixMillis, body: RecordBody) -> &JournalRecord {
+        let seq = self.records.len() as u64 + 1;
+        self.records.push(JournalRecord { seq, at, body });
+        &self.records[self.records.len() - 1]
+    }
+
+    pub fn record_setup(&mut self, at: UnixMillis, setup: BoutSetup) -> &JournalRecord {
+        self.push(at, RecordBody::Setup(setup))
+    }
+
+    /// The diff is taken against the previous snapshot, or against the blank board of the
+    /// state's mode for the first. A snapshot before any setup is allowed here; `replay`
+    /// rejects it.
+    pub fn record_snapshot(&mut self, at: UnixMillis, state: BoutState) -> &JournalRecord {
+        let diff = match self.last_state() {
+            Some(prev) => diff_states(prev, &state),
+            None => diff_states(&BoutState::blank(state.mode), &state),
+        };
+        self.push(at, RecordBody::Snapshot { state, diff })
+    }
+
+    pub fn record_operator(&mut self, at: UnixMillis, action: OperatorAction) -> &JournalRecord {
+        self.push(at, RecordBody::Operator(action))
+    }
+
+    pub fn record_link(&mut self, at: UnixMillis, event: LinkEvent) -> &JournalRecord {
+        self.push(at, RecordBody::Link(event))
+    }
+
+    pub fn record_sound(&mut self, at: UnixMillis, cue: SoundCue) -> &JournalRecord {
+        self.push(at, RecordBody::Sound(cue))
+    }
+
+    pub fn records(&self) -> &[JournalRecord] {
+        &self.records
+    }
+
+    /// The latest setup record.
+    pub fn setup(&self) -> Option<&BoutSetup> {
+        self.records.iter().rev().find_map(|r| match &r.body {
+            RecordBody::Setup(setup) => Some(setup),
+            _ => None,
+        })
+    }
+
+    pub fn last_state(&self) -> Option<&BoutState> {
+        self.records.iter().rev().find_map(|r| match &r.body {
+            RecordBody::Snapshot { state, .. } => Some(state),
+            _ => None,
+        })
+    }
+
+    /// In `seq` order.
+    pub fn snapshots(&self) -> Vec<BoutState> {
+        self.records
+            .iter()
+            .filter_map(|r| match &r.body {
+                RecordBody::Snapshot { state, .. } => Some(state.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// None before a setup.
+    pub fn derived(&self) -> Option<DerivedResult> {
+        let setup = self.setup()?;
+        Some(derive(setup, DEVICE_POINT_STORAGE, &self.snapshots()))
+    }
+
+    pub fn protocol(&self) -> Protocol {
+        let mut rows = Vec::new();
+        let mut first = true;
+        for r in &self.records {
+            let RecordBody::Snapshot { state, diff } = &r.body else {
+                continue;
+            };
+            if first || diff.touches_scoring() {
+                rows.push(ProtocolRow {
+                    seq: r.seq,
+                    at: r.at,
+                    round: state.round,
+                    round_kind: state.round_kind,
+                    time: state.timer,
+                    red: state.red,
+                    blue: state.blue,
+                    red_total: total(state, &state.red),
+                    blue_total: total(state, &state.blue),
+                    changes: diff.changes.clone(),
+                });
+            }
+            first = false;
+        }
+        let outcome = self.records.iter().rev().find_map(|r| match &r.body {
+            RecordBody::Operator(OperatorAction::WinnerConfirmed { winner, by }) => {
+                Some((*winner, *by))
+            }
+            _ => None,
+        });
+        Protocol {
+            setup: self.setup().cloned(),
+            rows,
+            outcome,
+            derived: self.derived(),
+        }
+    }
+
+    /// Rebuilds a journal from stored records, checking that `seq` is dense from 1, that no
+    /// snapshot precedes a setup and that every stored diff is the one recomputed from the
+    /// snapshots.
+    pub fn replay(records: Vec<JournalRecord>) -> Result<Journal, ReplayError> {
+        let mut prev: Option<&BoutState> = None;
+        let mut seen_setup = false;
+        for (i, r) in records.iter().enumerate() {
+            let expected = i as u64 + 1;
+            if r.seq != expected {
+                return Err(ReplayError::SeqGap {
+                    expected,
+                    found: r.seq,
+                });
+            }
+            match &r.body {
+                RecordBody::Setup(_) => seen_setup = true,
+                RecordBody::Snapshot { state, diff } => {
+                    if !seen_setup {
+                        return Err(ReplayError::SnapshotBeforeSetup { seq: r.seq });
+                    }
+                    let base = prev
+                        .cloned()
+                        .unwrap_or_else(|| BoutState::blank(state.mode));
+                    if diff_states(&base, state) != *diff || apply(&base, diff) != *state {
+                        return Err(ReplayError::DiffMismatch { seq: r.seq });
+                    }
+                    prev = Some(state);
+                }
+                RecordBody::Operator(_) | RecordBody::Link(_) | RecordBody::Sound(_) => {}
+            }
+        }
+        Ok(Journal { records })
+    }
+}
+
+/// Sparring modes: the sum of the effective points of judges 1-4. Tul-like modes: the sum of
+/// all five judges' tenths, shown but never deciding.
+fn total(state: &BoutState, side: &SideState) -> i16 {
+    if state.mode.is_tul_like() {
+        JudgeId::ALL
+            .iter()
+            .map(|j| i16::from(side.points[j.index()]))
+            .sum()
+    } else {
+        VOTING_JUDGES
+            .iter()
+            .map(|j| effective(side.points[j.index()], side.remarks, side.warnings))
+            .sum()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProtocolRow {
+    pub seq: u64,
+    pub at: UnixMillis,
+    pub round: u8,
+    pub round_kind: RoundKind,
+    pub time: ClockTime,
+    pub red: SideState,
+    pub blue: SideState,
+    pub red_total: i16,
+    pub blue_total: i16,
+    pub changes: Vec<Change>,
+}
+
+/// One row per scoring snapshot (and the first), the operator's confirmed winner, and the
+/// true result next to the device's: the winner stays whatever the operator confirmed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Protocol {
+    pub setup: Option<BoutSetup>,
+    pub rows: Vec<ProtocolRow>,
+    pub outcome: Option<(Side, WinBy)>,
+    pub derived: Option<DerivedResult>,
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::*;
+
+    fn setup() -> BoutSetup {
+        BoutSetup::sparring(ROUND_PRESETS[0])
+    }
+
+    /// Sparring board with red's judge-1 points and the timer at 0:`secs`.
+    fn s(points_red_j1: u8, secs: u16) -> BoutState {
+        let mut st = BoutState::blank(Mode::Sparring);
+        st.red.points[0] = points_red_j1;
+        st.timer = ClockTime::from_seconds(secs);
+        st
+    }
+
+    #[test]
+    fn first_snapshot_diffs_against_blank() {
+        let mut j = Journal::new();
+        j.record_setup(UnixMillis(1), setup());
+        let r = j.record_snapshot(UnixMillis(2), s(2, 119));
+        match &r.body {
+            RecordBody::Snapshot { diff, .. } => assert_eq!(diff.changes.len(), 2),
+            other => panic!("expected a snapshot, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn later_snapshot_diffs_against_the_previous_one() {
+        let mut j = Journal::new();
+        j.record_setup(UnixMillis(1), setup());
+        j.record_snapshot(UnixMillis(2), s(2, 119));
+        let r = j.record_snapshot(UnixMillis(3), s(2, 118));
+        match &r.body {
+            RecordBody::Snapshot { diff, .. } => assert_eq!(
+                diff.changes,
+                vec![Change::Timer {
+                    from: ClockTime::from_seconds(119),
+                    to: ClockTime::from_seconds(118)
+                }]
+            ),
+            other => panic!("expected a snapshot, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn snapshot_without_setup_is_recorded() {
+        let mut j = Journal::new();
+        j.record_snapshot(UnixMillis(2), s(1, 100));
+        assert_eq!(j.records().len(), 1);
+        assert_eq!(j.setup(), None);
+        assert_eq!(j.derived(), None);
+        assert_eq!(j.last_state().unwrap().red.points[0], 1);
+    }
+
+    #[test]
+    fn seq_is_dense_and_last_state_is_latest() {
+        let mut j = Journal::new();
+        assert_eq!(j.last_state(), None);
+        j.record_setup(UnixMillis(1), setup());
+        j.record_snapshot(UnixMillis(2), s(1, 119));
+        j.record_snapshot(UnixMillis(3), s(2, 118));
+        j.record_snapshot(UnixMillis(4), s(3, 117));
+        j.record_operator(UnixMillis(5), OperatorAction::ResultCancelled);
+        let seqs: Vec<u64> = j.records().iter().map(|r| r.seq).collect();
+        assert_eq!(seqs, vec![1, 2, 3, 4, 5]);
+        assert_eq!(j.last_state(), Some(&s(3, 117)));
+        assert_eq!(j.snapshots(), vec![s(1, 119), s(2, 118), s(3, 117)]);
+        assert_eq!(j.setup(), Some(&setup()));
+    }
+
+    #[test]
+    fn backwards_timestamp_is_kept_in_seq_order() {
+        let mut j = Journal::new();
+        j.record_setup(UnixMillis(1_000), setup());
+        j.record_snapshot(UnixMillis(5_000), s(1, 110));
+        j.record_snapshot(UnixMillis(4_000), s(2, 109));
+        assert_eq!(j.last_state().unwrap().red.points[0], 2);
+        let p = j.protocol();
+        assert_eq!(p.rows.iter().map(|r| r.seq).collect::<Vec<_>>(), vec![2, 3]);
+        assert_eq!(p.rows[1].at, UnixMillis(4_000));
+    }
+
+    #[test]
+    fn protocol_rows_only_for_scoring_changes() {
+        let mut j = Journal::new();
+        j.record_setup(UnixMillis(1), setup());
+        j.record_snapshot(UnixMillis(2), s(0, 120));
+        j.record_snapshot(UnixMillis(3), s(2, 119));
+        // Timer only.
+        j.record_snapshot(UnixMillis(4), s(2, 118));
+        let mut remarked = s(2, 118);
+        remarked.blue.remarks = 3;
+        j.record_snapshot(UnixMillis(5), remarked);
+        let p = j.protocol();
+        assert_eq!(
+            p.rows.iter().map(|r| r.seq).collect::<Vec<_>>(),
+            vec![2, 3, 5]
+        );
+        assert_eq!(p.rows[1].red_total, 2);
+        assert_eq!(p.rows[1].blue_total, 0);
+        assert_eq!(p.rows[1].time, ClockTime::from_seconds(119));
+        assert_eq!(p.rows[1].round, 1);
+        assert_eq!(p.rows[1].round_kind, RoundKind::Regular);
+        // Three remarks cost one point at each of judges 1-4.
+        assert_eq!(p.rows[2].blue_total, -4);
+        assert_eq!(p.rows[2].blue.remarks, 3);
+        assert_eq!(p.rows[2].changes.len(), 1);
+    }
+
+    #[test]
+    fn protocol_total_sums_judges_one_to_four_only() {
+        let mut j = Journal::new();
+        j.record_setup(UnixMillis(1), setup());
+        let mut st = s(1, 100);
+        st.red.points = [1, 2, 3, 4, 9];
+        j.record_snapshot(UnixMillis(2), st);
+        assert_eq!(j.protocol().rows[0].red_total, 10);
+    }
+
+    #[test]
+    fn protocol_total_of_tul_modes_sums_all_five_judges() {
+        let mut j = Journal::new();
+        j.record_setup(UnixMillis(1), setup().with_mode(Mode::Tul));
+        let mut st = BoutState::blank(Mode::Tul);
+        st.red.points = [90, 85, 80, 95, 100];
+        j.record_snapshot(UnixMillis(2), st);
+        assert_eq!(j.protocol().rows[0].red_total, 450);
+    }
+
+    #[test]
+    fn protocol_shows_true_result_when_device_clips() {
+        let mut j = Journal::new();
+        j.record_setup(UnixMillis(1), setup());
+        let mut st = BoutState::blank(Mode::Sparring);
+        st.red.warnings = 1;
+        st.votes = Votes {
+            red: 0,
+            draw: 4,
+            blue: 0,
+        };
+        j.record_snapshot(UnixMillis(2), st);
+        let p = j.protocol();
+        assert_eq!(p.rows.last().unwrap().red_total, -4);
+        assert_eq!(
+            p.derived.unwrap().votes,
+            Votes {
+                red: 0,
+                draw: 0,
+                blue: 4
+            }
+        );
+    }
+
+    #[test]
+    fn protocol_outcome_is_the_last_confirmed_winner() {
+        let mut j = Journal::new();
+        j.record_setup(UnixMillis(1), setup());
+        assert_eq!(j.protocol().outcome, None);
+        j.record_operator(
+            UnixMillis(2),
+            OperatorAction::WinnerConfirmed {
+                winner: Side::Red,
+                by: WinBy::Votes,
+            },
+        );
+        j.record_operator(UnixMillis(3), OperatorAction::ResultCancelled);
+        j.record_operator(
+            UnixMillis(4),
+            OperatorAction::WinnerConfirmed {
+                winner: Side::Blue,
+                by: WinBy::Warnings,
+            },
+        );
+        let p = j.protocol();
+        assert_eq!(p.outcome, Some((Side::Blue, WinBy::Warnings)));
+        assert_eq!(p.setup, Some(setup()));
+        assert!(p.rows.is_empty());
+    }
+
+    #[test]
+    fn derived_uses_the_setups_rule_set() {
+        let mut j = Journal::new();
+        j.record_setup(UnixMillis(1), setup().with_rules(RuleSet::FullLight));
+        let mut st = BoutState::blank(Mode::Sparring);
+        st.blue.remarks = 3;
+        st.blue.warnings = 2;
+        j.record_snapshot(UnixMillis(2), st);
+        let d = j.derived().unwrap();
+        assert!(d.prompts.iter().any(|p| matches!(
+            p,
+            Prompt::DisqualifyNow {
+                side: Side::Blue,
+                ..
+            }
+        )));
+    }
+
+    #[test]
+    fn derived_is_none_before_setup() {
+        assert_eq!(Journal::new().derived(), None);
+        assert_eq!(Journal::new().protocol().derived, None);
+    }
+
+    #[test]
+    fn operator_records_tul_and_extra_bout_fighters() {
+        let mut j = Journal::new();
+        j.record_setup(UnixMillis(1), setup().with_mode(Mode::Tul));
+        let tul = OperatorAction::TulChosen {
+            number: 2,
+            name: "Дан-Гун".to_string(),
+        };
+        let fighters = OperatorAction::ExtraBoutFighters {
+            red: "Иван Тестов".to_string(),
+            blue: "Пётр Образцов".to_string(),
+        };
+        j.record_operator(UnixMillis(2), tul.clone());
+        j.record_operator(UnixMillis(3), fighters.clone());
+        j.record_operator(
+            UnixMillis(4),
+            OperatorAction::BoutSelected { bout_number: 7 },
+        );
+        assert_eq!(j.records()[1].body, RecordBody::Operator(tul));
+        assert_eq!(j.records()[2].body, RecordBody::Operator(fighters));
+        assert!(j.protocol().rows.is_empty());
+        assert_eq!(j.last_state(), None);
+    }
+
+    #[test]
+    fn link_and_sound_records_make_no_rows() {
+        let mut j = Journal::new();
+        j.record_setup(UnixMillis(1), setup());
+        j.record_link(UnixMillis(2), LinkEvent::Lost);
+        j.record_sound(UnixMillis(3), SoundCue::RoundStart);
+        j.record_operator(
+            UnixMillis(4),
+            OperatorAction::Manual(ManualAction::Edit(Edit::Round(2))),
+        );
+        assert!(j.protocol().rows.is_empty());
+        assert_eq!(j.records().len(), 4);
+    }
+
+    fn four_snapshot_journal() -> Journal {
+        let mut j = Journal::new();
+        j.record_setup(UnixMillis(1), setup());
+        j.record_snapshot(UnixMillis(2), s(0, 120));
+        j.record_snapshot(UnixMillis(3), s(2, 119));
+        j.record_operator(UnixMillis(4), OperatorAction::ResultCancelled);
+        j.record_snapshot(UnixMillis(5), s(2, 118));
+        j.record_snapshot(UnixMillis(6), s(3, 117));
+        j
+    }
+
+    #[test]
+    fn replay_reproduces_the_journal() {
+        let j = four_snapshot_journal();
+        let again = Journal::replay(j.records().to_vec()).unwrap();
+        assert_eq!(again, j);
+        assert_eq!(Journal::replay(Vec::new()).unwrap(), Journal::new());
+    }
+
+    #[test]
+    fn replay_rejects_a_tampered_diff() {
+        let j = four_snapshot_journal();
+        let mut records = j.records().to_vec();
+        match &mut records[2].body {
+            RecordBody::Snapshot { diff, .. } => diff.changes.clear(),
+            other => panic!("expected a snapshot, got {other:?}"),
+        }
+        assert_eq!(
+            Journal::replay(records),
+            Err(ReplayError::DiffMismatch { seq: 3 })
+        );
+        // A changed state with its old diff is caught too.
+        let mut records = j.records().to_vec();
+        match &mut records[1].body {
+            RecordBody::Snapshot { state, .. } => state.red.points[1] = 4,
+            other => panic!("expected a snapshot, got {other:?}"),
+        }
+        assert_eq!(
+            Journal::replay(records),
+            Err(ReplayError::DiffMismatch { seq: 2 })
+        );
+    }
+
+    #[test]
+    fn replay_rejects_a_gap_and_a_wrong_start() {
+        let j = four_snapshot_journal();
+        let mut records = j.records().to_vec();
+        records.remove(2);
+        assert_eq!(
+            Journal::replay(records),
+            Err(ReplayError::SeqGap {
+                expected: 3,
+                found: 4
+            })
+        );
+        let tail = j.records()[1..].to_vec();
+        assert_eq!(
+            Journal::replay(tail),
+            Err(ReplayError::SeqGap {
+                expected: 1,
+                found: 2
+            })
+        );
+    }
+
+    #[test]
+    fn replay_rejects_a_snapshot_before_setup() {
+        let mut j = Journal::new();
+        j.record_snapshot(UnixMillis(1), s(1, 100));
+        assert_eq!(
+            Journal::replay(j.records().to_vec()),
+            Err(ReplayError::SnapshotBeforeSetup { seq: 1 })
+        );
+    }
+
+    #[test]
+    fn record_serde_round_trip() {
+        let mut j = Journal::new();
+        j.record_setup(UnixMillis(1), setup());
+        j.record_snapshot(UnixMillis(2), s(2, 119));
+        j.record_operator(UnixMillis(3), OperatorAction::ResultCancelled);
+        j.record_link(
+            UnixMillis(4),
+            LinkEvent::Connected(DeviceInfo {
+                kind: DeviceKind::Emulator,
+                description: "test".to_string(),
+            }),
+        );
+        j.record_sound(UnixMillis(5), SoundCue::LastSeconds);
+        for r in j.records() {
+            let text = serde_json::to_string(r).unwrap();
+            let back: JournalRecord = serde_json::from_str(&text).unwrap();
+            assert_eq!(&back, r);
+        }
+        let text = serde_json::to_string(&j).unwrap();
+        assert_eq!(serde_json::from_str::<Journal>(&text).unwrap(), j);
+    }
+}

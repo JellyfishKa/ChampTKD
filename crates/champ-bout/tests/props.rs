@@ -461,4 +461,27 @@ proptest! {
         b.timer.seconds = t;
         prop_assert_eq!(apply(&a, &diff(&a, &b)), b);
     }
+
+    #[test]
+    fn replay_reproduces_final_state(states in vec(any_state(), 1..30)) {
+        let mode = states[0].mode;
+        let mut journal = Journal::new();
+        journal.record_setup(
+            UnixMillis(0),
+            BoutSetup::sparring(ROUND_PRESETS[0]).with_mode(mode),
+        );
+        for (i, state) in states.iter().enumerate() {
+            journal.record_snapshot(UnixMillis(i as i64 + 1), state.clone());
+        }
+        let replayed = Journal::replay(journal.records().to_vec()).unwrap();
+        prop_assert_eq!(replayed.last_state(), states.last());
+        // The stored diffs alone rebuild the final state from the blank board.
+        let mut rebuilt = BoutState::blank(mode);
+        for record in replayed.records() {
+            if let RecordBody::Snapshot { diff, .. } = &record.body {
+                rebuilt = apply(&rebuilt, diff);
+            }
+        }
+        prop_assert_eq!(&rebuilt, states.last().unwrap());
+    }
 }
