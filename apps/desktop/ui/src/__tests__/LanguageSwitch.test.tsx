@@ -1,0 +1,37 @@
+import { render, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import App from "../App";
+import * as api from "../api";
+
+vi.mock("../api");
+
+const getSettings = vi.mocked(api.getSettings);
+const setLanguage = vi.mocked(api.setLanguage);
+const appVersion = vi.mocked(api.appVersion);
+
+beforeEach(() => {
+  vi.resetAllMocks();
+  appVersion.mockResolvedValue("0.1.0");
+});
+
+test("starts in Russian and switches to English, persisting the choice", async () => {
+  getSettings.mockResolvedValue({ schema: 1, language: "ru" });
+  setLanguage.mockResolvedValue({ schema: 1, language: "en" });
+  render(<App />);
+  expect(await screen.findByText("Язык")).toBeInTheDocument();
+  expect(await screen.findByText("Версия 0.1.0")).toBeInTheDocument();
+  await userEvent.click(screen.getByRole("button", { name: "English" }));
+  expect(setLanguage).toHaveBeenCalledWith("en");
+  expect(await screen.findByText("Language")).toBeInTheDocument();
+  expect(screen.getByText("Version 0.1.0")).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "English" })).toHaveAttribute("aria-pressed", "true");
+});
+
+test("if saving fails the UI stays in the previous language", async () => {
+  getSettings.mockResolvedValue({ schema: 1, language: "ru" });
+  setLanguage.mockRejectedValue("disk full");
+  render(<App />);
+  await userEvent.click(await screen.findByRole("button", { name: "English" }));
+  expect(await screen.findByText("Язык")).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "English" })).toHaveAttribute("aria-pressed", "false");
+});

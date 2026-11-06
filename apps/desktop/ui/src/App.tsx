@@ -1,16 +1,38 @@
 import { useEffect, useState } from "react";
-import { appVersion } from "./api";
+import { useTranslation } from "react-i18next";
+import { appVersion, getSettings, type Language } from "./api";
+import { initI18n } from "./i18n";
+import LanguageSwitch from "./components/LanguageSwitch";
 
-// Product name and version only: all other text belongs in src/locales/.
 export default function App() {
+  const { t } = useTranslation();
+  const [ready, setReady] = useState(false);
   const [version, setVersion] = useState("");
+
   useEffect(() => {
-    appVersion().then(setVersion).catch(() => setVersion(""));
+    let cancelled = false;
+    (async () => {
+      // Settings failure falls back to the default language, Russian.
+      const language: Language = await getSettings()
+        .then((s) => s.language)
+        .catch(() => "ru" as const);
+      await initI18n(language);
+      if (!cancelled) setReady(true);
+    })();
+    appVersion()
+      .then((v) => !cancelled && setVersion(v))
+      .catch(() => !cancelled && setVersion(""));
+    return () => {
+      cancelled = true;
+    };
   }, []);
+
+  if (!ready) return null;
   return (
     <main>
-      <h1>ChampTKD</h1>
-      <p>{version}</p>
+      <h1>{t("app.title")}</h1>
+      {version && <p>{t("app.version", { version })}</p>}
+      <LanguageSwitch />
     </main>
   );
 }

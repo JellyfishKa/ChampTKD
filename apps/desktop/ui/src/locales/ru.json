@@ -1,0 +1,11 @@
+{
+  "app": {
+    "title": "ChampTKD",
+    "version": "Версия {{version}}"
+  },
+  "language": {
+    "label": "Язык",
+    "ru": "Русский",
+    "en": "English"
+  }
+}
