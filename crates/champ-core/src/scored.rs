@@ -129,6 +129,8 @@ const MAIN_ROUND: u16 = 1;
 struct Resolution {
     places: BTreeMap<DivisionEntryId, Place>,
     required: Vec<RequiredReround>,
+    /// Withdrawn members of a tie held open by a required re-round, with the contested place.
+    withdrawn_awaiting: BTreeMap<DivisionEntryId, u16>,
 }
 
 impl ScoredList {
@@ -334,12 +336,13 @@ impl ScoredList {
                     .iter()
                     .find(|r| r.entrants.contains(&row.id));
                 row.in_reround = contested.is_some();
-                row.rank = contested.map(|r| r.contested_place).or_else(|| {
-                    match resolution.places.get(&row.id).copied() {
+                row.rank = contested
+                    .map(|r| r.contested_place)
+                    .or_else(|| resolution.withdrawn_awaiting.get(&row.id).copied())
+                    .or_else(|| match resolution.places.get(&row.id).copied() {
                         Some(Place::Eliminated | Place::Withdrawn) | None => None,
                         Some(place) => Some(place.sort_key()),
-                    }
-                });
+                    });
             }
         } else {
             let holds_rank = |row: &LeaderboardRow| {
@@ -462,9 +465,10 @@ impl ScoredList {
     }
 
     /// Places one group of equal entrants from `start`, using only rounds after `after_round`, so a
-    /// tied re-round moves on to the next one. Every member of a contested group who withdrew and
-    /// holds no re-round result can no longer strike: such members rank below the others in the
-    /// group and never hold a re-round up.
+    /// tied re-round moves on to the next one. A result struck in a re-round counts even if the
+    /// striker then withdraws, so such a round leaves the whole group unplaced until the active
+    /// members have struck. Otherwise a member who withdrew with no re-round result can no longer
+    /// strike, ranks below the others in the group and never holds a re-round up.
     fn resolve(
         &self,
         group: &[DivisionEntryId],
@@ -489,21 +493,33 @@ impl ScoredList {
         }
 
         let active = self.active_members(group);
-        let decided_by = self
-            .rounds
-            .iter()
-            .find(|r| {
-                r.round_no > after_round
-                    && r.contested_place == Some(start)
-                    && r.participants.iter().all(|id| group.contains(id))
-                    && active.iter().all(|id| r.participants.contains(id))
-            })
-            .filter(|r| self.round_complete(r));
-        if let Some(round) = decided_by {
-            let by_result = best_first(group, |id| self.round_total(id, round.round_no));
-            self.resolve_groups(&by_result, start, round.round_no, out);
+        let round = self.rounds.iter().find(|r| {
+            r.round_no > after_round
+                && r.contested_place == Some(start)
+                && r.participants.iter().all(|id| group.contains(id))
+                && active.iter().all(|id| r.participants.contains(id))
+        });
+        let holds_withdrawn_result = round.is_some_and(|r| {
+            r.participants
+                .iter()
+                .any(|id| self.is_withdrawn(*id) && self.round_total(*id, r.round_no).is_some())
+        });
+        if let Some(decided_by) = round.filter(|r| self.round_complete(r)) {
+            let by_result = best_first(group, |id| self.round_total(id, decided_by.round_no));
+            self.resolve_groups(&by_result, start, decided_by.round_no, out);
         } else if active.is_empty() {
             share(group, Place::Exact(start), out);
+        } else if holds_withdrawn_result {
+            out.withdrawn_awaiting.extend(
+                group
+                    .iter()
+                    .filter(|id| !active.contains(id))
+                    .map(|id| (*id, start)),
+            );
+            out.required.push(RequiredReround {
+                contested_place: start,
+                entrants: active,
+            });
         } else if active.len() < group.len() {
             let gone: Vec<DivisionEntryId> = group
                 .iter()
@@ -1118,6 +1134,114 @@ mod tests {
         assert_eq!(place_of(&l, e(3)), Place::Exact(1));
         assert_eq!(place_of(&l, e(1)), Place::Exact(2));
         assert_eq!(place_of(&l, e(2)), Place::Exact(3));
+    }
+
+    #[test]
+    fn a_struck_result_holds_the_tie_open_after_withdrawal() {
+        let mut l = totals_list(&[40, 40, 20]);
+        let r = l
+            .open_reround(1, ReroundBasis::DrawnStrike(1), None)
+            .unwrap();
+        one(&mut l, e(1), r, 5);
+        l.withdraw(e(1)).unwrap();
+
+        let awaited = vec![RequiredReround {
+            contested_place: 1,
+            entrants: vec![e(2)],
+        }];
+        assert_eq!(l.required_rerounds(), awaited);
+        assert_eq!(placing_of(&l, e(1)).place, None);
+        assert_eq!(placing_of(&l, e(2)).place, None);
+        assert_eq!(place_of(&l, e(3)), Place::Exact(3));
+        assert_eq!(
+            l.open_reround(1, ReroundBasis::DrawnStrike(1), None),
+            Err(ScoredError::ReroundNotDue(1))
+        );
+        let b = l.leaderboard();
+        assert_eq!(
+            b.iter().map(|x| (x.id, x.rank)).collect::<Vec<_>>(),
+            vec![(e(1), Some(1)), (e(2), Some(1)), (e(3), Some(3))]
+        );
+        assert_eq!(
+            b.iter().map(|x| x.in_reround).collect::<Vec<_>>(),
+            vec![false, true, false]
+        );
+
+        one(&mut l, e(2), r, 1);
+        assert!(l.required_rerounds().is_empty());
+        assert_eq!(place_of(&l, e(1)), Place::Exact(1));
+        assert_eq!(placing_of(&l, e(1)).medal, Some(Medal::Gold));
+        assert_eq!(place_of(&l, e(2)), Place::Exact(2));
+
+        // A correction by the remaining striker follows the strikes, not an earlier narrowing.
+        one(&mut l, e(2), r, 7);
+        assert_eq!(place_of(&l, e(2)), Place::Exact(1));
+        assert_eq!(place_of(&l, e(1)), Place::Exact(2));
+    }
+
+    #[test]
+    fn a_struck_result_holds_a_three_way_tie_open_after_withdrawal() {
+        let mut l = totals_list(&[40, 40, 40]);
+        let r = l
+            .open_reround(1, ReroundBasis::DrawnStrike(1), None)
+            .unwrap();
+        one(&mut l, e(1), r, 3);
+        one(&mut l, e(2), r, 9);
+        l.withdraw(e(2)).unwrap();
+
+        let awaited = vec![RequiredReround {
+            contested_place: 1,
+            entrants: vec![e(1), e(3)],
+        }];
+        assert_eq!(l.required_rerounds(), awaited);
+        for placing in l.placings() {
+            assert_eq!((placing.place, placing.medal), (None, None));
+        }
+
+        one(&mut l, e(3), r, 1);
+        assert!(l.required_rerounds().is_empty());
+        assert_eq!(place_of(&l, e(2)), Place::Exact(1));
+        assert_eq!(place_of(&l, e(1)), Place::Exact(2));
+        assert_eq!(place_of(&l, e(3)), Place::Exact(3));
+        assert_eq!(board_ids(&l), vec![e(2), e(1), e(3)]);
+    }
+
+    #[test]
+    fn a_struck_result_holds_the_tie_while_a_silent_withdrawal_stays_below() {
+        let mut l = totals_list(&[40, 40, 40]);
+        let r = l
+            .open_reround(1, ReroundBasis::DrawnStrike(1), None)
+            .unwrap();
+        one(&mut l, e(1), r, 2);
+        l.withdraw(e(1)).unwrap();
+        l.withdraw(e(2)).unwrap();
+        assert_eq!(
+            l.required_rerounds(),
+            vec![RequiredReround {
+                contested_place: 1,
+                entrants: vec![e(3)]
+            }]
+        );
+        assert_eq!(placing_of(&l, e(2)).place, None);
+
+        one(&mut l, e(3), r, 5);
+        assert_eq!(place_of(&l, e(3)), Place::Exact(1));
+        assert_eq!(place_of(&l, e(1)), Place::Exact(2));
+        assert_eq!(place_of(&l, e(2)), Place::Exact(3));
+    }
+
+    #[test]
+    fn a_struck_result_stands_when_the_last_striker_withdraws_too() {
+        let mut l = totals_list(&[40, 40]);
+        let r = l
+            .open_reround(1, ReroundBasis::DrawnStrike(1), None)
+            .unwrap();
+        one(&mut l, e(2), r, 5);
+        l.withdraw(e(2)).unwrap();
+        l.withdraw(e(1)).unwrap();
+        assert!(l.required_rerounds().is_empty());
+        assert_eq!(place_of(&l, e(2)), Place::Exact(1));
+        assert_eq!(place_of(&l, e(1)), Place::Exact(2));
     }
 
     #[test]
