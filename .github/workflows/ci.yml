@@ -63,7 +63,7 @@ jobs:
       # THIRD-PARTY-NOTICES.txt no longer matches the dependency tree.
       - name: Third-party notices
         run: |
-          node --test scripts
+          node --test "scripts/*.test.mjs"
           node scripts/third-party-notices.mjs --check
 
       - name: UI lint
