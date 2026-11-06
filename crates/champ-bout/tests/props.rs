@@ -214,6 +214,43 @@ proptest! {
     }
 }
 
+fn tul_values_in_range(state: &BoutState) -> bool {
+    [&state.red, &state.blue]
+        .iter()
+        .all(|side| side.points.iter().all(|p| *p <= TUL_START_TENTHS))
+}
+
+proptest! {
+    #[test]
+    fn tul_values_stay_in_range(seq in vec(any_bout_input(), 0..200)) {
+        for mode in [Mode::Tul, Mode::TeamTul, Mode::TraditionalSparring] {
+            let setup = BoutSetup::sparring(ROUND_PRESETS[0]).with_mode(mode).with_tuls(1);
+
+            let mut e = Engine::new(setup.clone()).unwrap();
+            for input in &seq {
+                let mut outputs = e.apply(input.clone());
+                outputs.extend(e.advance(step_to(&e, 50)));
+                prop_assert!(tul_values_in_range(e.state()));
+                assert_flags_match_phase(&e)?;
+                for output in outputs {
+                    if let Output::StateChanged(state) = output {
+                        prop_assert!(tul_values_in_range(&state));
+                    }
+                }
+            }
+
+            let mut e = Engine::new(setup).unwrap();
+            for input in seq.iter().filter(|i| !matches!(i, Input::Operator(_))) {
+                e.apply(input.clone());
+                e.advance(step_to(&e, 50));
+                if let Some(outcome) = e.outcome() {
+                    prop_assert_eq!(outcome.by, WinBy::Votes);
+                }
+            }
+        }
+    }
+}
+
 fn points_in_range(state: &BoutState) -> bool {
     [&state.red, &state.blue]
         .iter()

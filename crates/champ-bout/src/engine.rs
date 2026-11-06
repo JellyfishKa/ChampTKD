@@ -15,7 +15,8 @@ use crate::setup::{
     TEAM_ROUND_PRESETS,
 };
 use crate::timer;
-use crate::types::{BoutState, ClockTime, Mode, RoundKind, Side, Ticks};
+use crate::tul::{self, TulRun, TUL_START_TENTHS};
+use crate::types::{BoutState, ClockTime, Mode, RoundKind, Side, Ticks, JUDGE_COUNT};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ExtraTimerKind {
@@ -101,6 +102,8 @@ pub struct Engine {
     pub(crate) round_seconds_current: u16,
     /// Running ticks since the round number last changed in a first-technical round.
     pub(crate) round_toggle_ticks: u64,
+    /// Some exactly in the tul-like modes.
+    pub(crate) tul: Option<TulRun>,
 }
 
 impl Engine {
@@ -116,6 +119,7 @@ impl Engine {
             outcome: None,
             round_seconds_current: setup.round_seconds,
             round_toggle_ticks: 0,
+            tul: None,
             setup,
         };
         engine.new_bout();
@@ -144,6 +148,10 @@ impl Engine {
 
     pub fn extra_timer(&self) -> Option<(ExtraTimerKind, u16)> {
         self.extra
+    }
+
+    pub fn tul(&self) -> Option<&TulRun> {
+        self.tul.as_ref()
     }
 
     /// Emits one `StateChanged` when the input changed `state`, none otherwise.
@@ -211,13 +219,17 @@ impl Engine {
             RoundKind::Regular | RoundKind::FirstTechnical => self.setup.round_seconds,
         };
         self.round_toggle_ticks = 0;
+        tul::rebuild_from_state(self);
         decision::conclude_restored(self);
     }
 
     /// The start-of-bout board (ruling T3c): every new-bout path comes through here.
     pub(crate) fn fresh_state(&self) -> BoutState {
         let mut state = BoutState::blank(self.setup.mode);
-        if !self.setup.mode.is_tul_like() {
+        if self.setup.mode.is_tul_like() {
+            state.red.points = [TUL_START_TENTHS; JUDGE_COUNT];
+            state.blue.points = [TUL_START_TENTHS; JUDGE_COUNT];
+        } else {
             state.timer = ClockTime::from_seconds(self.setup.round_seconds);
         }
         state
@@ -232,6 +244,11 @@ impl Engine {
         self.rule_clock = RuleClock::new();
         self.outcome = None;
         self.round_seconds_current = self.setup.round_seconds;
+        self.tul = self
+            .setup
+            .mode
+            .is_tul_like()
+            .then(|| TulRun::new(self.setup.tuls_per_meeting));
     }
 
     /// The length of the current round as shown on the board; 0:00 in tul-like modes and in a
@@ -249,6 +266,11 @@ impl Engine {
         button: TkButton,
         out: &mut Vec<Output>,
     ) -> Result<(), IgnoreReason> {
+        if self.state.mode.is_tul_like() {
+            if let Some(result) = tul::on_timekeeper(self, button, out) {
+                return result;
+            }
+        }
         match button {
             TkButton::Start => self.on_start(out),
             TkButton::Stop => self.on_stop(out),
@@ -489,7 +511,6 @@ impl Engine {
 
     fn toggle_break(&mut self) -> Result<(), IgnoreReason> {
         if self.setup.mode != Mode::Sparring {
-            // Tul-like modes switch the level here (Task 7).
             return Err(IgnoreReason::NotInThisMode);
         }
         self.setup.break_seconds = if self.setup.break_seconds == BREAK_SECONDS_FULL {
@@ -507,7 +528,7 @@ impl Engine {
 }
 
 /// The entry after `current`, wrapping; the first one when `current` is not in the list.
-fn next_after<T: Copy + PartialEq>(list: &[T], current: T) -> T {
+pub(crate) fn next_after<T: Copy + PartialEq>(list: &[T], current: T) -> T {
     match list.iter().position(|item| *item == current) {
         Some(i) => list[(i + 1) % list.len()],
         None => list[0],

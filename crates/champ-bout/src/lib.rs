@@ -9,6 +9,7 @@ pub mod rule_timers;
 mod scoring;
 pub mod setup;
 mod timer;
+pub mod tul;
 pub mod types;
 pub use decision::*;
 pub use engine::*;
@@ -16,6 +17,7 @@ pub use input::*;
 pub use penalties::*;
 pub use rule_timers::*;
 pub use setup::*;
+pub use tul::*;
 pub use types::*;
 
 pub const CRATE_NAME: &str = env!("CARGO_PKG_NAME");

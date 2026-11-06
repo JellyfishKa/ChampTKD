@@ -1,5 +1,7 @@
 //! Every unconfirmed rule or firmware guess lives here as a `pub const`.
 
+use crate::input::TkButton;
+use crate::tul::TulEffect;
 use crate::types::SoundCue;
 
 /// Frame side A corresponds to the red competitor (07-firmware-analysis 4.3, marked [Г]).
@@ -95,3 +97,43 @@ pub const FIRST_TECHNICAL_ROUND_TOGGLE_TICKS: u64 = 50;
 /// Open question: T40 a.v and ФЛ24 п. 10 say they are not carried; the device's behaviour is
 /// unknown (09-judging-rules 10), hardware capture decides.
 pub const PENALTIES_CARRY_INTO_EXTRA_TIME: bool = false;
+
+/// What each handset button does, by scoring level and button.
+/// Open question: the old press model read the buttons as 0.5, 1.0, 0 (03, handset labels); that
+/// matches level two (0.5 step, double step, whole level to zero). The firmware does not show
+/// increments (07-firmware-analysis 6: codes C0-C5, C6 is the cancel prefix). Level one follows
+/// the rules: 0.2, double step, gross. Resolved by the `BC` block at capture.
+pub const TUL_BUTTON_EFFECTS: [[TulEffect; 3]; 2] = [
+    [TulEffect::Deduct(2), TulEffect::Deduct(4), TulEffect::Gross],
+    [
+        TulEffect::Deduct(5),
+        TulEffect::Deduct(10),
+        TulEffect::Deduct(40),
+    ],
+];
+
+/// `F4` cycles the indicator in individual tul, which still scores on level one.
+/// Open question: the manual gives individual tul three indicator levels, the rules one scoring
+/// level.
+pub const INDIVIDUAL_TUL_LEVELS_CHANGE_SCORING: bool = false;
+
+/// Firmware start values of the three tul modes (07-firmware-analysis 7: 64h, 96h, AAh). Read by
+/// nothing in this stage: the engine uses 10.0 in all three (manual, SP3, SP4 b).
+/// Open question: stage 2b checks them against the capture.
+pub const TUL_FIRMWARE_START_TENTHS: [u8; 3] = [100, 150, 170];
+
+/// The button that ends a tul.
+/// Open question: the manual's icon in "по окончании туля нажмите …" is lost.
+pub const TUL_ADVANCE_BUTTON: TkButton = TkButton::Start;
+
+/// The button that clears the current tul.
+/// Open question: the manual's icon in "по окончании туля нажмите …" is lost.
+pub const TUL_CLEAR_BUTTON: TkButton = TkButton::Stop;
+
+/// Cue when a tie asks for another tul (07-firmware-analysis 4.5, `DA`, marked [Г]).
+/// Open question: which of the tul cues sounds here is unconfirmed.
+pub const TUL_REPEAT_CUE: SoundCue = SoundCue::TulA;
+
+/// After a tie, votes come from the new tul only, not added to the earlier sums.
+/// Open question: T27 "ничья" and T28 e-g do not say.
+pub const TUL_TIEBREAK_COUNTS_ALONE: bool = true;

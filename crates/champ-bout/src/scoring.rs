@@ -6,10 +6,11 @@ use crate::guesses::{PENALTY_HANDSET, POINTS_ACCEPTED_WHEN_TIMER_STOPPED};
 use crate::input::{IgnoreReason, JudgeButton, Output};
 use crate::penalties;
 use crate::setup::{RuleSet, MAX_POINTS};
+use crate::tul;
 use crate::types::{JudgeId, Side};
 
-/// `Point` and `Cancel` of judges 1-4 in the sparring modes; every other judge press is not
-/// scoring (the penalty handset goes to `penalties`, tul buttons are routed in Task 7).
+/// `Point` and `Cancel` of judges 1-4 in the sparring modes; the penalty handset goes to
+/// `penalties`, tul-like modes to `tul`.
 pub(crate) fn on_judge(
     e: &mut Engine,
     judge: JudgeId,
@@ -17,7 +18,7 @@ pub(crate) fn on_judge(
     out: &mut Vec<Output>,
 ) -> Result<(), IgnoreReason> {
     if e.state.mode.is_tul_like() {
-        return Err(IgnoreReason::NotInThisMode);
+        return tul::on_judge(e, judge, button);
     }
     if judge.number() == PENALTY_HANDSET {
         return penalties::on_referee(e, button, out);

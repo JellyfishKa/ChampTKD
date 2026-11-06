@@ -830,7 +830,11 @@ mod tests {
         let mut e = eng();
         tk(&mut e, TkButton::F2);
         assert_eq!(e.setup().mode, Mode::Tul);
-        assert_eq!(e.state(), &BoutState::blank(Mode::Tul));
+        // Ruling T7a: the fresh state of a tul-like mode is seeded with 10.0.
+        let mut seeded = BoutState::blank(Mode::Tul);
+        seeded.red.points = [crate::tul::TUL_START_TENTHS; JUDGE_COUNT];
+        seeded.blue.points = [crate::tul::TUL_START_TENTHS; JUDGE_COUNT];
+        assert_eq!(e.state(), &seeded);
     }
 
     #[test]
@@ -923,10 +927,9 @@ mod tests {
             IgnoreReason::NotInThisMode
         );
         let mut e = mode_engine(Mode::Tul);
-        assert_eq!(
-            reason(&tk(&mut e, TkButton::F4)),
-            IgnoreReason::NotInThisMode
-        );
+        assert_eq!(tk(&mut e, TkButton::F4), vec![]);
+        assert_eq!(e.tul().unwrap().level, TulLevel::Two);
+        assert_eq!(e.setup().break_seconds, BREAK_SECONDS_FULL);
     }
 
     #[test]
