@@ -46,8 +46,8 @@ pub use discipline_action::{
     WithdrawalEffect,
 };
 pub use division::{
-    move_entrant, Division, DivisionEntry, DivisionError, DivisionFormat, DivisionState,
-    Participant,
+    add_late_entrant, draw_division, move_entrant, remove_drawn_entrant, Division, DivisionDraw,
+    DivisionEntry, DivisionError, DivisionFormat, DivisionState, DrawnEditError, Participant,
 };
 pub use entry::{
     apply_delegation_defaults, Affiliation, AthleteDocument, AthleteEntry, Delegation, Discipline,

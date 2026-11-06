@@ -3,8 +3,10 @@
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    AgeRange, CategoryId, Discipline, DivisionEntryId, DivisionId, EntryId, Mode, QualRange,
-    Reporting, RoundRules, ScoredFormat, Sex, TeamId, TulFormat, TulsPerMeeting, WeightClass,
+    draw, draw_festival, AgeRange, Bracket, BracketError, CategoryId, Discipline, DivisionEntryId,
+    DivisionId, DrawEntrant, DrawMode, DrawReport, EntryId, Mode, QualRange, Reporting, RoundRules,
+    ScoredFormat, Sex, SlotRef, TeamId, TulCountChange, TulCountScope, TulFormat, TulsPerMeeting,
+    WeightClass,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -217,7 +219,8 @@ impl Division {
     }
 }
 
-/// Moves one entrant between draft divisions; on error neither division changes.
+/// Moves one entrant between draft divisions of the same mode and discipline; on error neither
+/// division changes.
 pub fn move_entrant(
     from: &mut Division,
     to: &mut Division,
@@ -226,6 +229,9 @@ pub fn move_entrant(
 ) -> Result<(), DivisionError> {
     if !from.is_draft() || !to.is_draft() {
         return Err(DivisionError::NotDraft);
+    }
+    if from.mode != to.mode || from.discipline != to.discipline {
+        return Err(DivisionError::Incompatible);
     }
     let p = from
         .entrants
@@ -238,10 +244,111 @@ pub fn move_entrant(
     Ok(())
 }
 
+/// What `draw_division` gives. `dropped_tul_changes`: rows of the earlier journal that do not carry
+/// over: those for a bout, whose pair is gone, and those for a round the new depth does not have.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DivisionDraw {
+    pub bracket: Bracket,
+    pub numbers: Vec<(DivisionEntryId, u16)>,
+    pub report: DrawReport,
+    pub dropped_tul_changes: Vec<TulCountChange>,
+}
+
+/// Draws a division by its own settings: `draw_festival` for a festival tul, otherwise `draw`. The
+/// third-place setting is applied where the bracket has semifinals; a small bracket simply has no
+/// such bout. `previous`: the bracket this redraw replaces, whose division and round rows of the tul
+/// journal carry over with their `seq`.
+pub fn draw_division(
+    d: &Division,
+    entrants: &[DrawEntrant],
+    mode: DrawMode,
+    seed: u64,
+    previous: Option<&Bracket>,
+) -> Result<DivisionDraw, BracketError> {
+    let festival = d.discipline == Discipline::Tul && d.tul_format == TulFormat::Festival;
+    let (mut bracket, numbers, report) = if festival {
+        draw_festival(entrants, seed)?
+    } else {
+        draw(entrants, mode, seed)?
+    };
+    if d.third_place_match {
+        match bracket.set_third_place_match(true) {
+            Ok(()) | Err(BracketError::NoSemifinals) => {}
+            Err(refused) => return Err(refused),
+        }
+    }
+    let depth = bracket.depth;
+    let (carried, dropped_tul_changes) = previous
+        .iter()
+        .flat_map(|earlier| earlier.tul_changes.iter().cloned())
+        .partition(|change| match change.scope {
+            TulCountScope::Division => true,
+            TulCountScope::Round(round) => (1..=depth).contains(&round),
+            TulCountScope::Bout(_) => false,
+        });
+    bracket.tul_changes = carried;
+    Ok(DivisionDraw {
+        bracket,
+        numbers,
+        report,
+        dropped_tul_changes,
+    })
+}
+
+/// An edit of a drawn division that has to reach both the division and its bracket.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, thiserror::Error)]
+pub enum DrawnEditError {
+    #[error(transparent)]
+    Division(#[from] DivisionError),
+    #[error(transparent)]
+    Bracket(#[from] BracketError),
+}
+
+/// A late entrant in both the bracket and the division, with the draw number above the highest. On
+/// error neither changes.
+pub fn add_late_entrant(
+    d: &mut Division,
+    b: &mut Bracket,
+    p: Participant,
+    id: DivisionEntryId,
+) -> Result<SlotRef, DrawnEditError> {
+    if d.has(p) {
+        return Err(DivisionError::AlreadyPresent(p).into());
+    }
+    let slot = b.add_entrant(id)?;
+    let highest = d.entrants.iter().filter_map(|e| e.draw_number).max();
+    d.entrants.push(DivisionEntry {
+        id,
+        participant: p,
+        draw_number: Some(highest.unwrap_or(0).saturating_add(1)),
+    });
+    Ok(slot)
+}
+
+/// Takes an entrant out of both the bracket, under the rules of `Bracket::remove_entrant`, and the
+/// division. On error neither changes.
+pub fn remove_drawn_entrant(
+    d: &mut Division,
+    b: &mut Bracket,
+    id: DivisionEntryId,
+    force: bool,
+) -> Result<DivisionEntry, DrawnEditError> {
+    let at = d
+        .entrants
+        .iter()
+        .position(|e| e.id == id)
+        .ok_or(DivisionError::UnknownEntrant(id))?;
+    b.remove_entrant(id, force)?;
+    Ok(d.entrants.remove(at))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Qualification, SparringVariant, Weight};
+    use crate::{
+        places, BoutKey, Date, Place, Qualification, Side, SparringVariant, TimeOfDay, Timestamp,
+        Weight, WinMethod,
+    };
 
     fn base(id: i64) -> Division {
         Division {
@@ -502,6 +609,293 @@ mod tests {
         assert_eq!(
             d.remove_entrant(DivisionEntryId(50)),
             Err(DivisionError::UnknownEntrant(DivisionEntryId(50)))
+        );
+    }
+
+    // --- Drawing a division (ruling P47) ---
+
+    fn draw_entrants(n: i64) -> Vec<DrawEntrant> {
+        (1..=n)
+            .map(|i| DrawEntrant {
+                id: DivisionEntryId(i),
+                key: None,
+                seed: None,
+            })
+            .collect()
+    }
+
+    fn at() -> Timestamp {
+        Timestamp {
+            date: Date::new(2026, 11, 6).unwrap(),
+            time: TimeOfDay::new(10, 0).unwrap(),
+        }
+    }
+
+    fn change(b: &mut Bracket, scope: TulCountScope) {
+        b.change_tul_count(
+            scope,
+            TulsPerMeeting::Two,
+            at(),
+            "Секретарь".into(),
+            String::new(),
+        )
+        .unwrap();
+    }
+
+    fn tul(id: i64, format: TulFormat) -> Division {
+        let mut d = base(id);
+        d.discipline = Discipline::Tul;
+        d.tul_format = format;
+        d
+    }
+
+    #[test]
+    fn a_plain_division_draws_as_draw_does() {
+        let entrants = draw_entrants(5);
+        let (bracket, numbers, report) = draw(&entrants, DrawMode::Spread, 3).unwrap();
+        let drawn = draw_division(&base(1), &entrants, DrawMode::Spread, 3, None).unwrap();
+        assert_eq!(
+            drawn,
+            DivisionDraw {
+                bracket,
+                numbers,
+                report,
+                dropped_tul_changes: Vec::new(),
+            }
+        );
+    }
+
+    #[test]
+    fn the_third_place_setting_reaches_the_bracket_and_the_places() {
+        let mut d = base(1);
+        d.third_place_match = true;
+        let mut b = draw_division(&d, &draw_entrants(4), DrawMode::Spread, 3, None)
+            .unwrap()
+            .bracket;
+        assert!(b.third_place.is_some());
+        while let Some(&key) = b.pending_bouts().first() {
+            b.decide(key, Side::Red, WinMethod::ManualEntry).unwrap();
+        }
+        let given: Vec<Place> = places(&b).into_values().collect();
+        assert!(given.contains(&Place::Exact(3)));
+        assert!(given.contains(&Place::Exact(4)));
+        assert!(!given.contains(&Place::SharedThird));
+    }
+
+    #[test]
+    fn a_small_bracket_simply_has_no_third_place_bout() {
+        let mut d = base(1);
+        d.third_place_match = true;
+        let b = draw_division(&d, &draw_entrants(2), DrawMode::Spread, 3, None)
+            .unwrap()
+            .bracket;
+        assert_eq!(b.third_place, None);
+        let mut festival = tul(2, TulFormat::Festival);
+        festival.third_place_match = true;
+        let b = draw_division(&festival, &draw_entrants(2), DrawMode::Spread, 3, None)
+            .unwrap()
+            .bracket;
+        assert!(b.festival.is_some());
+        assert_eq!(b.third_place, None);
+    }
+
+    #[test]
+    fn only_a_festival_tul_draws_as_a_festival() {
+        let entrants = draw_entrants(9);
+        let festival = draw_division(
+            &tul(1, TulFormat::Festival),
+            &entrants,
+            DrawMode::Legacy,
+            3,
+            None,
+        )
+        .unwrap();
+        assert_eq!(festival.bracket, draw_festival(&entrants, 3).unwrap().0);
+
+        let standard = draw_division(
+            &tul(2, TulFormat::Standard),
+            &entrants,
+            DrawMode::Spread,
+            3,
+            None,
+        )
+        .unwrap();
+        assert_eq!(standard.bracket.festival, None);
+
+        let mut sparring = base(3);
+        sparring.tul_format = TulFormat::Festival;
+        let sparring = draw_division(&sparring, &entrants, DrawMode::Spread, 3, None).unwrap();
+        assert_eq!(sparring.bracket.festival, None);
+    }
+
+    #[test]
+    fn a_redraw_keeps_the_division_and_round_journal_and_returns_the_rest() {
+        let d = tul(1, TulFormat::Standard);
+        let mut previous = draw(&draw_entrants(8), DrawMode::Spread, 1).unwrap().0;
+        change(&mut previous, TulCountScope::Division);
+        change(&mut previous, TulCountScope::Round(3));
+        change(
+            &mut previous,
+            TulCountScope::Bout(BoutKey::Main { round: 3, pair: 0 }),
+        );
+        change(&mut previous, TulCountScope::Round(1));
+        let rows = previous.tul_changes.clone();
+
+        let redrawn =
+            draw_division(&d, &draw_entrants(4), DrawMode::Spread, 2, Some(&previous)).unwrap();
+        assert_eq!(redrawn.bracket.depth, 2);
+        assert_eq!(
+            redrawn.bracket.tul_changes,
+            vec![rows[0].clone(), rows[3].clone()]
+        );
+        assert_eq!(
+            redrawn.dropped_tul_changes,
+            vec![rows[1].clone(), rows[2].clone()]
+        );
+        assert_eq!(
+            redrawn
+                .bracket
+                .tuls_for(BoutKey::Main { round: 2, pair: 0 }, TulsPerMeeting::One),
+            Ok(TulsPerMeeting::Two),
+            "the division-wide change still holds"
+        );
+    }
+
+    // --- Edits after the draw (ruling P48) ---
+
+    /// Entries 1..=n, drawn, each with its number.
+    fn drawn_division(n: i64) -> (Division, Bracket) {
+        let ids: Vec<i64> = (1..=n).collect();
+        let mut d = with_entrants(base(1), &ids);
+        let (b, numbers, _) = draw(&draw_entrants(n), DrawMode::Spread, 3).unwrap();
+        for (id, number) in numbers {
+            let entry = d.entrants.iter_mut().find(|e| e.id == id).unwrap();
+            entry.draw_number = Some(number);
+        }
+        (d, b)
+    }
+
+    #[test]
+    fn a_late_entrant_reaches_both_the_bracket_and_the_division() {
+        let (mut d, mut b) = drawn_division(3);
+        let late = Participant::Athlete(EntryId(40));
+        let slot = add_late_entrant(&mut d, &mut b, late, DivisionEntryId(40)).unwrap();
+        assert_eq!(b.slot(slot).unwrap().entrant, Some(DivisionEntryId(40)));
+        assert_eq!(
+            d.entrants.last(),
+            Some(&DivisionEntry {
+                id: DivisionEntryId(40),
+                participant: late,
+                draw_number: Some(4),
+            })
+        );
+    }
+
+    #[test]
+    fn a_late_entrant_refused_changes_neither() {
+        let (mut d, mut b) = drawn_division(3);
+        let before = (d.clone(), b.clone());
+        let present = Participant::Athlete(EntryId(2));
+        assert_eq!(
+            add_late_entrant(&mut d, &mut b, present, DivisionEntryId(40)),
+            Err(DrawnEditError::Division(DivisionError::AlreadyPresent(
+                present
+            )))
+        );
+        assert_eq!((&d, &b), (&before.0, &before.1));
+
+        let (mut d, mut b) = drawn_division(4);
+        let before = (d.clone(), b.clone());
+        assert_eq!(
+            add_late_entrant(
+                &mut d,
+                &mut b,
+                Participant::Athlete(EntryId(40)),
+                DivisionEntryId(40)
+            ),
+            Err(DrawnEditError::Bracket(BracketError::Full))
+        );
+        assert_eq!((d, b), before);
+    }
+
+    #[test]
+    fn a_drawn_entrant_removed_leaves_both() {
+        let (mut d, mut b) = drawn_division(4);
+        let gone = remove_drawn_entrant(&mut d, &mut b, DivisionEntryId(2), false).unwrap();
+        assert_eq!(gone.id, DivisionEntryId(2));
+        assert_eq!(d.entrants.len(), 3);
+        assert!(!b.entrants().contains(&DivisionEntryId(2)));
+
+        // The freed number stays free: the next one is above the highest.
+        let slot = add_late_entrant(
+            &mut d,
+            &mut b,
+            Participant::Athlete(EntryId(40)),
+            DivisionEntryId(40),
+        );
+        assert!(slot.is_ok());
+        let highest = d.entrants.iter().filter_map(|e| e.draw_number).max();
+        assert_eq!(d.entrants.last().unwrap().draw_number, highest);
+    }
+
+    #[test]
+    fn a_drawn_entrant_refused_changes_neither() {
+        let (mut d, mut b) = drawn_division(4);
+        let before = (d.clone(), b.clone());
+        assert_eq!(
+            remove_drawn_entrant(&mut d, &mut b, DivisionEntryId(99), true),
+            Err(DrawnEditError::Division(DivisionError::UnknownEntrant(
+                DivisionEntryId(99)
+            )))
+        );
+        assert_eq!((&d, &b), (&before.0, &before.1));
+
+        let key = b.pending_bouts()[0];
+        b.decide(key, Side::Red, WinMethod::ManualEntry).unwrap();
+        let before = (d.clone(), b.clone());
+        let (red, _) = b.bout_entrants(key).unwrap();
+        assert_eq!(
+            remove_drawn_entrant(&mut d, &mut b, red.unwrap(), true),
+            Err(DrawnEditError::Bracket(BracketError::BoutsPlayed))
+        );
+        assert_eq!((d, b), before);
+    }
+
+    #[test]
+    fn draft_division_operations_stay_refused_after_the_draw() {
+        let (mut d, _) = drawn_division(3);
+        assert_eq!(
+            d.add_participant(Participant::Athlete(EntryId(40)), DivisionEntryId(40)),
+            Err(DivisionError::NotDraft)
+        );
+    }
+
+    #[test]
+    fn move_entrant_refuses_another_mode_or_discipline() {
+        let mut from = with_entrants(base(1), &[1, 2]);
+        let mut other_discipline = with_entrants(tul(2, TulFormat::Standard), &[3]);
+        let before = (from.clone(), other_discipline.clone());
+        assert_eq!(
+            move_entrant(
+                &mut from,
+                &mut other_discipline,
+                DivisionEntryId(2),
+                DivisionEntryId(20)
+            ),
+            Err(DivisionError::Incompatible)
+        );
+        assert_eq!((from.clone(), other_discipline), before);
+
+        let mut other_mode = with_entrants(base(3), &[4]);
+        other_mode.mode = Mode::Team;
+        assert_eq!(
+            move_entrant(
+                &mut from,
+                &mut other_mode,
+                DivisionEntryId(2),
+                DivisionEntryId(20)
+            ),
+            Err(DivisionError::Incompatible)
         );
     }
 
