@@ -8,9 +8,9 @@
 
 **Sources and priority:** `docs/legacy/10-rachok-capture.md` is the authority on the device. Then `docs/specs/2026-11-05-champtkd-design.md` sections 4.4, 4.5 and 6, then `docs/legacy/07-firmware-analysis.md` sections 3 to 5, then `docs/legacy/03-judging-hardware.md`. Engine meaning comes from `crates/champ-bout` as committed: `types.rs`, `rules.rs`, `journal.rs`, `guesses.rs`, including the tul, traditional and team corrections from the capture. Those corrections are a prerequisite of Task 4: if `TUL_ADVANCE_BUTTON` still exists in `guesses.rs`, or the judge-5 cell does not yet carry the tally, wait for them. Where a value is unconfirmed, it is a named constant, and the question is listed at the end.
 
-**What the frames add to the capture document.** Read from the decoded frame logs while writing this plan. Every item below shapes a task; the first is a correction to the document.
+**What the frames add to the capture document.** Read from the decoded frame logs while writing this plan. Every item below shapes a task.
 
-1. `B2` from the old program is not only in traditional sparring: `03-sparring-3` 23.807 has `B1` then `B2` in sparring mode, with the current time. The capture document should say so.
+1. `B2` from the old program is not only in traditional sparring: `03-sparring-3` 23.807 has `B1` then `B2` in sparring mode, with the current time.
 2. Flag bits 1 and 2 are a half-second phase, not a state. They change only while their timer runs, and then stick at whichever value they had: bit 1 is steadily 1 on many stopped frames, such as the tie frame at `05-trad` 338.527, and steadily 0 in other stops. A single frame's bit says nothing, either way. Running means the bit is toggling or the time is changing across recent frames; the same reasoning holds for bit 2.
 3. `F2` leaves stale votes in idle frames: `02-modes` shows 2:00, round 2 with votes 0-5-0. Only a power-on and a clear show 0-0-0.
 4. On the line outside a running timer `B0` is often continuous: `03-sparring-4` has 7008 `B0` in 250 s, about 14 sends a second. "Two frames a second" is the running rate, not the ceiling. The ceiling is the line itself, 1440 bytes a second, 26 sends of 55 bytes.
@@ -18,9 +18,9 @@
 6. Every tul stage start first shows an all-zero board for about 100 ms (`04-tul-2` 141.885 to 141.997). Tul idle cells are 00 and traditional idle cells 64 (`02-modes` 71.270, 77.572).
 7. Traditional: about 0.9 s after each autostop the judge-5 cell of a non-zeroed side blips to `61h` for about 100 ms (`05-trad` 8.178, 102.838, 190.477, 197.787, 252.378). Cause unknown; hardware item H10.
 8. Team tul at stage 1: the result frame stays at 0:00, not 0:03, and judges 4 and 5 read `62h` on both sides though nobody pressed (`06-team` 319.764). Cards must come from the last stage frame, never from a result frame. Hardware item H11.
-9. Team: at a fight's end the tally cell can drop to 00 for 0.6 s before showing the new value (`06-team` 220.497 to 221.105). Passed through, a tally of 4 would read as a `+4` jump to `rules::tally_jump`, which is a false disqualification. Task 5 holds it.
+9. Team: at a fight's end the tally cell can drop to 00 for 0.6 s before showing the new value (`06-team` 220.497 to 221.105). Task 5 holds it for the display. `rules::tally_jump` already refuses the false `+4` on the return: a jump counts only at a new high of its fight, so Task 7 adds no second guard.
 10. After a clear in team mode the idle frame reads 2:00, round 2 or 1:00, round 2, and the next run still goes at 1:00 (`06-team` 63.439 to 69.582, 252.040). Idle frames cannot prove team or sparring. Task 4 ranks the program's bout above them; hardware item H15.
-11. `TeamTally.draws` has no cell on the device, while `derive_team_match` compares the whole tally, so every real match would raise `TeamTallyDiffersFromDevice`. Task 7 compares red and blue only.
+11. `TeamTally.draws` has no cell on the device. `derive_team_match` already compares red and blue only for `TeamTallyDiffersFromDevice`.
 12. A tul sum can equal a start byte: 17.6 is `B0h`, 17.8 `B2h`, 18.2 `B6h`, 18.8 `BCh`, all even and reachable by the 0.5 button, and the checksum can be `B0h` too. The recordings did not hit one (the highest in the logs is `BEh`), so the parser test builds them. The old program's parser resets on such a byte; ours must not.
 13. In cp1251 `і` is `B3h`, `І` is `B2h`, `ґ` is `B4h`. A competitor's name with `і` would end a naive `B1` early, and a bout number of 179 likewise. Task 9 rewrites them.
 14. The device is silent in idle, so "wait for a valid frame" cannot find a freshly powered idle box. Task 10 separates port open from `Connected`.
@@ -518,7 +518,7 @@ Mapping of `StateFrame` to `BoutState`. A state goes out only when it differs fr
 | `red`, `blue` | Side A is red per `SIDE_A_IS_RED`. In `Sparring` cell 5 is forced to 0: the device shows round votes there in a break (`03-sparring-2` 199.6) and the engine leaves it unused. |
 | `round` | The field as sent in sparring modes; attempt number in tul-like modes (Task 6). |
 | `round_kind` | Task 5. |
-| `votes` | As sent, except idle frames, which go out as 0-0-0: the stale `F2` votes would otherwise raise `ResultDiffersFromDevice`. |
+| `votes` | As sent, except idle frames, which go out as 0-0-0: the stale `F2` votes would otherwise read as a compared board. |
 | `flags.in_break` | Bit 0, steady. |
 | `flags.main_timer_running` | Bit 1 toggled, or the timer value changed, across frames within `BLINK_WINDOW_MS`. Never one frame's value: the bit is a half-second phase and can stay set on stopped frames (`05-trad` 338.527). Tul and team tul stages: Task 6. |
 | `flags.extra_timer_running` | Bit 2 toggled across frames within `BLINK_WINDOW_MS`, by the same reasoning. Never one frame's value. |
@@ -893,7 +893,7 @@ In `tracker.rs`:
 
 **Files:**
 - Create: `crates/champ-rachok/tests/golden.rs`, `crates/champ-rachok/tests/conformance.rs`
-- Modify: `crates/champ-rachok/tests/common/mod.rs`, `crates/champ-bout/src/rules.rs` (tally comparison)
+- Modify: `crates/champ-rachok/tests/common/mod.rs`
 
 **Interfaces:**
 - Consumes: everything above; `rules::derive`, `derive_team_match`, `derive_tul`, `guesses::DEVICE_POINT_STORAGE`.
@@ -906,7 +906,7 @@ pub struct Replay { pub states: Vec<BoutState>, pub sounds: Vec<SoundCue>, pub e
 pub fn replay(name: &str, from_ms: u32, to_ms: u32) -> Replay;
 ```
 
-`derive_team_match` changes one thing: `TeamTallyDiffersFromDevice` compares red and blue only, because the device has no cell for draws. The emulator's own tally stays as it is.
+`derive_team_match` needs no change: `TeamTallyDiffersFromDevice` already compares red and blue only, because the device has no cell for draws, and `tally_jump` already refuses a return to a value seen. The emulator's own tally stays as it is.
 
 - [ ] **Step 1: Write the failing tests** in `tests/golden.rs`. Every expected value is what the device showed in that recording:
 
@@ -1038,7 +1038,7 @@ In `tests/conformance.rs`: run an `Emulator` scenario for each mode (sparring to
 Known differences that `assert_conforms` strips and lists by name, with the reason in a comment: `team.draws` (no cell), `flags.main_timer_running` up to one blink window after a start or stop, and `round_kind` on the frames between the Start sound and the first toggle change. Nothing else.
 
 - [ ] **Step 2: Run to verify failure** — `cargo test -p champ-rachok --test golden --test conformance` fail.
-- [ ] **Step 3: Implement** — `Replay`, the tally comparison. A golden failure is treated as a finding: the frames are right, the tracker or the rules layer is not. If a real frame shape breaks `derive_team_match` grouping, fix it there with an invented-values test beside `06-team`'s shape.
+- [ ] **Step 3: Implement** — `Replay`. A golden failure is treated as a finding: the frames are right, the tracker or the rules layer is not. If a real frame shape breaks `derive_team_match` grouping, fix it there with an invented-values test beside `06-team`'s shape.
 - [ ] **Step 4: Run to verify pass** — both, plus `cargo test -p champ-bout`.
 - [ ] **Step 5: Commit** — `test(rachok): golden replay of the recordings into the rules layer`
 
@@ -1488,7 +1488,7 @@ impl Engine {
 | 0:00, not in a break, votes decide | A final round decided by time, cleared by `Start` |
 | `F2` | Stale votes: not a power-on frame at all |
 
-In progress means: a timer running, or stopped with time left, or a break, or a tied wait, or a tul stage 1 or 2. The mode falling back to `Sparring` from a tul or team bout with no idle between is part of the same case. After `Lost` the rule is the same: `Connected`, then `Restarted`. The frame does not depend on the box's preset: a power cut always shows 2:00, round 2, so a 1:00 bout's clear cannot read as it, and a 2:00 bout's clear is told by the table. `СБРОС` on the panel was not recorded; if it also clears with no `D4`, the operator gets the same prompt, which costs a press, never a result. Hardware item H13.
+In progress means: a timer running, or stopped with time left, or a break, or a tied wait, or a tul stage 1 or 2. The mode falling back to `Sparring` from a tul or team bout with no idle between is part of the same case. After `Lost` the rule is the same: `Connected`, then `Restarted`. The frame does not depend on the box's preset: a power cut always shows 2:00, round 2, and a clear can read the same on any preset (`06-team` 63.439, after a 1:00 fight), so a clear is told by the table, not by the frame. `СБРОС` on the panel was not recorded; if it also clears with no `D4`, the operator gets the same prompt, which costs a press, never a result. Hardware item H13.
 
 **Path.** Stage 3 sees `Restarted`, keeps the journal, and offers: "Прибор перезапустился. Продолжить бой вручную с последнего состояния". `ManualDevice::take_over` restores `state_before_restart`, paused, and in a tul seeds the first performance from the journal, as `restored_deduction`, so the engine's sums are right. The manual device's states go on into the same journal, and `derive` and `derive_tul` read them as usual. The device's preset also resets, so a later bout on the box needs `F1` again; `setup_differences` will say so.
 
@@ -1727,7 +1727,6 @@ Every open device value has a named default; changing one is a one-line edit.
 - O1. Tul with fewer than 5 handsets. Decided for now: the absent judge's card counts as a draw vote and the operator gets `TulJudgeUnchanged`; nothing blocks. The rules assume five. Is that what a short-handed mat should do, or should the operator enter a card?
 - O2. After a power cut the primary path finishes the bout in manual mode on the laptop, and the box stays out of that bout. Today judges re-enter on the box. If the owner prefers re-entry on the box with the program following, the prompt offers it and the journal continues; manual mode is the default only.
 - O3. Names on the line: `name`, line feed, `club`, cut to 20 bytes, as the old program did. The box has no text display we know of, so this only matters if something reads it back. Keep, or send the name alone?
-- O4. `10-rachok-capture.md` says `B2` was seen only in traditional sparring; `03-sparring-3` 23.807 shows it in sparring too. Correct the document when bring-up results go in.
 - O5. About 1.2 MB of anonymised recordings enter the repository as fixtures. They hold no names and no absolute time, and a test scans them. If that is too much to keep in history, `05-trad` can be cut to its three decisions, about 60 KB; the golden tests already use only those windows.
 - O6. Traditional sparring: which side runs first, and can it be either? `05-trad` 101.831 and 251.370 zero Blue on a fresh board with Red untouched, so frames do not show Red always first. The adapter assumes no order. The engine does: its `TraditionalStage` starts at `RedReady`, so manual mode and the emulator would need changing if either side may start, including a take-over in the middle of a traditional bout.
 
