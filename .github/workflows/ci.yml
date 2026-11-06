@@ -4,6 +4,7 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -36,7 +37,7 @@ jobs:
       - name: Install cargo-deny
         uses: taiki-e/install-action@v2
         with:
-          tool: cargo-deny
+          tool: cargo-deny@0.20.2,cargo-about@0.9.3
 
       - name: UI dependencies
         working-directory: apps/desktop/ui
@@ -57,6 +58,13 @@ jobs:
 
       - name: Licenses
         run: cargo deny check licenses
+
+      # Fails on a disallowed npm production licence and when the committed
+      # THIRD-PARTY-NOTICES.txt no longer matches the dependency tree.
+      - name: Third-party notices
+        run: |
+          node --test scripts
+          node scripts/third-party-notices.mjs --check
 
       - name: UI lint
         working-directory: apps/desktop/ui

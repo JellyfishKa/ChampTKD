@@ -26,4 +26,6 @@ npm ci            # инструменты Tauri (пакет apps/desktop)
 npm run tauri dev
 ```
 
+Лицензии зависимостей: `THIRD-PARTY-NOTICES.txt` лежит в репозитории и входит в установщик вместе с `LICENSE` и `NOTICE`. После изменения зависимостей (`Cargo.lock`, `apps/desktop/ui/package-lock.json`) обновите его: `cargo install cargo-about --version 0.9.3 --locked --features cli`, затем `node scripts/third-party-notices.mjs`. CI проверяет актуальность файла и запрещённые лицензии npm.
+
 Минимальная версия Windows: Windows 10 (версия 1709 и новее) или Windows Server 2016; Windows 7 и 8 в первую версию сознательно не входят. Источники: список поддерживаемых систем WebView2 (learn.microsoft.com/microsoft-edge/webview2) и таблица tier 1 целей Rust `x86_64-pc-windows-msvc` и `i686-pc-windows-msvc` («Windows 10+», doc.rust-lang.org/rustc/platform-support.html); документация Tauri 2 заявляет Windows 7+, но это ограничивается двумя предыдущими источниками.

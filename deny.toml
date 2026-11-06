@@ -1,4 +1,6 @@
 [graph]
+# Check only the dependencies that ship on Windows (both installer targets);
+# Linux/macOS-only crates pulled in by Tauri are not part of the product.
 targets = [
     "x86_64-pc-windows-msvc",
     "i686-pc-windows-msvc",
