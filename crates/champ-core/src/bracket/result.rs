@@ -9,7 +9,10 @@ use super::{
     is_played, tul_votes, BoutKey, Bracket, BracketError, Outcome, Slot, SlotRef, TeamMatch,
     TulPass, TulPassKind,
 };
-use crate::{DivisionEntryId, JudgeTotal, ProtestId, Side, SideStats, VoteDecision, VoteTally};
+use crate::{
+    DivisionEntryId, JudgeTotal, ProtestId, Side, SideStats, TulsPerMeeting, VoteDecision,
+    VoteTally,
+};
 
 const TUL_JUDGES: u8 = 5;
 
@@ -131,6 +134,8 @@ pub struct Bout {
     pub team: Option<TeamMatch>,
     pub winner: Option<Side>,
     pub reverted: Vec<RevertedResult>,
+    /// Frozen by the first pass of the current result; `None` until started.
+    pub tuls_required: Option<TulsPerMeeting>,
 }
 
 /// The votes of one tul attempt: regular passes are voted together on each judge's sum, a tie-break
@@ -291,6 +296,9 @@ impl Bracket {
         if let Some(bout) = self.bouts.get_mut(&key) {
             bout.attempts.pop();
             bout.winner = None;
+            if bout.attempts.is_empty() {
+                bout.tuls_required = None;
+            }
         }
         if winner.is_some() {
             self.retract(key);

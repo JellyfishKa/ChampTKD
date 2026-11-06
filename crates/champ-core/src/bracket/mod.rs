@@ -30,8 +30,8 @@ pub use team_match::{
     TeamMatchStatus, TeamScore, TEAM_FORFEIT_VOTES, TEAM_REGULAR_BOUTS,
 };
 pub use tul_meeting::{
-    traditional_time_ok, tul_votes, JudgeTulScore, TulMeetingStatus, TulPass, TulPassKind,
-    TRADITIONAL_MAX_SECONDS, TRADITIONAL_MIN_SECONDS,
+    traditional_time_ok, tul_votes, JudgeTulScore, TulCountChange, TulCountScope, TulMeetingStatus,
+    TulPass, TulPassKind, TRADITIONAL_MAX_SECONDS, TRADITIONAL_MIN_SECONDS,
 };
 
 /// Round 0 = champion slot; round `r` has `2^r` slots; the parent of `(r, p)` is `(r-1, p/2)`.
@@ -165,6 +165,8 @@ pub struct Bracket {
     /// Pairs that are or were complete (ruling P9).
     #[serde(with = "bouts_as_pairs")]
     pub bouts: BTreeMap<BoutKey, Bout>,
+    /// The journal of tul count changes.
+    pub tul_changes: Vec<TulCountChange>,
 }
 
 /// A `BTreeMap` with enum keys fails in serde_json, so `bouts` is a sequence of pairs (ruling P10).
@@ -236,6 +238,10 @@ pub enum BracketError {
     ExtraFightersChanged(BoutKey),
     #[error("this disqualification scope needs the bout it came from")]
     MissingOrigin,
+    #[error("no such round")]
+    NoSuchRound(u8),
+    #[error("bout has already started")]
+    BoutAlreadyStarted(BoutKey),
 }
 
 /// A bout with anything recorded on it; such a bout pins its subtree and keeps its entry.
@@ -255,6 +261,7 @@ impl Bracket {
                 .collect(),
             third_place: None,
             bouts: BTreeMap::new(),
+            tul_changes: Vec::new(),
         }
     }
 
@@ -605,6 +612,7 @@ impl Bracket {
                         team: None,
                         winner: None,
                         reverted: Vec::new(),
+                        tuls_required: None,
                     },
                 );
             }
@@ -1656,6 +1664,7 @@ mod tests {
             }),
             winner: None,
             reverted: vec![],
+            tuls_required: None,
         };
         b.bouts.insert(BoutKey::ThirdPlace, bout);
         let back: Bracket = serde_json::from_str(&serde_json::to_string(&b).unwrap()).unwrap();

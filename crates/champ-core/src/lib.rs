@@ -24,9 +24,9 @@ pub use bracket::{
     AttemptScores, Bout, BoutKey, BoutPosition, Bracket, BracketError, DrawEntrant, DrawReport,
     DrawRuleNote, ForfeitReason, JudgeTulScore, ManualSeed, Medal, Outcome, Place, RevertCause,
     RevertedResult, RoundStage, Slot, SlotRef, SparringScores, TeamBout, TeamBoutResult,
-    TeamExtraBout, TeamExtraResult, TeamMatch, TeamMatchStatus, TeamScore, TulMeetingStatus,
-    TulPass, TulPassKind, WinMethod, TEAM_FORFEIT_VOTES, TEAM_REGULAR_BOUTS,
-    TRADITIONAL_MAX_SECONDS, TRADITIONAL_MIN_SECONDS,
+    TeamExtraBout, TeamExtraResult, TeamMatch, TeamMatchStatus, TeamScore, TulCountChange,
+    TulCountScope, TulMeetingStatus, TulPass, TulPassKind, WinMethod, TEAM_FORFEIT_VOTES,
+    TEAM_REGULAR_BOUTS, TRADITIONAL_MAX_SECONDS, TRADITIONAL_MIN_SECONDS,
 };
 pub use division::{
     move_entrant, Division, DivisionEntry, DivisionError, DivisionFormat, DivisionState,
