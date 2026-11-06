@@ -290,9 +290,77 @@ pub enum SoundCue {
     Silence,
 }
 
+impl SoundCue {
+    /// The sound code of the firmware table (07-firmware-analysis, 4.5).
+    pub fn device_code(self) -> u8 {
+        match self {
+            SoundCue::Silence => 0x00,
+            SoundCue::TechPauseEnd => 0xD0,
+            SoundCue::EquipmentEnd => 0xD2,
+            SoundCue::DoctorEnd => 0xD3,
+            SoundCue::Stop => 0xD4,
+            SoundCue::RoundStart => 0xD5,
+            SoundCue::PowerOn => 0xD7,
+            SoundCue::LastSeconds => 0xD8,
+            SoundCue::FrameFromPc => 0xD9,
+            SoundCue::TulA => 0xDA,
+            SoundCue::TulB => 0xDB,
+            SoundCue::TulC => 0xDC,
+            SoundCue::TulD => 0xDD,
+        }
+    }
+
+    /// Inverse of [`SoundCue::device_code`]; D1 and D6 are unassigned.
+    pub fn from_device_code(code: u8) -> Option<SoundCue> {
+        Some(match code {
+            0x00 => SoundCue::Silence,
+            0xD0 => SoundCue::TechPauseEnd,
+            0xD2 => SoundCue::EquipmentEnd,
+            0xD3 => SoundCue::DoctorEnd,
+            0xD4 => SoundCue::Stop,
+            0xD5 => SoundCue::RoundStart,
+            0xD7 => SoundCue::PowerOn,
+            0xD8 => SoundCue::LastSeconds,
+            0xD9 => SoundCue::FrameFromPc,
+            0xDA => SoundCue::TulA,
+            0xDB => SoundCue::TulB,
+            0xDC => SoundCue::TulC,
+            0xDD => SoundCue::TulD,
+            _ => return None,
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sound_codes_match_firmware_table() {
+        assert_eq!(SoundCue::Stop.device_code(), 0xD4);
+        assert_eq!(SoundCue::LastSeconds.device_code(), 0xD8);
+        assert_eq!(SoundCue::Silence.device_code(), 0);
+        let all = [
+            SoundCue::PowerOn,
+            SoundCue::FrameFromPc,
+            SoundCue::RoundStart,
+            SoundCue::Stop,
+            SoundCue::LastSeconds,
+            SoundCue::TechPauseEnd,
+            SoundCue::EquipmentEnd,
+            SoundCue::DoctorEnd,
+            SoundCue::TulA,
+            SoundCue::TulB,
+            SoundCue::TulC,
+            SoundCue::TulD,
+            SoundCue::Silence,
+        ];
+        for c in all {
+            assert_eq!(SoundCue::from_device_code(c.device_code()), Some(c));
+        }
+        assert_eq!(SoundCue::from_device_code(0xD1), None);
+        assert_eq!(SoundCue::from_device_code(0xD6), None);
+    }
 
     #[test]
     fn clock_time_from_seconds() {

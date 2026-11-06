@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 
 mod decision;
+pub mod device;
 pub mod engine;
 pub mod guesses;
 pub mod input;
@@ -15,6 +16,7 @@ pub mod traditional;
 pub mod tul;
 pub mod types;
 pub use decision::*;
+pub use device::*;
 pub use engine::*;
 pub use input::*;
 pub use penalties::*;
