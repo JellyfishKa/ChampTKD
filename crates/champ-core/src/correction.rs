@@ -240,12 +240,12 @@ pub fn correction_impact(
             // Dropping a flag that had no place changes nothing.
             continue;
         };
-        if before.disciplines.contains(&d) {
-            let current = match held_division {
-                Some(division) => ImpactTarget::Division(division.id),
-                None => placement(input, before, d, None),
-            };
-            if current == target {
+        if before.disciplines.contains(&d) && after.disciplines.contains(&d) {
+            // The same rules on both sides: a division without `source_category` (moved or
+            // merged) must not look like a move when nothing relevant changed.
+            let eligible =
+                |e: &AthleteEntry| eligible_categories(input.scheme, input.settings, e, d);
+            if eligible(before) == eligible(after) {
                 continue;
             }
         }
@@ -542,6 +542,19 @@ mod tests {
         assert_eq!(items.len(), 1);
         assert_eq!(items[0].target, ImpactTarget::NewCategory(CategoryId(4)));
         assert_eq!(items[0].from, Some(DivisionId(1)));
+    }
+
+    #[test]
+    fn irrelevant_change_in_a_division_without_source_category_has_no_impact() {
+        let before = entry();
+        let after = AthleteEntry {
+            full_name: "Тестов Тимур".into(),
+            ..before.clone()
+        };
+        let mut moved = division(1, 3, SPAR, &[1]);
+        moved.source_category = None;
+        let divisions = [(moved, None)];
+        assert!(impact(&before, &after, &divisions).is_empty());
     }
 
     #[test]
