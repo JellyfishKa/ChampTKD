@@ -6,8 +6,13 @@ license.workspace = true
 
 [dependencies]
 champ-bout = { path = "../champ-bout" }
-serde_json = "1"
+champ-core = { path = "../champ-core" }
 crc32fast = "1"
+rusqlite = { version = "0.41", features = ["bundled"] }
+serde = "1"
+serde_json = "1"
+thiserror = "2"
 
 [dev-dependencies]
+encoding_rs = "0.8"
 tempfile = "3"

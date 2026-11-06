@@ -1,0 +1,650 @@
+//! The public store: opening, one transaction per write, core operations applied in place.
+
+use std::collections::BTreeSet;
+use std::path::Path;
+
+use champ_core::{
+    apply_protest_decision, record_protest_on_scored, AthleteEntry, Attempt, AutoPlacement,
+    BoutKey, Bracket, Brigade, CategoryScheme, Correction, Delegation, Disqualification, Division,
+    DivisionEntryId, DivisionId, DqEffect, DqScope, DqWorld, Judge, LdjFile, Mat, MedicalAdmission,
+    Participant, Protest, ProtestDecision, ProtestEffect, ProtestError, ProtestId, SchemeId,
+    ScoredList, Side, StrikeResult, Team, Timestamp, TournamentSettings, TulMeetingStatus, TulPass,
+    WeighIn,
+};
+use rusqlite::{Connection, TransactionBehavior};
+use thiserror::Error;
+
+use crate::{mapping, migrations};
+
+#[derive(Debug, Error)]
+pub enum StoreError {
+    #[error(transparent)]
+    Sqlite(#[from] rusqlite::Error),
+    #[error("schema version {found} is newer than supported {supported}")]
+    NewerSchema { found: u32, supported: u32 },
+    #[error("not found: {0}")]
+    NotFound(String),
+    #[error(transparent)]
+    Domain(#[from] champ_core::BracketError),
+    #[error(transparent)]
+    Division(#[from] champ_core::DivisionError),
+    #[error(transparent)]
+    Scored(#[from] champ_core::ScoredError),
+    #[error(transparent)]
+    Protest(#[from] champ_core::ProtestError),
+    #[error(transparent)]
+    Mandate(#[from] champ_core::MandateError),
+    #[error(transparent)]
+    Json(#[from] serde_json::Error),
+    /// A stored value the core does not accept, or an aggregate the schema cannot hold. The text
+    /// names the column, never the value: values may be personal data.
+    #[error("corrupt data: {0}")]
+    Corrupt(String),
+    #[error(transparent)]
+    Tournament(#[from] champ_core::TournamentError),
+    /// The journal id is taken by a row with other content; the journal never changes a row.
+    #[error("journal id {0} is taken by another record")]
+    DuplicateJournalId(i64),
+    /// SQLite answers with the mode it really took, so a file that cannot run WAL is seen here.
+    #[error("journal mode is {found}, expected {expected}")]
+    JournalMode {
+        found: String,
+        expected: &'static str,
+    },
+}
+
+/// The tables `next_id` serves (ruling P17).
+const ID_TABLES: [&str; 17] = [
+    "category_scheme",
+    "age_group",
+    "category",
+    "mat",
+    "delegation",
+    "athlete_entry",
+    "team",
+    "division",
+    "division_entry",
+    "weigh_in",
+    "medical_admission",
+    "entry_correction",
+    "protest",
+    "disqualification",
+    "judge",
+    "brigade",
+    "ldj_file",
+];
+
+/// `(table, source, column, filter)`: `source.column` keeps ids of `table` with no foreign key, so
+/// it can outlive the row. Such an id must not be issued again, or a new row would inherit the old
+/// records (ruling P42). `filter` picks the rows whose column means this table.
+const UNKEYED_REFERENCES: [(&str, &str, &str, &str); 11] = [
+    ("division", "protest", "division_id", ""),
+    ("division", "disqualification", "origin_division_id", ""),
+    ("athlete_entry", "medical_admission", "entry_id", ""),
+    ("athlete_entry", "entry_correction", "entry_id", ""),
+    ("athlete_entry", "disqualification", "entry_id", ""),
+    (
+        "athlete_entry",
+        "division_entry",
+        "participant_id",
+        "WHERE participant_kind = 'athlete'",
+    ),
+    (
+        "team",
+        "division_entry",
+        "participant_id",
+        "WHERE participant_kind = 'team'",
+    ),
+    ("ldj_file", "athlete_entry", "source_file_id", ""),
+    (
+        "athlete_entry",
+        "auto_placement",
+        "participant_id",
+        "WHERE participant_kind = 'athlete'",
+    ),
+    (
+        "team",
+        "auto_placement",
+        "participant_id",
+        "WHERE participant_kind = 'team'",
+    ),
+    ("category", "auto_placement", "chosen_category_id", ""),
+];
+
+/// What SQLite reports for a file opened in WAL, and for a database in memory, which has no WAL.
+const JOURNAL_MODE_FILE: &str = "wal";
+const JOURNAL_MODE_MEMORY: &str = "memory";
+
+/// The bracket a division that has neither bracket nor list stands in with: it holds nobody, so the
+/// core reports the person as `not_drawn` and changes nothing. It is never written.
+const DRAFT_BRACKET_DEPTH: u8 = 1;
+
+#[derive(Debug)]
+pub struct Store {
+    conn: Connection,
+}
+
+impl Store {
+    /// Creates the file if needed, sets WAL, foreign keys and full sync, migrates. A file from a
+    /// newer version is refused before anything in it changes.
+    pub fn open(path: &Path) -> Result<Store, StoreError> {
+        Store::prepare(Connection::open(path)?, JOURNAL_MODE_FILE)
+    }
+
+    pub fn open_in_memory() -> Result<Store, StoreError> {
+        Store::prepare(Connection::open_in_memory()?, JOURNAL_MODE_MEMORY)
+    }
+
+    fn prepare(mut conn: Connection, expected_mode: &'static str) -> Result<Store, StoreError> {
+        migrations::check_supported(&conn)?;
+        let mode: String =
+            conn.pragma_update_and_check(None, "journal_mode", "WAL", |row| row.get(0))?;
+        if mode != expected_mode {
+            return Err(StoreError::JournalMode {
+                found: mode,
+                expected: expected_mode,
+            });
+        }
+        conn.pragma_update(None, "foreign_keys", true)?;
+        conn.pragma_update(None, "synchronous", "FULL")?;
+        migrations::apply(&mut conn)?;
+        Ok(Store { conn })
+    }
+
+    pub fn schema_version(&self) -> Result<u32, StoreError> {
+        migrations::user_version(&self.conn)
+    }
+
+    /// One write transaction. Foreign keys are checked at its commit, so a list can be replaced
+    /// whole; a row removed while others still point at it fails the commit and changes nothing.
+    fn write<T>(
+        &mut self,
+        work: impl FnOnce(&Connection) -> Result<T, StoreError>,
+    ) -> Result<T, StoreError> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        tx.pragma_update(None, "defer_foreign_keys", true)?;
+        let value = work(&tx)?;
+        tx.commit()?;
+        Ok(value)
+    }
+
+    /// One read transaction, so that an aggregate read over several tables is consistent.
+    fn read<T>(
+        &self,
+        work: impl FnOnce(&Connection) -> Result<T, StoreError>,
+    ) -> Result<T, StoreError> {
+        let tx = self.conn.unchecked_transaction()?;
+        work(&tx)
+    }
+
+    /// Settings that do not validate are refused and nothing changes.
+    pub fn save_settings(&mut self, s: &TournamentSettings) -> Result<(), StoreError> {
+        s.validate()?;
+        self.write(|c| mapping::write_settings(c, s))
+    }
+
+    pub fn load_settings(&self) -> Result<TournamentSettings, StoreError> {
+        self.read(mapping::read_settings)
+    }
+
+    pub fn save_scheme(&mut self, s: &CategoryScheme) -> Result<(), StoreError> {
+        self.write(|c| mapping::write_scheme(c, s))
+    }
+
+    pub fn load_scheme(&self, id: SchemeId) -> Result<CategoryScheme, StoreError> {
+        self.read(|c| mapping::read_scheme(c, id))
+    }
+
+    pub fn save_delegations(&mut self, d: &[Delegation]) -> Result<(), StoreError> {
+        self.write(|c| mapping::write_delegations(c, d))
+    }
+
+    pub fn load_delegations(&self) -> Result<Vec<Delegation>, StoreError> {
+        self.read(mapping::read_delegations)
+    }
+
+    pub fn save_entries(&mut self, e: &[AthleteEntry]) -> Result<(), StoreError> {
+        self.write(|c| mapping::write_entries(c, e))
+    }
+
+    pub fn load_entries(&self) -> Result<Vec<AthleteEntry>, StoreError> {
+        self.read(mapping::read_entries)
+    }
+
+    pub fn save_teams(&mut self, t: &[Team]) -> Result<(), StoreError> {
+        self.write(|c| mapping::write_teams(c, t))
+    }
+
+    pub fn load_teams(&self) -> Result<Vec<Team>, StoreError> {
+        self.read(mapping::read_teams)
+    }
+
+    /// The whole list: the rows of the last `assign` replace those of the one before.
+    pub fn save_auto_placements(&mut self, list: &[AutoPlacement]) -> Result<(), StoreError> {
+        self.write(|c| mapping::write_auto_placements(c, list))
+    }
+
+    /// In the order saved.
+    pub fn load_auto_placements(&self) -> Result<Vec<AutoPlacement>, StoreError> {
+        self.read(mapping::read_auto_placements)
+    }
+
+    /// Replaces the bracket and scored rows of this division; an existing `mat_id` stays (ruling
+    /// P18).
+    pub fn save_division(
+        &mut self,
+        d: &Division,
+        b: Option<&Bracket>,
+        s: Option<&ScoredList>,
+    ) -> Result<(), StoreError> {
+        self.write(|c| {
+            mapping::write_division(c, d)?;
+            mapping::write_bracket(c, d.id, b)?;
+            mapping::write_scored(c, d.id, s)
+        })
+    }
+
+    pub fn load_division(
+        &self,
+        id: DivisionId,
+    ) -> Result<(Division, Option<Bracket>, Option<ScoredList>), StoreError> {
+        self.read(|c| {
+            Ok((
+                mapping::read_division(c, id)?,
+                mapping::read_bracket(c, id)?,
+                mapping::read_scored(c, id)?,
+            ))
+        })
+    }
+
+    pub fn list_divisions(&self) -> Result<Vec<DivisionId>, StoreError> {
+        self.read(mapping::read_division_ids)
+    }
+
+    pub fn delete_division(&mut self, id: DivisionId) -> Result<(), StoreError> {
+        self.write(|c| {
+            if c.execute("DELETE FROM division WHERE id = ?1", [id.0])? == 0 {
+                return Err(division_not_found(id));
+            }
+            Ok(())
+        })
+    }
+
+    /// Loads the bracket, applies the core operation and saves, in one transaction. On a core
+    /// error nothing changes.
+    pub fn record_attempt(
+        &mut self,
+        id: DivisionId,
+        key: BoutKey,
+        a: Attempt,
+    ) -> Result<Option<Side>, StoreError> {
+        self.write(|c| {
+            let mut bracket = existing_bracket(c, id)?;
+            let winner = bracket.record_attempt(key, a)?;
+            mapping::write_bracket(c, id, Some(&bracket))?;
+            Ok(winner)
+        })
+    }
+
+    /// As `record_attempt`, with the division's `tuls_per_meeting` as the default count (ruling
+    /// P25).
+    pub fn record_tul_pass(
+        &mut self,
+        id: DivisionId,
+        key: BoutKey,
+        seq: u8,
+        pass: TulPass,
+    ) -> Result<TulMeetingStatus, StoreError> {
+        self.write(|c| {
+            let per_meeting = mapping::read_division(c, id)?.tuls_per_meeting;
+            let mut bracket = existing_bracket(c, id)?;
+            let status = bracket.record_tul_pass(key, seq, pass, per_meeting)?;
+            mapping::write_bracket(c, id, Some(&bracket))?;
+            Ok(status)
+        })
+    }
+
+    /// Loads the list, applies the core operation and saves, in one transaction.
+    pub fn set_strike(
+        &mut self,
+        id: DivisionId,
+        entrant: DivisionEntryId,
+        round_no: u16,
+        strike_no: u8,
+        r: StrikeResult,
+    ) -> Result<(), StoreError> {
+        self.write(|c| {
+            let mut list = mapping::read_scored(c, id)?
+                .ok_or_else(|| StoreError::NotFound(format!("scored list of division {}", id.0)))?;
+            list.set_strike(entrant, round_no, strike_no, r)?;
+            mapping::write_scored(c, id, Some(&list))
+        })
+    }
+
+    pub fn save_weigh_in(&mut self, w: &WeighIn) -> Result<(), StoreError> {
+        self.write(|c| mapping::write_weigh_in(c, w))
+    }
+
+    pub fn load_weigh_ins(&self) -> Result<Vec<WeighIn>, StoreError> {
+        self.read(mapping::read_weigh_ins)
+    }
+
+    pub fn save_medical(&mut self, m: &MedicalAdmission) -> Result<(), StoreError> {
+        self.write(|c| mapping::write_medical(c, m))
+    }
+
+    pub fn load_medical(&self) -> Result<Vec<MedicalAdmission>, StoreError> {
+        self.read(mapping::read_medical)
+    }
+
+    /// The journal has no update and no delete: a repeated id is refused and the first row stays.
+    pub fn append_correction(&mut self, c: &Correction) -> Result<(), StoreError> {
+        self.write(|conn| mapping::insert_correction(conn, c))
+    }
+
+    /// In id order.
+    pub fn load_corrections(&self) -> Result<Vec<Correction>, StoreError> {
+        self.read(mapping::read_corrections)
+    }
+
+    /// A stored protest that holds a ruling takes no change (ruling P41): a different copy is
+    /// `AlreadyDecided` and an equal one does nothing.
+    pub fn save_protest(&mut self, p: &Protest) -> Result<(), StoreError> {
+        self.write(|c| {
+            match mapping::read_protest(c, p.id)? {
+                Some(stored) if stored.ruling.is_some() && stored == *p => return Ok(()),
+                Some(stored) if stored.ruling.is_some() => {
+                    return Err(ProtestError::AlreadyDecided(p.id).into());
+                }
+                _ => {}
+            }
+            mapping::write_protest(c, p)
+        })
+    }
+
+    pub fn load_protests(&self) -> Result<Vec<Protest>, StoreError> {
+        self.read(mapping::read_protests)
+    }
+
+    /// Loads the protest and its bracket, applies the core decision and saves both, in one
+    /// transaction. A protest with no bout is a scored event and has no bracket to touch: nobody
+    /// comes back, so `still_disqualified` stays empty. On a core error nothing changes.
+    ///
+    /// A revert brings a disqualified entrant back into the bracket (ruling P35), so every journaled
+    /// `Discipline` and `Tournament` disqualification over this division runs again, and those
+    /// entrants are listed in `still_disqualified` (ruling P50). `Bout` scope does not: the protest
+    /// is about that bout.
+    pub fn decide_protest(
+        &mut self,
+        id: ProtestId,
+        decision: ProtestDecision,
+        decided_by: String,
+        decider_signed: bool,
+        at: Timestamp,
+    ) -> Result<ProtestEffect, StoreError> {
+        self.write(|c| {
+            let mut protest = mapping::read_protest(c, id)?
+                .ok_or_else(|| StoreError::NotFound(format!("protest {}", id.0)))?;
+            let effect = if protest.bout.is_some() {
+                let mut bracket = existing_bracket(c, protest.division_id)?;
+                let mut effect = apply_protest_decision(
+                    &mut protest,
+                    &mut bracket,
+                    decision,
+                    decided_by,
+                    decider_signed,
+                    at,
+                )?;
+                effect.still_disqualified =
+                    reapply_disqualifications(c, protest.division_id, &mut bracket)?;
+                mapping::write_bracket(c, protest.division_id, Some(&bracket))?;
+                effect
+            } else {
+                record_protest_on_scored(&mut protest, decision, decided_by, decider_signed, at)?
+            };
+            mapping::write_protest(c, &protest)?;
+            Ok(effect)
+        })
+    }
+
+    /// Loads every division, applies the core operation, then saves the brackets and lists it
+    /// changed and the journal row, in one transaction. A division not drawn yet stays as it is and
+    /// is reported in `not_drawn`. The same id with equal content applies again and adds no row,
+    /// which re-applies it after a revert; with other content it is `DuplicateJournalId`. On any
+    /// error nothing changes.
+    pub fn apply_disqualification(
+        &mut self,
+        dq: &Disqualification,
+    ) -> Result<DqEffect, StoreError> {
+        self.write(|c| {
+            let stored = mapping::read_disqualification(c, dq.id)?;
+            if stored.as_ref().is_some_and(|row| row != dq) {
+                return Err(StoreError::DuplicateJournalId(dq.id.0));
+            }
+            let mut brackets = Vec::new();
+            let mut scored = Vec::new();
+            for id in mapping::read_division_ids(c)? {
+                let division = mapping::read_division(c, id)?;
+                let bracket = mapping::read_bracket(c, id)?;
+                let list = mapping::read_scored(c, id)?;
+                if bracket.is_none() && list.is_none() {
+                    brackets.push((division.clone(), Bracket::empty(DRAFT_BRACKET_DEPTH)));
+                }
+                if let Some(bracket) = bracket {
+                    brackets.push((division.clone(), bracket));
+                }
+                if let Some(list) = list {
+                    scored.push((division, list));
+                }
+            }
+            let teams = mapping::read_teams(c)?;
+            let brackets_before = brackets.clone();
+            let scored_before = scored.clone();
+            let effect = champ_core::apply_disqualification(
+                &mut DqWorld {
+                    brackets: &mut brackets,
+                    scored: &mut scored,
+                    teams: &teams,
+                },
+                dq,
+            )?;
+            for ((division, bracket), (_, before)) in brackets.iter().zip(&brackets_before) {
+                if bracket != before {
+                    mapping::write_bracket(c, division.id, Some(bracket))?;
+                }
+            }
+            for ((division, list), (_, before)) in scored.iter().zip(&scored_before) {
+                if list != before {
+                    mapping::write_scored(c, division.id, Some(list))?;
+                }
+            }
+            if stored.is_none() {
+                mapping::insert_disqualification(c, dq)?;
+            }
+            Ok(effect)
+        })
+    }
+
+    /// In id order.
+    pub fn load_disqualifications(&self) -> Result<Vec<Disqualification>, StoreError> {
+        self.read(mapping::read_disqualifications)
+    }
+
+    /// The whole list: a mat left out is deleted, and its divisions and brigades lose their mat.
+    pub fn save_mats(&mut self, m: &[Mat]) -> Result<(), StoreError> {
+        self.write(|c| mapping::write_mats(c, m))
+    }
+
+    /// In `seq` order.
+    pub fn load_mats(&self) -> Result<Vec<Mat>, StoreError> {
+        self.read(mapping::read_mats)
+    }
+
+    /// The whole list; a judge still in a brigade cannot be left out.
+    pub fn save_judges(&mut self, j: &[Judge]) -> Result<(), StoreError> {
+        self.write(|c| mapping::write_judges(c, j))
+    }
+
+    /// In id order.
+    pub fn load_judges(&self) -> Result<Vec<Judge>, StoreError> {
+        self.read(mapping::read_judges)
+    }
+
+    /// The whole list.
+    pub fn save_brigades(&mut self, b: &[Brigade]) -> Result<(), StoreError> {
+        self.write(|c| mapping::write_brigades(c, b))
+    }
+
+    /// In id order.
+    pub fn load_brigades(&self) -> Result<Vec<Brigade>, StoreError> {
+        self.read(mapping::read_brigades)
+    }
+
+    /// The whole list.
+    pub fn save_ldj_files(&mut self, f: &[LdjFile]) -> Result<(), StoreError> {
+        self.write(|c| mapping::write_ldj_files(c, f))
+    }
+
+    /// In id order, the rows of a file in `row_no` order.
+    pub fn load_ldj_files(&self) -> Result<Vec<LdjFile>, StoreError> {
+        self.read(mapping::read_ldj_files)
+    }
+
+    /// One above the highest id of a table in `ID_TABLES` and of every `UNKEYED_REFERENCES` column
+    /// pointing at it; any other name is `NotFound` and never reaches SQL.
+    pub fn next_id(&mut self, table: &str) -> Result<i64, StoreError> {
+        let table = ID_TABLES
+            .iter()
+            .find(|known| **known == table)
+            .ok_or_else(|| StoreError::NotFound(format!("table {table}")))?;
+        self.read(|c| {
+            let highest = |source: &str, column: &str, filter: &str| -> Result<i64, StoreError> {
+                let sql = format!("SELECT COALESCE(MAX({column}), 0) FROM {source} {filter}");
+                Ok(c.query_row(&sql, [], |row| row.get(0))?)
+            };
+            let mut top = highest(table, "id", "")?;
+            for (_, source, column, filter) in
+                UNKEYED_REFERENCES.iter().filter(|(t, ..)| t == table)
+            {
+                top = top.max(highest(source, column, filter)?);
+            }
+            Ok(top + 1)
+        })
+    }
+}
+
+fn division_not_found(id: DivisionId) -> StoreError {
+    StoreError::NotFound(format!("division {}", id.0))
+}
+
+/// Runs through the core every journaled disqualification that reaches this division and returns
+/// the entrants they name. A `Discipline` row whose origin division is gone says nothing of its
+/// discipline and is passed over.
+fn reapply_disqualifications(
+    c: &Connection,
+    id: DivisionId,
+    bracket: &mut Bracket,
+) -> Result<Vec<DivisionEntryId>, StoreError> {
+    let division = mapping::read_division(c, id)?;
+    let divisions = mapping::read_division_ids(c)?;
+    let mut still_disqualified = BTreeSet::new();
+    for dq in mapping::read_disqualifications(c)? {
+        let held = division
+            .entrants
+            .iter()
+            .find(|entry| entry.participant == Participant::Athlete(dq.participant));
+        let Some(entrant) = held.map(|entry| entry.id) else {
+            continue;
+        };
+        let mut world = vec![(division.clone(), bracket.clone())];
+        match (dq.scope, dq.origin) {
+            (DqScope::Tournament, _) => {}
+            (DqScope::Discipline, Some((origin, _))) if origin == id => {}
+            (DqScope::Discipline, Some((origin, _))) if divisions.contains(&origin) => {
+                let origin = mapping::read_division(c, origin)?;
+                if origin.discipline != division.discipline {
+                    continue;
+                }
+                // Only names the discipline: this run touches no other division.
+                world.push((origin, Bracket::empty(DRAFT_BRACKET_DEPTH)));
+            }
+            _ => continue,
+        }
+        champ_core::apply_disqualification(
+            &mut DqWorld {
+                brackets: &mut world,
+                scored: &mut [],
+                teams: &[],
+            },
+            &dq,
+        )?;
+        if let Some((_, after)) = world.into_iter().next() {
+            *bracket = after;
+        }
+        still_disqualified.insert(entrant);
+    }
+    Ok(still_disqualified.into_iter().collect())
+}
+
+fn existing_bracket(c: &Connection, id: DivisionId) -> Result<Bracket, StoreError> {
+    mapping::read_bracket(c, id)?
+        .ok_or_else(|| StoreError::NotFound(format!("bracket of division {}", id.0)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_connection_enforces_foreign_keys_and_full_sync() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(&dir.path().join("t.db")).unwrap();
+        let pragma = |name: &str| -> i64 {
+            store
+                .conn
+                .pragma_query_value(None, name, |row| row.get(0))
+                .unwrap()
+        };
+        assert_eq!(pragma("foreign_keys"), 1);
+        assert_eq!(pragma("synchronous"), 2);
+        let mode: String = store
+            .conn
+            .pragma_query_value(None, "journal_mode", |row| row.get(0))
+            .unwrap();
+        assert_eq!(mode, "wal");
+    }
+
+    #[test]
+    fn a_journal_mode_other_than_expected_is_refused() {
+        // A database in memory answers "memory" where a file must answer "wal".
+        let conn = Connection::open_in_memory().unwrap();
+        let err = Store::prepare(conn, JOURNAL_MODE_FILE).unwrap_err();
+        assert!(matches!(
+            &err,
+            StoreError::JournalMode { found, expected: "wal" } if found == "memory"
+        ));
+        assert_eq!(err.to_string(), "journal mode is memory, expected wal");
+        assert!(Store::open_in_memory().is_ok());
+    }
+
+    #[test]
+    fn reopening_does_not_run_migrations_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("t.db");
+        let first = Store::open(&path).unwrap();
+        first
+            .conn
+            .execute("INSERT INTO mat (id, name, seq) VALUES (1, 'x', 1)", [])
+            .unwrap();
+        drop(first);
+        let second = Store::open(&path).unwrap();
+        assert_eq!(second.schema_version().unwrap(), migrations::SCHEMA_VERSION);
+        let mats: i64 = second
+            .conn
+            .query_row("SELECT count(*) FROM mat", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(mats, 1);
+    }
+}
