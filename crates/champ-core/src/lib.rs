@@ -3,7 +3,9 @@
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used))]
 
 pub mod age;
+pub mod division;
 pub mod entry;
+pub mod grouping;
 pub mod ids;
 pub mod qual;
 pub mod scheme;
@@ -13,9 +15,14 @@ pub mod weight;
 pub mod weight_tables;
 
 pub use age::{age_on, AgeRange, AgeRule, Date, TimeOfDay, Timestamp};
+pub use division::{Division, DivisionEntry, DivisionFormat, DivisionState, Participant};
 pub use entry::{
     apply_delegation_defaults, Affiliation, AthleteDocument, AthleteEntry, Delegation, Discipline,
     Mode, Sex, SparringVariant, Team, TeamMember, FEDERAL_DISTRICTS,
+};
+pub use grouping::{
+    assign, eligible_categories, DivisionWarning, Grouping, GroupingInput, Unassigned,
+    UnassignedReason,
 };
 pub use ids::{
     AgeGroupId, BoutId, BrigadeId, CategoryId, CorrectionId, DelegationId, DisqualificationId,
