@@ -88,16 +88,21 @@ pub(crate) fn after_scoring_change(e: &mut Engine, out: &mut Vec<Output>) {
     }
     if e.state.round_kind == RoundKind::FirstTechnical && e.phase == Phase::Running {
         if let Some(winner) = decide(current) {
-            e.state.votes = current;
-            e.state.flags.main_timer_running = false;
-            e.phase = Phase::Finished;
-            e.outcome = Some(Outcome {
-                winner,
-                by: WinBy::FirstTechnical,
-            });
+            finish_first_technical(e, winner, current);
             out.push(Output::Sound(SoundCue::Stop));
         }
     }
+}
+
+/// Silent, so that `restore` can use it; a live finish adds the cue.
+fn finish_first_technical(e: &mut Engine, winner: Side, current: Votes) {
+    e.state.votes = current;
+    e.state.flags.main_timer_running = false;
+    e.phase = Phase::Finished;
+    e.outcome = Some(Outcome {
+        winner,
+        by: WinBy::FirstTechnical,
+    });
 }
 
 /// First `Start` after a tie: the board is cleared and the extra round waits for the second press
@@ -138,10 +143,16 @@ fn zero_board(e: &mut Engine) {
     };
 }
 
-/// Ruling T6c: a snapshot of a concluded bout comes back concluded, silently. Both sides over the
-/// penalty limit cannot arise in a bout, which ends at the first; Red is then checked first.
+/// Rulings T6c, T6d: a snapshot of a concluded bout comes back concluded, silently. The power-on
+/// frame is not one (T6e), though it shows 0:00. Both sides over the penalty limit cannot arise
+/// in a bout, which ends at the first; Red is then checked first.
 pub(crate) fn conclude_restored(e: &mut Engine) {
     if e.state.mode.is_tul_like() {
+        return;
+    }
+    let mut power_on_frame = e.fresh_state();
+    power_on_frame.timer = ClockTime::ZERO;
+    if e.state == power_on_frame {
         return;
     }
     for side in Side::BOTH {
@@ -152,12 +163,15 @@ pub(crate) fn conclude_restored(e: &mut Engine) {
             return;
         }
     }
+    if e.state.round_kind == RoundKind::FirstTechnical {
+        let current = votes(&e.state);
+        if let Some(winner) = decide(current) {
+            finish_first_technical(e, winner, current);
+        }
+        return;
+    }
     let time_is_up = e.state.timer == ClockTime::ZERO && !e.state.flags.in_break;
-    let last_round = match e.state.round_kind {
-        RoundKind::Regular => e.state.round >= e.setup.rounds,
-        RoundKind::Extra => true,
-        RoundKind::FirstTechnical => false,
-    };
+    let last_round = e.state.round_kind == RoundKind::Extra || e.state.round >= e.setup.rounds;
     if time_is_up && last_round {
         end_of_last_round(e);
     }
@@ -798,6 +812,63 @@ mod tests {
         level.restore(extra([1, 0, 0, 0, 0]));
         assert_eq!(level.phase(), Phase::Awaiting(Awaiting::FirstTechnical));
         assert_eq!(level.outcome(), None);
+    }
+
+    #[test]
+    fn restored_first_technical_with_a_winner_is_finished() {
+        // Ruling T6d.
+        let mut s = snapshot(0, ClockTime::ZERO);
+        s.round_kind = RoundKind::FirstTechnical;
+        s.blue.points = [1, 0, 1, 0, 0];
+        let mut e = eng();
+        e.restore(s);
+        assert_eq!(e.phase(), Phase::Finished);
+        assert_eq!(e.outcome(), outcome(Side::Blue, WinBy::FirstTechnical));
+        assert_eq!(
+            e.state().votes,
+            Votes {
+                red: 0,
+                draw: 2,
+                blue: 2
+            }
+        );
+        assert!(!e.state().flags.main_timer_running);
+        assert_eq!(run_for(&mut e, 10_000), vec![]);
+    }
+
+    #[test]
+    fn restored_first_technical_with_one_vote_goes_on() {
+        let mut s = snapshot(9, ClockTime::ZERO);
+        s.round_kind = RoundKind::FirstTechnical;
+        s.blue.points = [1, 0, 0, 0, 0];
+        let mut e = eng();
+        e.restore(s);
+        assert_eq!(e.phase(), Phase::Ready);
+        assert_eq!(e.outcome(), None);
+    }
+
+    #[test]
+    fn restored_power_on_frame_is_not_concluded() {
+        // Ruling T6e: fresh state with the timer forced to 0:00, on a one-round setup.
+        let mut e = one_round();
+        let mut frame = e.state().clone();
+        frame.timer = ClockTime::ZERO;
+        e.restore(frame.clone());
+        assert_eq!(e.phase(), Phase::Ready);
+        assert_eq!(e.outcome(), None);
+        assert_eq!(e.state(), &frame);
+        tk(&mut e, TkButton::Start);
+        assert_eq!(e.phase(), Phase::Running);
+        assert_eq!(e.state().timer, time(1, 0));
+    }
+
+    #[test]
+    fn restored_pointless_tie_differs_from_the_power_on_frame() {
+        // The same board at the end of a real round carries the four draw votes.
+        let snapshot = tied().state().clone();
+        let mut e = one_round();
+        e.restore(snapshot);
+        assert_eq!(e.phase(), Phase::Awaiting(Awaiting::ExtraRound));
     }
 
     #[test]
