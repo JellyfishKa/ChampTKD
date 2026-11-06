@@ -1,8 +1,24 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use champtkd_desktop::commands::{self, AppState};
-use champtkd_desktop::{logging, paths, settings};
+use champtkd_desktop::{logging, paths, settings, startup};
 use tauri::{Manager, RunEvent};
+
+/// The window never opened, and this is a GUI-subsystem binary with no
+/// console: record the failure on disk and tell the user in a message box.
+fn report_startup_failure(log_dir: &std::path::Path, error: &str, language: settings::Language) {
+    tracing::error!("cannot build the application: {error}");
+    if let Err(e) = logging::append_panic(log_dir, &format!("startup failure: {error}")) {
+        eprintln!("ChampTKD: cannot write panic.log: {e}");
+    }
+    let (title, body) = startup::failure_text(language, log_dir);
+    rfd::MessageDialog::new()
+        .set_level(rfd::MessageLevel::Error)
+        .set_title(title)
+        .set_description(body)
+        .set_buttons(rfd::MessageButtons::Ok)
+        .show();
+}
 
 fn main() {
     let context = tauri::generate_context!();
@@ -58,7 +74,9 @@ fn main() {
         tracing::warn!("{w}");
     }
 
-    let state = AppState::new(config_dir.clone(), settings::load(&config_dir));
+    let loaded = settings::load(&config_dir);
+    let language = loaded.language;
+    let state = AppState::new(config_dir.clone(), loaded);
 
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
@@ -72,10 +90,17 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             commands::get_settings,
             commands::set_language,
+            commands::log_ui_error,
             commands::app_version
         ])
-        .build(context)
-        .expect("failed to build the application");
+        .build(context);
+    let app = match app {
+        Ok(app) => app,
+        Err(e) => {
+            report_startup_failure(&log_dir, &e.to_string(), language);
+            std::process::exit(1);
+        }
+    };
 
     let mut guard = guard;
     app.run(move |_, event| {

@@ -3,6 +3,10 @@
     "title": "ChampTKD",
     "version": "Версия {{version}}"
   },
+  "startup": {
+    "failedTitle": "ChampTKD не запускается",
+    "failedBody": "Не удалось запустить приложение. Проверьте, что установлен Microsoft Edge WebView2 Runtime, и попробуйте снова. Подробности в папке журналов:\n{{path}}"
+  },
   "language": {
     "label": "Язык",
     "ru": "Русский",
