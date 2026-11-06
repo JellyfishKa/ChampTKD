@@ -6,3 +6,6 @@ license.workspace = true
 
 [dependencies]
 serialport = { version = "4", default-features = false }
+
+[dev-dependencies]
+proptest = "1"

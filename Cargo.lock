@@ -541,6 +541,7 @@ dependencies = [
 name = "champ-rachok"
 version = "0.1.0"
 dependencies = [
+ "proptest",
  "serialport",
 ]
 

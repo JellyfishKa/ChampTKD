@@ -3,7 +3,9 @@
 #![forbid(unsafe_code)]
 
 pub mod frame;
+pub mod parser;
 
 pub use frame::{
     checksum, encode_restore, SideCells, StateFrame, FRAME_END, LINE_BAUD, STATE_FRAME_LEN,
 };
+pub use parser::{Frame, Parser};
