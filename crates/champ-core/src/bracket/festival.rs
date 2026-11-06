@@ -244,6 +244,34 @@ impl Bracket {
             .collect()
     }
 
+    /// The smallest part with a free seat, the earlier part on equal sizes; a new part opens only
+    /// when every part is full. A part whose played bouts refuse the seat gives way to the next
+    /// choice; when all refuse, the first refusal is returned.
+    pub(super) fn add_festival_entrant(
+        &mut self,
+        e: DivisionEntryId,
+    ) -> Result<SlotRef, BracketError> {
+        let parts = self.festival_parts();
+        let below_root = self.depth - self.festival.as_ref().map_or(0, |f| f.main_round);
+        let mut seats = self.free_entry_slots();
+        seats.sort_by_key(|seat| {
+            parts
+                .iter()
+                .find(|part| part.root.position == seat.position >> below_root)
+                .map_or((usize::MAX, 0), |part| (part.entrants.len(), part.no))
+        });
+        let mut refusal = None;
+        for seat in seats {
+            match self.place_entrant(seat, e) {
+                Ok(()) => return Ok(seat),
+                Err(refused) => {
+                    refusal.get_or_insert(refused);
+                }
+            }
+        }
+        Err(refusal.unwrap_or(BracketError::Full))
+    }
+
     /// An edit can bring an entrant under a main slot no part holds yet; it opens the next part, so
     /// every entrant stays in exactly one part and the existing numbers do not move.
     pub(super) fn claim_festival_roots(&mut self) {
@@ -924,12 +952,11 @@ mod tests {
             }]
         );
 
-        // The lowest free slot is in part 1, and it retracts the straight member's walkover.
+        // The smaller part takes the seat, and the walkover of its lone member is retracted.
         let added = b.add_entrant(id(99)).unwrap();
-        assert_eq!(added, s(3, 3));
-        assert_eq!(sizes(&b), [4, 1]);
-        assert!(b.festival_parts()[0].entrants.contains(&id(99)));
-        assert_eq!(pending_by_round(&b)[&3], 2);
+        assert_eq!(sizes(&b), [3, 2]);
+        assert!(b.festival_parts()[1].entrants.contains(&id(99)));
+        assert_eq!(added.position / 4, b.festival_parts()[1].root.position);
     }
 
     #[test]
@@ -953,6 +980,43 @@ mod tests {
     }
 
     #[test]
+    fn a_late_entrant_fills_the_smallest_part_before_opening_a_new_one() {
+        let mut b = drawn(21);
+        assert_eq!(sizes(&b), [4, 4, 4, 3, 3, 3]);
+        b.add_entrant(id(22)).unwrap();
+        assert_eq!(sizes(&b), [4, 4, 4, 4, 3, 3]);
+        b.add_entrant(id(23)).unwrap();
+        assert_eq!(sizes(&b), [4, 4, 4, 4, 4, 3]);
+        b.add_entrant(id(24)).unwrap();
+        assert_eq!(sizes(&b), [4; 6]);
+        b.add_entrant(id(25)).unwrap();
+        assert_eq!(sizes(&b), [4, 4, 4, 4, 4, 4, 1]);
+    }
+
+    #[test]
+    fn a_part_whose_final_is_played_gives_way_to_the_next_smallest() {
+        // Part 2 of 5 has two members who walk over to its final.
+        let mut b = drawn(5);
+        assert_eq!(sizes(&b), [3, 2]);
+        b.decide(pair(2, 1), Side::Red, WinMethod::ManualEntry)
+            .unwrap();
+        assert_eq!(b.add_entrant(id(6)).map(|r| r.position / 4), Ok(0));
+        assert_eq!(sizes(&b), [4, 2]);
+    }
+
+    #[test]
+    fn third_place_needs_a_real_semifinal_on_a_festival_bracket() {
+        let mut two = drawn(2);
+        assert_eq!(
+            two.set_third_place_match(true),
+            Err(BracketError::NoSemifinals)
+        );
+        assert_eq!(two.third_place, None);
+        assert_eq!(drawn(3).set_third_place_match(true), Ok(()));
+        assert_eq!(drawn(4).set_third_place_match(true), Ok(()));
+    }
+
+    #[test]
     fn a_swap_into_a_free_root_opens_a_part() {
         let mut b = drawn(20);
         let from = s(5, 0);
@@ -960,6 +1024,21 @@ mod tests {
         b.swap(from, s(5, 12), false).unwrap();
         assert_eq!(b.festival_parts()[5].entrants, vec![moved]);
         assert_eq!(sizes(&b), [3, 4, 4, 4, 4, 1]);
+    }
+
+    #[test]
+    fn direct_placement_is_refused_on_a_festival_bracket() {
+        let mut b = drawn(5);
+        let before = b.clone();
+        let free = (0..8u32)
+            .map(|position| s(3, position))
+            .find(|&r| b.slot(r).unwrap().entrant.is_none())
+            .unwrap();
+        assert_eq!(
+            b.place_entrant_at(free, id(9)),
+            Err(BracketError::BoutsPlayed)
+        );
+        assert_eq!(b, before);
     }
 
     #[test]

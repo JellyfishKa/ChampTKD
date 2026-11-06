@@ -92,7 +92,8 @@ pub enum BoutKey {
 }
 
 impl BoutKey {
-    /// Red and blue slots of a main-bracket pair; `None` for `ThirdPlace`, which has its own slots.
+    /// Red and blue slots of a main-bracket pair; `None` for `ThirdPlace`, which has its own slots,
+    /// and for a pair too large to have slots: so `None` does not by itself mean `ThirdPlace`.
     fn sides(self) -> Option<[SlotRef; 2]> {
         match self {
             BoutKey::Main { round, pair } => {
@@ -336,9 +337,20 @@ impl Bracket {
         })
     }
 
-    /// Any round, for the legacy layout: never creates walkovers (ruling P8). The slot must be
-    /// empty with no entrant placed above or below it.
+    /// Any round, for building the legacy layout: never creates walkovers (ruling P8). The slot must
+    /// be empty with no entrant placed above or below it. `BoutsPlayed` on a bracket with a played
+    /// bout or a `Withdrawn` slot, which only `commit_edit` keeps right, and on any festival
+    /// bracket, whose parts it would skip (ruling P51).
     pub fn place_entrant_at(&mut self, r: SlotRef, e: DivisionEntryId) -> Result<(), BracketError> {
+        let withdrawn = self
+            .slots
+            .iter()
+            .flatten()
+            .chain(self.third_place.iter().flatten())
+            .any(|slot| slot.outcome == Outcome::Withdrawn);
+        if withdrawn || self.festival.is_some() || self.has_played_bouts() {
+            return Err(BracketError::BoutsPlayed);
+        }
         if self.slot(r)?.entrant.is_some() {
             return Err(BracketError::Occupied(r));
         }
@@ -364,23 +376,36 @@ impl Bracket {
 
     /// Takes the first free entry-round slot; retracts a sibling's walkover unless
     /// `LaterBoutPlayed`. A slot under an entrant placed in a higher round or under a `Vacant` slot
-    /// is not free: that pair could never feed anyone.
+    /// is not free: that pair could never feed anyone. A festival bracket has its own order of
+    /// seats: see `add_festival_entrant`.
     pub fn add_entrant(&mut self, e: DivisionEntryId) -> Result<SlotRef, BracketError> {
         if let Some(held) = self.start_slot_of(e) {
             return Err(BracketError::Occupied(held));
         }
+        if self.festival.is_some() {
+            return self.add_festival_entrant(e);
+        }
+        let free = self
+            .free_entry_slots()
+            .into_iter()
+            .next()
+            .ok_or(BracketError::Full)?;
+        self.place_entrant(free, e)?;
+        Ok(free)
+    }
+
+    /// Top to bottom.
+    fn free_entry_slots(&self) -> Vec<SlotRef> {
         let entry_slots = self.slots.get(usize::from(self.depth)).map_or(0, Vec::len);
-        let free = (0..entry_slots as u32)
+        (0..entry_slots as u32)
             .map(|position| SlotRef {
                 round: self.depth,
                 position,
             })
-            .find(|&r| {
+            .filter(|&r| {
                 self.slot(r).is_ok_and(|s| s.entrant.is_none()) && self.closed_above(r).is_none()
             })
-            .ok_or(BracketError::Full)?;
-        self.place_entrant(free, e)?;
-        Ok(free)
+            .collect()
     }
 
     /// `BoutsPlayed` unless `force`; with `force` only if the entrant has no `Win`/`Loss`.
@@ -468,10 +493,18 @@ impl Bracket {
     /// Manual toggle per division, off by default [З]. A played third-place bout cannot be turned
     /// off, decided or not: its record would be lost; nor one with a withdrawn side, whose
     /// withdrawal would be. A festival bracket whose round 2 are part finals has no semifinals to
-    /// take the bout from.
+    /// take the bout from, and neither has one with no real bout in round 2: a single part of two.
     pub fn set_third_place_match(&mut self, on: bool) -> Result<(), BracketError> {
         let part_finals_in_round_two = self.festival.as_ref().is_some_and(|f| f.main_round == 1);
         if self.depth < 2 || part_finals_in_round_two {
+            return Err(BracketError::NoSemifinals);
+        }
+        let round_two_is_real = || {
+            self.real_pairs()
+                .iter()
+                .any(|key| matches!(key, BoutKey::Main { round: 2, .. }))
+        };
+        if on && self.festival.is_some() && !round_two_is_real() {
             return Err(BracketError::NoSemifinals);
         }
         if on {
@@ -617,9 +650,13 @@ impl Bracket {
         self.bouts
             .iter()
             .filter(|(_, bout)| is_played(bout))
-            .all(|(key, _)| match key.sides() {
-                Some(sides) => sides.iter().all(|&r| self.subtree_equal(next, r)),
-                None => self.third_place == next.third_place,
+            .all(|(key, _)| match key {
+                BoutKey::ThirdPlace => self.third_place == next.third_place,
+                BoutKey::Main { .. } => key
+                    .sides()
+                    .iter()
+                    .flatten()
+                    .all(|&r| self.subtree_equal(next, r)),
             })
     }
 
@@ -750,9 +787,12 @@ impl Bracket {
     }
 
     fn pair_slots(&self, key: BoutKey) -> Option<[&Slot; 2]> {
-        match key.sides() {
-            Some([red, blue]) => Some([self.slot(red).ok()?, self.slot(blue).ok()?]),
-            None => self.third_place.as_ref().map(|[red, blue]| [red, blue]),
+        match key {
+            BoutKey::ThirdPlace => self.third_place.as_ref().map(|[red, blue]| [red, blue]),
+            BoutKey::Main { .. } => {
+                let [red, blue] = key.sides()?;
+                Some([self.slot(red).ok()?, self.slot(blue).ok()?])
+            }
         }
     }
 
@@ -1759,6 +1799,94 @@ mod tests {
 
         let value = serde_json::to_value(&b).unwrap();
         assert_eq!(value["bouts"].as_array().unwrap().len(), b.bouts.len());
+    }
+
+    // --- Direct placement (ruling P51) ---
+
+    #[test]
+    fn place_entrant_at_is_refused_beside_a_withdrawn_bye_holder() {
+        let mut b = filled(2, 3);
+        b.withdraw_entrant(e(3), WinMethod::OpponentWithdrew)
+            .unwrap();
+        let before = b.clone();
+        assert_eq!(
+            b.place_entrant_at(s(2, 3), e(4)),
+            Err(BracketError::BoutsPlayed)
+        );
+        assert_eq!(b, before);
+    }
+
+    #[test]
+    fn place_entrant_at_is_refused_once_a_bout_is_played() {
+        let mut b = filled(3, 2);
+        b.decide(pair(3, 0), Side::Red, WinMethod::ManualEntry)
+            .unwrap();
+        assert_eq!(
+            b.place_entrant_at(s(3, 7), e(9)),
+            Err(BracketError::BoutsPlayed)
+        );
+    }
+
+    // --- A key out of range is not the third-place bout ---
+
+    #[test]
+    fn an_overflowing_pair_is_no_bout_at_all() {
+        let mut b = filled(2, 4);
+        b.set_third_place_match(true).unwrap();
+        let overflow = pair(1, u32::MAX);
+        let refused = Err(BracketError::NoSuchBout(overflow));
+        assert_eq!(
+            b.bout_entrants(overflow),
+            refused.clone().map(|()| (None, None))
+        );
+        assert_eq!(
+            b.bout_sides(overflow),
+            refused.clone().map(|()| (s(0, 0), s(0, 0)))
+        );
+        assert_eq!(
+            b.tuls_for(overflow, crate::TulsPerMeeting::One),
+            refused.clone().map(|()| crate::TulsPerMeeting::One)
+        );
+        let at = crate::Timestamp {
+            date: crate::Date::new(2026, 11, 6).unwrap(),
+            time: crate::TimeOfDay::new(10, 0).unwrap(),
+        };
+        assert_eq!(
+            b.change_tul_count(
+                TulCountScope::Bout(overflow),
+                crate::TulsPerMeeting::Two,
+                at,
+                String::new(),
+                String::new(),
+            ),
+            refused.map(|()| Vec::new())
+        );
+        assert!(b.tul_changes.is_empty());
+    }
+
+    // --- Numbers under disqualify_both (ruling P22) ---
+
+    #[test]
+    fn disqualify_both_keeps_the_number_of_an_unplayed_bout_it_recreates() {
+        let mut b = filled(4, 16);
+        for key in [
+            pair(4, 4),
+            pair(4, 5),
+            pair(4, 6),
+            pair(4, 7),
+            pair(3, 2),
+            pair(3, 3),
+        ] {
+            b.decide(key, Side::Red, WinMethod::ManualEntry).unwrap();
+        }
+        let semifinal = pair(2, 1);
+        assert_eq!(b.bouts[&semifinal].number, 14);
+
+        b.disqualify_both(pair(4, 4), RevertCause::Protest(ProtestId(1)))
+            .unwrap();
+        assert!(b.pair_complete(semifinal), "the sibling walks over into it");
+        assert_eq!(b.bouts[&semifinal].number, 14);
+        assert_numbers_unique(&b);
     }
 
     #[test]

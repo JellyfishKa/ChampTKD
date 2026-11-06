@@ -3,7 +3,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use super::{BoutKey, Bracket, BracketError, WinMethod};
+use super::{BoutKey, Bracket, BracketError, RevertCause, RevertedResult, WinMethod};
 use crate::{EntryId, JudgeTotal, Side, SideStats, VoteDecision, VoteTally};
 
 pub const TEAM_REGULAR_BOUTS: u8 = 5;
@@ -344,6 +344,63 @@ impl Bracket {
             .as_ref()
             .map(TeamMatch::status)
             .ok_or(BracketError::TeamMatchNotStarted(key))
+    }
+
+    /// Takes back the last record, the extra bout first, else the last regular bout. The whole match
+    /// as it stood goes into `Bout::reverted` with `RevertCause::Correction`. A decided match has its
+    /// winner attempt undone first, so `LaterBoutPlayed` as in `undo_last_attempt`. With no record,
+    /// or no match, `TeamMatchNotStarted`. On any error the bracket is unchanged.
+    pub fn undo_team_bout(&mut self, key: BoutKey) -> Result<(), BracketError> {
+        let team = self
+            .bout(key)?
+            .team
+            .as_ref()
+            .ok_or(BracketError::TeamMatchNotStarted(key))?;
+        if team.bouts.is_empty() && team.extra.is_empty() {
+            return Err(BracketError::TeamMatchNotStarted(key));
+        }
+        let snapshot = self.undo_team_winner(key)?;
+        if let Some(bout) = self.bouts.get_mut(&key) {
+            if let Some(team) = &mut bout.team {
+                if team.extra.pop().is_none() {
+                    team.bouts.pop();
+                }
+            }
+            bout.reverted.push(snapshot);
+        }
+        Ok(())
+    }
+
+    /// Takes back the whole match, which goes into `Bout::reverted` with `RevertCause::Correction`,
+    /// and leaves the bout ready for `start_team_match` with other arguments. A decided match has its
+    /// winner attempt undone first, so `LaterBoutPlayed` as in `undo_last_attempt`. With no match,
+    /// `TeamMatchNotStarted`. On any error the bracket is unchanged.
+    pub fn reset_team_match(&mut self, key: BoutKey) -> Result<(), BracketError> {
+        if self.bout(key)?.team.is_none() {
+            return Err(BracketError::TeamMatchNotStarted(key));
+        }
+        let snapshot = self.undo_team_winner(key)?;
+        if let Some(bout) = self.bouts.get_mut(&key) {
+            bout.team = None;
+            bout.attempts.clear();
+            bout.reverted.push(snapshot);
+        }
+        Ok(())
+    }
+
+    /// The match as it stands, for `Bout::reverted`, then its winner attempt undone if it has one.
+    fn undo_team_winner(&mut self, key: BoutKey) -> Result<RevertedResult, BracketError> {
+        let bout = self.bout(key)?;
+        let snapshot = RevertedResult {
+            attempts: bout.attempts.clone(),
+            team: bout.team.clone(),
+            winner: bout.winner,
+            cause: RevertCause::Correction,
+        };
+        if snapshot.winner.is_some() {
+            self.undo_last_attempt(key)?;
+        }
+        Ok(snapshot)
     }
 
     /// Stores the record. A decided match also stores its winner attempt (ruling P16) and advances;
@@ -1051,6 +1108,168 @@ mod tests {
         assert_eq!(b, decided);
     }
 
+    // --- Correcting a mistyped match (ruling P49) ---
+
+    fn snapshot_of(b: &Bracket, key: BoutKey) -> RevertedResult {
+        RevertedResult {
+            attempts: b.bout(key).unwrap().attempts.clone(),
+            team: b.bout(key).unwrap().team.clone(),
+            winner: b.bout(key).unwrap().winner,
+            cause: RevertCause::Correction,
+        }
+    }
+
+    #[test]
+    fn a_mistyped_absence_is_corrected_by_a_reset_and_a_new_start() {
+        let mut b = team_bracket();
+        b.start_team_match(FINAL, None, None, 1, 0, 5).unwrap();
+        b.record_team_bout(FINAL, voted(1, 4, 0, 0)).unwrap();
+        assert_eq!(
+            b.start_team_match(FINAL, None, None, 0, 0, 5),
+            Err(BracketError::AlreadyDecided(FINAL))
+        );
+        let snapshot = snapshot_of(&b, FINAL);
+
+        b.reset_team_match(FINAL).unwrap();
+        let bout = b.bout(FINAL).unwrap();
+        assert_eq!(bout.team, None);
+        assert_eq!(bout.reverted, vec![snapshot]);
+
+        b.start_team_match(FINAL, None, None, 0, 0, 5).unwrap();
+        let team = b.bout(FINAL).unwrap().team.as_ref().unwrap();
+        assert_eq!(team.red_absent, 0);
+        assert!(team.bouts.is_empty());
+    }
+
+    #[test]
+    fn a_match_with_nothing_recorded_can_be_reset_but_has_no_bout_to_undo() {
+        let mut b = team_bracket();
+        assert_eq!(
+            b.reset_team_match(FINAL),
+            Err(BracketError::TeamMatchNotStarted(FINAL))
+        );
+        assert_eq!(
+            b.undo_team_bout(FINAL),
+            Err(BracketError::TeamMatchNotStarted(FINAL))
+        );
+        b.start_team_match(FINAL, None, None, 1, 0, 5).unwrap();
+        assert_eq!(
+            b.undo_team_bout(FINAL),
+            Err(BracketError::TeamMatchNotStarted(FINAL))
+        );
+        b.reset_team_match(FINAL).unwrap();
+        assert_eq!(b.bout(FINAL).unwrap().team, None);
+        assert_eq!(b.bout(FINAL).unwrap().reverted.len(), 1);
+    }
+
+    #[test]
+    fn undo_takes_the_last_regular_bout_and_keeps_a_snapshot() {
+        let mut b = team_bracket();
+        one_bout_from_the_end(&mut b, FINAL);
+        let snapshot = snapshot_of(&b, FINAL);
+        b.undo_team_bout(FINAL).unwrap();
+        let bout = b.bout(FINAL).unwrap();
+        let seqs: Vec<u8> = bout
+            .team
+            .as_ref()
+            .unwrap()
+            .bouts
+            .iter()
+            .map(|x| x.seq)
+            .collect();
+        assert_eq!(seqs, vec![1, 2, 3]);
+        assert_eq!(bout.reverted, vec![snapshot]);
+        // The seq is free again, for other numbers.
+        b.record_team_bout(FINAL, voted(4, 4, 0, 0)).unwrap();
+    }
+
+    #[test]
+    fn undo_on_a_decided_match_undoes_the_winner_first() {
+        let mut b = team_bracket();
+        decide_by_votes(&mut b, FINAL);
+        assert_eq!(b.state(), DivisionState::Finished);
+        let snapshot = snapshot_of(&b, FINAL);
+        assert_eq!(snapshot.winner, Some(Side::Red));
+        assert_eq!(snapshot.attempts.len(), 1);
+
+        b.undo_team_bout(FINAL).unwrap();
+        let bout = b.bout(FINAL).unwrap();
+        assert_eq!(bout.winner, None);
+        assert!(bout.attempts.is_empty());
+        assert_eq!(bout.team.as_ref().unwrap().bouts.len(), 4);
+        assert_eq!(bout.reverted, vec![snapshot]);
+        assert_eq!(b.slot(s(0, 0)).unwrap().entrant, None);
+        assert_eq!(b.slot(s(1, 0)).unwrap().outcome, crate::Outcome::None);
+        assert_eq!(b.slot(s(1, 1)).unwrap().outcome, crate::Outcome::None);
+        assert_eq!(b.pending_bouts(), vec![FINAL]);
+        // The last bout goes in again, with the other side ahead.
+        let status = b.record_team_bout(FINAL, voted(5, 0, 0, 4)).unwrap();
+        assert!(matches!(
+            status,
+            TeamMatchStatus::Decided {
+                side: Side::Blue,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn undo_takes_the_extra_bout_first() {
+        let mut b = tied_match();
+        let (red, blue) = (EntryId(1), EntryId(2));
+        b.record_team_extra(FINAL, extra_votes(1, red, blue, 3, 0, 1))
+            .unwrap();
+        assert_eq!(b.bout(FINAL).unwrap().winner, Some(Side::Red));
+        b.undo_team_bout(FINAL).unwrap();
+        let team = b.bout(FINAL).unwrap().team.clone().unwrap();
+        assert!(team.extra.is_empty());
+        assert_eq!(team.bouts.len(), 5);
+        assert_eq!(b.bout(FINAL).unwrap().winner, None);
+        assert!(matches!(
+            b.team_match_status(FINAL),
+            Ok(TeamMatchStatus::NeedsExtraBout { .. })
+        ));
+    }
+
+    #[test]
+    fn reset_on_a_decided_match_takes_the_advancement_back() {
+        let mut b = team_bracket();
+        decide_by_votes(&mut b, FINAL);
+        let snapshot = snapshot_of(&b, FINAL);
+        b.reset_team_match(FINAL).unwrap();
+        let bout = b.bout(FINAL).unwrap();
+        assert_eq!(bout.winner, None);
+        assert!(bout.attempts.is_empty());
+        assert_eq!(bout.team, None);
+        assert_eq!(bout.reverted, vec![snapshot]);
+        assert_eq!(b.slot(s(0, 0)).unwrap().entrant, None);
+        b.start_team_match(FINAL, None, None, 2, 0, 5).unwrap();
+    }
+
+    #[test]
+    fn a_correction_is_refused_once_the_next_bout_is_played() {
+        let semifinal = BoutKey::Main { round: 2, pair: 0 };
+        let mut b = filled(2, 4);
+        decide_by_votes(&mut b, semifinal);
+        b.decide(
+            BoutKey::Main { round: 2, pair: 1 },
+            Side::Red,
+            WinMethod::ManualEntry,
+        )
+        .unwrap();
+        b.decide(FINAL, Side::Red, WinMethod::ManualEntry).unwrap();
+        let before = b.clone();
+        assert_eq!(
+            b.undo_team_bout(semifinal),
+            Err(BracketError::LaterBoutPlayed)
+        );
+        assert_eq!(
+            b.reset_team_match(semifinal),
+            Err(BracketError::LaterBoutPlayed)
+        );
+        assert_eq!(b, before);
+    }
+
     #[test]
     fn a_failed_decision_leaves_the_team_record_unchanged() {
         let mut b = team_bracket();
@@ -1058,7 +1277,8 @@ mod tests {
         b.record_attempt(
             FINAL,
             Attempt {
-                seq: 9,
+                // No seq is left after this one, so the winner attempt is refused.
+                seq: u8::MAX,
                 scores: AttemptScores::None,
                 outcome: AttemptOutcome::Tie,
                 duration_seconds: None,

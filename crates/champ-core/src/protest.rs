@@ -1004,7 +1004,8 @@ mod tests {
         );
         assert_eq!(
             b.place_entrant_at(s(3, 2), e(9)),
-            Err(BracketError::Occupied(s(1, 0)))
+            Err(BracketError::BoutsPlayed),
+            "a withdrawn slot closes direct placement (ruling P51)"
         );
         assert_eq!(b.add_entrant(e(9)), Ok(s(3, 5)), "the live half takes it");
         assert_eq!(b.pending_bouts(), vec![pair(3, 2)]);

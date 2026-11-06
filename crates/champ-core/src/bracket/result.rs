@@ -1,6 +1,6 @@
 //! Bout results: attempts checked against the votes, idempotent replay and winner advancement.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
@@ -115,7 +115,11 @@ pub struct Attempt {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum RevertCause {
     Protest(ProtestId),
-    Cascade { from: BoutKey },
+    Cascade {
+        from: BoutKey,
+    },
+    /// A mistyped team match taken back by the secretary (ruling P49).
+    Correction,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -229,11 +233,11 @@ impl Bracket {
         if self.pair_slots(key).is_none() {
             return Err(BracketError::NoSuchBout(key));
         }
-        let sides = match key.sides() {
-            Some([red, blue]) => Some((red, blue)),
-            None => self
+        let sides = match key {
+            BoutKey::ThirdPlace => self
                 .semifinal_loser_slot(0)
                 .zip(self.semifinal_loser_slot(1)),
+            BoutKey::Main { .. } => key.sides().map(|[red, blue]| (red, blue)),
         };
         sides.ok_or(BracketError::BoutNotReady(key))
     }
@@ -305,7 +309,7 @@ impl Bracket {
             };
         }
         let attempt = Attempt {
-            seq: u8::try_from(bout.attempts.len() + 1).unwrap_or(u8::MAX),
+            seq: bout.attempts.last().map_or(1, |l| l.seq.saturating_add(1)),
             scores: AttemptScores::None,
             outcome,
             duration_seconds: None,
@@ -369,12 +373,18 @@ impl Bracket {
 
     /// `reopen_bout`, then both sides are `Withdrawn` and the parent slot `Vacant`, so the next
     /// opponent gets a walkover when known. Should a later revert put someone in one of these
-    /// slots, the other side is beaten as `OpponentDisqualified`.
+    /// slots, the other side is beaten as `OpponentDisqualified`. An unplayed bout dropped and made
+    /// again along the way keeps its number (ruling P22).
     pub fn disqualify_both(
         &mut self,
         key: BoutKey,
         cause: RevertCause,
     ) -> Result<Vec<BoutKey>, BracketError> {
+        let numbers: BTreeMap<BoutKey, u32> = self
+            .bouts
+            .iter()
+            .map(|(&bout, stored)| (bout, stored.number))
+            .collect();
         let reverted = self.reopen_bout(key, cause)?;
         let sides = self
             .pair_slots(key)
@@ -396,7 +406,24 @@ impl Bracket {
         self.derive_walkovers();
         self.sync_bouts();
         self.settle_withdrawals();
+        self.restore_numbers(&numbers);
         Ok(reverted)
+    }
+
+    /// Gives each bout still here its old number; a bout that has taken it meanwhile swaps, so
+    /// numbers stay unique.
+    fn restore_numbers(&mut self, numbers: &BTreeMap<BoutKey, u32>) {
+        for (key, &number) in numbers {
+            let Some(current) = self.bouts.get(key).map(|bout| bout.number) else {
+                continue;
+            };
+            if let Some(taken) = self.bouts.values_mut().find(|b| b.number == number) {
+                taken.number = current;
+            }
+            if let Some(bout) = self.bouts.get_mut(key) {
+                bout.number = number;
+            }
+        }
     }
 
     fn revert_with_later_bouts(
@@ -641,20 +668,19 @@ impl Bracket {
     }
 
     fn retract(&mut self, key: BoutKey) {
-        match key.sides() {
-            Some([red, blue]) => {
-                self.set_outcomes(
-                    key,
-                    [
-                        self.outcome_before_bout(red),
-                        self.outcome_before_bout(blue),
-                    ],
-                );
-                if let Some(parent) = red.parent() {
-                    self.set_slot(parent, Slot::EMPTY);
-                }
+        if key == BoutKey::ThirdPlace {
+            self.set_outcomes(key, [Outcome::None, Outcome::None]);
+        } else if let Some([red, blue]) = key.sides() {
+            self.set_outcomes(
+                key,
+                [
+                    self.outcome_before_bout(red),
+                    self.outcome_before_bout(blue),
+                ],
+            );
+            if let Some(parent) = red.parent() {
+                self.set_slot(parent, Slot::EMPTY);
             }
-            None => self.set_outcomes(key, [Outcome::None, Outcome::None]),
         }
         self.settle_after_result(key);
     }
@@ -706,18 +732,15 @@ impl Bracket {
 
     /// Red first.
     fn set_outcomes(&mut self, key: BoutKey, outcomes: [Outcome; 2]) {
-        match key.sides() {
-            Some(sides) => {
-                for (r, outcome) in sides.into_iter().zip(outcomes) {
-                    if let Ok(slot) = self.slot(r) {
-                        let entrant = slot.entrant;
-                        self.set_slot(r, Slot { entrant, outcome });
-                    }
-                }
+        if key == BoutKey::ThirdPlace {
+            for (slot, outcome) in self.third_place.iter_mut().flatten().zip(outcomes) {
+                slot.outcome = outcome;
             }
-            None => {
-                for (slot, outcome) in self.third_place.iter_mut().flatten().zip(outcomes) {
-                    slot.outcome = outcome;
+        } else {
+            for (r, outcome) in key.sides().into_iter().flatten().zip(outcomes) {
+                if let Ok(slot) = self.slot(r) {
+                    let entrant = slot.entrant;
+                    self.set_slot(r, Slot { entrant, outcome });
                 }
             }
         }
@@ -778,6 +801,23 @@ mod tests {
 
     fn two_entrants() -> Bracket {
         filled(1, 2)
+    }
+
+    #[test]
+    fn decide_takes_the_seq_after_the_last_attempt_not_after_the_count() {
+        let mut b = two_entrants();
+        let key = pair(1, 0);
+        b.record_attempt(key, manual(2, AttemptOutcome::Tie))
+            .unwrap();
+        b.decide(key, Side::Red, WinMethod::ManualEntry).unwrap();
+        let seqs: Vec<u8> = b
+            .bout(key)
+            .unwrap()
+            .attempts
+            .iter()
+            .map(|a| a.seq)
+            .collect();
+        assert_eq!(seqs, vec![2, 3]);
     }
 
     fn drawn(n: i64, mode: DrawMode) -> Bracket {
