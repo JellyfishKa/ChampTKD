@@ -19,13 +19,20 @@
 7. Traditional: about 0.9 s after each autostop the judge-5 cell of a non-zeroed side blips to `61h` for about 100 ms (`05-trad` 8.178, 102.838, 190.477, 197.787, 252.378). Cause unknown; hardware item H10.
 8. Team tul at stage 1: the result frame stays at 0:00, not 0:03, and judges 4 and 5 read `62h` on both sides though nobody pressed (`06-team` 319.764). Cards must come from the last stage frame, never from a result frame. Hardware item H11.
 9. Team: at a fight's end the tally cell can drop to 00 for 0.6 s before showing the new value (`06-team` 220.497 to 221.105). Task 5 holds it for the display. `rules::tally_jump` already refuses the false `+4` on the return: a jump counts only at a new high of its fight, so Task 7 adds no second guard.
-10. After a clear in team mode the idle frame reads 2:00, round 2 or 1:00, round 2, and the next run still goes at 1:00 (`06-team` 63.439 to 69.582, 252.040). Idle frames cannot prove team or sparring. Task 4 ranks the program's bout above them; hardware item H15.
+10. After a clear in team mode the idle frame reads 2:00, round 2 or 1:00, round 2, and the next run still goes at 1:00 (`06-team` 63.439 to 69.582, 252.040). Idle frames cannot prove team or sparring. Task 4 ranks the program's bout above them; hardware item H15. In the program a team clear is a fresh board (owner's answer).
 11. `TeamTally.draws` has no cell on the device. `derive_team_match` already compares red and blue only for `TeamTallyDiffersFromDevice`.
 12. A tul sum can equal a start byte: 17.6 is `B0h`, 17.8 `B2h`, 18.2 `B6h`, 18.8 `BCh`, all even and reachable by the 0.5 button, and the checksum can be `B0h` too. The recordings did not hit one (the highest in the logs is `BEh`), so the parser test builds them. The old program's parser resets on such a byte; ours must not.
 13. In cp1251 `і` is `B3h`, `І` is `B2h`, `ґ` is `B4h`. A competitor's name with `і` would end a naive `B1` early, and a bout number of 179 likewise. Task 9 rewrites them.
 14. The device is silent in idle, so "wait for a valid frame" cannot find a freshly powered idle box. Task 10 separates port open from `Connected`.
 15. `Journal::last_state` after a power cycle is the blank power-on frame, not the bout. Task 11 reads the last snapshot before `Link(Restarted)`.
-16. Traditional: Red does not always run first. `05-trad` 101.831 and 251.370 zero Blue on a fresh board, with Red still at 100. The stage 2a engine's `TraditionalStage` starts at `RedReady`. The tracker and `derive_tul` read which side is zeroed from the cards and assume no order. Question O6.
+16. Traditional: Red first is the rule (owner's answer: «всегда выступать красная команда первой»), and the engine's `TraditionalStage` starts at `RedReady`. `05-trad` 101.831 and 251.370 zero Blue on a fresh board with Red still at 100: that stays a device fact, unexplained. So the tracker and `derive_tul` read both sides from the frames and do not infer who ran.
+
+**The owner's answers of 2026-11-06 that shape this plan** (`docs/legacy/09-judging-rules.md`, items 10 to 20):
+
+- Tul always needs 5 handsets (Task 7b). A phone app may stand in later; that is out of scope.
+- Power cut: the scores, penalties, round and kind come back from the journal, and the operator is asked to set the time (Task 11).
+- Team: the after-fight display uses `FightResult::judge_differences`, the effective cards of the voting judges, Red minus Blue. The owner said «думаю», so this may be revisited. A team clear is a fresh board.
+- Third warning: «тут уже председатель сам останавливает, как только хотя бы 1 из них получил 3 и присуждает победу». The engine's `outcome()` is set at that moment and its phase does not change; the device's clock keeps running until `Stop`, as recorded (`03-sparring-5`). `Prompt::DisqualifyNow` from `rules::derive` is the operator's prompt, on the running frame, with the warning count. Stage 3 shows it plainly: the bout is decided, press Stop. While that loss holds, the winner's penalty over the limit stays refused.
 
 ## Global Constraints
 
@@ -745,7 +752,7 @@ fn tied_final() -> Feed {
 - Modify: `crates/champ-rachok/src/tracker.rs`, `crates/champ-bout/src/rules.rs`
 
 **Interfaces:**
-- Consumes: `decide_tul`, `tul_votes`, `TUL_TIEBREAK_COUNTS_ALONE`.
+- Consumes: `decide_tul`, `tul_votes`. A tie-break counts alone (owner's answer; the engine's `tul::prepare_another_tul`).
 - Produces in `champ_bout::rules`, pure, snapshots only, next to `derive`:
 
 ```rust
@@ -767,7 +774,7 @@ pub struct TulMeeting { pub attempts: Vec<TulAttempt>, pub winner: Option<Side>,
 pub fn derive_tul(setup: &BoutSetup, states: &[BoutState]) -> TulMeeting;
 ```
 
-and `Prompt` gains `TulTotalDiffersFromDevice { judge: JudgeId, device: u16, computed: u16 }` and `TulJudgeUnchanged { judge: JudgeId }` (Task 7b).
+and `Prompt` gains `TulTotalDiffersFromDevice { judge: JudgeId, device: u16, computed: u16 }`.
 
 **How stage 3 gets the first tul's cards (question 11).** The stage is in the seconds field. `0:01` first tul, `0:02` second, `0:03` result, `0:00` cleared. The journal holds every snapshot. The cards of a performance are the **last** snapshot of its attempt whose timer shows that stage, because a restart of the stage (`DD` at the last stage, `04-tul-2` 143.0) goes back to 100 and a stage start shows an all-zero board first; the last one is the true one. The sum per judge is added from those cards, not read from the result frame, because the device's 0:03 total shows judge 5 as 00 (`04-tul-2` 144.972) and team tul's result frame holds cells no one pressed (`06-team` 319.764). The result frame is used for one thing: judges 1 to 4 are compared with the computed sums and a difference raises `TulTotalDiffersFromDevice`. Stage 3 calls `Journal::derived_tul()`, added here next to `derived_team_match`, and never parses frames.
 
@@ -777,7 +784,7 @@ Tracker rules for tul-like modes:
 - `flags.main_timer_running` is true at stages 1 and 2 and false at 0:00 and 0:03, as in the engine; bits 1 and 2 do not blink here.
 - Seconds outside 0 to 3 in `Tul` or `TeamTul` (`02-modes` 190.609 shows 0:30, a passing `F` key) are treated as stage 0.
 - `TeamTul`: a `DC` sound followed by 0:00 with a non-zero board is the result frame; the timer goes out as 0:03, as the engine shows in every case. The clear that follows is all zero. The press counters never reach a state.
-- `TraditionalSparring`: `timer` is count-up seconds; running by the bit toggling or the time changing, as in Task 4; `round` the attempt. `derive_tul` reads a traditional attempt as one board: a side all zero after being non-zero with the other not is a decided loss by time (`05-trad` 7.107 for Red, votes 0-0-5; 101.831 for Blue on a fresh board, votes 5-0-0); both all zero is `another_tul_due` (338.527, votes 0-5-0); otherwise `winner` stays `None` and the result needs the journal's `WinnerConfirmed`, as the engine's restore does. Neither the tracker nor `derive_tul` assumes which side runs first. Times above 75 are not expected and are passed through.
+- `TraditionalSparring`: `timer` is count-up seconds; running by the bit toggling or the time changing, as in Task 4; `round` the attempt. `derive_tul` reads a traditional attempt as one board: a side all zero after being non-zero with the other not is a decided loss by time (`05-trad` 7.107 for Red, votes 0-0-5; 101.831 for Blue on a fresh board, votes 5-0-0); both all zero is `another_tul_due` (338.527, votes 0-5-0); otherwise `winner` stays `None` and the result needs the journal's `WinnerConfirmed`, as the engine's restore does. Red first is the rule, but neither the tracker nor `derive_tul` infers who ran: both sides are read from the frames. Times above 75 are not expected and are passed through.
 
 - [ ] **Step 1: Write the failing tests**. In `rules.rs`, invented values shaped like `04-tul-2`:
 
@@ -835,7 +842,7 @@ fn board(seconds: u8, attempt: u8, red: [u8; 5], blue: [u8; 5]) -> BoutState {
     let trad = BoutSetup::sparring(ROUND_PRESETS[0]).with_mode(Mode::TraditionalSparring);
     let at = |red, blue| { let mut s = board(75, 1, red, blue); s.mode = Mode::TraditionalSparring; s };
     assert_eq!(derive_tul(&trad, &[at([100; 5], [100; 5]), at([0; 5], [100; 5])]).winner, Some(Side::Blue));
-    // Blue zeroed first on a fresh board: no order is assumed (05-trad 101.831).
+    // Blue zeroed with Red untouched on a fresh board: read from the frames (05-trad 101.831).
     assert_eq!(derive_tul(&trad, &[at([100; 5], [100; 5]), at([100; 5], [0; 5])]).winner, Some(Side::Red));
     let both = derive_tul(&trad, &[at([100; 5], [100; 5]), at([0; 5], [0; 5])]);
     assert_eq!(both.winner, None); assert!(both.another_tul_due);
@@ -1051,14 +1058,14 @@ Known differences that `assert_conforms` strips and lists by name, with the reas
 
 **Interfaces:**
 - Consumes: `derive`, `derive_tul`.
-- Produces: `Prompt::TulJudgeUnchanged { judge }` raised by `derive_tul`.
+- Produces: nothing new in `champ-bout`. Stage 3's message for tul with fewer than 5 handsets.
 
 Decisions:
 
 - Judge numbers in frames follow assignment order, not handset position. The program says "судья N" in that order and nothing maps a number to a chair. Stage 3 shows the assignment order on "Проверка оборудования".
 - Sparring with 4 handsets is the normal case and needs nothing: `VOTING_JUDGES` is 1 to 4, and cell 5 is forced to 0 in the state.
 - Sparring with fewer than 4 assigned: a judge with no handset stays at 0 on both sides and reads as a draw vote, which is what the device's own votes do. No special case.
-- Tul with fewer than 5 handsets: **the frame carries no presence.** The absent judge's cell stays at 100 on both sides for the whole attempt, so the rules layer sees a draw vote from that card, and two tuls sum to 200 and 200. The result is computed, never blocked: 4 judges can still give a win with 2 or more votes. `derive_tul` raises `TulJudgeUnchanged` for a judge whose cell never left 100 on either side while another judge's did, so the operator sees it and the chair can decide. Whether a card with no judge may count as a draw is the owner's call, question O1.
+- Tul requires 5 handsets, owner's answer: «всегда делается под 5 пультов». With fewer present stage 3 shows a plain message, "Для туля нужны 5 пультов". **The frame carries no presence**, so the count comes from the assignment on "Проверка оборудования", not from the adapter, and `derive_tul` has no case for an absent judge. A phone app may stand in for a handset later; it is out of scope here.
 
 - [ ] **Step 1: Write the failing tests**:
 
@@ -1076,29 +1083,12 @@ Decisions:
     let mut f = Feed::new(); f.frame(brk, 0);
     assert_eq!(f.last().red.points[4], 0);
 }
-#[test] fn tul_with_an_absent_handset_is_a_draw_card_and_a_prompt() {
-    let tul = BoutSetup::sparring(ROUND_PRESETS[0]).with_mode(Mode::Tul);
-    let states = [
-        board(1, 1, [100; 5], [100; 5]),
-        board(1, 1, [100, 90, 90, 90, 100], [90, 100, 100, 100, 100]),
-        board(3, 1, [100, 90, 90, 90, 0], [90, 100, 100, 100, 0]),
-    ];
-    let m = derive_tul(&tul, &states);
-    assert_eq!(m.attempts[0].votes, Votes { red: 1, draw: 1, blue: 3 });
-    assert_eq!(m.winner, Some(Side::Blue));
-    assert!(m.prompts.contains(&Prompt::TulJudgeUnchanged { judge: JudgeId::new(5).unwrap() }));
-}
-#[test] fn all_judges_unchanged_is_no_prompt() {
-    let tul = BoutSetup::sparring(ROUND_PRESETS[0]).with_mode(Mode::Tul);
-    let states = [board(1, 1, [100; 5], [100; 5]), board(3, 1, [100, 100, 100, 100, 0], [100, 100, 100, 100, 0])];
-    assert!(derive_tul(&tul, &states).prompts.is_empty());
-}
 ```
 
-- [ ] **Step 2: Run to verify failure** — the prompt does not exist yet.
-- [ ] **Step 3: Implement** `TulJudgeUnchanged`.
+- [ ] **Step 2: Run** — they pass on what Tasks 4 to 6 built; a failure is a bug there.
+- [ ] **Step 3: Note the message for stage 3** in `crates/champ-rachok/README.md` or the crate docs: tul with fewer than 5 assigned handsets shows "Для туля нужны 5 пультов".
 - [ ] **Step 4: Run to verify pass** — `cargo test -p champ-rachok -p champ-bout`.
-- [ ] **Step 5: Commit** — `feat(rachok): four or five handsets, absent judge reported in tul`
+- [ ] **Step 5: Commit** — `feat(rachok): four handsets in sparring, tul needs five`
 
 ---
 
@@ -1466,8 +1456,10 @@ impl Journal {
     pub fn derived_tul(&self) -> Option<TulMeeting>;
 }
 impl ManualDevice {
-    /// Primary path after a power cut: the same setup, the bout's last state, paused, first-tul cards
-    /// in the engine's memory. None before a setup.
+    /// Primary path after a power cut: the same setup; the scores, penalties, round and kind of the
+    /// bout's last state, paused; first-tul cards in the engine's memory. The last journalled time
+    /// stands on the board as the starting value of the time the operator is asked to set
+    /// (`Edit::Timer`). None before a setup.
     pub fn take_over(journal: &Journal) -> Option<Result<ManualDevice, SetupError>>;
 }
 impl Engine {
@@ -1490,9 +1482,9 @@ impl Engine {
 
 In progress means: a timer running, or stopped with time left, or a break, or a tied wait, or a tul stage 1 or 2. The mode falling back to `Sparring` from a tul or team bout with no idle between is part of the same case. After `Lost` the rule is the same: `Connected`, then `Restarted`. The frame does not depend on the box's preset: a power cut always shows 2:00, round 2, and a clear can read the same on any preset (`06-team` 63.439, after a 1:00 fight), so a clear is told by the table, not by the frame. `СБРОС` on the panel was not recorded; if it also clears with no `D4`, the operator gets the same prompt, which costs a press, never a result. Hardware item H13.
 
-**Path.** Stage 3 sees `Restarted`, keeps the journal, and offers: "Прибор перезапустился. Продолжить бой вручную с последнего состояния". `ManualDevice::take_over` restores `state_before_restart`, paused, and in a tul seeds the first performance from the journal, as `restored_deduction`, so the engine's sums are right. The manual device's states go on into the same journal, and `derive` and `derive_tul` read them as usual. The device's preset also resets, so a later bout on the box needs `F1` again; `setup_differences` will say so.
+**Path.** Owner's answer: «восстановить все с того положения, с которого все закончилось (хотя бы баллы, а по времени - будем просить проставить то или иное время)». Stage 3 sees `Restarted`, keeps the journal, and offers: "Прибор перезапустился. Продолжить бой вручную с последнего состояния". `ManualDevice::take_over` restores the scores, penalties, round and kind from `state_before_restart`, paused, and in a tul seeds the first performance from the journal, as `restored_deduction`, so the engine's sums are right. Stage 3 then asks the operator to set the time, offering the last journalled time as the starting value, and sends it as `Edit::Timer`; the bout finishes in manual mode. A take-over in traditional sparring goes back to Red's run unless both sides are at zero, as the engine's restore does: a snapshot holds no stage. The manual device's states go on into the same journal, and `derive` and `derive_tul` read them as usual. The device's preset also resets, so a later bout on the box needs `F1` again; `setup_differences` will say so.
 
-**`B2`.** `Capabilities.accepts_restore` is `DEVICE_APPLIES_RESTORE`, false, until check 1 has run. `command(RestoreState)` returns `Err(DeviceError::Unsupported)`, and the frame is never sent. With the const true: `encode_restore`, written once while nothing runs, and the next frames compared with what was sent; a mismatch keeps the fallback. That one const is the only switch. The firmware analysis says it applies only when the time differs, so the path is short, but it is written now with its tests so that check 1 is a one-line change.
+**`B2`.** It stays unverified, and the path above works when the device does not accept it. `Capabilities.accepts_restore` is `DEVICE_APPLIES_RESTORE`, false, until check 1 has run. `command(RestoreState)` returns `Err(DeviceError::Unsupported)`, and the frame is never sent. With the const true: `encode_restore`, written once while nothing runs, and the next frames compared with what was sent; a mismatch keeps the fallback. That one const is the only switch. The firmware analysis says it applies only when the time differs, so the path is short, but it is written now with its tests so that check 1 is a one-line change.
 
 - [ ] **Step 1: Write the failing tests**. In `tracker.rs`:
 
@@ -1565,6 +1557,22 @@ In `journal.rs` and `manual.rs`:
     assert_eq!(m.engine().state().red.points[0], 4);
     assert_eq!(m.engine().state().timer, ClockTime { minutes: 1, seconds: 20 });
     assert!(matches!(m.engine().phase(), Phase::Paused { .. } | Phase::Ready));
+}
+#[test] fn take_over_brings_back_penalties_and_kind_and_takes_the_time_the_operator_sets() {
+    let mut j = Journal::new(); j.record_setup(UnixMillis(0), BoutSetup::sparring(ROUND_PRESETS[0]));
+    let mut mid = BoutState::blank(Mode::Sparring); mid.timer = ClockTime { minutes: 0, seconds: 40 }; mid.round = 2;
+    mid.round_kind = RoundKind::Extra; mid.red.points[0] = 4; mid.red.remarks = 2; mid.blue.warnings = 1;
+    j.record_snapshot(UnixMillis(1), mid);
+    j.record_link(UnixMillis(2), LinkEvent::Restarted);
+    j.record_snapshot(UnixMillis(2), BoutState::blank(Mode::Sparring));
+    let mut m = ManualDevice::take_over(&j).unwrap().unwrap();
+    let state = m.engine().state();
+    assert_eq!((state.round, state.round_kind), (2, RoundKind::Extra));
+    assert_eq!((state.red.points[0], state.red.remarks, state.blue.warnings), (4, 2, 1));
+    assert_eq!(state.timer, ClockTime { minutes: 0, seconds: 40 }); // the starting value offered
+    let set = ClockTime { minutes: 0, seconds: 30 };
+    m.act(ManualAction::Edit(Edit::Timer(set)), Ticks(0)).unwrap();
+    assert_eq!(m.engine().state().timer, set);
 }
 #[test] fn take_over_in_a_second_tul_keeps_the_first() {
     let tul = BoutSetup::sparring(ROUND_PRESETS[0]).with_mode(Mode::Tul).with_tuls(2);
@@ -1724,11 +1732,8 @@ Every open device value has a named default; changing one is a one-line edit.
 
 **The owner's call**
 
-- O1. Tul with fewer than 5 handsets. Decided for now: the absent judge's card counts as a draw vote and the operator gets `TulJudgeUnchanged`; nothing blocks. The rules assume five. Is that what a short-handed mat should do, or should the operator enter a card?
-- O2. After a power cut the primary path finishes the bout in manual mode on the laptop, and the box stays out of that bout. Today judges re-enter on the box. If the owner prefers re-entry on the box with the program following, the prompt offers it and the journal continues; manual mode is the default only.
 - O3. Names on the line: `name`, line feed, `club`, cut to 20 bytes, as the old program did. The box has no text display we know of, so this only matters if something reads it back. Keep, or send the name alone?
 - O5. About 1.2 MB of anonymised recordings enter the repository as fixtures. They hold no names and no absolute time, and a test scans them. If that is too much to keep in history, `05-trad` can be cut to its three decisions, about 60 KB; the golden tests already use only those windows.
-- O6. Traditional sparring: which side runs first, and can it be either? `05-trad` 101.831 and 251.370 zero Blue on a fresh board with Red untouched, so frames do not show Red always first. The adapter assumes no order. The engine does: its `TraditionalStage` starts at `RedReady`, so manual mode and the emulator would need changing if either side may start, including a take-over in the middle of a traditional bout.
 
 ## Done when
 
