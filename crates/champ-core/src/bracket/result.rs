@@ -285,6 +285,7 @@ impl Bracket {
         if winner.is_some() {
             self.retract(key);
         }
+        self.renumber_bouts();
         Ok(())
     }
 
@@ -1075,6 +1076,33 @@ mod tests {
         b.record_attempt(k, manual(1, AttemptOutcome::Tie)).unwrap();
         b.undo_last_attempt(k).unwrap();
         assert_eq!(b, fresh);
+    }
+
+    #[test]
+    fn undo_of_a_tie_renumbers_once_nothing_is_played() {
+        let mut b = Bracket::empty(3);
+        for (position, i) in [(0, 1), (1, 2), (2, 3), (4, 4), (5, 5)] {
+            b.place_entrant(s(3, position), e(i)).unwrap();
+        }
+        let (a, middle, c) = (pair(3, 0), pair(3, 1), pair(3, 2));
+        let number = |b: &Bracket, key| b.bout(key).unwrap().number;
+        assert_eq!((number(&b, a), number(&b, c)), (1, 2));
+
+        b.record_attempt(c, manual(1, AttemptOutcome::Tie)).unwrap();
+        assert_eq!(b.add_entrant(e(6)), Ok(s(3, 3)));
+        assert_eq!(
+            number(&b, middle),
+            3,
+            "canonical 2 is taken by the tied bout"
+        );
+        assert_eq!(number(&b, c), 2, "numbers hold while a bout is played");
+
+        b.undo_last_attempt(c).unwrap();
+        assert!(!b.has_played_bouts());
+        assert_eq!(
+            (number(&b, a), number(&b, middle), number(&b, c)),
+            (1, 2, 3)
+        );
     }
 
     #[test]
