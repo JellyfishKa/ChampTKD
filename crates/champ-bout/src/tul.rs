@@ -388,7 +388,8 @@ fn clear_stage(e: &mut Engine) {
 }
 
 /// 04-tul-1 102.9: the votes follow the board. In the wait for another tul they are the result's, and
-/// a typed cell does not reopen it.
+/// a typed cell of a side not out of time does not reopen it; one of a side out of time decides again
+/// (`traditional::redecides_on_typed_score`).
 pub(crate) fn votes_follow_the_board(e: &mut Engine) {
     if e.phase != Phase::Awaiting(Awaiting::AnotherTul) {
         e.state.votes = tul_votes(
@@ -463,8 +464,12 @@ pub(crate) fn conclude_restored(e: &mut Engine, was_running: bool) {
     }
     match disqualified {
         Some(winner) => disqualify(e, winner.other(), WinBy::Disqualification),
-        // A traditional board at zero on both sides is the tie itself, whatever its votes say.
+        // A traditional board at zero on both sides is the tie by time itself, whatever its votes say,
+        // so typed cards go on deciding as they do on the engine that saw the runs.
         None if e.state.mode == Mode::TraditionalSparring => {
+            if let Some(run) = e.tul.as_mut() {
+                run.current.time_zeroed = [true; 2];
+            }
             conclude(e, tul_votes(&[0; JUDGE_COUNT], &[0; JUDGE_COUNT]));
         }
         None => conclude(e, e.state.votes),

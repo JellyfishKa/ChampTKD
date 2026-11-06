@@ -60,6 +60,20 @@ pub(crate) fn redecides_on_typed_score(e: &Engine, edit: Edit) -> bool {
             .is_some_and(|run| run.current.out_of_time(side))
 }
 
+/// A wait reached by typing the side out of time level: the other side's cards stand, as they would
+/// in a finished bout, so that it cannot decide on what the operator types next. A tie of two valid
+/// runs has no such side and takes a typed cell as before.
+pub(crate) fn refuses_valid_side_in_the_wait(e: &Engine, edit: Edit) -> bool {
+    let Edit::Points { side, .. } = edit else {
+        return false;
+    };
+    e.state.mode == Mode::TraditionalSparring
+        && e.phase == Phase::Awaiting(Awaiting::AnotherTul)
+        && e.tul.as_ref().is_some_and(|run| {
+            !run.current.out_of_time(side) && run.current.out_of_time(side.other())
+        })
+}
+
 /// `Start`: starts the team on the mat or stops its stopwatch. Anything else (a resume, a finished
 /// bout) is left to the common handling.
 pub(crate) fn on_start(e: &mut Engine, out: &mut Vec<Output>) -> Option<Result<(), IgnoreReason>> {

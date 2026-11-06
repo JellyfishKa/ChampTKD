@@ -758,15 +758,13 @@ mod tests {
         tk(&mut m, TkButton::Pause);
         assert_eq!(end_cues(&tk(&mut m, TkButton::Start)), 0);
         assert_eq!(m.engine().phase(), Phase::Running);
-        // The tul-like modes.
-        for mode in [Mode::Tul, Mode::TeamTul, Mode::TraditionalSparring] {
-            let setup = BoutSetup::sparring(ROUND_PRESETS[0]).with_mode(mode);
-            let mut m = ManualDevice::new(setup).unwrap();
-            start(&mut m, 0);
-            run_for(&mut m, 3_000);
-            assert_eq!(end_cues(&type_zero(&mut m)), 0, "{mode:?}");
-            assert_eq!(m.engine().phase(), Phase::Running, "{mode:?}");
-        }
+        // The stopwatch of traditional sparring counts up. Tul and team tul refuse a typed time.
+        let setup = BoutSetup::sparring(ROUND_PRESETS[0]).with_mode(Mode::TraditionalSparring);
+        let mut m = ManualDevice::new(setup).unwrap();
+        start(&mut m, 0);
+        run_for(&mut m, 3_000);
+        assert_eq!(end_cues(&type_zero(&mut m)), 0);
+        assert_eq!(m.engine().phase(), Phase::Running);
     }
 
     // ---- a card corrected after the horn ----
@@ -1237,6 +1235,166 @@ mod tests {
     }
 
     #[test]
+    fn a_side_never_zeroed_cannot_decide_through_the_wait() {
+        for (out, valid, mut m) in [
+            (Side::Blue, Side::Red, blue_out_alone()),
+            (Side::Red, Side::Blue, red_out_alone()),
+        ] {
+            for j in 1..=5 {
+                type_cell(&mut m, out, j, 98);
+            }
+            assert_tied(&m, tally_of(0, 5, 0));
+            for j in 1..=2 {
+                assert_eq!(edit(&mut m, cell(valid, j, 50)), Err(EditError::Finished));
+            }
+            assert_eq!(m.engine().state().side(valid).points, [98; 5]);
+            type_cell(&mut m, out, 1, 98);
+            assert_tied(&m, tally_of(0, 5, 0));
+        }
+    }
+
+    #[test]
+    fn a_plain_tie_of_valid_runs_takes_a_typed_cell_as_before() {
+        let mut m = traditional();
+        traditional_run(&mut m, 60);
+        traditional_run(&mut m, 60);
+        assert_tied(&m, tally_of(0, 5, 0));
+        type_cell(&mut m, Side::Red, 1, 90);
+        assert_tied(&m, tally_of(0, 5, 0));
+    }
+
+    #[test]
+    fn a_typed_score_on_a_tie_break_attempt_with_both_out_again() {
+        let mut m = both_out();
+        tk(&mut m, TkButton::Start);
+        traditional_run(&mut m, 59);
+        traditional_run(&mut m, 59);
+        assert_tied(&m, tally_of(0, 5, 0));
+        assert_eq!(m.engine().state().round, 2);
+        type_cell(&mut m, Side::Blue, 1, 90);
+        assert_tied(&m, tally_of(0, 4, 1));
+        type_cell(&mut m, Side::Blue, 2, 90);
+        assert_decided(&m, Side::Blue, tally_of(0, 3, 2));
+        type_cell(&mut m, Side::Red, 1, 95);
+        assert_tied(&m, tally_of(1, 3, 1));
+        assert_eq!(m.engine().state().round, 2);
+    }
+
+    // ---- a restored tie by time ----
+
+    fn restore(m: &mut ManualDevice, frame: BoutState) {
+        m.command(DeviceCommand::RestoreState(frame)).unwrap();
+    }
+
+    fn the_typed_sequence_decides(m: &mut ManualDevice) {
+        assert_tied(m, tally_of(0, 5, 0));
+        type_cell(m, Side::Blue, 1, 90);
+        assert_tied(m, tally_of(0, 4, 1));
+        type_cell(m, Side::Blue, 2, 90);
+        assert_decided(m, Side::Blue, tally_of(0, 3, 2));
+        type_cell(m, Side::Red, 1, 95);
+        assert_tied(m, tally_of(1, 3, 1));
+        type_cell(m, Side::Red, 2, 95);
+        assert_decided(m, Side::Red, tally_of(2, 3, 0));
+    }
+
+    #[test]
+    fn a_tie_restored_on_a_new_engine_decides_again_on_typed_cards() {
+        let frame = both_out().engine().state().clone();
+        let mut m = traditional();
+        restore(&mut m, frame);
+        the_typed_sequence_decides(&mut m);
+    }
+
+    #[test]
+    fn a_tie_restored_on_the_same_engine_after_typing_gives_the_same() {
+        let mut m = both_out();
+        let frame = m.engine().state().clone();
+        type_cell(&mut m, Side::Blue, 1, 90);
+        restore(&mut m, frame);
+        assert_eq!(m.engine().state().blue.points, [0; 5]);
+        the_typed_sequence_decides(&mut m);
+    }
+
+    #[test]
+    fn start_clears_a_restored_tie() {
+        let frame = both_out().engine().state().clone();
+        let mut m = traditional();
+        restore(&mut m, frame);
+        type_cell(&mut m, Side::Blue, 1, 90);
+        tk(&mut m, TkButton::Start);
+        assert_eq!(m.engine().phase(), Phase::Ready);
+        assert_eq!(m.engine().state().round, 2);
+        assert_eq!(m.engine().state().blue.points, [100; 5]);
+        traditional_run(&mut m, 60);
+        deduct(&mut m, Side::Blue, 1..=2);
+        traditional_run(&mut m, 60);
+        assert_decided(&m, Side::Red, tally_of(2, 3, 0));
+        assert_eq!(
+            edit(&mut m, cell(Side::Blue, 1, 99)),
+            Err(EditError::Finished)
+        );
+    }
+
+    #[test]
+    fn a_partly_typed_tie_or_one_side_at_zero_goes_back_to_reds_run_and_the_operator_ends_it() {
+        let mut partly = both_out();
+        type_cell(&mut partly, Side::Blue, 1, 90);
+        for frame in [
+            partly.engine().state().clone(),
+            blue_out_alone().engine().state().clone(),
+        ] {
+            let mut m = traditional();
+            restore(&mut m, frame);
+            assert_eq!(m.engine().phase(), Phase::Ready);
+            assert_eq!(
+                m.engine().tul().unwrap().traditional,
+                Some(crate::traditional::TraditionalStage::RedReady)
+            );
+            assert_eq!(m.engine().outcome(), None);
+            edit(
+                &mut m,
+                Edit::DeclareWinner {
+                    winner: Side::Red,
+                    by: WinBy::Operator,
+                },
+            )
+            .unwrap();
+            assert_eq!(m.engine().outcome(), won(Side::Red, WinBy::Operator));
+        }
+    }
+
+    // ---- the clock of tul and team tul is the stage ----
+
+    #[test]
+    fn a_typed_timer_is_refused_in_tul_and_team_tul() {
+        for mode in [Mode::Tul, Mode::TeamTul] {
+            let setup = BoutSetup::sparring(ROUND_PRESETS[0])
+                .with_mode(mode)
+                .with_tuls(2);
+            let mut m = ManualDevice::new(setup).unwrap();
+            for running in [false, true] {
+                if running {
+                    start(&mut m, 0);
+                }
+                let before = m.engine().clone();
+                for seconds in [0, 2, 3, 60] {
+                    let time = ClockTime {
+                        minutes: 0,
+                        seconds,
+                    };
+                    assert_eq!(
+                        edit(&mut m, Edit::Timer(time)),
+                        Err(EditError::TimerIsTheStage),
+                        "{mode:?}"
+                    );
+                }
+                assert_eq!(m.engine(), &before);
+            }
+        }
+    }
+
+    #[test]
     fn a_journal_of_typed_scores_replays_and_drives_the_same_bout() {
         struct Recorder {
             device: ManualDevice,
@@ -1343,8 +1501,6 @@ mod tests {
         let setups = [
             BoutSetup::sparring(ROUND_PRESETS[0]),
             BoutSetup::sparring(TEAM_ROUND_PRESETS[0]).with_mode(Mode::TeamSparring),
-            BoutSetup::sparring(ROUND_PRESETS[0]).with_mode(Mode::Tul),
-            BoutSetup::sparring(ROUND_PRESETS[0]).with_mode(Mode::TeamTul),
         ];
         for setup in setups {
             let mode = setup.mode;

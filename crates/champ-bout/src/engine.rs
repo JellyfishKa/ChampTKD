@@ -166,6 +166,8 @@ pub enum EditError {
     CellShowsTally,
     #[error("the fight on the board is closed and in the tally")]
     FightClosed,
+    #[error("the timer of tul and team tul shows the stage")]
+    TimerIsTheStage,
 }
 
 /// The highest performance number an operator may set in the tul-like modes (tie-breaks go past
@@ -309,7 +311,9 @@ impl Engine {
     /// leaves the votes as they are.
     pub fn edit(&mut self, edit: Edit) -> Result<Vec<Output>, EditError> {
         let redecides = traditional::redecides_on_typed_score(self, edit);
-        if self.phase == Phase::Finished && !redecides {
+        if (self.phase == Phase::Finished && !redecides)
+            || traditional::refuses_valid_side_in_the_wait(self, edit)
+        {
             return Err(EditError::Finished);
         }
         self.check_edit(edit)?;
@@ -385,6 +389,10 @@ impl Engine {
             return Err(EditError::FightClosed);
         }
         match edit {
+            // `is_last_stage` reads the stage from this clock: a typed time would move it.
+            Edit::Timer(_) if matches!(self.state.mode, Mode::Tul | Mode::TeamTul) => {
+                return Err(EditError::TimerIsTheStage);
+            }
             Edit::Points { judge, .. }
                 if self.state.mode == Mode::TeamSparring
                     && !decision::VOTING_JUDGES.contains(&judge) =>
@@ -405,10 +413,8 @@ impl Engine {
                 }
                 let limit = if self.state.flags.in_break {
                     self.setup.break_seconds
-                } else if self.state.mode.is_tul_like()
-                    || self.state.round_kind == RoundKind::FirstTechnical
-                {
-                    // These boards show no round length.
+                } else if self.state.round_kind == RoundKind::FirstTechnical {
+                    // This board shows no round length.
                     return Ok(());
                 } else {
                     self.round_seconds_current

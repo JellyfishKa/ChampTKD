@@ -33,6 +33,7 @@
 - Power cut: the scores, penalties, round and kind come back from the journal, and the operator is asked to set the time (Task 11).
 - Team: the after-fight display uses `FightResult::judge_differences`, the effective cards of the voting judges, Red minus Blue. The owner said «думаю», so this may be revisited. A team clear is a fresh board.
 - Third warning: «тут уже председатель сам останавливает, как только хотя бы 1 из них получил 3 и присуждает победу». The engine's `outcome()` is set at that moment and its phase does not change; the device's clock keeps running until `Stop`, as recorded (`03-sparring-5`). `Prompt::DisqualifyNow` from `rules::derive` is the operator's prompt, on the running frame, with the warning count. Stage 3 shows it plainly: the bout is decided, press Stop. While that loss holds, the winner's penalty over the limit stays refused.
+- Typed score in traditional sparring: «Разрешить». The engine decides again after each typed card of a side out of time. `WinnerConfirmed` stays a journal fact while the engine re-decides, so stage 3 must ask for confirmation again after a typed score moves the outcome.
 
 ## Global Constraints
 
@@ -1054,7 +1055,8 @@ Known differences that `assert_conforms` strips and lists by name, with the reas
 ### Task 7b: Four or five handsets
 
 **Files:**
-- Modify: `crates/champ-rachok/tests/golden.rs`, `crates/champ-rachok/src/tracker.rs` (tests only unless a test fails), `crates/champ-bout/src/rules.rs`
+- Modify: `crates/champ-rachok/tests/golden.rs`, `crates/champ-rachok/src/tracker.rs` (tests only unless a test fails)
+- Create: `crates/champ-rachok/README.md`
 
 **Interfaces:**
 - Consumes: `derive`, `derive_tul`.
@@ -1086,9 +1088,8 @@ Decisions:
 ```
 
 - [ ] **Step 2: Run** — they pass on what Tasks 4 to 6 built; a failure is a bug there.
-- [ ] **Step 3: Note the message for stage 3** in `crates/champ-rachok/README.md` or the crate docs: tul with fewer than 5 assigned handsets shows "Для туля нужны 5 пультов".
-- [ ] **Step 4: Run to verify pass** — `cargo test -p champ-rachok -p champ-bout`.
-- [ ] **Step 5: Commit** — `feat(rachok): four handsets in sparring, tul needs five`
+- [ ] **Step 3: Note the message for stage 3** in `crates/champ-rachok/README.md`: tul with fewer than 5 assigned handsets shows "Для туля нужны 5 пультов".
+- [ ] **Step 4: Commit** — `feat(rachok): four handsets in sparring, tul needs five`
 
 ---
 
@@ -1482,7 +1483,7 @@ impl Engine {
 
 In progress means: a timer running, or stopped with time left, or a break, or a tied wait, or a tul stage 1 or 2. The mode falling back to `Sparring` from a tul or team bout with no idle between is part of the same case. After `Lost` the rule is the same: `Connected`, then `Restarted`. The frame does not depend on the box's preset: a power cut always shows 2:00, round 2, and a clear can read the same on any preset (`06-team` 63.439, after a 1:00 fight), so a clear is told by the table, not by the frame. `СБРОС` on the panel was not recorded; if it also clears with no `D4`, the operator gets the same prompt, which costs a press, never a result. Hardware item H13.
 
-**Path.** Owner's answer: «восстановить все с того положения, с которого все закончилось (хотя бы баллы, а по времени - будем просить проставить то или иное время)». Stage 3 sees `Restarted`, keeps the journal, and offers: "Прибор перезапустился. Продолжить бой вручную с последнего состояния". `ManualDevice::take_over` restores the scores, penalties, round and kind from `state_before_restart`, paused, and in a tul seeds the first performance from the journal, as `restored_deduction`, so the engine's sums are right. Stage 3 then asks the operator to set the time, offering the last journalled time as the starting value, and sends it as `Edit::Timer`; the bout finishes in manual mode. A take-over in traditional sparring goes back to Red's run unless both sides are at zero, as the engine's restore does: a snapshot holds no stage. The manual device's states go on into the same journal, and `derive` and `derive_tul` read them as usual. The device's preset also resets, so a later bout on the box needs `F1` again; `setup_differences` will say so.
+**Path.** Owner's answer: «восстановить все с того положения, с которого все закончилось (хотя бы баллы, а по времени - будем просить проставить то или иное время)». Stage 3 sees `Restarted`, keeps the journal, and offers: "Прибор перезапустился. Продолжить бой вручную с последнего состояния". `ManualDevice::take_over` restores the scores, penalties, round and kind from `state_before_restart`, paused, and in a tul seeds the first performance from the journal, as `restored_deduction`, so the engine's sums are right. In the countdown modes, sparring and team sparring, stage 3 then asks the operator to set the time, offering the last journalled time as the starting value, and sends it as `Edit::Timer`; the bout finishes in manual mode. It does not ask in the others: in tul and team tul the timer is the stage and the engine refuses a typed time (`EditError::TimerIsTheStage`), and in traditional sparring `start_run` zeroes the clock anyway. In traditional sparring a frame with both sides at zero comes back as the tie by time, and typed cards decide as usual. A partly typed tie or a frame with one side at zero cannot be told from the frame: a snapshot holds no stage, so it goes back to `RedReady`, and the operator ends it with `DeclareWinner`. The manual device's states go on into the same journal, and `derive` and `derive_tul` read them as usual. The device's preset also resets, so a later bout on the box needs `F1` again; `setup_differences` will say so.
 
 **`B2`.** It stays unverified, and the path above works when the device does not accept it. `Capabilities.accepts_restore` is `DEVICE_APPLIES_RESTORE`, false, until check 1 has run. `command(RestoreState)` returns `Err(DeviceError::Unsupported)`, and the frame is never sent. With the const true: `encode_restore`, written once while nothing runs, and the next frames compared with what was sent; a mismatch keeps the fallback. That one const is the only switch. The firmware analysis says it applies only when the time differs, so the path is short, but it is written now with its tests so that check 1 is a one-line change.
 
@@ -1583,6 +1584,10 @@ In `journal.rs` and `manual.rs`:
     j.record_link(UnixMillis(3), LinkEvent::Restarted);
     j.record_snapshot(UnixMillis(3), BoutState::blank(Mode::Sparring));
     let mut m = ManualDevice::take_over(&j).unwrap().unwrap();
+    // The timer is the stage here: no time is asked for, and a typed one is refused.
+    let typed = ManualAction::Edit(Edit::Timer(ClockTime { minutes: 0, seconds: 3 }));
+    assert_eq!(m.act(typed, Ticks(0)), Err(EditError::TimerIsTheStage));
+    assert_eq!(m.engine().state().timer.seconds, 2);
     m.act(ManualAction::Press(Input::Timekeeper(TkButton::Stop)), Ticks(0)).unwrap();
     let state = m.engine().state();
     assert_eq!(state.timer.seconds, 3);
