@@ -396,18 +396,16 @@ impl Bracket {
         Ok(())
     }
 
-    /// Numbers every bout from the canonical order (ruling P9). A pair that is no longer real, such
-    /// as one with a `Vacant` side, keeps its number.
+    /// Numbers every bout from the canonical order (ruling P9). A no-op once any bout is played:
+    /// from then on numbers never change (ruling P22).
     pub fn renumber_bouts(&mut self) {
-        let real = self.real_pairs();
-        let third_place = real.len() as u32 + 1;
-        for (index, key) in real.iter().enumerate() {
-            if let Some(bout) = self.bouts.get_mut(key) {
-                bout.number = index as u32 + 1;
-            }
+        if self.has_played_bouts() {
+            return;
         }
-        if let Some(bout) = self.bouts.get_mut(&BoutKey::ThirdPlace) {
-            bout.number = third_place;
+        for (key, number) in self.canonical_numbers() {
+            if let Some(bout) = self.bouts.get_mut(&key) {
+                bout.number = number;
+            }
         }
     }
 
@@ -490,34 +488,9 @@ impl Bracket {
         })
     }
 
-    /// Creates a `Bout` for each newly complete pair, drops unplayed ones whose pair came apart,
-    /// and renumbers while nothing is played.
+    /// Drops unplayed bouts whose pair came apart, which frees their numbers, then creates a `Bout`
+    /// for each newly complete pair, and renumbers while nothing is played.
     fn sync_bouts(&mut self) {
-        let real = self.real_pairs();
-        let numbered = real
-            .iter()
-            .enumerate()
-            .map(|(index, &key)| (key, index as u32 + 1))
-            .chain(std::iter::once((
-                BoutKey::ThirdPlace,
-                real.len() as u32 + 1,
-            )));
-        let missing: Vec<(BoutKey, u32)> = numbered
-            .filter(|(key, _)| self.pair_complete(*key) && !self.bouts.contains_key(key))
-            .collect();
-        for (key, number) in missing {
-            self.bouts.insert(
-                key,
-                Bout {
-                    key,
-                    number,
-                    attempts: Vec::new(),
-                    team: None,
-                    winner: None,
-                    reverted: Vec::new(),
-                },
-            );
-        }
         let stale: Vec<BoutKey> = self
             .bouts
             .iter()
@@ -527,9 +500,43 @@ impl Bracket {
         for key in stale {
             self.bouts.remove(&key);
         }
-        if !self.has_played_bouts() {
-            self.renumber_bouts();
+        for (key, canonical) in self.canonical_numbers() {
+            if self.pair_complete(key) && !self.bouts.contains_key(&key) {
+                let number = self.free_number(canonical);
+                self.bouts.insert(
+                    key,
+                    Bout {
+                        key,
+                        number,
+                        attempts: Vec::new(),
+                        team: None,
+                        winner: None,
+                        reverted: Vec::new(),
+                    },
+                );
+            }
         }
+        self.renumber_bouts();
+    }
+
+    /// The canonical number if no bout has it, otherwise one past the highest (ruling P22).
+    fn free_number(&self, canonical: u32) -> u32 {
+        let numbers = || self.bouts.values().map(|bout| bout.number);
+        if numbers().any(|number| number == canonical) {
+            numbers().max().map_or(canonical, |highest| highest + 1)
+        } else {
+            canonical
+        }
+    }
+
+    /// Every real pair with its canonical number (ruling P9), then `ThirdPlace` last.
+    fn canonical_numbers(&self) -> Vec<(BoutKey, u32)> {
+        let real = self.real_pairs();
+        let third_place = real.len() as u32 + 1;
+        real.into_iter()
+            .zip(1..)
+            .chain(std::iter::once((BoutKey::ThirdPlace, third_place)))
+            .collect()
     }
 
     /// Canonical order of ruling P9: pairs both of whose subtrees hold an entrant.
@@ -1121,6 +1128,89 @@ mod tests {
         }
         assert_eq!(b.bouts[&pair(2, 0)].number, 5);
         assert_eq!(b.bouts[&pair(2, 1)].number, 6);
+    }
+
+    fn assert_numbers_unique(b: &Bracket) {
+        let numbers: Vec<u32> = b.bouts.values().map(|bout| bout.number).collect();
+        let distinct: BTreeSet<u32> = numbers.iter().copied().collect();
+        assert_eq!(distinct.len(), numbers.len(), "duplicates in {numbers:?}");
+    }
+
+    #[test]
+    fn a_bout_created_after_results_never_takes_a_used_number() {
+        let mut b = Bracket::empty(3);
+        for (p, i) in [(0, 1), (1, 2), (2, 3), (4, 4), (6, 5)] {
+            b.place_entrant(s(3, p), e(i)).unwrap();
+        }
+        assert_eq!(b.bouts[&pair(3, 0)].number, 1);
+        assert_eq!(b.bouts[&pair(2, 1)].number, 3);
+
+        mark_decided(&mut b, pair(3, 0), Side::Red);
+        assert_eq!(b.bouts[&pair(2, 0)].number, 2);
+
+        // Retracts e3's walkover and drops pair (2,0), whose number the new pair (3,1) reuses.
+        b.place_entrant(s(3, 3), e(6)).unwrap();
+        assert!(!b.bouts.contains_key(&pair(2, 0)));
+        assert_eq!(b.bouts[&pair(3, 1)].number, 2);
+
+        // Pair (2,0) comes back: its canonical 3 is taken by (2,1), so max + 1.
+        mark_decided(&mut b, pair(3, 1), Side::Red);
+        assert_eq!(b.bouts[&pair(2, 1)].number, 3);
+        assert_eq!(b.bouts[&pair(2, 0)].number, 4);
+        assert_numbers_unique(&b);
+    }
+
+    #[test]
+    fn third_place_number_stays_unique_too() {
+        let mut b = filled(3, 8);
+        mark_decided(&mut b, pair(3, 2), Side::Red);
+        mark_decided(&mut b, pair(3, 3), Side::Red);
+        assert_eq!(b.bouts[&pair(2, 1)].number, 6);
+
+        // One real pair fewer: canonical numbers drop below the ones already handed out.
+        b.remove_entrant(e(1), true).unwrap();
+        mark_decided(&mut b, pair(3, 1), Side::Red);
+        assert_eq!(b.bouts[&pair(2, 0)].number, 7, "canonical 4 is taken");
+        mark_decided(&mut b, pair(2, 0), Side::Red);
+        mark_decided(&mut b, pair(2, 1), Side::Red);
+        assert_eq!(b.bouts[&pair(1, 0)].number, 8, "canonical 6 is taken");
+
+        b.set_third_place_match(true).unwrap();
+        assert_eq!(
+            b.bouts[&BoutKey::ThirdPlace].number,
+            9,
+            "canonical 7 is taken"
+        );
+        assert_numbers_unique(&b);
+    }
+
+    #[test]
+    fn out_of_order_play_keeps_the_printed_schedule() {
+        let mut b = filled(3, 8);
+        for p in [2, 3, 0, 1] {
+            mark_decided(&mut b, pair(3, p), Side::Red);
+        }
+        let round_three: Vec<u32> = (0..4).map(|p| b.bouts[&pair(3, p)].number).collect();
+        assert_eq!(round_three, vec![1, 2, 3, 4]);
+        assert_eq!(b.bouts[&pair(2, 0)].number, 5);
+        assert_eq!(b.bouts[&pair(2, 1)].number, 6);
+        mark_decided(&mut b, pair(2, 1), Side::Red);
+        mark_decided(&mut b, pair(2, 0), Side::Red);
+        assert_eq!(b.bouts[&pair(1, 0)].number, 7);
+        assert_numbers_unique(&b);
+    }
+
+    #[test]
+    fn renumbering_is_a_no_op_once_a_bout_is_played() {
+        let mut b = filled(2, 4);
+        b.bouts.get_mut(&pair(2, 1)).unwrap().number = 40;
+        b.renumber_bouts();
+        assert_eq!(b.bouts[&pair(2, 1)].number, 2, "nothing played: canonical");
+
+        mark_decided(&mut b, pair(2, 0), Side::Red);
+        b.bouts.get_mut(&pair(2, 1)).unwrap().number = 40;
+        b.renumber_bouts();
+        assert_eq!(b.bouts[&pair(2, 1)].number, 40);
     }
 
     #[test]
