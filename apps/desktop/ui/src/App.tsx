@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { appVersion, getSettings, type Language } from "./api";
+import { appVersion, getSettings, logUiError, type Language } from "./api";
 import { initI18n } from "./i18n";
 import LanguageSwitch from "./components/LanguageSwitch";
 
@@ -18,11 +18,13 @@ export default function App() {
         language = (await getSettings()).language;
       } catch (e) {
         console.error("Failed to load settings", e);
+        logUiError(`Failed to load settings: ${String(e)}`);
       }
       try {
         await initI18n(language);
       } catch (e) {
         console.error("Failed to initialise i18n", e);
+        logUiError(`Failed to initialise i18n: ${String(e)}`);
       }
       // Always render: the user must never see an empty window.
       if (!cancelled) setReady(true);

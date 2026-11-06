@@ -9,7 +9,10 @@ const FILE_NAME: &str = "settings.json";
 const BAD_NAME: &str = "settings.json.bad";
 const TMP_NAME: &str = "settings.json.tmp";
 
+/// `#[serde(default)]`: a file written by an older version (missing fields)
+/// loads with those fields defaulted instead of being treated as invalid.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct Settings {
     pub schema: u32,
     pub language: Language,
@@ -63,8 +66,7 @@ pub fn load(dir: &Path) -> Settings {
 
 fn keep_as_bad(dir: &Path) {
     let bad = dir.join(BAD_NAME);
-    // Windows rename does not overwrite an existing file.
-    let _ = fs::remove_file(&bad);
+    // fs::rename replaces an existing destination on Windows and Unix alike.
     if let Err(e) = fs::rename(dir.join(FILE_NAME), &bad) {
         tracing::warn!("cannot keep bad settings file: {e}");
     }
@@ -146,6 +148,26 @@ mod tests {
         std::fs::write(
             d.path().join("settings.json"),
             br#"{"schema":999,"language":"en"}"#,
+        )
+        .unwrap();
+        assert_eq!(load(d.path()), Settings::default());
+        assert!(d.path().join("settings.json.bad").exists());
+    }
+    #[test]
+    fn file_missing_a_field_loads_with_default_and_is_not_renamed() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::write(d.path().join("settings.json"), br#"{"schema":1}"#).unwrap();
+        let s = load(d.path());
+        assert_eq!(s.language, Settings::default().language);
+        assert!(d.path().join("settings.json").exists());
+        assert!(!d.path().join("settings.json.bad").exists());
+    }
+    #[test]
+    fn unknown_language_value_is_still_kept_as_bad() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::write(
+            d.path().join("settings.json"),
+            br#"{"schema":1,"language":"xx"}"#,
         )
         .unwrap();
         assert_eq!(load(d.path()), Settings::default());

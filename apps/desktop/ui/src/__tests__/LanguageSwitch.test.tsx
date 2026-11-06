@@ -8,6 +8,7 @@ vi.mock("../api");
 const getSettings = vi.mocked(api.getSettings);
 const setLanguage = vi.mocked(api.setLanguage);
 const appVersion = vi.mocked(api.appVersion);
+const logUiError = vi.mocked(api.logUiError);
 
 beforeEach(() => {
   vi.resetAllMocks();
@@ -36,5 +37,6 @@ test("if saving fails the UI stays in the previous language", async () => {
   expect(await screen.findByText("Язык")).toBeInTheDocument();
   expect(screen.getByRole("button", { name: "English" })).toHaveAttribute("aria-pressed", "false");
   expect(errorSpy).toHaveBeenCalled();
+  expect(logUiError).toHaveBeenCalledWith(expect.stringContaining("disk full"));
   errorSpy.mockRestore();
 });

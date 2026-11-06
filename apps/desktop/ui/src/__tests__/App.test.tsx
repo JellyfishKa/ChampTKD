@@ -11,6 +11,7 @@ vi.mock("../i18n", async (importActual) => {
 
 const getSettings = vi.mocked(api.getSettings);
 const appVersion = vi.mocked(api.appVersion);
+const logUiError = vi.mocked(api.logUiError);
 const initI18n = vi.mocked(i18nModule.initI18n);
 
 beforeEach(() => {
@@ -24,6 +25,7 @@ test("if loading settings fails the app renders in Russian and logs the error", 
   render(<App />);
   expect(await screen.findByText("Язык")).toBeInTheDocument();
   expect(errorSpy).toHaveBeenCalled();
+  expect(logUiError).toHaveBeenCalledWith(expect.stringContaining("settings broken"));
   errorSpy.mockRestore();
 });
 
@@ -39,5 +41,6 @@ test("if i18n initialisation fails the app still renders and logs the error", as
   render(<App />);
   expect(await screen.findByRole("main")).toBeInTheDocument();
   expect(errorSpy).toHaveBeenCalled();
+  expect(logUiError).toHaveBeenCalledWith(expect.stringContaining("init failed"));
   errorSpy.mockRestore();
 });

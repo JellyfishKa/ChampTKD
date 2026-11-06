@@ -1,5 +1,5 @@
 import { useTranslation } from "react-i18next";
-import { setLanguage, type Language } from "../api";
+import { logUiError, setLanguage, type Language } from "../api";
 
 const LANGUAGES: Language[] = ["ru", "en"];
 
@@ -13,6 +13,7 @@ export default function LanguageSwitch() {
       await i18n.changeLanguage(language);
     } catch (e) {
       console.error("Failed to save language", e);
+      logUiError(`Failed to save language: ${String(e)}`);
     }
   }
 
