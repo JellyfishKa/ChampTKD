@@ -1,0 +1,111 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  check:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Rust toolchain
+        run: rustup show
+
+      - uses: Swatinem/rust-cache@v2
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: |
+            apps/desktop/package-lock.json
+            apps/desktop/ui/package-lock.json
+
+      - name: Install cargo-deny
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-deny
+
+      - name: Format
+        run: cargo fmt --all --check
+
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Rust tests
+        run: cargo test --workspace
+
+      - name: Licenses
+        run: cargo deny check licenses
+
+      - name: UI dependencies
+        working-directory: apps/desktop/ui
+        run: npm ci
+
+      - name: UI lint
+        working-directory: apps/desktop/ui
+        run: npm run lint
+
+      - name: UI typecheck
+        working-directory: apps/desktop/ui
+        run: npm run typecheck
+
+      - name: UI tests
+        working-directory: apps/desktop/ui
+        run: npm test
+
+  build:
+    needs: check
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-pc-windows-msvc
+            artifact: ChampTKD-x64-setup
+          - target: i686-pc-windows-msvc
+            artifact: ChampTKD-x86-setup
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Rust toolchain
+        run: rustup show
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: |
+            apps/desktop/package-lock.json
+            apps/desktop/ui/package-lock.json
+
+      - name: Desktop dependencies
+        working-directory: apps/desktop
+        run: npm ci
+
+      - name: UI dependencies
+        working-directory: apps/desktop/ui
+        run: npm ci
+
+      - name: Build installer
+        working-directory: apps/desktop
+        run: npm run tauri build -- --target ${{ matrix.target }}
+
+      - name: Upload installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          path: target/${{ matrix.target }}/release/bundle/nsis/*-setup.exe
+          if-no-files-found: error
