@@ -24,11 +24,21 @@ pub enum LinkEvent {
     Restarted,
 }
 
+/// What a device sent that the program keeps but does not interpret. Opaque here: the hex is the
+/// adapter's, and no result is ever read from it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum DeviceRaw {
+    TulCounters { hex: String },
+    Unknown { hex: String },
+    EventsDropped { count: u32 },
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum DeviceEvent {
     State(BoutState),
     Sound(SoundCue),
     Link(LinkEvent),
+    Raw(DeviceRaw),
 }
 
 /// `BoutSetup.rules` never reaches the device (the firmware does not know it);
