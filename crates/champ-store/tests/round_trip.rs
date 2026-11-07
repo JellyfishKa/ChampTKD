@@ -266,6 +266,7 @@ fn team_bracket_in(division_id: i64, base: i64) -> (Division, Bracket) {
     .unwrap();
     b.record_team_bout(FINAL, voted(3, 1, 3, 0)).unwrap();
     b.record_team_bout(FINAL, voted(4, 0, 4, 0)).unwrap();
+    b.record_team_bout(FINAL, voted(5, 0, 4, 0)).unwrap();
     let tied = TeamExtraResult::Votes {
         judges: Vec::new(),
         red: SideStats::default(),
@@ -1071,7 +1072,7 @@ fn team_match_round_trip() {
         b.bout(FINAL).unwrap().team.as_ref().unwrap().score()
     );
     assert_eq!(team.extra.len(), 2);
-    assert_eq!(team.bouts.len(), 4);
+    assert_eq!(team.bouts.len(), 5);
     assert_eq!(team.coin_winner, Some(Side::Red));
     assert_eq!(team.first_out, Some(Side::Blue));
     assert_eq!(
