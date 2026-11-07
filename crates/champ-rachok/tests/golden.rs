@@ -4,7 +4,7 @@ mod common;
 
 use champ_bout::guesses::DEVICE_POINT_STORAGE;
 use champ_bout::{
-    derive, derive_team_match, derive_tul, BoutSetup, ClockTime, DeviceEvent, Journal,
+    derive, derive_team_match, derive_tul, BoutSetup, BoutState, ClockTime, DeviceEvent, Journal,
     JournalRecord, LinkEvent, Mode, Outcome, Prompt, RoundKind, Side, SoundCue, UnixMillis,
     Verdict, Votes, WinBy, ROUND_PRESETS, TEAM_ROUND_PRESETS,
 };
@@ -128,6 +128,26 @@ fn sparring_extra_round_and_first_technical() {
         .states
         .iter()
         .any(|s| s.round_kind == RoundKind::FirstTechnical && s.votes == v(1, 3, 0)));
+}
+
+#[test]
+fn four_handsets_middle_absent_decides_on_judges_one_to_four() {
+    // Judge numbers follow assignment order; the fifth cell is not a judge in sparring.
+    let mut s = BoutState::blank(Mode::Sparring);
+    s.timer = ClockTime::ZERO;
+    s.round = 1;
+    s.red.points = [3, 3, 0, 3, 0];
+    s.blue.points = [1, 1, 0, 1, 0];
+    s.votes = v(3, 1, 0);
+    let d = derive(&sparring(), DEVICE_POINT_STORAGE, &[s]);
+    assert_eq!(d.votes, v(3, 1, 0));
+    assert!(matches!(
+        d.verdict,
+        Verdict::Winner(Outcome {
+            winner: Side::Red,
+            ..
+        })
+    ));
 }
 
 #[test]
