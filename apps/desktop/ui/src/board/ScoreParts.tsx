@@ -48,7 +48,7 @@ export function HeaderBar({ header }: { header: BoardHeader }) {
   return (
     <div className="sb-header">
       <div className="sb-header-mat">{header.mat !== null && t("board.mat", { mat: header.mat })}</div>
-      <div className="sb-header-category" style={{ fontSize: u(fitByLength(header.category, 400, 30, 18)) }}>
+      <div className="sb-header-category" style={{ fontSize: u(fitByLength(header.category, 400, 30, 26)) }}>
         {header.category}
       </div>
       <div className="sb-header-position">
@@ -64,10 +64,10 @@ export function HeaderBar({ header }: { header: BoardHeader }) {
 export function SideName({ side }: { side: BoardSide }) {
   return (
     <div className="sb-person">
-      <div className="sb-person-name" style={{ fontSize: u(fitByLength(side.name, 400, 44, 22)) }}>
+      <div className="sb-person-name" style={{ fontSize: u(fitByLength(side.name, 400, 44, 28)) }}>
         {side.name}
       </div>
-      <div className="sb-person-club" style={{ fontSize: u(fitByLength(side.club, 400, 30, 18)) }}>
+      <div className="sb-person-club" style={{ fontSize: u(fitByLength(side.club, 400, 32, 26)) }}>
         {side.club}
       </div>
     </div>

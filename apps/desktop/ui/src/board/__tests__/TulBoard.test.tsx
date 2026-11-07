@@ -151,3 +151,13 @@ test("the position line names the round and the bout, not the bout number", () =
   expect(screen.getByText("1/8 финала")).toBeInTheDocument();
   expect(screen.getByText("бой 3 из 8")).toBeInTheDocument();
 });
+
+test("the first tie-break attempt carries no number, and ready names no tul", () => {
+  // The fixture is attempt 2, the first tie-break.
+  expect(tieBreak.stage.attempt).toBe(2);
+  const { container, rerender } = render(<TulBoard view={tieBreak} />);
+  expect(stageLine(container)).toBe("ДОПОЛНИТЕЛЬНЫЙ ТУЛЬ");
+  // Between performances the view's attempt is the one already run: no tul is named yet.
+  rerender(<TulBoard view={{ ...tieBreak, stage: { ...tieBreak.stage, stage: "ready" } }} />);
+  expect(stageLine(container)).toBe("ПОДГОТОВКА");
+});

@@ -6,16 +6,16 @@ export type TulView = Extract<BoardView, { screen: "tul" }>;
 
 /**
  * The stage in words. A tie-break tul counts alone: the box may run two stages inside it on a
- * two-tul setup, but the board never calls it the second tul or the sum of two.
+ * two-tul setup, but the board never calls it the second tul or the sum of two. Between
+ * performances the view's attempt is the one already run, not the next, so «ready» names no tul.
  */
 function stageKey(s: TulStageView): { key: string; n?: number } {
+  if (s.stage === "ready") return { key: "board.tul.ready" };
   if (s.tieBreak) {
     if (s.stage === "result") return { key: "board.tul.tieBreakResult" };
     return s.attempt > 2 ? { key: "board.tul.tieBreakN", n: s.attempt - 1 } : { key: "board.tul.tieBreak" };
   }
   switch (s.stage) {
-    case "ready":
-      return { key: "board.tul.ready" };
     case "firstTul":
       return { key: s.tuls > 1 ? "board.tul.first" : "board.tul.only" };
     case "secondTul":
@@ -29,6 +29,7 @@ function stageKey(s: TulStageView): { key: string; n?: number } {
 export function TulBoard({ view }: { view: TulView }) {
   const { t } = useTranslation();
   const { key, n } = stageKey(view.stage);
+  const stage = t(key, { n });
   const votes = view.votes;
   return (
     <ScoreFrame screen="tul">
@@ -36,8 +37,8 @@ export function TulBoard({ view }: { view: TulView }) {
       <div className="sb-names">
         <SideName side={view.blue} />
         <div className="sb-names-centre">
-          <div className="sb-stage" data-stage>
-            {t(key, { n })}
+          <div className="sb-stage" data-stage style={{ fontSize: u(fitByLength(stage, 400, 30, 28)) }}>
+            {stage}
           </div>
           {view.tulName && (
             <div className="sb-tul-name" style={{ fontSize: u(fitByLength(view.tulName, 400, 64, 30)) }}>
