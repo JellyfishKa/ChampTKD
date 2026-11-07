@@ -881,7 +881,8 @@ impl MatSession {
             .unwrap_or(0))
     }
 
-    /// A row that takes back `rows` of this bout, saved with the bracket after the change.
+    /// A row that takes back `rows` of this bout, saved with the bracket after the change. With
+    /// nothing to take back only the bracket is saved.
     fn save_cancellation(
         &mut self,
         d: &Division,
@@ -891,6 +892,10 @@ impl MatSession {
         journal: String,
         now: UnixMillis,
     ) -> Result<(), MatError> {
+        if rows.is_empty() {
+            self.store.save_division(d, Some(b), None)?;
+            return Ok(());
+        }
         let cancels: Vec<String> = rows.iter().map(|r| r.id.clone()).collect();
         let seq = rows.iter().map(|r| r.attempt_seq).max().unwrap_or(0);
         let item = OutboxItem {
@@ -1042,7 +1047,10 @@ impl MatSession {
 
 /// The grounds the cards decide.
 fn by_votes(by: WinBy) -> bool {
-    matches!(by, WinBy::Votes | WinBy::ExtraRound | WinBy::MatchScore)
+    matches!(
+        by,
+        WinBy::Votes | WinBy::ExtraRound | WinBy::FirstTechnical | WinBy::MatchScore
+    )
 }
 
 /// A journal's file name, which names it in the outbox.

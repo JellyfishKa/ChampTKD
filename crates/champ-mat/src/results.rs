@@ -2,7 +2,7 @@
 //! Nothing is saved here, so a refusal changes nothing.
 
 use champ_bout::{
-    decide, BoutSetup, BoutState, Journal, Mode, Outcome, RoundKind, TulMeeting, UnixMillis,
+    decide, BoutSetup, BoutState, Journal, Mode, Outcome, RoundKind, TulMeeting, UnixMillis, WinBy,
     TEAM_EXTRA_BOUT_ROUND,
 };
 use champ_core::{
@@ -105,11 +105,27 @@ fn period_ends(states: &[BoutState]) -> Vec<usize> {
     ends
 }
 
-/// A ground decided by votes writes each period the bout went on from as a tie attempt, when the
-/// rules layer reads that period as a tie too, and the confirmed winner's attempt last. A period
-/// the device took for a tie but the rules layer decides (a warning on 0:0) ends the bout there:
-/// the winner's attempt is that period's, and the operator has seen `ResultDiffersFromDevice`.
-/// A ground that needs no votes writes the winner's attempt alone.
+/// The period a ground is won in: the regular rounds, the extra round, the first technical.
+/// `None` for a ground that is not won on the cards of a period.
+fn period_of(by: WinBy) -> Option<usize> {
+    match by {
+        WinBy::Votes => Some(0),
+        WinBy::ExtraRound => Some(1),
+        WinBy::FirstTechnical => Some(2),
+        _ => None,
+    }
+}
+
+/// The ground the rules layer gives for winning period `index`.
+const PERIOD_GROUNDS: [WinBy; 2] = [WinBy::Votes, WinBy::ExtraRound];
+
+/// A ground won in a period writes each earlier period as a tie attempt, when the rules layer
+/// reads it as a tie too, and the winner's attempt for the period of the ground: cut at the end of
+/// that period when the bout went on from it, else the whole journal. An earlier period the device
+/// took for a tie but the rules layer decides (a warning on 0:0) ends the bout there, with the
+/// operator's side and that period's own ground: the operator has seen `ResultDiffersFromDevice`,
+/// and the confirmation screen says the ground was changed. Any other ground writes the winner's
+/// attempt alone.
 fn sparring_results(
     b: &mut Bracket,
     key: BoutKey,
@@ -119,19 +135,29 @@ fn sparring_results(
 ) -> Result<Vec<Step>, MatError> {
     let mut steps = Vec::new();
     let mut seq = base;
-    if bridge::win_method(outcome.by).needs_votes() {
-        let states = j.snapshots();
-        for end in period_ends(&states) {
-            let period = journal_until(j, &states[..end]);
-            let tied = period.derived().is_some_and(|d| decide(d.votes).is_none());
-            if !tied {
-                push_attempt(b, key, &period, Some(outcome), &mut seq, &mut steps)?;
-                return Ok(steps);
-            }
-            push_attempt(b, key, &period, None, &mut seq, &mut steps)?;
+    let Some(won_in) = period_of(outcome.by) else {
+        push_attempt(b, key, j, Some(outcome), &mut seq, &mut steps)?;
+        return Ok(steps);
+    };
+    let states = j.snapshots();
+    let cuts: Vec<Journal> = period_ends(&states)
+        .into_iter()
+        .map(|end| journal_until(j, &states[..end]))
+        .collect();
+    for (index, period) in cuts.iter().enumerate().take(won_in) {
+        let tied = period.derived().is_some_and(|d| decide(d.votes).is_none());
+        if !tied {
+            let decided = Outcome {
+                winner: outcome.winner,
+                by: PERIOD_GROUNDS[index],
+            };
+            push_attempt(b, key, period, Some(decided), &mut seq, &mut steps)?;
+            return Ok(steps);
         }
+        push_attempt(b, key, period, None, &mut seq, &mut steps)?;
     }
-    push_attempt(b, key, j, Some(outcome), &mut seq, &mut steps)?;
+    let last = cuts.get(won_in).unwrap_or(j);
+    push_attempt(b, key, last, Some(outcome), &mut seq, &mut steps)?;
     Ok(steps)
 }
 

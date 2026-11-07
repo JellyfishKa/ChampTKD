@@ -960,8 +960,9 @@ fn a_device_tie_the_rules_decide_is_that_periods_result() {
     extra.red.warnings = 1;
     mat.frame(extra);
     let (_, key) = mat.session.on_board().unwrap();
-    // The rules layer gave the regular rounds to blue: that is the result, and no tie.
-    mat.cmd(confirm(Side::Blue, WinBy::Votes)).unwrap();
+    // The rules layer gave the regular rounds to blue: that is the result, and no tie. Confirmed
+    // as an extra-round win, it is stored with the regular rounds' ground.
+    mat.cmd(confirm(Side::Blue, WinBy::ExtraRound)).unwrap();
     let b = bracket_of(&mat.session, 2);
     let attempts = &b.bout(key).unwrap().attempts;
     assert_eq!(attempts.len(), 1);
@@ -974,8 +975,18 @@ fn a_device_tie_the_rules_decide_is_that_periods_result() {
     );
 }
 
+fn outcomes_of(mat: &Mat, key: BoutKey) -> Vec<AttemptOutcome> {
+    bracket_of(&mat.session, 2)
+        .bout(key)
+        .unwrap()
+        .attempts
+        .iter()
+        .map(|a| a.outcome.clone())
+        .collect()
+}
+
 #[test]
-fn the_wait_toggling_its_kind_makes_no_more_ties() {
+fn a_first_technical_win_keeps_both_tied_periods_and_the_wait_adds_none() {
     use champ_bout::RoundKind::{Extra, FirstTechnical, Regular};
     let mut mat = open(two_divisions());
     mat.cmd(MatCommand::ShowOnBoard).unwrap();
@@ -989,23 +1000,45 @@ fn the_wait_toggling_its_kind_makes_no_more_ties() {
         mat.frame(sparring_at(0, FirstTechnical, false));
         mat.frame(sparring_at(0, Extra, false));
     }
+    let mut won = sparring_at(0, FirstTechnical, false);
+    won.red.points[..2].copy_from_slice(&[1, 1]);
+    mat.frame(won);
+    let (_, key) = mat.session.on_board().unwrap();
+    mat.cmd(confirm(Side::Red, WinBy::FirstTechnical)).unwrap();
+    assert_eq!(
+        outcomes_of(&mat, key),
+        vec![
+            AttemptOutcome::Tie,
+            AttemptOutcome::Tie,
+            AttemptOutcome::Winner {
+                side: champ_core::Side::Red,
+                method: WinMethod::FirstTechnique
+            }
+        ]
+    );
+}
+
+#[test]
+fn an_extra_round_win_is_not_also_a_tie() {
+    use champ_bout::RoundKind::{Extra, FirstTechnical, Regular};
+    let mut mat = open(two_divisions());
+    mat.cmd(MatCommand::ShowOnBoard).unwrap();
+    mat.frame(idle());
+    mat.frame(sparring_at(0, Regular, false));
+    mat.frame(sparring_at(60, Extra, true));
     let mut won = sparring_at(0, Extra, false);
     won.red.points[..3].copy_from_slice(&[1, 1, 1]);
+    mat.frame(won.clone());
+    // The box flaps into the first technical's wait after it.
+    let mut wait = won.clone();
+    wait.round_kind = FirstTechnical;
+    mat.frame(wait);
     mat.frame(won);
     let (_, key) = mat.session.on_board().unwrap();
     mat.cmd(confirm(Side::Red, WinBy::ExtraRound)).unwrap();
-    let b = bracket_of(&mat.session, 2);
-    let outcomes: Vec<AttemptOutcome> = b
-        .bout(key)
-        .unwrap()
-        .attempts
-        .iter()
-        .map(|a| a.outcome.clone())
-        .collect();
     assert_eq!(
-        outcomes,
+        outcomes_of(&mat, key),
         vec![
-            AttemptOutcome::Tie,
             AttemptOutcome::Tie,
             AttemptOutcome::Winner {
                 side: champ_core::Side::Red,
@@ -1043,6 +1076,10 @@ fn a_result_by_the_cards_waits_for_the_cleared_box() {
     // A running timer at zero cards is no start of a bout either.
     mat.frame(board([0; 4], [0; 4], true));
     assert!(mat.session.hints().contains(&Hint::StaleBoard));
+    assert!(matches!(
+        mat.cmd(confirm(Side::Red, WinBy::FirstTechnical)),
+        Err(MatError::BoardNotCleared)
+    ));
     // A ground the cards do not decide is taken.
     mat.cmd(confirm(Side::Red, WinBy::NoShow)).unwrap();
 }
@@ -1184,4 +1221,44 @@ fn manual_entry_follows_once_in_its_result() {
         panic!("sparring scores");
     };
     assert_eq!((scores.tally.red, scores.tally.blue), (1, 3));
+}
+
+#[test]
+fn nothing_to_take_back_writes_no_cancellation_row() {
+    // The final was decided by hand: no outbox row stands for it.
+    let mut store = Store::open_in_memory().unwrap();
+    let entrants = ids(800, 2);
+    let mut b = drawn(&entrants);
+    b.decide(FINAL, champ_core::Side::Red, WinMethod::ManualEntry)
+        .unwrap();
+    save(
+        &mut store,
+        &division(
+            8,
+            1,
+            Discipline::Sparring(SparringVariant::Standard),
+            &entrants,
+        ),
+        &b,
+    );
+    let mut mat = open(store);
+    mat.cmd(MatCommand::SelectBout {
+        division: DivisionId(8),
+        key: FINAL,
+    })
+    .unwrap();
+    mat.cmd(MatCommand::ReopenBout {
+        key: FINAL,
+        confirmed: true,
+    })
+    .unwrap();
+    let b = mat
+        .session
+        .store()
+        .load_division(DivisionId(8))
+        .unwrap()
+        .1
+        .unwrap();
+    assert_eq!(b.bout(FINAL).unwrap().winner, None);
+    assert!(mat.session.store().load_outbox().unwrap().is_empty());
 }
