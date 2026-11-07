@@ -147,6 +147,8 @@ struct AttemptMemory {
     vote_tied: bool,
     /// When `run_clock` last went up.
     clock_moved_at: u64,
+    /// The all-zero board at 0:00 came since the last board with something on it.
+    passed_zero_board: bool,
     /// The cards of the last traditional board with something on it.
     last_cards: Option<TulCards>,
     /// How a stop shows; `TRADITIONAL_STOP_SHAPE`, kept here so that a test can read the other.
@@ -169,6 +171,7 @@ impl Default for AttemptMemory {
             valid_runs: 0,
             vote_tied: false,
             clock_moved_at: 0,
+            passed_zero_board: false,
             last_cards: None,
             stop_shape: TRADITIONAL_STOP_SHAPE,
         }
@@ -290,6 +293,7 @@ impl AttemptMemory {
         };
         if both(0) {
             self.tied |= self.board_seen && timer != ClockTime::ZERO;
+            self.passed_zero_board |= timer == ClockTime::ZERO;
             return;
         }
         let fresh_board = both(TRADITIONAL_START) && timer == ClockTime::ZERO;
@@ -332,11 +336,12 @@ impl AttemptMemory {
         }
         self.board_seen = true;
         self.last_cards = Some(cards);
+        self.passed_zero_board = false;
     }
 
     /// The clock dropped below the run going on, so that run is over. It ended, and counts when it went
-    /// the distance, if it dropped as `stop_shape` says: to 0:00 straight from the running clock for
-    /// `ClockToZero`, after standing for `KeepsSeconds`. Otherwise it was cut short (an abort, a pause and
+    /// the distance, if it dropped as `stop_shape` says: to 0:00 straight from the running clock and
+    /// through the all-zero board for `ClockToZero`, after standing for `KeepsSeconds`. Otherwise it was cut short (an abort, a pause and
     /// `Stop`) and is forgotten, as in `rules::traditional_attempts`. True when a run counted.
     fn end_run(&mut self, seconds: u16, at_ms: u64) -> bool {
         if self.run_clock == 0 || seconds >= self.run_clock {
@@ -344,7 +349,7 @@ impl AttemptMemory {
         }
         let straight = at_ms.saturating_sub(self.clock_moved_at) < TRADITIONAL_BLINK_WINDOW_MS;
         let ended = match self.stop_shape {
-            TraditionalStopShape::ClockToZero => seconds == 0 && straight,
+            TraditionalStopShape::ClockToZero => seconds == 0 && straight && self.passed_zero_board,
             TraditionalStopShape::KeepsSeconds => !straight,
         };
         let counted = ended && time_is_valid(self.run_clock);
@@ -2707,6 +2712,7 @@ mod tests {
     }
 
     /// A traditional run of 1:05 on these cards, ended by `Stop`: the clock back to 0:00.
+    /// The stop passes the all-zero board at 0:00 (05-trad 196.011, 250.602).
     fn trad_run(f: &mut Feed, red: [u8; 5], blue: [u8; 5], votes: [u8; 3]) {
         let at = |seconds| {
             let mut x = trad(seconds, 100, 100, votes);
@@ -2714,7 +2720,8 @@ mod tests {
             x.b.cells = blue;
             x
         };
-        f.frame(at(1), 1000).frame(at(65), 64000).frame(at(0), 1000);
+        f.frame(at(1), 1000).frame(at(65), 64000);
+        f.frame(trad(0, 0, 0, votes), 800).frame(at(0), 200);
     }
 
     #[test]

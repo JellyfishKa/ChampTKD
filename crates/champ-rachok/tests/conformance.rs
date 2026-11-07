@@ -508,6 +508,32 @@ fn derived_two_valid_runs_decide_as_the_engine_does() {
     assert_eq!(m.attempts[0].votes, votes(3, 1, 1));
 }
 
+/// A round abort at 1:02 in Red's run and `Start` at once, inside the tracker's blink window: the
+/// tracker's states show the aborted clock running and then the `Start`'s 0:00 stopped, with no all-zero
+/// board between, so no run ended there. Red's repeat is one run, and nothing is offered on either side.
+#[test]
+fn an_abort_and_a_quick_start_end_no_run() {
+    let mut run = Conformance::new(traditional_scenario().setup);
+    let setup = run.emulator.engine().setup().clone();
+    run.play(&[
+        tk(TkButton::Start),
+        tul_press(4, Side::Red, TulButton::B1),
+        wait(62),
+        tk(TkButton::RoundAbort),
+        tk(TkButton::Start),
+        wait(65),
+        tk(TkButton::Stop),
+        wait(3),
+    ]);
+    assert_eq!(run.emulator.engine().outcome(), None);
+    for states in [run.engine_states.clone(), run.tracker_states()] {
+        let m = derive_tul(&setup, &states);
+        assert_eq!(m.runs_ended, 1);
+        assert_eq!(m.winner, None);
+        assert!(!m.another_tul_due);
+    }
+}
+
 /// Two valid runs tied on the votes, 0-4-1: another attempt is due on both numberings. After `Stop` the
 /// engine stands at round 2, ready, and so does the tracker, with the bout in progress; the redo decides
 /// alone on both. States are compared throughout.

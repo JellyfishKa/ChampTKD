@@ -147,8 +147,10 @@ pub const TRADITIONAL_START_STOPS_RUN: bool = true;
 /// (`rules::traditional_attempts`) and the tracker all read this one value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum TraditionalStopShape {
-    /// The clock goes back to 0:00; the stopwatch's seconds stay in the engine. A clock standing at its
-    /// seconds is a pause or an abort, never an end.
+    /// The clock goes back to 0:00 through the all-zero board every recorded stop passes (`05-trad`
+    /// 196.011, 250.602), then the cards stand; the stopwatch's seconds stay in the engine. A drop to
+    /// 0:00 ends a run only through that board: a `Start` shows 0:00 too, after an abort that kept the
+    /// seconds. A clock standing at its seconds is a pause or an abort, never an end.
     ClockToZero,
     /// The clock stands at the stopwatch's seconds, as at the autostop. A pause at a valid time then
     /// reads as an end until the clock moves again.

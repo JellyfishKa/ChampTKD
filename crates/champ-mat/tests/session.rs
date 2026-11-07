@@ -367,6 +367,7 @@ fn select_refused_while_running() {
     let select = |key| MatCommand::SelectBout {
         division: DivisionId(2),
         key,
+        confirmed: false,
     };
     let (other, back) = (select(other_semi), select(first));
     mat.cmd(other.clone()).unwrap();
@@ -375,18 +376,27 @@ fn select_refused_while_running() {
     mat.cmd(MatCommand::ShowOnBoard).unwrap();
     mat.frame(idle());
 
-    // The timer runs: refused.
+    // The timer runs: asked first.
     let mut running = idle();
     running.flags.main_timer_running = true;
     mat.frame(running);
-    assert!(matches!(mat.cmd(other.clone()), Err(MatError::BoutRunning)));
     assert!(matches!(
-        mat.cmd(MatCommand::SelectDivision(DivisionId(1))),
-        Err(MatError::BoutRunning)
+        mat.cmd(other.clone()),
+        Err(MatError::NeedsConfirmation)
     ));
-    // Stopped with points: still refused.
+    assert!(matches!(
+        mat.cmd(MatCommand::SelectDivision {
+            division: DivisionId(1),
+            confirmed: false,
+        }),
+        Err(MatError::NeedsConfirmation)
+    ));
+    // Stopped with points: still asked.
     mat.frame(board([1, 0, 0, 0], [0, 0, 0, 0], false));
-    assert!(matches!(mat.cmd(other.clone()), Err(MatError::BoutRunning)));
+    assert!(matches!(
+        mat.cmd(other.clone()),
+        Err(MatError::NeedsConfirmation)
+    ));
     assert!(mat.session.on_board().is_some());
     // Cancelled, the operator may go.
     mat.cmd(MatCommand::UndoResult { confirmed: true }).unwrap();
@@ -431,8 +441,14 @@ fn an_unresolved_tul_tie_counts_as_a_bout_in_progress() {
     assert!(journal.derived_tul().unwrap().another_tul_due);
     assert!(!journal.last_state().unwrap().flags.main_timer_running);
     assert!(matches!(
-        session.handle(MatCommand::SelectDivision(DivisionId(7)), at(3_000)),
-        Err(MatError::BoutRunning)
+        session.handle(
+            MatCommand::SelectDivision {
+                division: DivisionId(7),
+                confirmed: false,
+            },
+            at(3_000)
+        ),
+        Err(MatError::NeedsConfirmation)
     ));
 }
 
@@ -902,7 +918,7 @@ fn an_abort_in_reds_run_after_a_minute_and_reds_repeat_offer_no_winner() {
 }
 
 #[test]
-fn reds_run_on_an_untouched_board_keeps_the_bout_on_the_board() {
+fn reds_run_on_an_untouched_board_asks_before_the_bout_leaves() {
     let (mut session, _dir) = traditional_on_the_board();
     tk(&mut session, TkButton::Start, 1_000);
     session.pump(at(66_000));
@@ -915,9 +931,33 @@ fn reds_run_on_an_untouched_board_keeps_the_bout_on_the_board() {
         "the board reads idle"
     );
     assert!(matches!(
-        session.handle(MatCommand::SelectDivision(DivisionId(8)), at(71_000)),
-        Err(MatError::BoutRunning)
+        session.handle(
+            MatCommand::SelectDivision {
+                division: DivisionId(8),
+                confirmed: false,
+            },
+            at(71_000)
+        ),
+        Err(MatError::NeedsConfirmation)
     ));
+    assert!(session.on_board().is_some());
+    // Confirmed, the bout leaves the board, its journal closed with the cancellation.
+    let path = session.journal_path().unwrap().to_path_buf();
+    session
+        .handle(
+            MatCommand::SelectDivision {
+                division: DivisionId(8),
+                confirmed: true,
+            },
+            at(72_000),
+        )
+        .unwrap();
+    assert_eq!(session.on_board(), None);
+    assert_eq!(session.selected().map(|(d, _)| d), Some(DivisionId(8)));
+    assert_eq!(
+        records(&path).last(),
+        Some(&RecordBody::Operator(OperatorAction::ResultCancelled))
+    );
 }
 
 #[test]
@@ -1451,6 +1491,7 @@ fn nothing_to_take_back_writes_no_cancellation_row() {
     mat.cmd(MatCommand::SelectBout {
         division: DivisionId(8),
         key: FINAL,
+        confirmed: false,
     })
     .unwrap();
     mat.cmd(MatCommand::ReopenBout {

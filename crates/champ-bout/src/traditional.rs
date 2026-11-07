@@ -10,7 +10,7 @@ use crate::guesses::{
 };
 use crate::input::{IgnoreReason, Output};
 use crate::tul::{self, TulPerformance};
-use crate::types::{ClockTime, Mode, Side, SoundCue, TulLevel};
+use crate::types::{BoutState, ClockTime, Mode, Side, SoundCue, TulLevel};
 
 /// A stopwatch below this many whole seconds zeroes the team's score (T50 d-f, manual).
 pub const TRADITIONAL_MIN_SECONDS: u16 = 60;
@@ -170,6 +170,17 @@ pub fn stopped_clock(shape: TraditionalStopShape, ran_to: ClockTime) -> ClockTim
     }
 }
 
+/// The all-zero board at 0:00 a stop passes through before the cards stand (`05-trad` 196.011,
+/// 250.602), part of `TraditionalStopShape::ClockToZero`.
+pub fn passing_board(state: &BoutState) -> BoutState {
+    let mut passing = state.clone();
+    passing.timer = ClockTime::ZERO;
+    passing.flags.main_timer_running = false;
+    passing.red.points = [0; 5];
+    passing.blue.points = [0; 5];
+    passing
+}
+
 /// A round abort in a run: the team runs again, and the board takes `TRADITIONAL_ABORT_SHAPE`, which
 /// the rules never read as the run's end. The cards stay.
 pub(crate) fn abort(e: &mut Engine) {
@@ -198,6 +209,9 @@ fn stop_stopwatch(e: &mut Engine, autostop: bool, out: &mut Vec<Output>) {
         e.state.timer = stopped_clock(TRADITIONAL_STOP_SHAPE, e.state.timer);
     }
     e.state.flags.main_timer_running = false;
+    if !autostop && TRADITIONAL_STOP_SHAPE == TraditionalStopShape::ClockToZero {
+        out.push(Output::StateChanged(passing_board(&e.state)));
+    }
     e.phase = Phase::Ready;
     tul::show_current(e);
     let cue = if autostop {

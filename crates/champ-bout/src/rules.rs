@@ -776,6 +776,8 @@ struct TraditionalRuns {
     runs: Vec<TraditionalRun>,
     /// The last frame read ran the clock.
     was_running: bool,
+    /// The all-zero board at 0:00 was passed over since the last frame read.
+    passed_zero_board: bool,
     /// Concluded on the votes of two runs, not on a side out of time.
     by_votes: bool,
     /// A fresh board at 0:00 was passed over since the attempt concluded.
@@ -813,14 +815,15 @@ impl TraditionalRuns {
 }
 
 /// A run's end: a stopped frame straight from the running clock, in the stop shape or at the autostop.
-/// A clock that stood first, and the other shape, are a pause or an abort.
-fn ends_a_run(shape: TraditionalStopShape, was_running: bool, state: &BoutState) -> bool {
+/// A clock that stood first, and the other shape, are a pause or an abort. Under `ClockToZero` the drop
+/// to 0:00 passes the all-zero board; a `Start`'s 0:00 after an abort does not.
+fn ends_a_run(shape: TraditionalStopShape, runs: &TraditionalRuns, state: &BoutState) -> bool {
     let seconds = state.timer.total_seconds();
     let in_shape = match shape {
-        TraditionalStopShape::ClockToZero => seconds == 0,
+        TraditionalStopShape::ClockToZero => seconds == 0 && runs.passed_zero_board,
         TraditionalStopShape::KeepsSeconds => time_is_valid(seconds),
     };
-    was_running
+    runs.was_running
         && !state.flags.main_timer_running
         && (in_shape || seconds == TRADITIONAL_MAX_SECONDS)
 }
@@ -859,8 +862,10 @@ fn traditional_attempts<'a>(
         let running = state.flags.main_timer_running;
         let concluded = attempts.last().is_some_and(|a| a.concluded);
         let holds = concluded && fresh(&cards.red) && fresh(&cards.blue);
-        if at_zero && (holds || (empty(&cards.red) && empty(&cards.blue))) {
+        let zero_board = empty(&cards.red) && empty(&cards.blue);
+        if at_zero && (holds || zero_board) {
             runs.held |= holds;
+            runs.passed_zero_board |= zero_board;
             continue;
         }
         let both_on = !empty(&cards.red) && !empty(&cards.blue);
@@ -878,12 +883,13 @@ fn traditional_attempts<'a>(
         }
         if running {
             runs.follow_clock(state.timer.total_seconds());
-        } else if ends_a_run(shape, runs.was_running, state) {
+        } else if ends_a_run(shape, &runs, state) {
             if let Some(run) = runs.runs.last_mut() {
                 run.ended = true;
             }
         }
         runs.was_running = running;
+        runs.passed_zero_board = false;
         runs.red_marked |= cards.red.iter().any(|&cell| cell < TUL_START_TENTHS);
         runs.seen[0] |= !empty(&cards.red);
         runs.seen[1] |= !empty(&cards.blue);
@@ -2784,6 +2790,9 @@ mod tests {
         let mut states = vec![trad_cleared(1)];
         for _ in 0..2 {
             states.extend(tracker_running(1, (red_down, [100; 5])));
+            if shape == TraditionalStopShape::ClockToZero {
+                states.push(trad_at(0, 1, [0; 5], [0; 5]));
+            }
             let mut stop = trad_frame(0, 1, false, red_down, [100; 5]);
             stop.timer = stopped;
             states.push(stop);
@@ -2809,5 +2818,20 @@ mod tests {
             derive_tul(&trad_setup(), &two_runs_in(TRADITIONAL_STOP_SHAPE)).winner,
             Some(Side::Blue)
         );
+    }
+
+    #[test]
+    fn a_start_right_after_an_abort_is_no_stop_on_the_trackers_states() {
+        // The tracker still reads the aborted clock running when the `Start` shows 0:00, stopped; no
+        // all-zero board comes between, so the run did not end.
+        let red_down = [98, 98, 98, 100, 100];
+        let mut states = vec![trad_cleared(1)];
+        states.extend([1, 30, 62].map(|s| trad_frame(s, 1, true, red_down, [100; 5])));
+        states.push(trad_frame(0, 1, false, red_down, [100; 5]));
+        states.extend(tracker_run(1, (red_down, [100; 5])));
+        let m = derive_tul(&trad_setup(), &states);
+        assert_eq!(m.runs_ended, 1, "Red's repeat alone");
+        assert_eq!(m.winner, None);
+        assert!(!m.attempts[0].concluded);
     }
 }
