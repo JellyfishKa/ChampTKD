@@ -13,7 +13,10 @@ use champ_bout::{
 };
 
 use crate::frame::{encode_restore, SideCells, StateFrame};
-use crate::link::{lock, LinkStatus, PendingRestore, Ports, Reader, Shared, DEVICE_NAME};
+use crate::link::{
+    lock, LineClock, LinkStatus, PendingRestore, Ports, Reader, Shared, SystemLineClock,
+    DEVICE_NAME,
+};
 use crate::queue::{EventQueue, LatencyStats, QUEUE_CAPACITY};
 use crate::serial::SerialPorts;
 use crate::tracker::Tracker;
@@ -78,8 +81,18 @@ impl RachokDevice {
 
     /// `resume`: the journal's last state after a program restart (spec 4.4).
     pub fn start_with(ports: Box<dyn Ports>, resume: Option<BoutState>) -> RachokDevice {
+        RachokDevice::start_with_clock(ports, resume, Arc::new(SystemLineClock::new()))
+    }
+
+    /// As `start_with`, with every timer of the line on `clock`: a recording replayed at its
+    /// recorded times instead of the wall clock's.
+    pub fn start_with_clock(
+        ports: Box<dyn Ports>,
+        resume: Option<BoutState>,
+        clock: Arc<dyn LineClock>,
+    ) -> RachokDevice {
         let tracker = resume.map_or_else(Tracker::new, Tracker::resume);
-        RachokDevice::spawn(ports, tracker, DEVICE_APPLIES_RESTORE)
+        RachokDevice::spawn_on(ports, tracker, DEVICE_APPLIES_RESTORE, clock)
     }
 
     /// After a program restart, from the bout's journal: its last state, in a tul-like meeting the
@@ -98,7 +111,21 @@ impl RachokDevice {
     /// A panic in the reader never leaves a dead device: it goes out as `Lost`, is logged, and the
     /// reader starts again after a backoff with the tracker resumed from the last state.
     fn spawn(ports: Box<dyn Ports>, tracker: Tracker, applies_restore: bool) -> RachokDevice {
-        let queue = Arc::new(EventQueue::new(QUEUE_CAPACITY));
+        RachokDevice::spawn_on(
+            ports,
+            tracker,
+            applies_restore,
+            Arc::new(SystemLineClock::new()),
+        )
+    }
+
+    fn spawn_on(
+        ports: Box<dyn Ports>,
+        tracker: Tracker,
+        applies_restore: bool,
+        clock: Arc<dyn LineClock>,
+    ) -> RachokDevice {
+        let queue = Arc::new(EventQueue::with_clock(QUEUE_CAPACITY, clock.clone()));
         let shared = Arc::new(Mutex::new(Shared {
             tracker,
             status: LinkStatus::Searching,
@@ -107,7 +134,7 @@ impl RachokDevice {
             restore: None,
         }));
         let stop = Arc::new(AtomicBool::new(false));
-        let mut reader = Reader::new(ports, queue.clone(), shared.clone(), stop.clone());
+        let mut reader = Reader::new(ports, queue.clone(), shared.clone(), stop.clone(), clock);
         let thread = std::thread::spawn({
             let (queue, shared, stop) = (queue.clone(), shared.clone(), stop.clone());
             move || {

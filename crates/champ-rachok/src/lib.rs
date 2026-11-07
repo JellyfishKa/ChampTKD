@@ -16,8 +16,8 @@ pub use frame::{
     checksum, encode_restore, SideCells, StateFrame, FRAME_END, LINE_BAUD, STATE_FRAME_LEN,
 };
 pub use link::{
-    LinkStatus, Port, Ports, SilenceWatch, BACKOFF_MS, FTDI_USB_IDS, LINE_QUIET_MS,
-    READ_TIMEOUT_MS, SILENCE_LOST_MS,
+    LineClock, LinkStatus, ManualLineClock, Port, Ports, SilenceWatch, SystemLineClock, BACKOFF_MS,
+    FTDI_USB_IDS, LINE_QUIET_MS, READ_TIMEOUT_MS, SILENCE_LOST_MS,
 };
 pub use outgoing::{encode_text, setup_frame, SETUP_FRAME_LEN};
 pub use parser::{Frame, Parser};

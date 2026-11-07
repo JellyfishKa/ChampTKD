@@ -2,7 +2,7 @@
 //! `champ_core` from a seed. No name or club here belongs to anyone.
 
 use std::collections::BTreeSet;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use champ_core::{
     draw_division, Affiliation, AgeRange, AthleteEntry, Delegation, DelegationId, Discipline,
@@ -229,12 +229,38 @@ fn age_of(plan: &Plan) -> AgeRange {
 /// plays (personal sparring of 8, full-light of 5, personal tul of 6 with two tuls a meeting, team
 /// tul of 4, traditional sparring of 4 pairs, team sparring of 4, power meter and special technique
 /// of 6), invented people in six invented clubs, every bracket and order drawn with `seed`. An
-/// existing file is never touched: a tournament may be in it.
+/// existing file is never touched: a tournament may be in it. The file is made under a name of its
+/// own beside `path` and renamed when whole, so that a half-made tournament never stands at `path`.
 pub fn create_training_tournament(path: &Path, lang: Lang, seed: u64) -> Result<Store, MatError> {
     if path.exists() {
         return Err(MatError::FileExists(path.to_path_buf()));
     }
-    let mut store = Store::open(path)?;
+    let mut part = path.as_os_str().to_owned();
+    part.push(".part");
+    let part = PathBuf::from(part);
+    remove_with_sidecars(&part);
+    let made = Store::open(&part)
+        .map_err(MatError::from)
+        .and_then(|mut store| fill(&mut store, lang, seed));
+    if let Err(e) = made.and_then(|()| std::fs::rename(&part, path).map_err(MatError::TrainingFile))
+    {
+        remove_with_sidecars(&part);
+        return Err(e);
+    }
+    Ok(Store::open(path)?)
+}
+
+/// SQLite's `-wal` and `-shm` files go with the database.
+fn remove_with_sidecars(db: &Path) {
+    for suffix in ["", "-wal", "-shm"] {
+        let mut name = db.as_os_str().to_owned();
+        name.push(suffix);
+        let _ = std::fs::remove_file(PathBuf::from(name));
+    }
+}
+
+/// The settings, clubs, people, teams and drawn divisions, into an empty store.
+fn fill(store: &mut Store, lang: Lang, seed: u64) -> Result<(), MatError> {
     let (name, place) = match lang {
         Lang::Ru => ("Учебный турнир", "Учебный зал"),
         Lang::En => ("Training tournament", "Training hall"),
@@ -338,7 +364,7 @@ pub fn create_training_tournament(path: &Path, lang: Lang, seed: u64) -> Result<
         }
         store.save_division(&d, Some(&drawn.bracket), None)?;
     }
-    Ok(store)
+    Ok(())
 }
 
 #[cfg(test)]
@@ -349,6 +375,10 @@ mod tests {
     fn every_name_is_invented_and_different() {
         let dir = tempfile::tempdir().unwrap();
         let store = create_training_tournament(&dir.path().join("t.db"), Lang::Ru, 7).unwrap();
+        assert!(
+            !dir.path().join("t.db.part").exists(),
+            "made aside, then renamed"
+        );
         let entries = store.load_entries().unwrap();
         let names: BTreeSet<&str> = entries.iter().map(|e| e.full_name.as_str()).collect();
         assert_eq!(names.len(), entries.len());

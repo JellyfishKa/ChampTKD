@@ -1,10 +1,13 @@
-//! The stage 2b recordings played at their own pace through `RachokDevice::start_with` and a
-//! scripted port into a mat session, to a confirmed result in the bracket. The three play at once;
-//! the longest takes about two and a half minutes. Names are invented.
+//! The stage 2b recordings played through `RachokDevice::start_with_clock` and a scripted port
+//! into a mat session, to a confirmed result in the bracket. The line's clock is the recording's:
+//! the port sets it to each packet's recorded time and moves it on by a read timeout while the
+//! line is quiet, as a serial read would. Nothing is scaled, and a recording of minutes plays in
+//! seconds. The test moves the time on in steps and pumps the session after each. Names are
+//! invented.
 
 use std::collections::{BTreeSet, VecDeque};
 use std::io;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -19,16 +22,18 @@ use champ_core::{
     TeamBoutResult, TeamId, TeamMember, TulFormat, TulScore, TulsPerMeeting, VoteTally, WinMethod,
 };
 use champ_mat::views::PrimaryAction;
-use champ_mat::{
-    Clock, DeviceSlot, HardwareDevice, HardwareFactory, LinkLine, MatCommand, MatSession,
-    SystemClock, PUMP_MS,
+use champ_mat::{DeviceSlot, HardwareDevice, HardwareFactory, LinkLine, MatCommand, MatSession};
+use champ_rachok::{
+    LineClock, LinkStatus, ManualLineClock, Port, Ports, RachokDevice, READ_TIMEOUT_MS,
 };
-use champ_rachok::{LinkStatus, Port, Ports, RachokDevice, READ_TIMEOUT_MS};
 use champ_store::Store;
 
 const FINAL: BoutKey = BoutKey::Main { round: 1, pair: 0 };
+const T0: i64 = 1_762_300_000_000;
 /// After the last packet: the tracker reads a stopped timer as stopped (`BLINK_WINDOW_MS`).
 const SETTLE_MS: u64 = 2_500;
+/// The session is pumped after each step of the line's time.
+const STEP_MS: u64 = 100;
 
 // ---- the recordings ----
 
@@ -57,37 +62,56 @@ fn packets(name: &str, from_ms: u32, to_ms: u32) -> Packets {
     out
 }
 
-/// One port that hands out a recording's packets at their recorded spacing, then nothing; what
-/// the program writes to it is dropped. Opened once.
+/// The recording's time as the line sees it, and how far the test lets it go.
+#[derive(Default)]
+struct Line {
+    clock: Arc<ManualLineClock>,
+    allowed_ms: AtomicU64,
+}
+
+impl Line {
+    fn now_ms(&self) -> u64 {
+        self.clock.now_ms()
+    }
+}
+
+/// One port that hands out a recording's packets at their recorded times on the line's clock, then
+/// nothing; what the program writes to it is dropped. Opened once.
 struct Recorded {
     packets: Mutex<Option<Packets>>,
-    done: Arc<AtomicBool>,
+    line: Arc<Line>,
 }
 
 struct RecordedPort {
     packets: Packets,
     first_ms: u32,
-    began: Instant,
-    done: Arc<AtomicBool>,
+    line: Arc<Line>,
 }
 
 impl Port for RecordedPort {
+    /// The next packet when its time has come; else the clock moves on by a read timeout, never
+    /// past the next packet nor past what the test allows. Held there, the read waits a little.
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        let Some((at_ms, _)) = self.packets.front() else {
-            self.done.store(true, Ordering::SeqCst);
-            std::thread::sleep(Duration::from_millis(READ_TIMEOUT_MS));
-            return Ok(0);
-        };
-        let due = Duration::from_millis(u64::from(at_ms - self.first_ms));
-        let elapsed = self.began.elapsed();
-        if elapsed < due {
-            // A serial read waits at most its timeout.
-            std::thread::sleep((due - elapsed).min(Duration::from_millis(READ_TIMEOUT_MS)));
-            return Ok(0);
+        let now = self.line.now_ms();
+        let allowed = self.line.allowed_ms.load(Ordering::SeqCst);
+        let next = self
+            .packets
+            .front()
+            .map(|(at, _)| u64::from(at - self.first_ms));
+        if next.is_some_and(|due| due <= now && due < allowed) {
+            let (_, bytes) = self.packets.pop_front().unwrap();
+            buf[..bytes.len()].copy_from_slice(&bytes);
+            return Ok(bytes.len());
         }
-        let (_, bytes) = self.packets.pop_front().unwrap();
-        buf[..bytes.len()].copy_from_slice(&bytes);
-        Ok(bytes.len())
+        let to = (now + READ_TIMEOUT_MS)
+            .min(next.unwrap_or(u64::MAX))
+            .min(allowed);
+        if to > now {
+            self.line.clock.set_ms(to);
+        } else {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        Ok(0)
     }
 
     fn write_all(&mut self, _: &[u8]) -> io::Result<()> {
@@ -110,8 +134,7 @@ impl Ports for Recorded {
         Ok(Box::new(RecordedPort {
             first_ms: packets.front().map_or(0, |(at, _)| *at),
             packets,
-            began: Instant::now(),
-            done: self.done.clone(),
+            line: self.line.clone(),
         }))
     }
 }
@@ -278,40 +301,53 @@ fn replayed(
     winner: Side,
     by: WinBy,
 ) -> (Bracket, PrimaryAction) {
-    let done = Arc::new(AtomicBool::new(false));
+    let packets = packets(name, window.0, window.1);
+    let length = packets
+        .back()
+        .zip(packets.front())
+        .map_or(0, |((last, _), (first, _))| u64::from(last - first));
+    let line = Arc::new(Line::default());
     let ports = Recorded {
-        packets: Mutex::new(Some(packets(name, window.0, window.1))),
-        done: done.clone(),
+        packets: Mutex::new(Some(packets)),
+        line: line.clone(),
     };
-    let device = Rachok(RachokDevice::start_with(Box::new(ports), None));
+    let clock: Arc<dyn LineClock> = line.clock.clone();
+    let device = Rachok(RachokDevice::start_with_clock(Box::new(ports), None, clock));
     let no_reopen: HardwareFactory = Box::new(|_: Option<&Journal>| -> Box<dyn HardwareDevice> {
         unreachable!("the box is opened once")
     });
     let dir = tempfile::tempdir().unwrap();
-    let clock = SystemClock;
+    let now = || champ_bout::UnixMillis(T0 + i64::try_from(line.now_ms()).unwrap());
     let mut session = MatSession::open(
         store,
         dir.path().to_path_buf(),
         DeviceSlot::Hardware(Box::new(device)),
         no_reopen,
-        clock.now(),
+        now(),
     )
     .unwrap();
-    session
-        .handle(MatCommand::ShowOnBoard, clock.now())
-        .unwrap();
-    let mut settled: Option<Instant> = None;
-    while settled.is_none_or(|at| at.elapsed() < Duration::from_millis(SETTLE_MS)) {
-        session.pump(clock.now());
-        if settled.is_none() && done.load(Ordering::SeqCst) {
-            settled = Some(Instant::now());
+    // The setup reaches the tracker before the first packet.
+    session.handle(MatCommand::ShowOnBoard, now()).unwrap();
+    let began = Instant::now();
+    let mut allowed = 0;
+    while allowed < length + SETTLE_MS {
+        allowed += STEP_MS;
+        line.allowed_ms.store(allowed, Ordering::SeqCst);
+        while line.now_ms() < allowed {
+            assert!(
+                began.elapsed() < Duration::from_secs(60),
+                "{name}: the line stalled"
+            );
+            std::thread::yield_now();
         }
-        std::thread::sleep(Duration::from_millis(PUMP_MS));
+        session.pump(now());
     }
-    session.pump(clock.now());
+    // The reader has handled the last read before the clock got there.
+    std::thread::sleep(Duration::from_millis(50));
+    session.pump(now());
     let offered = session.operator_view().primary_action;
     session
-        .handle(MatCommand::ConfirmResult { winner, by }, clock.now())
+        .handle(MatCommand::ConfirmResult { winner, by }, now())
         .unwrap_or_else(|e| panic!("{name}: {e}"));
     let bracket = session
         .store()

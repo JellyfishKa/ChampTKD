@@ -1,7 +1,8 @@
 //! The mat's worker thread. It owns the session: commands come in over a channel and are answered,
-//! the device is pumped every `PUMP_MS`, sounds go out at once and views at most every
-//! `EMIT_MIN_MS`, the last change always. A panic in the session is reported, and the mat is opened
-//! again from its file and journal (`MatSession::open` resumes the bout on the board).
+//! the device is pumped every `PUMP_MS` (at once while it has more), sounds go out at once and
+//! views at most every `EMIT_MIN_MS`, the last change always. A panic in the session is reported,
+//! and the mat is opened again from its file and journal (`MatSession::open` resumes the bout on
+//! the board): at once, or after `FACTORY_RETRY_MS` when the session it replaces had just opened.
 
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
@@ -14,22 +15,29 @@ use champ_bout::{SoundCue, UnixMillis};
 use crate::session::{MatCommand, MatError, MatSession};
 use crate::views::{BoardView, OperatorView};
 
-/// How long the worker waits for a command before it pumps the device again.
+/// How long the worker waits for a command before it pumps the device again, and the most one pump
+/// spends on the device's events: a device that sends faster than the journal is written never
+/// keeps the worker from its commands, sounds and views.
 pub const PUMP_MS: u64 = 10;
 /// At most 20 view updates a second.
 pub const EMIT_MIN_MS: u64 = 50;
 /// How long `MatHandle::command` waits for its answer.
 pub const COMMAND_TIMEOUT_MS: u64 = 2_000;
-/// The wait before the next try when the session cannot be opened.
+/// The wait before the next try when the session cannot be opened, and before opening it again
+/// after a panic of a session that had lived less than this.
 pub const FACTORY_RETRY_MS: u64 = 1_000;
 
-/// Where the worker's output goes: the shell's windows and its sound player.
+/// Where the worker's output goes: the shell's windows and its sound player. Every call is made on
+/// the worker's thread: it must not block and must not panic. A panic is caught and logged, and
+/// that one view or sound is lost.
 pub trait ViewSink: Send {
     fn operator(&self, v: &OperatorView);
     fn board(&self, v: &BoardView);
     fn sound(&self, c: SoundCue);
     /// The session panicked and is being opened again; `text` is the panic's message, for the log.
     fn panicked(&self, text: &str);
+    /// The mat could not be opened (`text` says why); the next try is in `FACTORY_RETRY_MS`.
+    fn unavailable(&self, text: &str);
 }
 
 /// The time the session is given; the system clock outside tests.
@@ -89,7 +97,9 @@ impl MatHandle {
             clock,
             latest: latest.clone(),
             session: None,
+            opened_at: None,
             open_at: Some(Instant::now()),
+            more: false,
             dirty: false,
             emitted_at: None,
             sent_operator: None,
@@ -103,8 +113,8 @@ impl MatHandle {
         }
     }
 
-    /// The command's own answer; `NoAnswer` after `COMMAND_TIMEOUT_MS`, and `Restarting` while the
-    /// mat is being opened again.
+    /// The command's own answer; `NoAnswer` after `COMMAND_TIMEOUT_MS`, `Restarting` while the mat
+    /// is being opened again, `CommandFault` when the session panicked inside the command.
     pub fn command(&self, cmd: MatCommand) -> Result<(), MatError> {
         let (reply, answer) = mpsc::channel();
         self.sender
@@ -141,8 +151,12 @@ struct Worker {
     clock: Box<dyn Clock>,
     latest: Arc<Mutex<Latest>>,
     session: Option<MatSession>,
+    /// When the session in hand was opened.
+    opened_at: Option<Instant>,
     /// When to open the mat next, while there is no session.
     open_at: Option<Instant>,
+    /// The device had more than one pump took: no wait for commands before the next.
+    more: bool,
     /// Something changed since the views were last sent.
     dirty: bool,
     emitted_at: Option<Instant>,
@@ -150,11 +164,22 @@ struct Worker {
     sent_board: Option<BoardView>,
 }
 
+/// One call into the sink; its panic is logged and goes no further.
+fn tell(sink: &dyn ViewSink, what: &str, call: impl FnOnce(&dyn ViewSink)) {
+    if let Err(payload) = catch_unwind(AssertUnwindSafe(|| call(sink))) {
+        eprintln!(
+            "the screens' {what} was lost to a panic: {}",
+            panic_text(payload.as_ref())
+        );
+    }
+}
+
 impl Worker {
     fn run(mut self, receiver: &Receiver<Message>) {
         loop {
             self.open_when_due();
-            let mut messages = match receiver.recv_timeout(Duration::from_millis(PUMP_MS)) {
+            let wait = if self.more { 0 } else { PUMP_MS };
+            let mut messages = match receiver.recv_timeout(Duration::from_millis(wait)) {
                 Ok(message) => vec![message],
                 Err(RecvTimeoutError::Timeout) => Vec::new(),
                 Err(RecvTimeoutError::Disconnected) => return,
@@ -182,11 +207,14 @@ impl Worker {
         match catch_unwind(AssertUnwindSafe(|| (self.factory)())) {
             Ok(Ok(session)) => {
                 self.session = Some(session);
+                self.opened_at = Some(Instant::now());
                 self.open_at = None;
                 self.dirty = true;
             }
             Ok(Err(e)) => {
-                eprintln!("the mat could not be opened, next try in {FACTORY_RETRY_MS} ms: {e}");
+                let text = e.to_string();
+                eprintln!("the mat could not be opened, next try in {FACTORY_RETRY_MS} ms: {text}");
+                tell(self.sink.as_ref(), "notice", |s| s.unavailable(&text));
                 self.retry_later();
             }
             Err(payload) => {
@@ -194,7 +222,7 @@ impl Worker {
                 eprintln!(
                     "the mat panicked while opening, next try in {FACTORY_RETRY_MS} ms: {text}"
                 );
-                self.sink.panicked(&text);
+                tell(self.sink.as_ref(), "notice", |s| s.panicked(&text));
                 self.retry_later();
             }
         }
@@ -216,22 +244,25 @@ impl Worker {
             }
             Err(payload) => {
                 self.crashed(payload.as_ref());
-                Err(MatError::Restarting)
+                Err(MatError::CommandFault)
             }
         }
     }
 
     fn pump(&mut self) {
         let now = self.clock.now();
+        self.more = false;
         let Some(session) = self.session.as_mut() else {
             return;
         };
-        match catch_unwind(AssertUnwindSafe(|| session.pump(now))) {
+        let budget = Some(Duration::from_millis(PUMP_MS));
+        match catch_unwind(AssertUnwindSafe(|| session.pump_within(now, budget))) {
             Ok(pumped) => {
                 for cue in pumped.sounds {
-                    self.sink.sound(cue);
+                    tell(self.sink.as_ref(), "sound", |s| s.sound(cue));
                 }
                 self.dirty |= pumped.changed;
+                self.more = pumped.more;
             }
             Err(payload) => self.crashed(payload.as_ref()),
         }
@@ -259,11 +290,13 @@ impl Worker {
         self.dirty = false;
         self.emitted_at = Some(Instant::now());
         if self.sent_operator.as_ref() != Some(&operator) {
-            self.sink.operator(&operator);
+            tell(self.sink.as_ref(), "operator view", |s| {
+                s.operator(&operator)
+            });
             self.sent_operator = Some(operator.clone());
         }
         if self.sent_board.as_ref() != Some(&board) {
-            self.sink.board(&board);
+            tell(self.sink.as_ref(), "board", |s| s.board(&board));
             self.sent_board = Some(board.clone());
         }
         let mut latest = lock(&self.latest);
@@ -271,16 +304,26 @@ impl Worker {
         latest.board = Some(board);
     }
 
-    /// The session is dropped and the mat opened again at once from what is on disk.
+    /// The session is dropped and the mat opened again from what is on disk: at once after a
+    /// session that had run a while, a `FACTORY_RETRY_MS` later after one that had just opened, so
+    /// that a fault that comes back at once never reopens the store, journal and port in a loop.
     fn crashed(&mut self, payload: &(dyn std::any::Any + Send)) {
         let text = panic_text(payload);
         eprintln!("the mat stopped on a panic and is opened again from its journal: {text}");
-        self.sink.panicked(&text);
+        tell(self.sink.as_ref(), "notice", |s| s.panicked(&text));
         let session = self.session.take();
         // A session that panics while it is dropped is gone all the same.
         let _ = catch_unwind(AssertUnwindSafe(move || drop(session)));
-        self.open_at = Some(Instant::now());
-        self.open_when_due();
+        self.more = false;
+        let short_lived = self
+            .opened_at
+            .is_some_and(|at| at.elapsed() < Duration::from_millis(FACTORY_RETRY_MS));
+        if short_lived {
+            self.retry_later();
+        } else {
+            self.open_at = Some(Instant::now());
+            self.open_when_due();
+        }
     }
 }
 
@@ -297,18 +340,23 @@ fn panic_text(payload: &(dyn std::any::Any + Send)) -> String {
 #[cfg(test)]
 mod tests {
     //! The worker with a scripted box on the training tournament.
+    //!
+    //! A slow disk is played by the box: `poll` sleeps before it hands over a state, and the
+    //! session journals that state in the same pump. The worker sees the same thing as a slow
+    //! journal append (one pump step taking longer per frame); `JournalWriter` has no seam for a
+    //! slow write, and every state still has to reach the file.
 
     use super::*;
 
     use std::collections::VecDeque;
     use std::path::{Path, PathBuf};
-    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
     use champ_bout::{
         BoutState, Capabilities, ClockTime, DeviceCommand, DeviceError, DeviceEvent, DeviceInfo,
         DeviceKind, Journal, JudgingDevice, Mode, RecordBody,
     };
-    use champ_store::{bout_journal, Store};
+    use champ_store::{bout_journal, Store, StoreError};
 
     use crate::device_slot::{DeviceSlot, HardwareDevice, HardwareFactory, LinkLine};
     use crate::training::create_training_tournament;
@@ -321,7 +369,12 @@ mod tests {
         queue: Arc<Mutex<VecDeque<DeviceEvent>>>,
         /// A slow disk: each state the session takes costs this long.
         slow_ms: Arc<AtomicU64>,
+        /// The next state read takes this long, once.
+        stall_ms: Arc<AtomicU64>,
         panic_next: Arc<AtomicBool>,
+        /// Every read panics: a fault that comes back after each reopening.
+        panic_always: Arc<AtomicBool>,
+        panic_on_command: Arc<AtomicBool>,
     }
 
     impl Fake {
@@ -344,16 +397,26 @@ mod tests {
             }
         }
         fn command(&mut self, _: DeviceCommand) -> Result<(), DeviceError> {
+            assert!(
+                !self.panic_on_command.load(Ordering::SeqCst),
+                "a fault while the box was set up"
+            );
             Ok(())
         }
         fn poll(&mut self) -> Option<DeviceEvent> {
+            assert!(
+                !self.panic_always.load(Ordering::SeqCst),
+                "a fault on every read"
+            );
             let event = self.queue.lock().unwrap().pop_front()?;
             assert!(
                 !self.panic_next.swap(false, Ordering::SeqCst),
                 "a fault while the box was read"
             );
             if matches!(event, DeviceEvent::State(_)) {
-                std::thread::sleep(Duration::from_millis(self.slow_ms.load(Ordering::SeqCst)));
+                let stall = self.stall_ms.swap(0, Ordering::SeqCst);
+                let slow = self.slow_ms.load(Ordering::SeqCst);
+                std::thread::sleep(Duration::from_millis(stall.max(slow)));
             }
             Some(event)
         }
@@ -372,9 +435,21 @@ mod tests {
     #[derive(Clone, Default)]
     struct Seen {
         operators: Arc<Mutex<Vec<OperatorView>>>,
-        boards: Arc<Mutex<Vec<BoardView>>>,
+        /// With the moment each came.
+        boards: Arc<Mutex<Vec<(Instant, BoardView)>>>,
         sounds: Arc<Mutex<Vec<SoundCue>>>,
         panics: Arc<Mutex<Vec<String>>>,
+        unavailable: Arc<Mutex<Vec<String>>>,
+    }
+
+    impl Seen {
+        fn last_board(&self) -> Option<BoardView> {
+            self.boards.lock().unwrap().last().map(|(_, b)| b.clone())
+        }
+
+        fn panics(&self) -> usize {
+            self.panics.lock().unwrap().len()
+        }
     }
 
     impl ViewSink for Seen {
@@ -382,13 +457,19 @@ mod tests {
             self.operators.lock().unwrap().push(v.clone());
         }
         fn board(&self, v: &BoardView) {
-            self.boards.lock().unwrap().push(v.clone());
+            self.boards
+                .lock()
+                .unwrap()
+                .push((Instant::now(), v.clone()));
         }
         fn sound(&self, c: SoundCue) {
             self.sounds.lock().unwrap().push(c);
         }
         fn panicked(&self, text: &str) {
             self.panics.lock().unwrap().push(text.to_string());
+        }
+        fn unavailable(&self, text: &str) {
+            self.unavailable.lock().unwrap().push(text.to_string());
         }
     }
 
@@ -428,24 +509,29 @@ mod tests {
         })
     }
 
-    fn mat() -> Mat {
+    /// The mat with the worker started on `fake`, not waiting for it to open.
+    fn started(fake: Fake, wrap: impl FnOnce(SessionFactory) -> SessionFactory) -> Mat {
         let dir = tempfile::tempdir().unwrap();
         let db = dir.path().join("training.db");
         drop(create_training_tournament(&db, Lang::Ru, 11).unwrap());
-        let fake = Fake::default();
         let seen = Seen::default();
         let handle = MatHandle::spawn(
-            factory(db, dir.path().join("journals"), &fake),
+            wrap(factory(db, dir.path().join("journals"), &fake)),
             Box::new(seen.clone()),
             Box::new(SystemClock),
         );
-        wait_until("the mat opens", || handle.operator_view().is_some());
         Mat {
             dir,
             fake,
             seen,
             handle,
         }
+    }
+
+    fn mat() -> Mat {
+        let mat = started(Fake::default(), |f| f);
+        wait_until("the mat opens", || mat.handle.operator_view().is_some());
+        mat
     }
 
     fn sparring(red: u8, seconds: u16, running: bool) -> BoutState {
@@ -508,41 +594,76 @@ mod tests {
         mat
     }
 
+    /// States with a point each, `count` of them over `over_ms`, from another thread.
+    fn push_states(fake: &Fake, count: u8, over_ms: u64) -> std::thread::JoinHandle<()> {
+        let fake = fake.clone();
+        std::thread::spawn(move || {
+            let began = Instant::now();
+            let mut pushed: u8 = 0;
+            while pushed < count {
+                let due = began.elapsed().as_millis() * u128::from(count) / u128::from(over_ms) + 1;
+                let due = u8::try_from(due).unwrap_or(u8::MAX).min(count);
+                while pushed < due {
+                    pushed += 1;
+                    fake.push(DeviceEvent::State(sparring(pushed, 90, true)));
+                }
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        })
+    }
+
     #[test]
     fn burst_is_coalesced_and_the_last_view_arrives() {
         let mat = on_the_board();
         mat.fake.slow_ms.store(4, Ordering::SeqCst);
         mat.seen.boards.lock().unwrap().clear();
-        // 160 states, a point each, spread over a little less than a second.
-        let began = Instant::now();
-        let mut pushed: u8 = 0;
-        while pushed < 160 {
-            let due = u8::try_from(began.elapsed().as_millis() * 160 / 960 + 1)
-                .unwrap_or(u8::MAX)
-                .min(160);
-            while pushed < due {
-                pushed += 1;
-                mat.fake
-                    .push(DeviceEvent::State(sparring(pushed, 90, true)));
-            }
-            std::thread::sleep(Duration::from_millis(1));
-        }
+        push_states(&mat.fake, 160, 1_000).join().unwrap();
         wait_until("the last state on the board", || {
-            mat.seen.boards.lock().unwrap().last().and_then(red_cell) == Some(160)
+            mat.seen.last_board().as_ref().and_then(red_cell) == Some(160)
         });
         std::thread::sleep(Duration::from_millis(3 * EMIT_MIN_MS));
         let boards = mat.seen.boards.lock().unwrap().clone();
-        assert!(boards.len() <= 21, "{} boards", boards.len());
         assert!(boards.len() >= 2, "the burst went out in steps");
-        assert_eq!(
-            Some(boards.last().unwrap().clone()),
-            mat.handle.board_view()
-        );
+        for pair in boards.windows(2) {
+            let gap = pair[1].0 - pair[0].0;
+            assert!(
+                gap >= Duration::from_millis(EMIT_MIN_MS - 5),
+                "two boards {gap:?} apart"
+            );
+        }
+        assert_eq!(mat.seen.last_board(), mat.handle.board_view());
         let path = journal_of(mat.dir.path());
         drop(mat.handle);
         let journaled = snapshots_in(&path);
         assert_eq!(journaled.len(), 161, "the idle board and every state");
         assert_eq!(journaled.last(), Some(&sparring(160, 90, true)));
+    }
+
+    #[test]
+    fn a_device_faster_than_the_journal_does_not_hold_the_worker() {
+        let mat = on_the_board();
+        // 8 ms a state, a state every 6 ms: the queue only grows.
+        mat.fake.slow_ms.store(8, Ordering::SeqCst);
+        mat.seen.boards.lock().unwrap().clear();
+        let pusher = push_states(&mat.fake, 250, 1_500);
+        std::thread::sleep(Duration::from_millis(500));
+        let asked = Instant::now();
+        mat.handle.command(MatCommand::Refresh).unwrap();
+        let answered = asked.elapsed();
+        assert!(
+            answered < Duration::from_millis(200),
+            "answered in {answered:?}"
+        );
+        pusher.join().unwrap();
+        let during = mat
+            .seen
+            .boards
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(at, _)| at.duration_since(asked) < Duration::from_millis(1_000))
+            .count();
+        assert!(during >= 5, "{during} boards while the box ran ahead");
     }
 
     #[test]
@@ -579,6 +700,80 @@ mod tests {
         ));
         mat.handle.command(MatCommand::ShowOnBoard).unwrap();
         mat.handle.command(MatCommand::Refresh).unwrap();
+    }
+
+    #[test]
+    fn a_worker_held_by_the_device_is_no_answer() {
+        let mat = on_the_board();
+        mat.fake
+            .stall_ms
+            .store(COMMAND_TIMEOUT_MS + 500, Ordering::SeqCst);
+        mat.fake.push(DeviceEvent::State(sparring(1, 100, true)));
+        std::thread::sleep(Duration::from_millis(100));
+        let asked = Instant::now();
+        assert!(matches!(
+            mat.handle.command(MatCommand::Refresh),
+            Err(MatError::NoAnswer)
+        ));
+        assert!(asked.elapsed() >= Duration::from_millis(COMMAND_TIMEOUT_MS));
+        // The worker comes back and answers again.
+        wait_until("the worker answers", || {
+            mat.handle.command(MatCommand::Refresh).is_ok()
+        });
+    }
+
+    #[test]
+    fn a_panic_inside_a_command_says_it_may_have_been_done() {
+        let mat = mat();
+        mat.fake.panic_on_command.store(true, Ordering::SeqCst);
+        let answer = mat.handle.command(MatCommand::ShowOnBoard);
+        assert!(matches!(answer, Err(MatError::CommandFault)), "{answer:?}");
+        assert!(MatError::CommandFault
+            .to_string()
+            .contains("may have been carried out"));
+        assert_eq!(mat.seen.panics(), 1);
+    }
+
+    #[test]
+    fn a_mat_that_cannot_open_says_why_and_opens_when_it_can() {
+        let tries = Arc::new(AtomicUsize::new(0));
+        let counted = tries.clone();
+        let mat = started(Fake::default(), move |mut open| {
+            Box::new(move || {
+                if counted.fetch_add(1, Ordering::SeqCst) < 2 {
+                    return Err(MatError::Store(StoreError::NotFound(
+                        "the tournament file".into(),
+                    )));
+                }
+                open()
+            })
+        });
+        wait_until("the first refusal", || {
+            !mat.seen.unavailable.lock().unwrap().is_empty()
+        });
+        assert!(matches!(
+            mat.handle.command(MatCommand::Refresh),
+            Err(MatError::Restarting)
+        ));
+        wait_until("the mat opens", || mat.handle.operator_view().is_some());
+        let unavailable = mat.seen.unavailable.lock().unwrap().clone();
+        assert_eq!(unavailable.len(), 2);
+        assert!(
+            unavailable[0].contains("the tournament file"),
+            "{unavailable:?}"
+        );
+        assert_eq!(tries.load(Ordering::SeqCst), 3);
+        mat.handle.command(MatCommand::Refresh).unwrap();
+    }
+
+    #[test]
+    fn a_fault_that_comes_back_at_once_backs_off() {
+        let fake = Fake::default();
+        fake.panic_always.store(true, Ordering::SeqCst);
+        let mat = started(fake, |f| f);
+        std::thread::sleep(Duration::from_millis(1_500));
+        let panics = mat.seen.panics();
+        assert!((1..=2).contains(&panics), "{panics} panics in 1.5 s");
     }
 
     #[test]
@@ -623,9 +818,7 @@ mod tests {
 
         mat.fake.panic_next.store(true, Ordering::SeqCst);
         mat.fake.push(DeviceEvent::State(sparring(4, 99, true)));
-        wait_until("the panic reported", || {
-            !mat.seen.panics.lock().unwrap().is_empty()
-        });
+        wait_until("the panic reported", || mat.seen.panics() > 0);
         assert!(mat.seen.panics.lock().unwrap()[0].contains("a fault while the box was read"));
         // Opened again by itself, the same bout on the board, its journal going on.
         mat.fake.push(DeviceEvent::State(sparring(5, 98, true)));

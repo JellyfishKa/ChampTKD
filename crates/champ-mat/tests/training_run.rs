@@ -37,6 +37,8 @@ struct Run {
     now: i64,
     /// The next bout by votes is killed in the middle of its first round.
     kill_mid_round: bool,
+    /// Kills in the middle of a round that took place.
+    killed_mid_round: usize,
 }
 
 impl Run {
@@ -48,6 +50,7 @@ impl Run {
             session: None,
             now: 0,
             kill_mid_round: false,
+            killed_mid_round: 0,
         };
         run.open();
         run
@@ -197,6 +200,7 @@ fn sparring_by_votes(run: &mut Run, side: Side) {
         run.wait(30 * SECOND);
         let before = run.frame();
         run.kill();
+        run.killed_mid_round += 1;
         assert!(
             matches!(run.s().banner(), Some(champ_mat::Banner::Resumed { .. })),
             "the bout is back on the board"
@@ -481,12 +485,19 @@ fn whole_tournament_on_the_emulator() {
         .load_outbox()
         .unwrap()
         .into_iter()
-        .filter(|row| !row.payload_json.contains("\"cancelled\""))
+        .filter(|row| {
+            let payload: serde_json::Value = serde_json::from_str(&row.payload_json).unwrap();
+            payload["kind"] != "cancelled"
+        })
         .count();
     assert_eq!(results, attempts, "one outbox row per recorded attempt");
 
-    // Killed after the third bout and the tenth, and in the middle of the fifth.
+    // Killed after the third bout and the tenth, and in the middle of the sixth (bout 5 from 0).
     let killed = whole_run(&[3, 10], Some(5));
+    assert_eq!(
+        killed.killed_mid_round, 1,
+        "the kill in the middle of a round took place"
+    );
     assert_eq!(results_of(&killed), results_of(&run));
 }
 

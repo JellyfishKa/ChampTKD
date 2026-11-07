@@ -1,10 +1,12 @@
 //! From the reader thread to the consumer. The thread never waits on the consumer.
 
 use std::collections::VecDeque;
-use std::sync::{Mutex, MutexGuard, PoisonError};
-use std::time::Instant;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
 
 use champ_bout::{DeviceEvent, DeviceRaw, LinkEvent};
+
+use crate::link::{LineClock, SystemLineClock};
 
 pub const QUEUE_CAPACITY: usize = 4096;
 /// The latency histogram has one bin per millisecond up to this; slower ones count in the last.
@@ -69,8 +71,9 @@ impl Latency {
     }
 }
 
-/// `None`: made by the queue itself (a drop notice), not by a frame.
-type Entry = (Option<Instant>, DeviceEvent);
+/// The line clock's millisecond of the read; `None`: made by the queue itself (a drop notice), not
+/// by a frame.
+type Entry = (Option<u64>, DeviceEvent);
 
 #[derive(Debug)]
 struct Inner {
@@ -84,11 +87,19 @@ struct Inner {
 pub struct EventQueue {
     capacity: usize,
     inner: Mutex<Inner>,
+    clock: Arc<dyn LineClock>,
 }
 
 impl EventQueue {
+    /// On the system clock.
     pub fn new(capacity: usize) -> EventQueue {
+        EventQueue::with_clock(capacity, Arc::new(SystemLineClock::new()))
+    }
+
+    /// Latency is read on `clock`, the reader's own.
+    pub fn with_clock(capacity: usize, clock: Arc<dyn LineClock>) -> EventQueue {
         EventQueue {
+            clock,
             capacity,
             inner: Mutex::new(Inner {
                 events: VecDeque::new(),
@@ -104,11 +115,12 @@ impl EventQueue {
     /// later state holds what an earlier one said. The next push after a drop adds
     /// `Raw(EventsDropped { count })`.
     pub fn push(&self, event: DeviceEvent) {
-        self.push_read_at(event, Instant::now());
+        self.push_read_at(event, self.clock.now_ms());
     }
 
-    /// As `push`; `read_at` is when the read that completed the event's frame returned.
-    pub fn push_read_at(&self, event: DeviceEvent, read_at: Instant) {
+    /// As `push`; `read_at_ms` is when the read that completed the event's frame returned, on the
+    /// queue's clock.
+    pub fn push_read_at(&self, event: DeviceEvent, read_at_ms: u64) {
         let mut inner = self.lock();
         inner.report_dropped(self.capacity);
         let keeps_its_place = matches!(
@@ -116,17 +128,20 @@ impl EventQueue {
             DeviceEvent::Link(_) | DeviceEvent::Sound(_) | DeviceEvent::State(_)
         );
         if inner.make_room(self.capacity) || keeps_its_place {
-            inner.events.push_back((Some(read_at), event));
+            inner.events.push_back((Some(read_at_ms), event));
         } else {
             inner.dropped = inner.dropped.saturating_add(1);
         }
     }
 
     pub fn pop(&self) -> Option<DeviceEvent> {
+        let now_ms = self.clock.now_ms();
         let mut inner = self.lock();
         if let Some((read_at, event)) = inner.events.pop_front() {
             if let Some(read_at) = read_at {
-                inner.latency.record(read_at.elapsed());
+                inner
+                    .latency
+                    .record(Duration::from_millis(now_ms.saturating_sub(read_at)));
             }
             return Some(event);
         }
@@ -346,10 +361,11 @@ mod tests {
 
     #[test]
     fn latency_is_read_from_the_stamp_to_the_pop() {
-        let q = EventQueue::new(8);
+        let clock = Arc::new(crate::link::ManualLineClock::default());
+        let q = EventQueue::with_clock(8, clock.clone());
         assert_eq!(q.latency(), LatencyStats::default());
-        let long_ago = Instant::now() - std::time::Duration::from_millis(40);
-        q.push_read_at(state(1), long_ago);
+        clock.set_ms(100);
+        q.push_read_at(state(1), 60);
         q.push(state(2));
         assert_eq!(q.latency().samples, 0, "nothing waits until it is popped");
         drain(&q);

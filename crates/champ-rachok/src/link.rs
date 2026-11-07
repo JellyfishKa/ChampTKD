@@ -2,7 +2,7 @@
 //! goes. Spec 6.2. Everything the device says goes through `Parser` and `Tracker`.
 
 use std::io;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -32,6 +32,57 @@ pub const LINE_QUIET_MS: u64 = 250;
 
 const READ_BUFFER: usize = 1024;
 pub(crate) const DEVICE_NAME: &str = "Рачок";
+
+/// The reader's time, in milliseconds from its start: every timer of the line reads it (the
+/// tracker's windows, silence, the open backoff, latency). The system clock outside tests; a
+/// replay of a recording sets it to each packet's recorded time.
+pub trait LineClock: Send + Sync + std::fmt::Debug {
+    fn now_ms(&self) -> u64;
+}
+
+/// Wall time since it was made.
+#[derive(Debug)]
+pub struct SystemLineClock {
+    began: Instant,
+}
+
+impl SystemLineClock {
+    pub fn new() -> SystemLineClock {
+        SystemLineClock {
+            began: Instant::now(),
+        }
+    }
+}
+
+impl Default for SystemLineClock {
+    fn default() -> SystemLineClock {
+        SystemLineClock::new()
+    }
+}
+
+impl LineClock for SystemLineClock {
+    fn now_ms(&self) -> u64 {
+        u64::try_from(self.began.elapsed().as_millis()).unwrap_or(u64::MAX)
+    }
+}
+
+/// A clock moved by hand: for replays of recordings and for tests.
+#[derive(Debug, Default)]
+pub struct ManualLineClock {
+    ms: AtomicU64,
+}
+
+impl ManualLineClock {
+    pub fn set_ms(&self, ms: u64) {
+        self.ms.store(ms, Ordering::SeqCst);
+    }
+}
+
+impl LineClock for ManualLineClock {
+    fn now_ms(&self) -> u64 {
+        self.ms.load(Ordering::SeqCst)
+    }
+}
 
 pub trait Port: Send {
     /// `Ok(0)` or `TimedOut`: nothing yet. Any other error: the port is gone.
@@ -148,9 +199,10 @@ pub(crate) struct Reader {
     queue: Arc<EventQueue>,
     shared: Arc<Mutex<Shared>>,
     stop: Arc<AtomicBool>,
-    began: Instant,
-    /// When the last read returned: the start of the latency of what that read completed.
-    read_at: Instant,
+    clock: Arc<dyn LineClock>,
+    /// When the last read returned, on `clock`: the start of the latency of what that read
+    /// completed.
+    read_at: u64,
     /// With `won`, the one entry is the device.
     open: Vec<OpenPort>,
     won: bool,
@@ -167,15 +219,17 @@ impl Reader {
         queue: Arc<EventQueue>,
         shared: Arc<Mutex<Shared>>,
         stop: Arc<AtomicBool>,
+        clock: Arc<dyn LineClock>,
     ) -> Reader {
-        let watch = SilenceWatch::new(0, &lock(&shared).tracker);
+        let now = clock.now_ms();
+        let watch = SilenceWatch::new(now, &lock(&shared).tracker);
         Reader {
             ports,
             queue,
             shared,
             stop,
-            began: Instant::now(),
-            read_at: Instant::now(),
+            clock,
+            read_at: now,
             open: Vec::new(),
             won: false,
             next_try_ms: 0,
@@ -203,7 +257,7 @@ impl Reader {
     }
 
     fn now_ms(&self) -> u64 {
-        u64::try_from(self.began.elapsed().as_millis()).unwrap_or(u64::MAX)
+        self.clock.now_ms()
     }
 
     /// The whole candidate list each time, until a port has won: the device may be plugged in while a
@@ -340,8 +394,8 @@ impl Reader {
             match self.open[at].port.read(&mut buf) {
                 Ok(0) => self.nothing_read(at),
                 Ok(n) => {
-                    self.read_at = Instant::now();
                     let now = self.now_ms();
+                    self.read_at = now;
                     let open = &mut self.open[at];
                     open.last_bytes_ms = now;
                     open.told_quiet = false;
@@ -369,8 +423,8 @@ impl Reader {
     }
 
     fn nothing_read(&mut self, at: usize) {
-        self.read_at = Instant::now();
         let now = self.now_ms();
+        self.read_at = now;
         let open = &mut self.open[at];
         if !open.told_quiet && now.saturating_sub(open.last_bytes_ms) >= LINE_QUIET_MS {
             open.told_quiet = true;
@@ -868,6 +922,22 @@ mod tests {
         last.round = 1;
         last.flags.main_timer_running = true;
         last
+    }
+
+    #[test]
+    fn the_line_keeps_the_time_of_the_clock_it_is_given() {
+        let ports = FakePorts::one("COM3", vec![Silence(SILENCE_LOST_MS * 3)]);
+        let clock = Arc::new(ManualLineClock::default());
+        let mut d = RachokDevice::start_with_clock(ports, Some(resumed_running()), clock.clone());
+        let seen = drain_for(&mut d, 300);
+        assert!(!seen.iter().any(lost), "no time has passed on the clock");
+        let began = Instant::now();
+        clock.set_ms(SILENCE_LOST_MS);
+        wait_for(&mut d, lost);
+        assert!(
+            began.elapsed().as_millis() < 1_000,
+            "lost on the clock, not the wall"
+        );
     }
 
     #[test]

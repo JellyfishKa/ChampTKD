@@ -137,8 +137,13 @@ pub enum MatError {
     /// The worker is opening the mat again after a fault; nothing was done.
     #[error("the mat is starting again after a fault: try again in a moment")]
     Restarting,
+    /// The session panicked inside the command: it may have been carried out before the fault.
+    #[error("the mat stopped on a fault during the command, which may have been carried out: check the screen before you press it again")]
+    CommandFault,
     #[error("a file is already at {0}: the training tournament is made in a new file")]
     FileExists(PathBuf),
+    #[error("the training tournament could not be made: {0}")]
+    TrainingFile(std::io::Error),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -169,6 +174,8 @@ pub enum Hint {
 pub struct Pumped {
     pub sounds: Vec<SoundCue>,
     pub changed: bool,
+    /// The device has more events than one `pump_within` takes: pump again soon.
+    pub more: bool,
 }
 
 /// The bout on the board, with its journal.
@@ -649,9 +656,17 @@ impl MatSession {
 
     /// Drains the device; advances the emulator's or manual entry's clock and the rule timer;
     /// reopens a failed journal a second after the failure; never blocks except for the journal's
-    /// flush.
+    /// flush. A device that sends faster than the session journals keeps it here: the worker
+    /// pumps with `pump_within`.
     pub fn pump(&mut self, now: UnixMillis) -> Pumped {
+        self.pump_within(now, None)
+    }
+
+    /// As `pump`, the device's events taken for at most `budget` (at least one); `Pumped::more`
+    /// says when some wait for the next call.
+    pub fn pump_within(&mut self, now: UnixMillis, budget: Option<std::time::Duration>) -> Pumped {
         let mut pumped = Pumped::default();
+        let began = std::time::Instant::now();
         if let Some(board) = &mut self.board {
             pumped.changed |= board.retry_writer(now);
         }
@@ -704,6 +719,10 @@ impl MatSession {
                         board.write(record);
                     }
                 }
+            }
+            if budget.is_some_and(|budget| began.elapsed() >= budget) {
+                pumped.more = true;
+                break;
             }
         }
         if pumped.changed {
