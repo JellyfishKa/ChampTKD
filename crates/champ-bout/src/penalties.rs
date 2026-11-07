@@ -661,11 +661,13 @@ mod tests {
         (e.state().votes, derived)
     }
 
+    /// The engine models the box, whose firmware knows no rules: its votes take every set. The
+    /// rules layer, which writes the result, follows the tournament.
     #[test]
-    fn full_light_with_once_follows_the_tournament_in_the_engine_and_the_rules_layer() {
+    fn once_is_the_rules_layers_and_the_engine_keeps_each_time() {
         let votes = |red, draw, blue| Votes { red, draw, blue };
         let (engine, derived) = full_light_cards(RemarkDeduction::Once);
-        assert_eq!(engine, votes(1, 0, 3));
+        assert_eq!(engine, votes(0, 1, 3));
         assert_eq!(derived.votes, votes(1, 0, 3));
         assert_eq!(derived.true_points[0], [1, -1, -1, -1]);
         assert_eq!(derived.raw_points[0], [2, 0, 0, 0]);

@@ -164,7 +164,7 @@ pub(crate) fn end_round(e: &mut Engine, out: &mut Vec<Output>) {
         to_break(e);
         return;
     }
-    let cue = if decision::decide(decision::engine_votes(e)).is_some() {
+    let cue = if decision::decide(decision::votes(&e.state)).is_some() {
         TIMED_WIN_END_CUE
     } else {
         ROUND_END_CUE

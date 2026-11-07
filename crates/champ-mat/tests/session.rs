@@ -532,11 +532,16 @@ fn undo_needs_confirmation() {
     mat.session
         .handle(confirm(Side::Blue, WinBy::Votes), at(50))
         .unwrap();
+    // The first result, its cancellation, and the second result.
     let outbox = mat.session.store().load_outbox().unwrap();
     assert_eq!(
         outbox.iter().map(|i| i.attempt_seq).collect::<Vec<_>>(),
-        vec![1, 2]
+        vec![1, 1, 2]
     );
+    let cancelled: serde_json::Value = serde_json::from_str(&outbox[1].payload_json).unwrap();
+    assert_eq!(cancelled["kind"], "cancelled");
+    assert_eq!(cancelled["cancels"], serde_json::json!([outbox[0].id]));
+    assert_ne!(outbox[1].id, outbox[0].id);
     let b = bracket_of(&mat.session, 2);
     assert_eq!(b.bout(key).unwrap().winner, Some(champ_core::Side::Blue));
 }
@@ -924,4 +929,259 @@ fn equal_prompts_are_shown_once_and_dismissed_stay_away() {
     assert!(mat.session.prompts().is_empty());
     mat.frame(result);
     assert!(mat.session.prompts().is_empty());
+}
+
+// ---- review fixes ----
+
+fn sparring_at(seconds: u16, kind: champ_bout::RoundKind, running: bool) -> BoutState {
+    let mut s = board([0; 4], [0; 4], running);
+    s.timer = ClockTime::from_seconds(seconds);
+    s.round_kind = kind;
+    s
+}
+
+#[test]
+fn a_device_tie_the_rules_decide_is_that_periods_result() {
+    use champ_bout::RoundKind::{Extra, Regular};
+    let mut mat = open(two_divisions());
+    mat.cmd(MatCommand::ShowOnBoard).unwrap();
+    mat.frame(idle());
+    mat.frame(sparring_at(100, Regular, true));
+    // 0:0 with a warning on red: the box shows 0-4-0 and goes to the extra round.
+    let mut ends = sparring_at(0, Regular, false);
+    ends.red.warnings = 1;
+    ends.votes = champ_bout::Votes {
+        red: 0,
+        draw: 4,
+        blue: 0,
+    };
+    mat.frame(ends);
+    let mut extra = sparring_at(60, Extra, true);
+    extra.red.warnings = 1;
+    mat.frame(extra);
+    let (_, key) = mat.session.on_board().unwrap();
+    // The rules layer gave the regular rounds to blue: that is the result, and no tie.
+    mat.cmd(confirm(Side::Blue, WinBy::Votes)).unwrap();
+    let b = bracket_of(&mat.session, 2);
+    let attempts = &b.bout(key).unwrap().attempts;
+    assert_eq!(attempts.len(), 1);
+    assert_eq!(
+        attempts[0].outcome,
+        AttemptOutcome::Winner {
+            side: champ_core::Side::Blue,
+            method: WinMethod::JudgesVotes
+        }
+    );
+}
+
+#[test]
+fn the_wait_toggling_its_kind_makes_no_more_ties() {
+    use champ_bout::RoundKind::{Extra, FirstTechnical, Regular};
+    let mut mat = open(two_divisions());
+    mat.cmd(MatCommand::ShowOnBoard).unwrap();
+    mat.frame(idle());
+    mat.frame(sparring_at(100, Regular, true));
+    mat.frame(sparring_at(0, Regular, false));
+    mat.frame(sparring_at(60, Extra, true));
+    mat.frame(sparring_at(0, Extra, false));
+    // The box's frames flap between the extra round and the first technical while it waits.
+    for _ in 0..3 {
+        mat.frame(sparring_at(0, FirstTechnical, false));
+        mat.frame(sparring_at(0, Extra, false));
+    }
+    let mut won = sparring_at(0, Extra, false);
+    won.red.points[..3].copy_from_slice(&[1, 1, 1]);
+    mat.frame(won);
+    let (_, key) = mat.session.on_board().unwrap();
+    mat.cmd(confirm(Side::Red, WinBy::ExtraRound)).unwrap();
+    let b = bracket_of(&mat.session, 2);
+    let outcomes: Vec<AttemptOutcome> = b
+        .bout(key)
+        .unwrap()
+        .attempts
+        .iter()
+        .map(|a| a.outcome.clone())
+        .collect();
+    assert_eq!(
+        outcomes,
+        vec![
+            AttemptOutcome::Tie,
+            AttemptOutcome::Tie,
+            AttemptOutcome::Winner {
+                side: champ_core::Side::Red,
+                method: WinMethod::ExtraRound
+            }
+        ]
+    );
+}
+
+#[test]
+fn a_ground_without_votes_writes_no_ties() {
+    use champ_bout::RoundKind::{Extra, Regular};
+    let mut mat = open(two_divisions());
+    mat.cmd(MatCommand::ShowOnBoard).unwrap();
+    mat.frame(idle());
+    mat.frame(sparring_at(0, Regular, false));
+    mat.frame(sparring_at(60, Extra, true));
+    let (_, key) = mat.session.on_board().unwrap();
+    mat.cmd(confirm(Side::Red, WinBy::Disqualification))
+        .unwrap();
+    let b = bracket_of(&mat.session, 2);
+    assert_eq!(b.bout(key).unwrap().attempts.len(), 1);
+    assert_eq!(b.bout(key).unwrap().winner, Some(champ_core::Side::Red));
+}
+
+#[test]
+fn a_result_by_the_cards_waits_for_the_cleared_box() {
+    let mut mat = open(two_divisions());
+    mat.cmd(MatCommand::ShowOnBoard).unwrap();
+    mat.frame(board([1, 1, 1, 0], [0, 0, 0, 1], false));
+    assert!(matches!(
+        mat.cmd(confirm(Side::Red, WinBy::Votes)),
+        Err(MatError::BoardNotCleared)
+    ));
+    // A running timer at zero cards is no start of a bout either.
+    mat.frame(board([0; 4], [0; 4], true));
+    assert!(mat.session.hints().contains(&Hint::StaleBoard));
+    // A ground the cards do not decide is taken.
+    mat.cmd(confirm(Side::Red, WinBy::NoShow)).unwrap();
+}
+
+fn outbox_ids(session: &MatSession) -> Vec<String> {
+    session
+        .store()
+        .load_outbox()
+        .unwrap()
+        .into_iter()
+        .map(|i| i.id)
+        .collect()
+}
+
+#[test]
+fn a_tul_bout_decided_again_after_an_undo_has_rows_of_its_own() {
+    let mut mat = open(tul_store());
+    for (show, decide) in [(10, 20), (30, 40)] {
+        mat.session
+            .handle(MatCommand::ShowOnBoard, at(show))
+            .unwrap();
+        mat.session
+            .handle(confirm(Side::Red, WinBy::NoShow), at(decide))
+            .unwrap();
+        if show == 10 {
+            mat.session
+                .handle(MatCommand::UndoResult { confirmed: true }, at(25))
+                .unwrap();
+        }
+    }
+    let ids = outbox_ids(&mat.session);
+    assert_eq!(ids.len(), 3, "{ids:?}");
+    assert_ne!(ids[0], ids[2]);
+    let b = bracket_of(&mat.session, 3);
+    assert_eq!(b.bout(FINAL).unwrap().winner, Some(champ_core::Side::Red));
+}
+
+#[test]
+fn a_clock_set_back_does_not_reuse_an_outbox_id() {
+    let mut mat = open(two_divisions());
+    let play = |mat: &mut Mat, start: i64| {
+        mat.session
+            .handle(MatCommand::ShowOnBoard, at(start))
+            .unwrap();
+        mat.fake.push(idle());
+        mat.fake.push(board([1, 1, 1, 0], [0, 0, 0, 1], false));
+        mat.session.pump(at(start + 1));
+        mat.session
+            .handle(confirm(Side::Red, WinBy::Votes), at(start + 2))
+            .unwrap();
+    };
+    play(&mut mat, 5_000);
+    mat.session
+        .handle(MatCommand::UndoResult { confirmed: true }, at(5_010))
+        .unwrap();
+    // The laptop's clock went back: the new journal starts before the first result was written.
+    play(&mut mat, 1_000);
+    let ids = outbox_ids(&mat.session);
+    assert_eq!(ids.len(), 3, "{ids:?}");
+    assert_ne!(ids[0], ids[2]);
+    let outbox = mat.session.store().load_outbox().unwrap();
+    assert_ne!(outbox[0].journal, outbox[2].journal);
+}
+
+#[test]
+fn reopen_takes_the_result_back_with_a_cancellation_row() {
+    let mut mat = red_won_on_the_board();
+    let (_, key) = mat.session.on_board().unwrap();
+    let path = mat.session.journal_path().unwrap().to_path_buf();
+    mat.cmd(confirm(Side::Red, WinBy::Votes)).unwrap();
+    let first_row = outbox_ids(&mat.session)[0].clone();
+    mat.cmd(MatCommand::ReopenBout {
+        key,
+        confirmed: true,
+    })
+    .unwrap();
+    let b = bracket_of(&mat.session, 2);
+    let bout = b.bout(key).unwrap();
+    assert_eq!(bout.winner, None);
+    assert_eq!(bout.reverted.len(), 1);
+    assert_eq!(mat.session.selected(), Some((DivisionId(2), Some(key))));
+    assert!(matches!(
+        records(&path).last(),
+        Some(RecordBody::Operator(OperatorAction::ResultCancelled))
+    ));
+    let outbox = mat.session.store().load_outbox().unwrap();
+    assert_eq!(outbox.len(), 2);
+    let cancelled: serde_json::Value = serde_json::from_str(&outbox[1].payload_json).unwrap();
+    assert_eq!(cancelled["kind"], "cancelled");
+    assert_eq!(cancelled["cancels"], serde_json::json!([first_row]));
+}
+
+#[test]
+fn manual_entry_follows_once_in_its_result() {
+    let mut store = one_round_store(Discipline::Sparring(SparringVariant::FullLight));
+    store
+        .save_settings(&TournamentSettings {
+            fl_remark_deduction: FlRemarkDeduction::Once,
+            ..TournamentSettings::default()
+        })
+        .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let manual = champ_bout::ManualDevice::new(BoutSetup::sparring(ROUND_PRESETS[0])).unwrap();
+    let mut session = MatSession::open(
+        store,
+        dir.path().to_path_buf(),
+        DeviceSlot::Manual(manual),
+        no_hardware(),
+        at(0),
+    )
+    .unwrap();
+    session.handle(MatCommand::ShowOnBoard, at(10)).unwrap();
+    session.pump(at(10));
+    tk(&mut session, TkButton::Start, 1_000);
+    point(&mut session, 1, Side::Red, 1_100);
+    point(&mut session, 1, Side::Red, 1_200);
+    for i in 0..6 {
+        session
+            .handle(
+                MatCommand::Press(Input::Penalty {
+                    side: Side::Red,
+                    kind: champ_bout::PenaltyKind::Remark,
+                    cancel: false,
+                }),
+                at(1_300 + i),
+            )
+            .unwrap();
+    }
+    session.pump(at(2_000));
+    // The engine, like the box, takes each set; the result follows the tournament's `Once`.
+    let last = session.journal().unwrap().last_state().unwrap().clone();
+    assert_eq!(last.votes.draw, 1);
+    session
+        .handle(confirm(Side::Blue, WinBy::Votes), at(3_000))
+        .unwrap();
+    let b = bracket_of(&session, 4);
+    let champ_core::AttemptScores::Sparring(scores) = &b.bout(FINAL).unwrap().attempts[0].scores
+    else {
+        panic!("sparring scores");
+    };
+    assert_eq!((scores.tally.red, scores.tally.blue), (1, 3));
 }

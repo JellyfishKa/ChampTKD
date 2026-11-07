@@ -76,18 +76,15 @@ impl DeviceSlot {
     }
 
     /// A press on the screen's handsets. The box is pressed only by its own handsets:
-    /// `Unsupported`.
-    pub fn press(&mut self, input: Input, at: Ticks) -> Result<(), DeviceError> {
+    /// `Unsupported`. Manual entry's own refusal comes back as it is.
+    pub fn press(&mut self, input: Input, at: Ticks) -> Result<Result<(), EditError>, DeviceError> {
         match self {
             DeviceSlot::Hardware(_) => Err(DeviceError::Unsupported),
             DeviceSlot::Emulator(d) => {
                 d.press(input, at);
-                Ok(())
+                Ok(Ok(()))
             }
-            DeviceSlot::Manual(d) => d
-                .act(ManualAction::Press(input), at)
-                .map(|_| ())
-                .map_err(|_| DeviceError::Unsupported),
+            DeviceSlot::Manual(d) => Ok(d.act(ManualAction::Press(input), at).map(|_| ())),
         }
     }
 

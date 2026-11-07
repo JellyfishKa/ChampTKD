@@ -167,7 +167,8 @@ pub struct BoutSetup {
     pub extra_timers: ExtraTimerPreset,
     pub tuls_per_meeting: u8,
     pub team: TeamSetup,
-    /// Read in full-light and light-low only. Missing in a journal written before it: `EachTime`.
+    /// Read in full-light and light-low by the rules layer only; the engine, like the box, takes
+    /// every set. Missing in a journal written before it: `EachTime`.
     #[serde(default)]
     pub remark_deduction: RemarkDeduction,
 }

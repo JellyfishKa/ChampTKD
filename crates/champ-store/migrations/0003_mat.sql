@@ -1,6 +1,6 @@
 -- Schema v3: the mat's outbox of results and the bout it has on the board.
 -- The outbox outlives what it talks about: `division_id` is a plain integer without a key, and a
--- row is never changed. `bout` is `round:pair` or `third`. The mat state is a single row.
+-- row is never changed. `journal` is the file name of the bout journal a row came from. `bout` is `round:pair` or `third`. The mat state is a single row.
 
 CREATE TABLE mat_outbox (
     pos INTEGER PRIMARY KEY,
@@ -9,6 +9,7 @@ CREATE TABLE mat_outbox (
     division_id INTEGER NOT NULL,
     bout TEXT NOT NULL,
     attempt_seq INTEGER NOT NULL,
+    journal TEXT NOT NULL,
     payload_json TEXT NOT NULL
 );
 

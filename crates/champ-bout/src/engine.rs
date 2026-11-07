@@ -678,7 +678,7 @@ impl Engine {
         }
         // 03-sparring-1: the votes go live at the start of a round. A decided loss keeps its four.
         if !self.state.mode.is_tul_like() && self.outcome.is_none() {
-            self.state.votes = decision::engine_votes(self);
+            self.state.votes = decision::votes(&self.state);
         }
     }
 

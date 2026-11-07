@@ -4,6 +4,7 @@
 
 pub mod bridge;
 pub mod device_slot;
+pub mod results;
 pub mod roster;
 pub mod session;
 pub mod setup;

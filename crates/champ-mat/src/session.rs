@@ -6,14 +6,13 @@ use std::path::{Path, PathBuf};
 use champ_bout::{
     BoutSetup, BoutState, ClockTime, DeviceCommand, DeviceError, DeviceEvent, Edit, EditError,
     Emulator, IgnoreReason, Input, Journal, JournalRecord, JudgingDevice, ManualAction,
-    ManualDevice, Mode, OperatorAction, Outcome, Prompt, RemarkDeduction, RuleClock, RuleTimerKind,
-    SetupDifference, Side, SoundCue, Ticks, TulMeeting, UnixMillis, WinBy, ROUND_PRESETS,
-    TEAM_EXTRA_BOUT_ROUND, TUL_START_TENTHS,
+    ManualDevice, Mode, OperatorAction, Outcome, Prompt, RemarkDeduction, RoundKind, RuleClock,
+    RuleTimerKind, SetupDifference, Side, SoundCue, Ticks, UnixMillis, WinBy, ROUND_PRESETS,
+    TUL_START_TENTHS,
 };
 use champ_core::{
-    Attempt, BoutKey, Bracket, BracketError, Division, DivisionEntryId, DivisionId, EntryId,
-    FlRemarkDeduction, Participant, RevertCause, StrikeResult, TeamBout, TeamExtraBout,
-    TeamMatchStatus, TulMeetingStatus, TulName, TulPass, TulSelection, WinMethod,
+    BoutKey, Bracket, BracketError, Division, DivisionEntryId, DivisionId, EntryId,
+    FlRemarkDeduction, Participant, RevertCause, StrikeResult, TulName, TulSelection,
 };
 use champ_store::bout_journal::{self, journal_file_name, JournalWriter};
 use champ_store::{MatState, OutboxItem, Store, StoreError};
@@ -21,6 +20,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::bridge::{self, BridgeError};
 use crate::device_slot::{DeviceChoice, DeviceSlot, HardwareFactory};
+use crate::results::{results, ChosenTul, Payload, Played};
 use crate::{bout_setup, Lang, Roster, SetupMapError};
 
 const MILLIS_PER_TICK: i64 = 10;
@@ -45,7 +45,10 @@ pub enum MatCommand {
         key: BoutKey,
         confirmed: bool,
     },
+    /// The screen's handsets: the emulator and manual entry; the box refuses it.
     Press(Input),
+    /// Manual entry only: the box and the emulator model a device with no such thing and refuse
+    /// it with `Device(Unsupported)`. The same holds for `SetTime`.
     ManualEdit(Edit),
     RuleTimer {
         kind: RuleTimerKind,
@@ -78,6 +81,7 @@ pub enum MatCommand {
     },
     SwitchDevice(DeviceChoice),
     TakeOverManually,
+    /// Manual entry only, as `ManualEdit`.
     SetTime(ClockTime),
     DismissPrompt(PromptId),
 }
@@ -94,6 +98,8 @@ pub enum MatError {
     NothingToConfirm,
     #[error("the bout's journal is not being written, so its result cannot be saved")]
     JournalNotWriting,
+    #[error("the box still shows the last bout: clear it with STOP before a result by the cards")]
+    BoardNotCleared,
     #[error("this needs the operator's confirmation")]
     NeedsConfirmation,
     #[error("the fighters of the extra bout are not named")]
@@ -145,20 +151,12 @@ pub struct Pumped {
     pub changed: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct ChosenTul {
-    pass_no: u8,
-    tul: TulName,
-    selection: TulSelection,
-}
-
 /// The bout on the board, with its journal.
 struct OnBoard {
     division: DivisionId,
     key: BoutKey,
     setup: BoutSetup,
     path: PathBuf,
-    started: UnixMillis,
     journal: Journal,
     /// `None` once a write failed or the file could not be made: results are not saved.
     writer: Option<JournalWriter>,
@@ -358,7 +356,7 @@ impl MatSession {
             }
             MatCommand::Press(input) => {
                 let at = self.ticks(now);
-                self.slot.press(input, at)?;
+                self.slot.press(input, at)??;
                 Ok(())
             }
             MatCommand::ManualEdit(edit) => self.edit(edit, now),
@@ -624,7 +622,7 @@ impl MatSession {
         let setup = self.build_setup(division, key)?;
         self.leave_board()?;
 
-        let (path, started, writer) = create_journal(
+        let (path, writer) = create_journal(
             &self.journals.join(division.0.to_string()),
             setup.bout_number,
             now,
@@ -634,7 +632,6 @@ impl MatSession {
             key,
             setup: setup.clone(),
             path: path.clone(),
-            started,
             journal: Journal::new(),
             writer,
             gate_open: false,
@@ -688,7 +685,10 @@ impl MatSession {
 
     fn on_frame(&mut self, state: BoutState, now: UnixMillis) {
         if let Some(board) = &mut self.board {
-            if !board.gate_open && board_idle(&state) {
+            let starts = board_idle(&state)
+                && state.round_kind == RoundKind::Regular
+                && !state.flags.main_timer_running;
+            if !board.gate_open && starts {
                 board.gate_open = true;
             }
             if board.gate_open && board.journal.last_state() != Some(&state) {
@@ -819,42 +819,41 @@ impl MatSession {
         if board.writer.is_none() {
             return Err(MatError::JournalNotWriting);
         }
+        // Before the box was cleared nothing is journaled, so there are no cards to vote on.
+        if !board.gate_open && by_votes(by) {
+            return Err(MatError::BoardNotCleared);
+        }
         let (division, key) = (board.division, board.key);
+        let journal = journal_name(&board.path);
         let (d, mut bracket) = self.load_bracket(division)?;
-        let base = self.seq_base(division, key, board.started)?;
+        let base = self.seq_base(division, key, &journal)?;
         let fighters = match &board.extra_fighters {
             Some((red, blue)) => Some(self.extra_fighters(&d, &bracket, key, red, blue)?),
             None => None,
         };
-        let outcome = Outcome { winner, by };
-        let board = self.board.as_ref().ok_or(MatError::NotOnBoard)?;
-        let steps = results(
-            &mut bracket,
-            &d,
-            key,
-            board,
-            &self.chosen_tuls,
+        let played = Played {
+            setup: &board.setup,
+            journal: &board.journal,
+            tuls: &self.chosen_tuls,
             fighters,
-            outcome,
-            base,
-        )?;
-
-        let board = self.board.as_mut().ok_or(MatError::NotOnBoard)?;
-        board.record_operator(now, OperatorAction::WinnerConfirmed { winner, by });
-        if board.writer.is_none() {
-            return Err(MatError::JournalNotWriting);
-        }
-        for (after, seq, payload) in steps {
-            let item = OutboxItem {
+        };
+        let steps = results(&mut bracket, &d, key, &played, Outcome { winner, by }, base)?;
+        let items: Vec<OutboxItem> = steps
+            .into_iter()
+            .map(|(seq, payload_json)| OutboxItem {
                 id: outbox_id(division, key, seq),
                 at: now,
                 division,
                 bout: key,
                 attempt_seq: seq,
-                payload_json: payload,
-            };
-            self.store.save_bout_result(&d, &after, &item)?;
-        }
+                journal: journal.clone(),
+                payload_json,
+            })
+            .collect();
+        self.store.save_bout_result(&d, &bracket, &items)?;
+
+        let board = self.board.as_mut().ok_or(MatError::NotOnBoard)?;
+        board.record_operator(now, OperatorAction::WinnerConfirmed { winner, by });
         let path = board.path.clone();
         self.last_confirmed = Some(Confirmed {
             division,
@@ -868,23 +867,70 @@ impl MatSession {
         self.select_next()
     }
 
-    /// The highest attempt number of this bout's outbox rows written before this journal began:
-    /// the bout's attempts go on from it, so that a result given again after an undo has rows of
-    /// its own, while a replay of this journal finds the same number.
-    fn seq_base(
-        &self,
-        division: DivisionId,
-        key: BoutKey,
-        started: UnixMillis,
-    ) -> Result<u8, MatError> {
+    /// The highest attempt number of this bout's outbox rows from other journals: the bout's
+    /// attempts go on from it, so that a result given again after an undo has rows of its own,
+    /// while a replay of this journal finds the same number.
+    fn seq_base(&self, division: DivisionId, key: BoutKey, journal: &str) -> Result<u8, MatError> {
         Ok(self
             .store
             .load_outbox()?
             .iter()
-            .filter(|i| i.division == division && i.bout == key && i.at < started)
+            .filter(|i| i.division == division && i.bout == key && i.journal != journal)
             .map(|i| i.attempt_seq)
             .max()
             .unwrap_or(0))
+    }
+
+    /// A row that takes back `rows` of this bout, saved with the bracket after the change.
+    fn save_cancellation(
+        &mut self,
+        d: &Division,
+        b: &Bracket,
+        key: BoutKey,
+        rows: &[OutboxItem],
+        journal: String,
+        now: UnixMillis,
+    ) -> Result<(), MatError> {
+        let cancels: Vec<String> = rows.iter().map(|r| r.id.clone()).collect();
+        let seq = rows.iter().map(|r| r.attempt_seq).max().unwrap_or(0);
+        let item = OutboxItem {
+            id: format!("{}-cancelled-{}", outbox_id(d.id, key, seq), now.0),
+            at: now,
+            division: d.id,
+            bout: key,
+            attempt_seq: seq,
+            journal,
+            payload_json: Payload::Cancelled { cancels: &cancels }.json()?,
+        };
+        self.store.save_bout_result(d, b, &[item])?;
+        Ok(())
+    }
+
+    /// This bout's result rows not taken back yet, of one journal or of all.
+    fn standing_rows(
+        &self,
+        division: DivisionId,
+        key: BoutKey,
+        journal: Option<&str>,
+    ) -> Result<Vec<OutboxItem>, MatError> {
+        let rows: Vec<(OutboxItem, Option<Vec<String>>)> = self
+            .store
+            .load_outbox()?
+            .into_iter()
+            .filter(|i| i.division == division && i.bout == key)
+            .map(|i| {
+                let cancels = cancelled_ids(&i.payload_json);
+                (i, cancels)
+            })
+            .collect();
+        let cancelled: Vec<&String> = rows.iter().flat_map(|(_, c)| c.iter().flatten()).collect();
+        Ok(rows
+            .iter()
+            .filter(|(r, c)| c.is_none() && !cancelled.contains(&&r.id))
+            .map(|(r, _)| r)
+            .filter(|r| journal.is_none_or(|j| r.journal == j))
+            .cloned()
+            .collect())
     }
 
     /// The team members named for the extra bout, by their names as stored.
@@ -954,8 +1000,10 @@ impl MatSession {
                 b.undo_last_attempt(last.key)?;
             }
         }
+        let journal = journal_name(&last.path);
+        let rows = self.standing_rows(last.division, last.key, Some(&journal))?;
+        self.save_cancellation(&d, &b, last.key, &rows, journal, now)?;
         cancel_in_journal(&last.path, now)?;
-        self.store.save_division(&d, Some(&b), None)?;
         self.set_selected(last.division, Some(last.key));
         Ok(())
     }
@@ -972,10 +1020,13 @@ impl MatSession {
         let (d, mut b) = self.load_bracket(division)?;
         let number = b.bout(key)?.number;
         b.reopen_bout(key, RevertCause::Correction)?;
-        if let Some(path) = latest_journal(&self.journals.join(division.0.to_string()), number) {
-            cancel_in_journal(&path, now)?;
+        let path = latest_journal(&self.journals.join(division.0.to_string()), number);
+        let rows = self.standing_rows(division, key, None)?;
+        let journal = path.as_deref().map(journal_name).unwrap_or_default();
+        self.save_cancellation(&d, &b, key, &rows, journal, now)?;
+        if let Some(path) = &path {
+            cancel_in_journal(path, now)?;
         }
-        self.store.save_division(&d, Some(&b), None)?;
         self.leave_board()?;
         if self
             .last_confirmed
@@ -987,6 +1038,34 @@ impl MatSession {
         self.set_selected(division, Some(key));
         Ok(())
     }
+}
+
+/// The grounds the cards decide.
+fn by_votes(by: WinBy) -> bool {
+    matches!(by, WinBy::Votes | WinBy::ExtraRound | WinBy::MatchScore)
+}
+
+/// A journal's file name, which names it in the outbox.
+fn journal_name(path: &Path) -> String {
+    path.file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default()
+}
+
+/// The ids a cancellation row takes back; `None` for a row that is no cancellation.
+fn cancelled_ids(payload: &str) -> Option<Vec<String>> {
+    let value: serde_json::Value = serde_json::from_str(payload).ok()?;
+    if value["kind"] != "cancelled" {
+        return None;
+    }
+    Some(
+        value["cancels"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|id| id.as_str().map(str::to_string))
+            .collect(),
+    )
 }
 
 /// Idle or the start of a bout: every point cell zero and no penalties. A team sparring's judge-5
@@ -1019,273 +1098,6 @@ fn outbox_id(division: DivisionId, key: BoutKey, seq: u8) -> String {
     }
 }
 
-/// What an outbox row carries: the record the bracket took.
-#[derive(Serialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
-enum Payload<'a> {
-    Attempt {
-        attempt: &'a Attempt,
-    },
-    TulPass {
-        seq: u8,
-        pass: &'a TulPass,
-    },
-    TeamBout {
-        bout: &'a TeamBout,
-    },
-    TeamExtra {
-        extra: &'a TeamExtraBout,
-    },
-    Decided {
-        side: champ_core::Side,
-        method: WinMethod,
-    },
-}
-
-/// The bracket after a step, the step's attempt number for the outbox, and its payload.
-type Step = (Bracket, u8, String);
-
-fn step(b: &Bracket, seq: u8, payload: &Payload) -> Result<Step, MatError> {
-    let json = serde_json::to_string(payload).map_err(StoreError::from)?;
-    Ok((b.clone(), seq, json))
-}
-
-/// Writes the bout's result into `b`, step by step, and returns each step for the outbox. Nothing
-/// is saved here, so a refusal changes nothing.
-#[allow(clippy::too_many_arguments)]
-fn results(
-    b: &mut Bracket,
-    d: &Division,
-    key: BoutKey,
-    board: &OnBoard,
-    tuls: &[ChosenTul],
-    fighters: Option<(EntryId, EntryId)>,
-    outcome: Outcome,
-    base: u8,
-) -> Result<Vec<Step>, MatError> {
-    match board.setup.mode {
-        Mode::Sparring => sparring_results(b, key, &board.journal, outcome, base),
-        Mode::TeamSparring => team_results(b, key, board, fighters, outcome, base),
-        Mode::Tul | Mode::TeamTul | Mode::TraditionalSparring => {
-            tul_results(b, d, key, &board.journal, tuls, outcome, base)
-        }
-    }
-}
-
-/// Each period of the bout is an attempt: those the bout went on from were ties (the regular
-/// rounds before an extra round, the extra round before a first technical), the last is the
-/// confirmed winner's. A period runs from one change of the round kind to the next, as the rules
-/// layer counts it.
-fn sparring_results(
-    b: &mut Bracket,
-    key: BoutKey,
-    j: &Journal,
-    outcome: Outcome,
-    base: u8,
-) -> Result<Vec<Step>, MatError> {
-    let states = j.snapshots();
-    let ends: Vec<usize> = states
-        .windows(2)
-        .enumerate()
-        .filter(|(_, w)| w[0].round_kind != w[1].round_kind)
-        .map(|(i, _)| i + 1)
-        .collect();
-    let mut steps = Vec::new();
-    let mut seq = base;
-    for end in ends {
-        seq = seq.saturating_add(1);
-        let tied = journal_until(j, &states[..end]);
-        let attempt = bridge::sparring_attempt(seq, &tied, None, None);
-        b.record_attempt(key, attempt.clone())?;
-        steps.push(step(b, seq, &Payload::Attempt { attempt: &attempt })?);
-    }
-    seq = seq.saturating_add(1);
-    let attempt = bridge::sparring_attempt(seq, j, Some(outcome), None);
-    b.record_attempt(key, attempt.clone())?;
-    steps.push(step(b, seq, &Payload::Attempt { attempt: &attempt })?);
-    Ok(steps)
-}
-
-/// The journal's setup with only these boards: the bout as it stood at the end of a period.
-fn journal_until(j: &Journal, states: &[BoutState]) -> Journal {
-    let mut out = Journal::new();
-    if let Some(setup) = j.setup() {
-        out.record_setup(UnixMillis(0), setup.clone());
-    }
-    for (at, state) in (1..).zip(states) {
-        out.record_snapshot(UnixMillis(at), state.clone());
-    }
-    out
-}
-
-/// The performances of a tul meeting that go into the bracket, as (attempt, performance) of
-/// `derived_tul`, concluded attempts only. Every performance of the first attempt is a regular pass.
-/// A later attempt is a tie-break, which counts alone: only its first performance is recorded, while
-/// the operator sees the rules layer's sum of all its stages. Owner question open: on a two-tul
-/// setup the device runs two stages inside a tie-break (`04-tul-2`); this is the default until the
-/// owner answers.
-pub fn performances_to_record(meeting: &TulMeeting) -> Vec<(usize, usize)> {
-    meeting
-        .attempts
-        .iter()
-        .enumerate()
-        .filter(|(_, attempt)| attempt.concluded)
-        .flat_map(|(a, attempt)| {
-            let count = if a == 0 {
-                attempt.performances.len()
-            } else {
-                attempt.performances.len().min(1)
-            };
-            (0..count).map(move |p| (a, p))
-        })
-        .collect()
-}
-
-fn tul_results(
-    b: &mut Bracket,
-    d: &Division,
-    key: BoutKey,
-    j: &Journal,
-    tuls: &[ChosenTul],
-    outcome: Outcome,
-    base: u8,
-) -> Result<Vec<Step>, MatError> {
-    let traditional = d.discipline == champ_core::Discipline::Traditional;
-    let mut steps = Vec::new();
-    let mut seq = base;
-    let mut status = None;
-    let meeting = j.derived_tul();
-    let order = meeting
-        .as_ref()
-        .map(performances_to_record)
-        .unwrap_or_default();
-    for (pass_no, (attempt, performance)) in (1u8..).zip(order) {
-        let chosen = tuls.iter().find(|t| t.pass_no == pass_no);
-        let tul = chosen.filter(|_| !traditional).map(|t| t.tul.clone());
-        let selection = chosen.map_or(TulSelection::Manual, |t| t.selection);
-        let pass = bridge::tul_pass(j, attempt, performance, tul.clone(), tul, selection);
-        seq = seq.saturating_add(1);
-        status = Some(b.record_tul_pass(key, seq, pass.clone(), d.tuls_per_meeting)?);
-        steps.push(step(b, seq, &Payload::TulPass { seq, pass: &pass })?);
-    }
-    let winner = bridge::core_side(outcome.winner);
-    let method = bridge::win_method(outcome.by);
-    match status {
-        Some(TulMeetingStatus::Decided { side, .. }) if side == winner => Ok(steps),
-        Some(TulMeetingStatus::Decided { .. }) => {
-            Err(BracketError::OutcomeContradictsVotes(key).into())
-        }
-        _ if method.needs_votes() => Err(BracketError::OutcomeContradictsVotes(key).into()),
-        _ => {
-            b.decide(key, winner, method)?;
-            let seq = b.bout(key)?.attempts.last().map_or(seq, |a| a.seq);
-            steps.push(step(
-                b,
-                seq,
-                &Payload::Decided {
-                    side: winner,
-                    method,
-                },
-            )?);
-            Ok(steps)
-        }
-    }
-}
-
-/// The outbox number of a team match decided outside its fights (a team that did not come, say):
-/// after the extra bout's and the first technique's.
-const TEAM_DECIDED_SEQ: u8 = bridge::TEAM_FIRST_TECHNIQUE_SEQ + 1;
-
-/// Every closed fight up to the match's number of regular fights, then the extra bout and the
-/// first technique after it, through `record_team_bout` and `record_team_extra`. The outbox
-/// numbers are the fight numbers on the board above `base`.
-fn team_results(
-    b: &mut Bracket,
-    key: BoutKey,
-    board: &OnBoard,
-    fighters: Option<(EntryId, EntryId)>,
-    outcome: Outcome,
-    base: u8,
-) -> Result<Vec<Step>, MatError> {
-    let j = &board.journal;
-    if b.bout(key)?.team.is_none() {
-        let team = &board.setup.team;
-        b.start_team_match(
-            key,
-            None,
-            None,
-            team.red_missing,
-            team.blue_missing,
-            u16::from(team.missing_member_penalty),
-        )?;
-    }
-    let regular = b
-        .bout(key)?
-        .team
-        .as_ref()
-        .map_or(0, champ_core::TeamMatch::regular_bouts);
-    let m = j.derived_team_match();
-    let numbers = m
-        .as_ref()
-        .map(|m| m.fight_numbers.clone())
-        .unwrap_or_default();
-    let mut steps = Vec::new();
-    let mut fought: Vec<u8> = Vec::new();
-    for n in numbers
-        .iter()
-        .copied()
-        .filter(|&n| (1..=regular).contains(&n))
-    {
-        if fought.contains(&n) {
-            continue;
-        }
-        fought.push(n);
-    }
-    fought.sort_unstable();
-    for n in fought {
-        let bout = bridge::team_bout(n, None, None, j)?;
-        b.record_team_bout(key, bout.clone())?;
-        steps.push(step(
-            b,
-            base.saturating_add(n),
-            &Payload::TeamBout { bout: &bout },
-        )?);
-    }
-    if numbers.contains(&TEAM_EXTRA_BOUT_ROUND) {
-        let (red, blue) = fighters.ok_or(MatError::ExtraFightersMissing)?;
-        for extra in bridge::team_extra_bouts(red, blue, j)? {
-            b.record_team_extra(key, extra.clone())?;
-            steps.push(step(
-                b,
-                base.saturating_add(extra.seq),
-                &Payload::TeamExtra { extra: &extra },
-            )?);
-        }
-    }
-    let winner = bridge::core_side(outcome.winner);
-    let method = bridge::win_method(outcome.by);
-    match b.team_match_status(key)? {
-        TeamMatchStatus::Decided { side, .. } if side == winner => Ok(steps),
-        TeamMatchStatus::Decided { .. } => Err(BracketError::OutcomeContradictsVotes(key).into()),
-        _ if method.needs_votes() || method == WinMethod::TeamVotes => {
-            Err(BracketError::OutcomeContradictsVotes(key).into())
-        }
-        _ => {
-            b.decide(key, winner, method)?;
-            let seq = base.saturating_add(TEAM_DECIDED_SEQ);
-            steps.push(step(
-                b,
-                seq,
-                &Payload::Decided {
-                    side: winner,
-                    method,
-                },
-            )?);
-            Ok(steps)
-        }
-    }
-}
-
 /// How many later milliseconds a new journal tries when its name is taken: the same bout shown
 /// again within the same millisecond, after an undo.
 const JOURNAL_NAME_TRIES: i64 = 1_000;
@@ -1296,21 +1108,21 @@ fn create_journal(
     dir: &Path,
     bout_number: u16,
     now: UnixMillis,
-) -> (PathBuf, UnixMillis, Option<JournalWriter>) {
+) -> (PathBuf, Option<JournalWriter>) {
     let first = dir.join(journal_file_name(bout_number, now));
     if std::fs::create_dir_all(dir).is_err() {
-        return (first, now, None);
+        return (first, None);
     }
     for later in 0..JOURNAL_NAME_TRIES {
         let started = UnixMillis(now.0 + later);
         let path = dir.join(journal_file_name(bout_number, started));
         match JournalWriter::create(&path) {
-            Ok(writer) => return (path, started, Some(writer)),
+            Ok(writer) => return (path, Some(writer)),
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
-            Err(_) => return (path, started, None),
+            Err(_) => return (path, None),
         }
     }
-    (first, now, None)
+    (first, None)
 }
 
 /// Appends `ResultCancelled` to a closed journal file.

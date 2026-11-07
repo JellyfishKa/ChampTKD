@@ -4,7 +4,7 @@ use std::path::PathBuf;
 
 use champ_bout::UnixMillis;
 use champ_core::*;
-use champ_store::{MatState, OutboxItem, Store, SCHEMA_VERSION};
+use champ_store::{MatState, OutboxItem, Store, StoreError, SCHEMA_VERSION};
 use rusqlite::Connection;
 
 const FINAL: BoutKey = BoutKey::Main { round: 1, pair: 0 };
@@ -77,6 +77,7 @@ fn item(id: &str, payload: &str) -> OutboxItem {
         division: DivisionId(1),
         bout: FINAL,
         attempt_seq: 1,
+        journal: "bout-00001-1762300000000.jnl".to_string(),
         payload_json: payload.to_string(),
     }
 }
@@ -87,7 +88,7 @@ fn result_and_outbox_are_one_transaction() {
     let (d, mut b) = final_of_two(&mut store);
     red_wins(&mut b);
     store
-        .save_bout_result(&d, &b, &item("1-1-0-1", "{}"))
+        .save_bout_result(&d, &b, &[item("1-1-0-1", "{}")])
         .unwrap();
     let (_, stored, _) = store.load_division(d.id).unwrap();
     assert_eq!(stored.unwrap().bout(FINAL).unwrap().winner, Some(Side::Red));
@@ -97,13 +98,13 @@ fn result_and_outbox_are_one_transaction() {
     let mut broken = b.clone();
     broken.depth = MAX_BRACKET_DEPTH + 1;
     assert!(store
-        .save_bout_result(&d, &broken, &item("1-1-0-2", "{}"))
+        .save_bout_result(&d, &broken, &[item("1-1-0-2", "{}")])
         .is_err());
     assert_eq!(store.load_outbox().unwrap().len(), 1);
     // An unknown division is refused before anything is written.
     let other = division(9, &[]);
     assert!(store
-        .save_bout_result(&other, &b, &item("9-1-0-1", "{}"))
+        .save_bout_result(&other, &b, &[item("9-1-0-1", "{}")])
         .is_err());
     assert_eq!(store.load_outbox().unwrap().len(), 1);
 }
@@ -115,15 +116,60 @@ fn same_outbox_id_is_a_noop() {
     let before = b.clone();
     red_wins(&mut b);
     store
-        .save_bout_result(&d, &b, &item("1-1-0-1", "{}"))
+        .save_bout_result(&d, &b, &[item("1-1-0-1", "{}")])
         .unwrap();
-    // The same id again, with other content and the bracket before the result: nothing changes.
-    store
-        .save_bout_result(&d, &before, &item("1-1-0-1", r#"{"other":1}"#))
-        .unwrap();
+    // The same row replayed later, with the bracket before the result: nothing changes.
+    let mut later = item("1-1-0-1", "{}");
+    later.at = UnixMillis(later.at.0 + 5_000);
+    store.save_bout_result(&d, &before, &[later]).unwrap();
     let (_, stored, _) = store.load_division(d.id).unwrap();
     assert_eq!(stored.unwrap(), b);
     assert_eq!(store.load_outbox().unwrap(), vec![item("1-1-0-1", "{}")]);
+}
+
+#[test]
+fn an_outbox_id_with_other_content_is_refused() {
+    let mut store = Store::open_in_memory().unwrap();
+    let (d, mut b) = final_of_two(&mut store);
+    let before = b.clone();
+    red_wins(&mut b);
+    store
+        .save_bout_result(&d, &b, &[item("1-1-0-1", "{}")])
+        .unwrap();
+    let mut other_journal = item("1-1-0-1", "{}");
+    other_journal.journal = "bout-00001-1762300009999.jnl".to_string();
+    for clash in [item("1-1-0-1", r#"{"other":1}"#), other_journal] {
+        assert!(matches!(
+            store.save_bout_result(&d, &before, &[clash]),
+            Err(StoreError::DuplicateOutboxId(id)) if id == "1-1-0-1"
+        ));
+    }
+    let (_, stored, _) = store.load_division(d.id).unwrap();
+    assert_eq!(stored.unwrap(), b);
+    assert_eq!(store.load_outbox().unwrap(), vec![item("1-1-0-1", "{}")]);
+}
+
+#[test]
+fn a_result_of_several_rows_is_saved_whole_or_not_at_all() {
+    let mut store = Store::open_in_memory().unwrap();
+    let (d, mut b) = final_of_two(&mut store);
+    let before = b.clone();
+    store
+        .save_bout_result(&d, &before, &[item("1-1-0-1", "{}")])
+        .unwrap();
+    red_wins(&mut b);
+    // The second row clashes with a stored one: the first row and the bracket go with it.
+    let rows = [item("1-1-0-2", "{}"), item("1-1-0-1", r#"{"other":1}"#)];
+    assert!(store.save_bout_result(&d, &b, &rows).is_err());
+    assert_eq!(store.load_outbox().unwrap(), vec![item("1-1-0-1", "{}")]);
+    let (_, stored, _) = store.load_division(d.id).unwrap();
+    assert_eq!(stored.unwrap(), before);
+    // Both new: both rows and the bracket.
+    let rows = [item("1-1-0-2", "{}"), item("1-1-0-3", "{}")];
+    store.save_bout_result(&d, &b, &rows).unwrap();
+    assert_eq!(store.load_outbox().unwrap().len(), 3);
+    let (_, stored, _) = store.load_division(d.id).unwrap();
+    assert_eq!(stored.unwrap(), b);
 }
 
 #[test]
@@ -133,9 +179,9 @@ fn outbox_keeps_the_order_and_the_third_place_key() {
     let mut third = item("1-3rd-0-1", "{}");
     third.bout = BoutKey::ThirdPlace;
     store
-        .save_bout_result(&d, &b, &item("1-1-0-1", "{}"))
+        .save_bout_result(&d, &b, &[item("1-1-0-1", "{}")])
         .unwrap();
-    store.save_bout_result(&d, &b, &third).unwrap();
+    store.save_bout_result(&d, &b, &[third.clone()]).unwrap();
     assert_eq!(
         store.load_outbox().unwrap(),
         vec![item("1-1-0-1", "{}"), third]
@@ -167,7 +213,7 @@ fn schema_2_file_migrates_to_3() {
     assert_eq!(store.load_mat_state().unwrap(), None);
     let (d, b) = final_of_two(&mut store);
     store
-        .save_bout_result(&d, &b, &item("1-1-0-1", "{}"))
+        .save_bout_result(&d, &b, &[item("1-1-0-1", "{}")])
         .unwrap();
     drop(store);
     let store = Store::open(&path).unwrap();

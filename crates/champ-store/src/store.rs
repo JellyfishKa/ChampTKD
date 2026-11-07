@@ -46,6 +46,9 @@ pub enum StoreError {
     /// The journal id is taken by a row with other content; the journal never changes a row.
     #[error("journal id {0} is taken by another record")]
     DuplicateJournalId(i64),
+    /// An outbox id is stored with other content: two results would share a row.
+    #[error("outbox id {0} is taken by another result")]
+    DuplicateOutboxId(String),
     /// SQLite answers with the mode it really took, so a file that cannot run WAL is seen here.
     #[error("journal mode is {found}, expected {expected}")]
     JournalMode {
@@ -538,6 +541,7 @@ impl Store {
 
 /// One result of a mat, kept for whoever carries results on. `id` is
 /// `{division}-{round or 3rd}-{pair}-{attempt_seq}` and stays the same when the bout is replayed.
+/// `journal` is the file name of the bout journal the row came from.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OutboxItem {
     pub id: String,
@@ -545,7 +549,18 @@ pub struct OutboxItem {
     pub division: DivisionId,
     pub bout: BoutKey,
     pub attempt_seq: u8,
+    pub journal: String,
     pub payload_json: String,
+}
+
+impl OutboxItem {
+    /// Equal but for `at`: a replay writes the same row later.
+    fn same_row(&self, other: &OutboxItem) -> bool {
+        OutboxItem {
+            at: other.at,
+            ..self.clone()
+        } == *other
+    }
 }
 
 /// The bout a mat has selected or on the board, and the journal it writes.
@@ -558,22 +573,16 @@ pub struct MatState {
 }
 
 impl Store {
-    /// In one transaction. An item whose id is already stored changes nothing and is not an error.
+    /// One result: its rows and the bracket after it, in one transaction. A row whose id is stored
+    /// with the same content (`at` aside) is a replay and is skipped; when every row is, nothing is
+    /// written. A stored id with other content is `DuplicateOutboxId` and nothing changes.
     pub fn save_bout_result(
         &mut self,
         d: &Division,
         b: &Bracket,
-        item: &OutboxItem,
+        items: &[OutboxItem],
     ) -> Result<(), StoreError> {
         self.write(|c| {
-            let stored: i64 = c.query_row(
-                "SELECT count(*) FROM mat_outbox WHERE id = ?1",
-                [&item.id],
-                |row| row.get(0),
-            )?;
-            if stored > 0 {
-                return Ok(());
-            }
             let known: i64 = c.query_row(
                 "SELECT count(*) FROM division WHERE id = ?1",
                 [d.id.0],
@@ -582,40 +591,44 @@ impl Store {
             if known == 0 {
                 return Err(division_not_found(d.id));
             }
-            c.execute(
-                "INSERT INTO mat_outbox (id, \"at\", division_id, bout, attempt_seq, payload_json)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-                rusqlite::params![
-                    item.id,
-                    item.at.0,
-                    item.division.0,
-                    mapping::format_bout_key(item.bout),
-                    item.attempt_seq,
-                    item.payload_json,
-                ],
-            )?;
-            mapping::write_bracket(c, d.id, Some(b))
+            let mut fresh = 0;
+            for item in items {
+                match read_outbox_item(c, &item.id)? {
+                    Some(stored) if stored.same_row(item) => continue,
+                    Some(_) => return Err(StoreError::DuplicateOutboxId(item.id.clone())),
+                    None => {}
+                }
+                c.execute(
+                    "INSERT INTO mat_outbox (id, \"at\", division_id, bout, attempt_seq, journal,
+                         payload_json)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                    rusqlite::params![
+                        item.id,
+                        item.at.0,
+                        item.division.0,
+                        mapping::format_bout_key(item.bout),
+                        item.attempt_seq,
+                        item.journal,
+                        item.payload_json,
+                    ],
+                )?;
+                fresh += 1;
+            }
+            if fresh > 0 {
+                mapping::write_bracket(c, d.id, Some(b))?;
+            }
+            Ok(())
         })
     }
 
     /// In the order saved.
     pub fn load_outbox(&self) -> Result<Vec<OutboxItem>, StoreError> {
         self.read(|c| {
-            let mut statement = c.prepare(
-                "SELECT id, \"at\", division_id, bout, attempt_seq, payload_json
-                 FROM mat_outbox ORDER BY pos",
-            )?;
+            let mut statement = c.prepare(&format!("{OUTBOX_SELECT} ORDER BY pos"))?;
             let mut rows = statement.query([])?;
             let mut out = Vec::new();
             while let Some(row) = rows.next()? {
-                out.push(OutboxItem {
-                    id: row.get("id")?,
-                    at: UnixMillis(row.get("at")?),
-                    division: DivisionId(row.get("division_id")?),
-                    bout: mapping::bout_key_col(row, "bout")?,
-                    attempt_seq: row.get("attempt_seq")?,
-                    payload_json: row.get("payload_json")?,
-                });
+                out.push(outbox_item(row)?);
             }
             Ok(out)
         })
@@ -662,6 +675,27 @@ impl Store {
             }))
         })
     }
+}
+
+const OUTBOX_SELECT: &str =
+    "SELECT id, \"at\", division_id, bout, attempt_seq, journal, payload_json FROM mat_outbox";
+
+fn outbox_item(row: &rusqlite::Row) -> Result<OutboxItem, StoreError> {
+    Ok(OutboxItem {
+        id: row.get("id")?,
+        at: UnixMillis(row.get("at")?),
+        division: DivisionId(row.get("division_id")?),
+        bout: mapping::bout_key_col(row, "bout")?,
+        attempt_seq: row.get("attempt_seq")?,
+        journal: row.get("journal")?,
+        payload_json: row.get("payload_json")?,
+    })
+}
+
+fn read_outbox_item(c: &Connection, id: &str) -> Result<Option<OutboxItem>, StoreError> {
+    let mut statement = c.prepare(&format!("{OUTBOX_SELECT} WHERE id = ?1"))?;
+    let mut rows = statement.query([id])?;
+    rows.next()?.map(outbox_item).transpose()
 }
 
 fn division_not_found(id: DivisionId) -> StoreError {

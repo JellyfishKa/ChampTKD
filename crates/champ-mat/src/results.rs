@@ -1,0 +1,316 @@
+//! A confirmed result written into the bracket, step by step, with the outbox payload of each step.
+//! Nothing is saved here, so a refusal changes nothing.
+
+use champ_bout::{
+    decide, BoutSetup, BoutState, Journal, Mode, Outcome, RoundKind, TulMeeting, UnixMillis,
+    TEAM_EXTRA_BOUT_ROUND,
+};
+use champ_core::{
+    Attempt, BoutKey, Bracket, BracketError, Division, EntryId, TeamBout, TeamExtraBout,
+    TeamMatchStatus, TulMeetingStatus, TulName, TulPass, TulSelection, WinMethod,
+};
+use champ_store::StoreError;
+use serde::Serialize;
+
+use crate::bridge;
+use crate::session::MatError;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ChosenTul {
+    pub(crate) pass_no: u8,
+    pub(crate) tul: TulName,
+    pub(crate) selection: TulSelection,
+}
+
+/// What an outbox row carries: the record the bracket took, or the rows a cancellation takes back.
+#[derive(Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub(crate) enum Payload<'a> {
+    Attempt {
+        attempt: &'a Attempt,
+    },
+    TulPass {
+        seq: u8,
+        pass: &'a TulPass,
+    },
+    TeamBout {
+        bout: &'a TeamBout,
+    },
+    TeamExtra {
+        extra: &'a TeamExtraBout,
+    },
+    Decided {
+        side: champ_core::Side,
+        method: WinMethod,
+    },
+    Cancelled {
+        cancels: &'a [String],
+    },
+}
+
+impl Payload<'_> {
+    pub(crate) fn json(&self) -> Result<String, MatError> {
+        Ok(serde_json::to_string(self).map_err(StoreError::from)?)
+    }
+}
+
+/// A step's attempt number for the outbox, and its payload.
+pub(crate) type Step = (u8, String);
+
+/// What the bout on the board left for its result.
+pub(crate) struct Played<'a> {
+    pub(crate) setup: &'a BoutSetup,
+    pub(crate) journal: &'a Journal,
+    pub(crate) tuls: &'a [ChosenTul],
+    pub(crate) fighters: Option<(EntryId, EntryId)>,
+}
+
+/// Writes the bout's result into `b`. The outbox numbers go on from `base`.
+pub(crate) fn results(
+    b: &mut Bracket,
+    d: &Division,
+    key: BoutKey,
+    played: &Played,
+    outcome: Outcome,
+    base: u8,
+) -> Result<Vec<Step>, MatError> {
+    match played.setup.mode {
+        Mode::Sparring => sparring_results(b, key, played.journal, outcome, base),
+        Mode::TeamSparring => team_results(b, key, played, outcome, base),
+        Mode::Tul | Mode::TeamTul | Mode::TraditionalSparring => {
+            tul_results(b, d, key, played.journal, played.tuls, outcome, base)
+        }
+    }
+}
+
+/// Where the bout went on from a period: the first change from a regular round to the extra
+/// round, then the first from the extra round to the first technical. Returns of the kind after
+/// those, which the box's frames show while the first technical waits, are no new period.
+fn period_ends(states: &[BoutState]) -> Vec<usize> {
+    let first = |from: RoundKind, to: RoundKind, after: usize| {
+        states
+            .windows(2)
+            .enumerate()
+            .skip(after)
+            .find(|(_, w)| w[0].round_kind == from && w[1].round_kind == to)
+            .map(|(i, _)| i + 1)
+    };
+    let mut ends = Vec::new();
+    if let Some(extra) = first(RoundKind::Regular, RoundKind::Extra, 0) {
+        ends.push(extra);
+        if let Some(first_technical) = first(RoundKind::Extra, RoundKind::FirstTechnical, extra) {
+            ends.push(first_technical);
+        }
+    }
+    ends
+}
+
+/// A ground decided by votes writes each period the bout went on from as a tie attempt, when the
+/// rules layer reads that period as a tie too, and the confirmed winner's attempt last. A period
+/// the device took for a tie but the rules layer decides (a warning on 0:0) ends the bout there:
+/// the winner's attempt is that period's, and the operator has seen `ResultDiffersFromDevice`.
+/// A ground that needs no votes writes the winner's attempt alone.
+fn sparring_results(
+    b: &mut Bracket,
+    key: BoutKey,
+    j: &Journal,
+    outcome: Outcome,
+    base: u8,
+) -> Result<Vec<Step>, MatError> {
+    let mut steps = Vec::new();
+    let mut seq = base;
+    if bridge::win_method(outcome.by).needs_votes() {
+        let states = j.snapshots();
+        for end in period_ends(&states) {
+            let period = journal_until(j, &states[..end]);
+            let tied = period.derived().is_some_and(|d| decide(d.votes).is_none());
+            if !tied {
+                push_attempt(b, key, &period, Some(outcome), &mut seq, &mut steps)?;
+                return Ok(steps);
+            }
+            push_attempt(b, key, &period, None, &mut seq, &mut steps)?;
+        }
+    }
+    push_attempt(b, key, j, Some(outcome), &mut seq, &mut steps)?;
+    Ok(steps)
+}
+
+/// The next attempt, from `journal`: the winner's, or a tie for `None`.
+fn push_attempt(
+    b: &mut Bracket,
+    key: BoutKey,
+    journal: &Journal,
+    winner: Option<Outcome>,
+    seq: &mut u8,
+    steps: &mut Vec<Step>,
+) -> Result<(), MatError> {
+    *seq = seq.saturating_add(1);
+    let attempt = bridge::sparring_attempt(*seq, journal, winner, None);
+    b.record_attempt(key, attempt.clone())?;
+    steps.push((*seq, Payload::Attempt { attempt: &attempt }.json()?));
+    Ok(())
+}
+
+/// The journal's setup with only these boards: the bout as it stood at the end of a period.
+fn journal_until(j: &Journal, states: &[BoutState]) -> Journal {
+    let mut out = Journal::new();
+    if let Some(setup) = j.setup() {
+        out.record_setup(UnixMillis(0), setup.clone());
+    }
+    for (at, state) in (1..).zip(states) {
+        out.record_snapshot(UnixMillis(at), state.clone());
+    }
+    out
+}
+
+/// The performances of a tul meeting that go into the bracket, as (attempt, performance) of
+/// `derived_tul`, concluded attempts only. Every performance of the first attempt is a regular pass.
+/// A later attempt is a tie-break, which counts alone: only its first performance is recorded, while
+/// the operator sees the rules layer's sum of all its stages. Owner question open: on a two-tul
+/// setup the device runs two stages inside a tie-break (`04-tul-2`); this is the default until the
+/// owner answers.
+pub fn performances_to_record(meeting: &TulMeeting) -> Vec<(usize, usize)> {
+    meeting
+        .attempts
+        .iter()
+        .enumerate()
+        .filter(|(_, attempt)| attempt.concluded)
+        .flat_map(|(a, attempt)| {
+            let count = if a == 0 {
+                attempt.performances.len()
+            } else {
+                attempt.performances.len().min(1)
+            };
+            (0..count).map(move |p| (a, p))
+        })
+        .collect()
+}
+
+fn tul_results(
+    b: &mut Bracket,
+    d: &Division,
+    key: BoutKey,
+    j: &Journal,
+    tuls: &[ChosenTul],
+    outcome: Outcome,
+    base: u8,
+) -> Result<Vec<Step>, MatError> {
+    let traditional = d.discipline == champ_core::Discipline::Traditional;
+    let mut steps = Vec::new();
+    let mut seq = base;
+    let mut status = None;
+    let order = j
+        .derived_tul()
+        .as_ref()
+        .map(performances_to_record)
+        .unwrap_or_default();
+    for (pass_no, (attempt, performance)) in (1u8..).zip(order) {
+        let chosen = tuls.iter().find(|t| t.pass_no == pass_no);
+        let tul = chosen.filter(|_| !traditional).map(|t| t.tul.clone());
+        let selection = chosen.map_or(TulSelection::Manual, |t| t.selection);
+        let pass = bridge::tul_pass(j, attempt, performance, tul.clone(), tul, selection);
+        seq = seq.saturating_add(1);
+        status = Some(b.record_tul_pass(key, seq, pass.clone(), d.tuls_per_meeting)?);
+        steps.push((seq, Payload::TulPass { seq, pass: &pass }.json()?));
+    }
+    let winner = bridge::core_side(outcome.winner);
+    let method = bridge::win_method(outcome.by);
+    match status {
+        Some(TulMeetingStatus::Decided { side, .. }) if side == winner => Ok(steps),
+        Some(TulMeetingStatus::Decided { .. }) => {
+            Err(BracketError::OutcomeContradictsVotes(key).into())
+        }
+        _ if method.needs_votes() => Err(BracketError::OutcomeContradictsVotes(key).into()),
+        _ => {
+            b.decide(key, winner, method)?;
+            let seq = seq.saturating_add(1);
+            let payload = Payload::Decided {
+                side: winner,
+                method,
+            };
+            steps.push((seq, payload.json()?));
+            Ok(steps)
+        }
+    }
+}
+
+/// The outbox number of a team match decided outside its fights (a team that did not come, say):
+/// after the extra bout's and the first technique's.
+const TEAM_DECIDED_SEQ: u8 = bridge::TEAM_FIRST_TECHNIQUE_SEQ + 1;
+
+/// Every closed fight up to the match's number of regular fights, then the extra bout and the
+/// first technique after it, through `record_team_bout` and `record_team_extra`. The outbox
+/// numbers are the fight numbers on the board above `base`.
+fn team_results(
+    b: &mut Bracket,
+    key: BoutKey,
+    played: &Played,
+    outcome: Outcome,
+    base: u8,
+) -> Result<Vec<Step>, MatError> {
+    let j = played.journal;
+    if b.bout(key)?.team.is_none() {
+        let team = &played.setup.team;
+        b.start_team_match(
+            key,
+            None,
+            None,
+            team.red_missing,
+            team.blue_missing,
+            u16::from(team.missing_member_penalty),
+        )?;
+    }
+    let regular = b
+        .bout(key)?
+        .team
+        .as_ref()
+        .map_or(0, champ_core::TeamMatch::regular_bouts);
+    let numbers = j
+        .derived_team_match()
+        .map(|m| m.fight_numbers)
+        .unwrap_or_default();
+    let mut fought: Vec<u8> = numbers
+        .iter()
+        .copied()
+        .filter(|&n| (1..=regular).contains(&n))
+        .collect();
+    fought.sort_unstable();
+    fought.dedup();
+    let mut steps = Vec::new();
+    for n in fought {
+        let bout = bridge::team_bout(n, None, None, j)?;
+        b.record_team_bout(key, bout.clone())?;
+        steps.push((
+            base.saturating_add(n),
+            Payload::TeamBout { bout: &bout }.json()?,
+        ));
+    }
+    if numbers.contains(&TEAM_EXTRA_BOUT_ROUND) {
+        let (red, blue) = played.fighters.ok_or(MatError::ExtraFightersMissing)?;
+        for extra in bridge::team_extra_bouts(red, blue, j)? {
+            b.record_team_extra(key, extra.clone())?;
+            steps.push((
+                base.saturating_add(extra.seq),
+                Payload::TeamExtra { extra: &extra }.json()?,
+            ));
+        }
+    }
+    let winner = bridge::core_side(outcome.winner);
+    let method = bridge::win_method(outcome.by);
+    match b.team_match_status(key)? {
+        TeamMatchStatus::Decided { side, .. } if side == winner => Ok(steps),
+        TeamMatchStatus::Decided { .. } => Err(BracketError::OutcomeContradictsVotes(key).into()),
+        _ if method.needs_votes() || method == WinMethod::TeamVotes => {
+            Err(BracketError::OutcomeContradictsVotes(key).into())
+        }
+        _ => {
+            b.decide(key, winner, method)?;
+            let payload = Payload::Decided {
+                side: winner,
+                method,
+            };
+            steps.push((base.saturating_add(TEAM_DECIDED_SEQ), payload.json()?));
+            Ok(steps)
+        }
+    }
+}
