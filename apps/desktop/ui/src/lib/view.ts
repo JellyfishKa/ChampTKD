@@ -278,12 +278,18 @@ export interface DivisionRow {
 export const CELL_STATES = ["waiting", "ready", "selected", "onBoard", "played", "bye"] as const;
 export type CellState = (typeof CELL_STATES)[number];
 
+/** An entrant in the operator's bracket: the board's line plus the draw number. */
+export interface EntrantLine extends PersonLine {
+  /** `null` before the draw. */
+  number: number | null;
+}
+
 export interface BracketCell {
   key: BoutKey;
   number: number | null;
   position: BoutPositionView | null;
-  red: PersonLine | null;
-  blue: PersonLine | null;
+  red: EntrantLine | null;
+  blue: EntrantLine | null;
   winner: Side | null;
   state: CellState;
 }

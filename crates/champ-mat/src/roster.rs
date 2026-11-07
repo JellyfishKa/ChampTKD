@@ -9,6 +9,8 @@ const UNKNOWN_NAME: &str = "—";
 
 pub struct Roster {
     by_id: HashMap<DivisionEntryId, champ_bout::Participant>,
+    /// The entrants' draw numbers, once the division is drawn.
+    draw_numbers: HashMap<DivisionEntryId, u16>,
 }
 
 impl Roster {
@@ -33,6 +35,11 @@ impl Roster {
                 .unwrap_or_default()
         };
         let mut by_id = HashMap::new();
+        let draw_numbers = d
+            .entrants
+            .iter()
+            .filter_map(|e| e.draw_number.map(|n| (e.id, n)))
+            .collect();
         for e in &d.entrants {
             let found = match e.participant {
                 champ_core::Participant::Athlete(id) => entries
@@ -48,7 +55,15 @@ impl Roster {
                 by_id.insert(e.id, champ_bout::Participant { name, club });
             }
         }
-        Roster { by_id }
+        Roster {
+            by_id,
+            draw_numbers,
+        }
+    }
+
+    /// The entrant's number from the draw; `None` before the draw or for an unknown id.
+    pub fn draw_number(&self, id: DivisionEntryId) -> Option<u16> {
+        self.draw_numbers.get(&id).copied()
     }
 
     /// Unknown id: name "—", club empty, never a panic.

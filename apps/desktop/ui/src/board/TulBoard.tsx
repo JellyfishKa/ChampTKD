@@ -1,6 +1,6 @@
 import { useTranslation } from "react-i18next";
 import type { BoardView, Side, TulStageView, Votes } from "../lib/view";
-import { FitText, HeaderLine, sidesInOrder, type Perspective } from "./BoardParts";
+import { FitText, HeaderLine, floorOf, sidesInOrder, type Perspective } from "./BoardParts";
 import { JudgesTable, ScoreFrame, SideName } from "./ScoreParts";
 
 export type TulView = Extract<BoardView, { screen: "tul" }>;
@@ -52,17 +52,19 @@ export function TulBoard({
   const order = sidesInOrder(perspective);
   const [left, right] = order.map((s) => (s === "Red" ? view.red : view.blue));
   return (
-    <ScoreFrame screen="tul">
-      <HeaderLine header={view.header} />
+    <ScoreFrame screen="tul" perspective={perspective}>
+      {perspective === "hall" && <HeaderLine header={view.header} />}
       <div className="sb-names">
-        <SideName side={left} />
+        <SideName side={left} perspective={perspective} />
         <div className="sb-names-centre">
           <div className="sb-stage" data-stage>
-            <FitText text={stage} max={30} min={28} />
+            <FitText text={stage} max={30} min={28} floor={floorOf(perspective)} />
           </div>
-          {view.tulName && <FitText className="sb-tul-name" text={view.tulName} max={64} min={30} />}
+          {view.tulName && (
+            <FitText className="sb-tul-name" text={view.tulName} max={64} min={30} floor={floorOf(perspective)} />
+          )}
         </div>
-        <SideName side={right} />
+        <SideName side={right} perspective={perspective} />
       </div>
       <JudgesTable
         red={view.red}

@@ -1,9 +1,9 @@
-import { useCallback, useState } from "react";
+import { useCallback, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { logUiError, needsConfirmation, sendCommand } from "../api";
 import { useOperatorView } from "../lib/useView";
-import type { BoutPhase, BracketCell, DivisionRow, MatCommand, OperatorView } from "../lib/view";
-import { Bracket, keyOf, stageOfRound, useStageText } from "./Bracket";
+import type { BoutKey, BoutPhase, BracketCell, DivisionRow, MatCommand, OperatorView } from "../lib/view";
+import { Bracket, EntrantCard, keyOf, stageOfRound, useStageText } from "./Bracket";
 import { Dialog } from "./Dialog";
 import { DivisionList } from "./DivisionList";
 import { MiniBoard } from "./MiniBoard";
@@ -13,6 +13,12 @@ type Send = (cmd: MatCommand) => Promise<void>;
 
 /** Phases of a bout on the board before anything was played: it can be left without a word. */
 const NOT_STARTED: BoutPhase[] = ["selected", "staleBoard", "ready"];
+
+/**
+ * After a dialog closes, clicks are ignored this long: the second click of a double click on a
+ * dialog's button must not land on the bracket underneath.
+ */
+export const AFTER_DIALOG_MS = 400;
 
 /** The operator's screen: the mat's view, kept up to date, and its commands. */
 export default function OperatorScreen() {
@@ -25,17 +31,33 @@ export default function OperatorScreen() {
 /**
  * Left, the mat's categories; centre, the selected one's bracket; right, the small board and
  * the bout's actions. A command the mat refuses until confirmed is asked about in plain words,
- * then sent again with the confirmation.
+ * then sent again with the confirmation. One command at a time: clicks while one is on its way
+ * do nothing.
  */
 export function OperatorPanels({ view, send }: { view: OperatorView; send: Send }) {
   const { t } = useTranslation();
   const stageText = useStageText();
   const [asking, setAsking] = useState<MatCommand | null>(null);
-  const [details, setDetails] = useState<BracketCell | null>(null);
+  /** The played bout whose details are open; looked up in each new view by its key. */
+  const [detailsKey, setDetailsKey] = useState<BoutKey | null>(null);
   const [failed, setFailed] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const inFlight = useRef(false);
+  const dialogClosedAt = useRef(-Infinity);
+
+  /** Clicks right after a dialog closed, or while a command is on its way, are dropped. */
+  const ready = () => !inFlight.current && performance.now() - dialogClosedAt.current >= AFTER_DIALOG_MS;
+  const closeDialog = useCallback(() => {
+    dialogClosedAt.current = performance.now();
+    setAsking(null);
+    setDetailsKey(null);
+  }, []);
 
   const run = useCallback(
     async (cmd: MatCommand, confirmed?: MatCommand) => {
+      if (inFlight.current) return;
+      inFlight.current = true;
+      setBusy(true);
       setFailed(false);
       try {
         await send(cmd);
@@ -47,6 +69,9 @@ export function OperatorPanels({ view, send }: { view: OperatorView; send: Send 
         console.error("The mat refused a command", e);
         logUiError(`The mat refused ${JSON.stringify(cmd)}: ${String(e)}`);
         setFailed(true);
+      } finally {
+        inFlight.current = false;
+        setBusy(false);
       }
     },
     [send],
@@ -56,25 +81,33 @@ export function OperatorPanels({ view, send }: { view: OperatorView; send: Send 
   const row = view.divisions.find((d) => d.id === division?.id);
   const bout = view.bout;
   const inProgress = !!bout && bout.onBoard && !NOT_STARTED.includes(bout.phase);
+  const bracket = division?.bracket ?? null;
 
   const pickDivision = (r: DivisionRow) => {
-    if (r.selected) return;
+    if (r.selected || !ready()) return;
     void run(
       { SelectDivision: { division: r.id, confirmed: false } },
       { SelectDivision: { division: r.id, confirmed: true } },
     );
   };
   const pickBout = (cell: BracketCell) => {
-    if (!division) return;
+    if (!division || !ready()) return;
     void run(
       { SelectBout: { division: division.id, key: cell.key, confirmed: false } },
       { SelectBout: { division: division.id, key: cell.key, confirmed: true } },
     );
   };
+  const openDetails = (cell: BracketCell) => {
+    if (ready()) setDetailsKey(cell.key);
+  };
 
-  const bracket = division?.bracket ?? null;
+  const cells = bracket ? [...bracket.rounds.flat(), ...(bracket.thirdPlace ? [bracket.thirdPlace] : [])] : [];
+  // The details follow the view: a result undone elsewhere closes them.
+  const details = detailsKey
+    ? (cells.find((c) => keyOf(c) === JSON.stringify(detailsKey) && c.state === "played") ?? null)
+    : null;
   const entrants = bracket
-    ? bracket.rounds[0]?.reduce((n, c) => n + (c.red ? 1 : 0) + (c.blue ? 1 : 0), 0) ?? 0
+    ? (bracket.rounds[0]?.reduce((n, c) => n + (c.red ? 1 : 0) + (c.blue ? 1 : 0), 0) ?? 0)
     : 0;
   const stageOf = (cell: BracketCell) => {
     if (!bracket) return "";
@@ -82,6 +115,11 @@ export function OperatorPanels({ view, send }: { view: OperatorView; send: Send 
     const r = bracket.rounds.findIndex((round) => round.some((c) => keyOf(c) === keyOf(cell)));
     return stageText(cell.position?.stage ?? stageOfRound(r, bracket.rounds.length));
   };
+  const failure = failed && (
+    <div className="op-failed" role="alert">
+      {t("operator.failed")}
+    </div>
+  );
 
   return (
     <div className="op-screen">
@@ -101,15 +139,11 @@ export function OperatorPanels({ view, send }: { view: OperatorView; send: Send 
                   </div>
                 )}
               </div>
-              {failed && (
-                <div className="op-failed" role="alert">
-                  {t("operator.failed")}
-                </div>
-              )}
+              {failure}
               {bracket ? (
                 <>
                   <div className="op-hint">{t("operator.bracket.hint")}</div>
-                  <Bracket bracket={bracket} onSelect={pickBout} onOpen={setDetails} />
+                  <Bracket bracket={bracket} onSelect={pickBout} onOpen={openDetails} busy={busy} />
                 </>
               ) : (
                 <div className="op-empty">{t("operator.bracket.noBracket")}</div>
@@ -117,11 +151,7 @@ export function OperatorPanels({ view, send }: { view: OperatorView; send: Send 
             </>
           ) : (
             <>
-              {failed && (
-                <div className="op-failed" role="alert">
-                  {t("operator.failed")}
-                </div>
-              )}
+              {failure}
               <div className="op-empty">{t("operator.bracket.choose")}</div>
             </>
           )}
@@ -137,14 +167,14 @@ export function OperatorPanels({ view, send }: { view: OperatorView; send: Send 
       {asking && (
         <Dialog
           title={t("operator.leave.title", { number: bout?.number ?? "" })}
-          onClose={() => setAsking(null)}
+          onClose={closeDialog}
           actions={[
-            { label: t("operator.leave.stay", { number: bout?.number ?? "" }), onClick: () => setAsking(null), tone: "main" },
+            { label: t("operator.leave.stay", { number: bout?.number ?? "" }), onClick: closeDialog, tone: "main" },
             {
               label: t("operator.leave.leave"),
               tone: "danger",
               onClick: () => {
-                setAsking(null);
+                closeDialog();
                 void run(asking);
               },
             },
@@ -157,9 +187,9 @@ export function OperatorPanels({ view, send }: { view: OperatorView; send: Send 
       {details && (
         <Dialog
           title={t("operator.details.title", { number: details.number ?? "", stage: stageOf(details) })}
-          onClose={() => setDetails(null)}
+          onClose={closeDialog}
           actions={[
-            { label: t("operator.details.close"), onClick: () => setDetails(null) },
+            { label: t("operator.details.close"), onClick: closeDialog },
             ...(inProgress
               ? []
               : [
@@ -167,7 +197,7 @@ export function OperatorPanels({ view, send }: { view: OperatorView; send: Send 
                     label: t("operator.details.reopen"),
                     tone: "main" as const,
                     onClick: () => {
-                      setDetails(null);
+                      closeDialog();
                       // The dialog itself is the confirmation: it says what the correction does.
                       void run({ ReopenBout: { key: details.key, confirmed: true } });
                     },
@@ -176,20 +206,8 @@ export function OperatorPanels({ view, send }: { view: OperatorView; send: Send 
           ]}
         >
           <div className="op-details">
-            {(["Red", "Blue"] as const).map((side) => {
-              const person = side === "Red" ? details.red : details.blue;
-              return (
-                person && (
-                  <div
-                    key={side}
-                    className={`op-entrant op-entrant-${side}${details.winner === side ? " op-won" : " op-lost"}`}
-                  >
-                    <span className="op-entrant-name">{person.name}</span>
-                    <span className="op-entrant-club">{person.club}</span>
-                  </div>
-                )
-              );
-            })}
+            {details.red && <EntrantCard side="Red" person={details.red} winner={details.winner} />}
+            {details.blue && <EntrantCard side="Blue" person={details.blue} winner={details.winner} />}
             {details.winner && (
               <div className="op-details-won">
                 {t("operator.details.won", {

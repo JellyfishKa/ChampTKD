@@ -1,7 +1,7 @@
 import type { ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import type { BoardSide, Side } from "../lib/view";
-import { FitText, motion, sidesInOrder, useChangeCount, type Perspective } from "./BoardParts";
+import { FitText, floorOf, motion, sidesInOrder, useChangeCount, type Perspective } from "./BoardParts";
 import "./board.css";
 import "./scoreBoards.css";
 
@@ -19,19 +19,28 @@ export function u(px: number): string {
   return `calc(${px} * var(--sb-u))`;
 }
 
-export function ScoreFrame({ children, screen }: { children: ReactNode; screen: string }) {
+export function ScoreFrame({
+  children,
+  screen,
+  perspective = "hall",
+}: {
+  children: ReactNode;
+  screen: string;
+  perspective?: Perspective;
+}) {
   return (
-    <div className="sb-root" data-screen={screen}>
+    <div className={`sb-root${perspective === "operator" ? " board-compact" : ""}`} data-screen={screen}>
       <div className="sb-frame">{children}</div>
     </div>
   );
 }
 
-export function SideName({ side }: { side: BoardSide }) {
+/** A side's name, and its club for the hall; the operator's small board leaves the club out. */
+export function SideName({ side, perspective = "hall" }: { side: BoardSide; perspective?: Perspective }) {
   return (
     <div className="sb-person">
-      <FitText className="sb-person-name" text={side.name} max={44} min={28} />
-      <FitText className="sb-person-club" text={side.club} max={32} min={28} />
+      <FitText className="sb-person-name" text={side.name} max={44} min={28} floor={floorOf(perspective)} />
+      {perspective === "hall" && <FitText className="sb-person-club" text={side.club} max={32} min={28} />}
     </div>
   );
 }

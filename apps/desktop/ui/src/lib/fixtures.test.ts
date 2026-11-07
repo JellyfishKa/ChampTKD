@@ -163,6 +163,13 @@ test("every string and key of every fixture is known to view.ts", () => {
   }
 });
 
+test("bracket entrants carry their draw number", () => {
+  const cells = operator["operator-bracket"].selectedDivision!.bracket!.rounds.flat();
+  const numbers = cells.flatMap((c) => [c.red?.number, c.blue?.number]).filter((n) => n != null);
+  expect(numbers.length).toBeGreaterThan(0);
+  expect(numbers.every((n) => typeof n === "number" && n > 0)).toBe(true);
+});
+
 test("the walk catches an unknown string and an unknown key, also in bout.board", () => {
   const view = structuredClone(operator["operator-running"]) as unknown as {
     bout: { board: { winner: string; extraField?: number } };

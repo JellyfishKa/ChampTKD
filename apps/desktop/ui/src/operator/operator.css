@@ -308,8 +308,8 @@ button.op-pair {
 
 .op-entrant {
   display: flex;
-  flex-direction: column;
-  justify-content: center;
+  align-items: center;
+  gap: 6px;
   min-width: 0;
   height: 40px;
   box-sizing: border-box;
@@ -318,6 +318,21 @@ button.op-pair {
   border-radius: 6px;
   background: var(--op-cell);
   line-height: 1.2;
+}
+
+.op-entrant-number {
+  flex: none;
+  min-width: 16px;
+  font-size: 12px;
+  color: var(--op-muted);
+  text-align: right;
+}
+
+.op-entrant-text {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  min-width: 0;
 }
 
 .op-entrant-Red {
@@ -404,8 +419,9 @@ button.op-pair {
 
 /* ---- right: the small board and the bout's actions ---- */
 
+/* At least the design's 380px, wider on a wider window: the small board grows with it. */
 .op-right {
-  width: 340px;
+  width: max(380px, 30vw);
   flex: none;
 }
 
@@ -427,6 +443,71 @@ button.op-pair {
   --u: min(calc(100cqw / 1280), calc(100cqh / 720));
   font-size: calc(16 * var(--u));
   cursor: default;
+}
+
+/* Nothing the operator reads there is smaller than 12px on screen: the board's design sizes are
+   raised to it where the box makes them smaller. The header, the clubs and the captions are not
+   shown at all in the operator's perspective. */
+.op-mini-board .board-compact .board-status {
+  font-size: max(12px, calc(30 * var(--u)));
+}
+
+.op-mini-board .board-compact .board-mark {
+  font-size: max(12px, calc(40 * var(--u)));
+}
+
+.op-mini-board .board-compact .board-box {
+  font-size: max(12px, calc(34 * var(--u)));
+}
+
+.op-mini-board .board-compact .board-win-label {
+  font-size: max(12px, calc(44 * var(--u)));
+}
+
+.op-mini-board .board-compact .board-win-score {
+  font-size: max(12px, calc(38 * var(--u)));
+}
+
+.op-mini-board .board-compact .board-difference {
+  font-size: max(12px, calc(30 * var(--u)));
+}
+
+.op-mini-board .board-compact .board-fight-numbers {
+  font-size: max(12px, calc(28 * var(--u)));
+}
+
+.op-mini-board .board-compact .board-fights-label {
+  font-size: max(12px, calc(28 * var(--u)));
+}
+
+.op-mini-board .board-compact .sb-names-centre > .sb-stage {
+  font-size: max(12px, calc(30 * var(--u)));
+}
+
+.op-mini-board .board-compact .sb-mark {
+  font-size: max(12px, calc(34 * var(--u)));
+}
+
+.op-mini-board .board-compact .sb-win {
+  font-size: max(12px, calc(30 * var(--u)));
+}
+
+.op-mini-board .board-compact .sb-tie-word {
+  font-size: max(12px, calc(64 * var(--u)));
+}
+
+.op-mini-board .board-compact .board-box {
+  width: max(26px, calc(64 * var(--u)));
+  height: max(16px, calc(42 * var(--u)));
+  line-height: max(16px, calc(42 * var(--u)));
+}
+
+.op-mini-board .board-compact .board-penalty-labels > div {
+  height: max(16px, calc(42 * var(--u)));
+}
+
+.op-mini-board .board-compact :is(.sb-votes-caption, .sb-tie-again) {
+  display: none;
 }
 
 .op-mini-board-empty {
@@ -552,9 +633,5 @@ button.op-pair {
 @media (max-width: 1180px) {
   .op-divisions {
     width: 210px;
-  }
-
-  .op-right {
-    width: 300px;
   }
 }

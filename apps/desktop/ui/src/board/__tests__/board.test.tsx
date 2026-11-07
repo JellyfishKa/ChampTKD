@@ -237,3 +237,19 @@ test("the_hall_keeps_blue_left_by_default", () => {
     "red",
   ]);
 });
+
+test("the_operator_board_shows_names_without_header_or_clubs", () => {
+  for (const v of [sparring, team, tulResult, traditional, waiting]) {
+    const op = render(<Board view={v} perspective="operator" />);
+    expect(op.queryByTestId("header")).toBeNull();
+    expect(op.container.textContent).not.toMatch(/Южный край|Горный край|Северная обл\./);
+    const red = (v as { red?: { name: string }; next?: { red: { name: string } } }).red ?? (v as { next: { red: { name: string } } }).next.red;
+    expect(op.container.textContent).toContain(red.name);
+    op.unmount();
+    // The hall keeps both.
+    const hall = render(<Board view={v} />);
+    expect(hall.getAllByTestId("header").length).toBeGreaterThan(0);
+    expect(hall.container.textContent).toMatch(/Южный край|Горный край|Северная обл\./);
+    hall.unmount();
+  }
+});

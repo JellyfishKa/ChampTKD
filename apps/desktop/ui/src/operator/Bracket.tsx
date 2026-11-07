@@ -1,7 +1,7 @@
 import type { TFunction } from "i18next";
 import { useEffect, useRef } from "react";
 import { useTranslation } from "react-i18next";
-import type { BracketCell, BracketView, PersonLine, Place, Side, StageView } from "../lib/view";
+import type { BracketCell, BracketView, EntrantLine, Place, Side, StageView } from "../lib/view";
 
 /** A bout's key as a string, to compare keys and to key React's lists. */
 export function keyOf(cell: BracketCell): string {
@@ -52,7 +52,38 @@ function placeMark(place: Place, t: (key: string) => string): string {
 /** Where an empty place of a pair is filled from: a bout's winner, or its loser for third place. */
 export type Source = { from: "winner" | "loser"; number: number } | null;
 
-/** One entrant's line of a pair: the side's stripe, the name and the region. */
+/**
+ * One entrant's line: the side's stripe, the draw number, the name and the region. The winner's
+ * name is bold, the loser's grey.
+ */
+export function EntrantCard({
+  side,
+  person,
+  winner,
+}: {
+  side: Side;
+  person: EntrantLine;
+  winner: Side | null;
+}) {
+  const state = winner === null ? "" : winner === side ? " op-won" : " op-lost";
+  return (
+    <span className={`op-entrant op-entrant-${side}${state}`} data-side={side}>
+      <span className="op-entrant-number" data-testid="draw-number">
+        {person.number ?? ""}
+      </span>
+      <span className="op-entrant-text">
+        <span className="op-entrant-name" title={person.name}>
+          {person.name}
+        </span>
+        <span className="op-entrant-club" title={person.club}>
+          {person.club}
+        </span>
+      </span>
+    </span>
+  );
+}
+
+/** A place of a pair: the entrant, or where the entrant will come from. */
 function Entrant({
   side,
   person,
@@ -61,31 +92,22 @@ function Entrant({
   t,
 }: {
   side: Side;
-  person: PersonLine | null;
+  person: EntrantLine | null;
   winner: Side | null;
   source: Source;
   t: TFunction;
 }) {
-  const state = winner === null ? "" : winner === side ? " op-won" : " op-lost";
-  if (person) {
-    return (
-      <span className={`op-entrant op-entrant-${side}${state}`} data-side={side}>
-        <span className="op-entrant-name" title={person.name}>
-          {person.name}
-        </span>
-        <span className="op-entrant-club" title={person.club}>
-          {person.club}
-        </span>
-      </span>
-    );
-  }
+  if (person) return <EntrantCard side={side} person={person} winner={winner} />;
   return (
     <span className={`op-entrant op-entrant-${side} op-entrant-empty`} data-side={side}>
-      <span className="op-entrant-name">
-        {source === null ? t("operator.bracket.noPair") : t(`operator.bracket.${source.from}`)}
-      </span>
-      <span className="op-entrant-club">
-        {source === null ? t("operator.bracket.noPairNote") : t("operator.bracket.ofBout", { number: source.number })}
+      <span className="op-entrant-number" />
+      <span className="op-entrant-text">
+        <span className="op-entrant-name">
+          {source === null ? t("operator.bracket.noPair") : t(`operator.bracket.${source.from}`)}
+        </span>
+        <span className="op-entrant-club">
+          {source === null ? t("operator.bracket.noPairNote") : t("operator.bracket.ofBout", { number: source.number })}
+        </span>
       </span>
     </span>
   );
@@ -97,6 +119,7 @@ function Pair({
   onSelect,
   onOpen,
   current,
+  busy,
   t,
 }: {
   cell: BracketCell;
@@ -105,6 +128,8 @@ function Pair({
   onSelect: (cell: BracketCell) => void;
   onOpen: (cell: BracketCell) => void;
   current: boolean;
+  /** A command is on its way: a ready bout cannot be chosen twice. */
+  busy: boolean;
   /** Passed down: a large bracket has many pairs, and one translation hook is enough. */
   t: TFunction;
 }) {
@@ -135,6 +160,7 @@ function Pair({
       <button
         type="button"
         {...common}
+        disabled={busy && cell.state === "ready"}
         onClick={() => (cell.state === "ready" ? onSelect(cell) : onOpen(cell))}
       >
         {body}
@@ -156,10 +182,12 @@ export function Bracket({
   bracket,
   onSelect,
   onOpen,
+  busy = false,
 }: {
   bracket: BracketView;
   onSelect: (cell: BracketCell) => void;
   onOpen: (cell: BracketCell) => void;
+  busy?: boolean;
 }) {
   const { t } = useTranslation();
   const stageText = useStageText();
@@ -188,14 +216,24 @@ export function Bracket({
       onSelect={onSelect}
       onOpen={onOpen}
       current={keyOf(cell) === currentKey}
+      busy={busy}
       t={t}
     />
   );
 
   const box = useRef<HTMLDivElement>(null);
   useEffect(() => {
-    // The bout on the board, or the selected one, is scrolled into view in a large bracket.
-    box.current?.querySelector("[data-current]")?.scrollIntoView?.({ block: "center", inline: "nearest" });
+    // The bout on the board, or the selected one, is brought to the middle of a large bracket.
+    // Only the bracket's own box scrolls, never the window.
+    const b = box.current;
+    const target = b?.querySelector<HTMLElement>("[data-current]");
+    if (!b || !target || typeof b.scrollTo !== "function") return;
+    const at = target.getBoundingClientRect();
+    const frame = b.getBoundingClientRect();
+    b.scrollTo({
+      top: b.scrollTop + at.top - frame.top - (b.clientHeight - at.height) / 2,
+      left: b.scrollLeft + at.left - frame.left - (b.clientWidth - at.width) / 2,
+    });
   }, [currentKey]);
 
   return (
@@ -233,8 +271,10 @@ export function Bracket({
               <div key={i} className="op-place" data-testid="place">
                 <span className="op-place-mark">{placeMark(line.place, t)}</span>
                 <span className="op-entrant">
-                  <span className="op-entrant-name">{line.entrant.name}</span>
-                  <span className="op-entrant-club">{line.entrant.club}</span>
+                  <span className="op-entrant-text">
+                    <span className="op-entrant-name">{line.entrant.name}</span>
+                    <span className="op-entrant-club">{line.entrant.club}</span>
+                  </span>
                 </span>
               </div>
             ))}

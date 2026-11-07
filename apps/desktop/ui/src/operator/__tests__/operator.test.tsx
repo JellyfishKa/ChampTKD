@@ -1,9 +1,9 @@
-import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { initI18n } from "../../i18n";
 import type { BracketCell, BracketView, DivisionRow, MatCommand, OperatorView } from "../../lib/view";
 import { Bracket } from "../Bracket";
 import { DivisionList } from "../DivisionList";
-import { OperatorPanels } from "../OperatorScreen";
+import { AFTER_DIALOG_MS, OperatorPanels } from "../OperatorScreen";
 import bracketJson from "../../fixtures/operator-bracket.json";
 import finishedJson from "../../fixtures/operator-bracket-finished.json";
 import runningJson from "../../fixtures/operator-running.json";
@@ -34,6 +34,21 @@ function renderPanels(view: OperatorView, send = vi.fn<(cmd: MatCommand) => Prom
   render(<OperatorPanels view={view} send={send} />);
   return send;
 }
+
+/** A clock the click guard reads; `later()` moves it past the pause after a dialog. */
+function fakeClock() {
+  let now = 1_000_000;
+  vi.spyOn(performance, "now").mockImplementation(() => now);
+  return {
+    later: (ms = AFTER_DIALOG_MS + 1) => {
+      now += ms;
+    },
+  };
+}
+
+afterEach(() => {
+  vi.restoreAllMocks();
+});
 
 test("red_is_on_top_of_every_pair", () => {
   render(<Bracket bracket={finished.selectedDivision!.bracket!} onSelect={() => {}} onOpen={() => {}} />);
@@ -68,10 +83,12 @@ test("leaving_a_played_bout_asks_first", async () => {
   const dialog = await screen.findByRole("dialog");
   expect(dialog).toHaveTextContent("Бой 3 ещё не закончен");
   // The first button stays on the bout: nothing more is sent.
+  const clock = fakeClock();
   fireEvent.click(within(dialog).getByRole("button", { name: "Остаться на бою 3" }));
   expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   expect(send).toHaveBeenCalledTimes(1);
 
+  clock.later();
   send.mockRejectedValueOnce("this needs the operator's confirmation");
   fireEvent.click(pairOf(4));
   fireEvent.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Уйти с боя" }));
@@ -164,16 +181,93 @@ test("selected_and_on_board_are_marked", () => {
 
 test("the_current_bout_is_scrolled_into_view", () => {
   const scrolled: Element[] = [];
-  const original = Element.prototype.scrollIntoView;
-  Element.prototype.scrollIntoView = function (this: Element) {
+  const intoView = vi.fn();
+  const proto = Element.prototype as Partial<Element>;
+  proto.scrollIntoView = intoView;
+  proto.scrollTo = function (this: Element) {
     scrolled.push(this);
-  };
+  } as Element["scrollTo"];
   try {
     renderPanels(withBracket);
-    expect(scrolled).toEqual([pairOf(3)]);
+    // Only the bracket's own box scrolls, never the window.
+    expect(scrolled).toEqual([screen.getByTestId("bracket")]);
+    expect(intoView).not.toHaveBeenCalled();
   } finally {
-    Element.prototype.scrollIntoView = original;
+    delete proto.scrollIntoView;
+    delete proto.scrollTo;
   }
+});
+
+test("cells_show_the_draw_number", () => {
+  renderPanels(withBracket);
+  const numbers = within(pairOf(1)).getAllByTestId("draw-number").map((n) => n.textContent);
+  const cell = withBracket.selectedDivision!.bracket!.rounds[0][0];
+  expect(cell.red!.number).not.toBeNull();
+  expect(numbers).toEqual([String(cell.red!.number), String(cell.blue!.number)]);
+});
+
+test("a_double_click_acts_once", async () => {
+  let finish = () => {};
+  const send = vi.fn<(cmd: MatCommand) => Promise<void>>(
+    () =>
+      new Promise<void>((resolve) => {
+        finish = resolve;
+      }),
+  );
+  renderPanels(withBracket, send);
+  fireEvent.click(pairOf(4));
+  fireEvent.click(pairOf(4));
+  expect(send).toHaveBeenCalledTimes(1);
+  // While the command is on its way, the ready bout cannot be clicked.
+  expect(pairOf(4)).toBeDisabled();
+  await act(async () => finish());
+  expect(pairOf(4)).not.toBeDisabled();
+});
+
+test("a_click_right_after_a_dialog_closes_is_ignored", () => {
+  const clock = fakeClock();
+  const send = renderPanels(withBracket);
+  fireEvent.click(pairOf(1));
+  fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Закрыть" }));
+  // The second click of a double click lands on the bracket: nothing happens.
+  fireEvent.click(pairOf(4));
+  expect(send).not.toHaveBeenCalled();
+  clock.later();
+  fireEvent.click(pairOf(4));
+  expect(send).toHaveBeenCalledTimes(1);
+});
+
+test("a_new_view_does_not_move_the_focus_in_a_dialog", () => {
+  const send = vi.fn<(cmd: MatCommand) => Promise<void>>().mockResolvedValue();
+  const { rerender } = render(<OperatorPanels view={withBracket} send={send} />);
+  fireEvent.click(pairOf(1));
+  const button = (name: string) => within(screen.getByRole("dialog")).getByRole("button", { name });
+  expect(button("Закрыть")).toHaveFocus();
+  // Tab goes to the second button.
+  fireEvent.keyDown(window, { key: "Tab" });
+  expect(button("Открыть для правки")).toHaveFocus();
+  // The mat sends new views several times a second while a bout runs: the focus stays.
+  for (let i = 0; i < 3; i++) rerender(<OperatorPanels view={structuredClone(withBracket)} send={send} />);
+  expect(button("Открыть для правки")).toHaveFocus();
+  // From the last button Tab comes back to the first: the focus stays inside the dialog.
+  fireEvent.keyDown(window, { key: "Tab" });
+  expect(button("Закрыть")).toHaveFocus();
+  fireEvent.keyDown(window, { key: "Tab", shiftKey: true });
+  expect(button("Открыть для правки")).toHaveFocus();
+});
+
+test("the_details_follow_the_view", () => {
+  const send = vi.fn<(cmd: MatCommand) => Promise<void>>().mockResolvedValue();
+  const { rerender } = render(<OperatorPanels view={withBracket} send={send} />);
+  fireEvent.click(pairOf(1));
+  expect(screen.getByRole("dialog")).toHaveTextContent("Победил Небывалов Илья");
+  // The result is undone elsewhere: bout 1 is ready again, and its details close.
+  const undone = structuredClone(withBracket);
+  const cell = undone.selectedDivision!.bracket!.rounds[0][0];
+  cell.state = "ready";
+  cell.winner = null;
+  rerender(<OperatorPanels view={undone} send={send} />);
+  expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
 });
 
 test("places_are_roman_numerals", () => {
@@ -194,8 +288,8 @@ function bracketOf(entrants: number): BracketView {
           key: { Main: { round, pair } },
           number: number++,
           position: null,
-          red: first ? { name: `Красный ${pair}`, club: "Горный край" } : null,
-          blue: first ? { name: `Синий ${pair}`, club: "Южный край" } : null,
+          red: first ? { number: 2 * pair + 1, name: `Красный ${pair}`, club: "Горный край" } : null,
+          blue: first ? { number: 2 * pair + 2, name: `Синий ${pair}`, club: "Южный край" } : null,
           winner: null,
           state: first ? "ready" : "waiting",
         };
@@ -288,6 +382,10 @@ test("the_small_board_has_red_on_the_left", () => {
   expect(
     before(within(board).getByText("Небывалов Илья"), within(board).getByText("Образцова Нина")),
   ).toBe(true);
+  // Only names, time and scores: no header line and no clubs.
+  expect(within(board).queryByTestId("header")).toBeNull();
+  expect(within(board).queryByText("Горный край")).toBeNull();
+  expect(within(board).getByTestId("clock")).toHaveTextContent("2:00");
 });
 
 test("the_bracket_header_counts_entrants_and_bouts", () => {

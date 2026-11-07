@@ -62,6 +62,17 @@ pub struct PersonLine {
     pub club: String,
 }
 
+/// An entrant in a bracket cell: the draw number as the old program printed it beside the name.
+/// Only the operator's bracket carries it: the hall's board shows no numbers.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EntrantLine {
+    /// `None` before the draw.
+    pub number: Option<u16>,
+    pub name: String,
+    pub club: String,
+}
+
 /// One side of the board. `cells` has a place for each of the five judges: `None` for the fifth
 /// in sparring, whose cell is no judge's; tenths in the tul-like modes.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -271,8 +282,8 @@ pub struct BracketCell {
     pub key: BoutKey,
     pub number: Option<u32>,
     pub position: Option<BoutPositionView>,
-    pub red: Option<PersonLine>,
-    pub blue: Option<PersonLine>,
+    pub red: Option<EntrantLine>,
+    pub blue: Option<EntrantLine>,
     pub winner: Option<Side>,
     pub state: CellState,
 }
@@ -1172,6 +1183,15 @@ fn person(roster: &Roster, id: DivisionEntryId) -> PersonLine {
     }
 }
 
+fn entrant(roster: &Roster, id: DivisionEntryId) -> EntrantLine {
+    let p = roster.participant(id);
+    EntrantLine {
+        number: roster.draw_number(id),
+        name: p.name,
+        club: p.club,
+    }
+}
+
 fn bout_side(side: champ_core::Side) -> Side {
     match side {
         champ_core::Side::Red => Side::Red,
@@ -1236,8 +1256,8 @@ fn bracket_view(
             key,
             number: bout.map(|bout| bout.number),
             position: position.map(position_view),
-            red: red.map(|id| person(roster, id)),
-            blue: blue.map(|id| person(roster, id)),
+            red: red.map(|id| entrant(roster, id)),
+            blue: blue.map(|id| entrant(roster, id)),
             winner,
             state,
         }
