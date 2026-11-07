@@ -24,7 +24,9 @@
         "url": "index.html#/board",
         "visible": false,
         "decorations": false,
-        "skipTaskbar": true
+        "skipTaskbar": true,
+        "focus": false,
+        "focusable": false
       }
     ],
     "security": {

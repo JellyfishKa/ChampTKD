@@ -17,8 +17,9 @@ const initI18n = vi.mocked(i18nModule.initI18n);
 beforeEach(() => {
   vi.clearAllMocks();
   appVersion.mockResolvedValue("0.1.0");
-  vi.mocked(api.tournamentOpen).mockResolvedValue(true);
+  vi.mocked(api.tournamentOpen).mockResolvedValue({ open: true, notice: null, trainingExists: false });
   vi.mocked(api.onMatPanic).mockResolvedValue(() => {});
+  vi.mocked(api.onTournamentStatus).mockResolvedValue(() => {});
   vi.mocked(api.onMatUnavailable).mockResolvedValue(() => {});
   vi.mocked(api.onOperatorView).mockResolvedValue(() => {});
   vi.mocked(api.onBoardView).mockResolvedValue(() => {});

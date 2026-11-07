@@ -18,9 +18,9 @@ pub fn training_dir(data_dir: &Path) -> PathBuf {
     data_dir.join("training")
 }
 
-/// A new training tournament's file: each start is a tournament of its own.
-pub fn training_file(data_dir: &Path, stamp_ms: i64) -> PathBuf {
-    training_dir(data_dir).join(format!("training-{stamp_ms}.champ"))
+/// The training tournament's one file: it goes on until it is started again.
+pub fn training_file(data_dir: &Path) -> PathBuf {
+    training_dir(data_dir).join("training.champ")
 }
 
 /// A file in the training folder is a training tournament: the emulator may stand in for the box.
@@ -54,9 +54,8 @@ mod tests {
     #[test]
     fn training_files_are_known_by_their_folder() {
         let data = Path::new("C:/Users/Сергей/AppData/Local/org.champtkd.app");
-        let file = training_file(data, 1_700_000_000_000);
+        let file = training_file(data);
         assert!(is_training(data, &file));
         assert!(!is_training(data, Path::new("C:/Турниры/кубок.champ")));
-        assert_ne!(file, training_file(data, 1_700_000_000_001));
     }
 }

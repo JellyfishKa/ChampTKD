@@ -615,6 +615,7 @@ dependencies = [
  "champ-store",
  "rfd",
  "rodio",
+ "rusqlite",
  "serde",
  "serde_json",
  "tauri",

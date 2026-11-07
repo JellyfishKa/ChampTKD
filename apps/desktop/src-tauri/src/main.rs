@@ -1,8 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-use champtkd_desktop::board_window::{self, BOARD_LABEL};
+use champtkd_desktop::board_window::{self, BOARD_LABEL, MAIN_LABEL};
 use champtkd_desktop::commands::{self, AppState};
-use champtkd_desktop::mat::MAIN_LABEL;
 use champtkd_desktop::{logging, paths, settings, startup};
 use tauri::{AppHandle, Manager, RunEvent, WindowEvent};
 
@@ -16,7 +15,7 @@ fn close_main(app: AppHandle) {
         .name("close".into())
         .spawn(move || {
             let state = app.state::<AppState>();
-            if !state.bout_on_board() || ask_to_close(state.current().language) {
+            if !state.bout_on_board() || ask_to_close(&app, state.current().language) {
                 app.exit(0);
             } else {
                 state.close_cancelled();
@@ -27,8 +26,13 @@ fn close_main(app: AppHandle) {
     }
 }
 
-fn ask_to_close(language: settings::Language) -> bool {
-    let answer = rfd::MessageDialog::new()
+/// The question has the main window for its parent, so it stays above it and is not lost.
+fn ask_to_close(app: &AppHandle, language: settings::Language) -> bool {
+    let mut dialog = rfd::MessageDialog::new();
+    if let Some(main) = app.get_webview_window(MAIN_LABEL) {
+        dialog = dialog.set_parent(&main);
+    }
+    let answer = dialog
         .set_level(rfd::MessageLevel::Warning)
         .set_title(startup::text(language, "close.boutTitle"))
         .set_description(startup::text(language, "close.boutBody"))

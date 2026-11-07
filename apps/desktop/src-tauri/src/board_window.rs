@@ -12,6 +12,7 @@ use serde::Serialize;
 use tauri::{AppHandle, Manager, PhysicalPosition, PhysicalSize, WebviewWindow};
 
 pub const BOARD_LABEL: &str = "board";
+pub const MAIN_LABEL: &str = "main";
 /// How often the monitors are looked at.
 pub const WATCH_MS: u64 = 2_000;
 
@@ -52,13 +53,51 @@ pub fn board_placement(monitors: &[MonitorInfo], chosen: Option<&str>, preview: 
     Placement::Hidden
 }
 
-/// What the operator asked of the board, and where the watch last put it.
+/// Where the board is: the monitor with its place and size, so a monitor that moved or changed
+/// its resolution is applied again.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Target {
+    Hidden,
+    On(MonitorInfo),
+}
+
+pub fn target_of(placement: &Placement, monitors: &[MonitorInfo]) -> Target {
+    match placement {
+        Placement::Hidden => Target::Hidden,
+        Placement::On { name } => monitors
+            .iter()
+            .find(|m| &m.name == name)
+            .map_or(Target::Hidden, |m| Target::On(m.clone())),
+    }
+}
+
+/// What the operator asked of the board, and what the watch has seen and done.
 #[derive(Debug, Default)]
-struct Wanted {
-    chosen: Option<String>,
-    preview: bool,
-    /// `None` makes the watch apply the placement again even when it has not changed.
-    applied: Option<Placement>,
+pub struct Wanted {
+    pub chosen: Option<String>,
+    pub preview: bool,
+    /// The target last applied with success; `None` applies the next one even when unchanged.
+    pub applied: Option<Target>,
+    /// The monitors at the watch's last look.
+    pub seen: Vec<MonitorInfo>,
+    /// The operator closed the board while these monitors were connected.
+    pub closed_with: Option<Vec<MonitorInfo>>,
+}
+
+/// The watch's decision on one look at the monitors: the target to apply, or `None` to leave the
+/// window as it is. A board the operator closed stays hidden until the operator asks for it
+/// again or the set of monitors changes.
+pub fn decide(wanted: &mut Wanted, monitors: &[MonitorInfo]) -> Option<Target> {
+    wanted.seen = monitors.to_vec();
+    if let Some(closed_with) = &wanted.closed_with {
+        if closed_with.as_slice() == monitors {
+            return None;
+        }
+        wanted.closed_with = None;
+    }
+    let placement = board_placement(monitors, wanted.chosen.as_deref(), wanted.preview);
+    let target = target_of(&placement, monitors);
+    (wanted.applied.as_ref() != Some(&target)).then_some(target)
 }
 
 /// The board's part of the application state, shared by the commands and the watch.
@@ -85,36 +124,38 @@ impl BoardControl {
         self.wanted.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// The operator chose a monitor (`None`: the first that is not the main one). Applied at once.
+    /// The operator asked: applied at once, a closed board included.
+    fn asked(&self, change: impl FnOnce(&mut Wanted)) {
+        let mut wanted = self.lock();
+        change(&mut wanted);
+        wanted.applied = None;
+        wanted.closed_with = None;
+        drop(wanted);
+        let _ = self.wake.send(());
+    }
+
+    /// The operator chose a monitor (`None`: the first that is not the main one).
     pub fn choose(&self, name: Option<String>) {
-        let mut wanted = self.lock();
-        wanted.chosen = name;
-        wanted.applied = None;
-        drop(wanted);
-        let _ = self.wake.send(());
+        self.asked(|w| w.chosen = name);
     }
 
-    /// The board in a window on the main screen when there is no other. Applied at once.
+    /// The board in a window on the main screen when there is no other.
     pub fn preview(&self, on: bool) {
-        let mut wanted = self.lock();
-        wanted.preview = on;
-        wanted.applied = None;
-        drop(wanted);
-        let _ = self.wake.send(());
+        self.asked(|w| w.preview = on);
     }
 
-    /// The board window was closed: it stays hidden until the operator asks for it again or the
-    /// monitors change. A preview ends with it.
+    /// The board window was closed. A preview ends with it.
     pub fn closed(&self) {
         let mut wanted = self.lock();
         wanted.preview = false;
-        wanted.applied = Some(Placement::Hidden);
+        wanted.applied = Some(Target::Hidden);
+        wanted.closed_with = Some(wanted.seen.clone());
     }
 
     /// The monitor the board is on now.
     pub fn shown_on(&self) -> Option<String> {
         match &self.lock().applied {
-            Some(Placement::On { name }) => Some(name.clone()),
+            Some(Target::On(m)) => Some(m.name.clone()),
             _ => None,
         }
     }
@@ -154,33 +195,37 @@ pub fn monitors(app: &AppHandle) -> Vec<MonitorInfo> {
 }
 
 /// On another monitor the board fills it; on the main one it is a window beside the operator's
-/// screen, which it must never cover.
-fn apply(window: &WebviewWindow, placement: &Placement, monitors: &[MonitorInfo]) {
-    let target = match placement {
-        Placement::Hidden => None,
-        Placement::On { name } => monitors.iter().find(|m| &m.name == name),
+/// screen, which it must never cover. The board never takes the focus: the main window keeps it.
+fn apply(app: &AppHandle, window: &WebviewWindow, target: &Target) -> tauri::Result<()> {
+    let Target::On(m) = target else {
+        return window.hide();
     };
-    let Some(m) = target else {
-        let _ = window.hide();
-        return;
-    };
-    let _ = window.set_fullscreen(false);
+    let main = app.get_webview_window(MAIN_LABEL);
+    let main_had_focus = main
+        .as_ref()
+        .is_some_and(|w| w.is_focused().unwrap_or(false));
+    window.set_fullscreen(false)?;
     if m.primary {
-        let _ = window.set_decorations(true);
-        let _ = window.set_size(PhysicalSize::new(m.width / 2, m.height / 2));
-        let _ = window.set_position(PhysicalPosition::new(
+        window.set_decorations(true)?;
+        window.set_size(PhysicalSize::new(m.width / 2, m.height / 2))?;
+        window.set_position(PhysicalPosition::new(
             m.x + i32::try_from(m.width / 4).unwrap_or(0),
             m.y + i32::try_from(m.height / 4).unwrap_or(0),
-        ));
+        ))?;
     } else {
-        let _ = window.set_decorations(false);
-        let _ = window.set_position(PhysicalPosition::new(m.x, m.y));
-        let _ = window.set_fullscreen(true);
+        window.set_decorations(false)?;
+        window.set_position(PhysicalPosition::new(m.x, m.y))?;
+        window.set_fullscreen(true)?;
     }
-    let _ = window.show();
+    window.show()?;
+    if let (Some(main), true) = (main, main_had_focus) {
+        main.set_focus()?;
+    }
+    Ok(())
 }
 
-/// Starts the watch on its own thread. It ends when the application state is gone.
+/// Starts the watch on its own thread. It ends when the application state is gone. A window
+/// call that fails is logged and tried again at the next look.
 pub fn watch(app: AppHandle) {
     let spawned = std::thread::Builder::new()
         .name("board-watch".into())
@@ -195,16 +240,19 @@ pub fn watch(app: AppHandle) {
                     return;
                 };
                 let monitors = monitors(&app);
-                let mut wanted = control.lock();
-                let placement =
-                    board_placement(&monitors, wanted.chosen.as_deref(), wanted.preview);
-                if wanted.applied.as_ref() != Some(&placement) {
-                    tracing::info!("the board goes to {placement:?}");
-                    wanted.applied = Some(placement.clone());
-                    drop(wanted);
-                    apply(&window, &placement, &monitors);
-                } else {
-                    drop(wanted);
+                let next = decide(&mut control.lock(), &monitors);
+                if let Some(target) = next {
+                    tracing::info!("the board goes to {target:?}");
+                    match apply(&app, &window, &target) {
+                        Ok(()) => {
+                            let mut wanted = control.lock();
+                            // Closed meanwhile: the close's own record stands.
+                            if wanted.closed_with.is_none() {
+                                wanted.applied = Some(target);
+                            }
+                        }
+                        Err(e) => tracing::warn!("the board was not moved, tried again: {e}"),
+                    }
                 }
                 match woken.recv_timeout(Duration::from_millis(WATCH_MS)) {
                     Ok(()) | Err(RecvTimeoutError::Timeout) => {}
@@ -278,12 +326,77 @@ mod tests {
         assert_eq!(board_placement(&without_tv, chosen, false), on("projector"));
         assert_eq!(board_placement(&with_tv, chosen, false), on("tv"));
     }
+    fn on_target(m: &MonitorInfo) -> Option<Target> {
+        Some(Target::On(m.clone()))
+    }
+    /// The watch's look, with the window call succeeding.
+    fn look(control: &BoardControl, monitors: &[MonitorInfo]) -> Option<Target> {
+        let mut wanted = control.lock();
+        let next = decide(&mut wanted, monitors);
+        if let Some(t) = &next {
+            wanted.applied = Some(t.clone());
+        }
+        next
+    }
+
     #[test]
-    fn closed_board_stays_hidden_until_asked_again() {
+    fn unchanged_monitors_are_left_alone() {
         let control = BoardControl::new(None);
+        let two = [monitor("laptop", true), monitor("tv", false)];
+        assert_eq!(look(&control, &two), on_target(&two[1]));
+        assert_eq!(look(&control, &two), None);
+        assert_eq!(control.shown_on().as_deref(), Some("tv"));
+    }
+    #[test]
+    fn a_moved_or_resized_monitor_is_applied_again() {
+        let control = BoardControl::new(None);
+        let mut two = [monitor("laptop", true), monitor("tv", false)];
+        look(&control, &two);
+        two[1].width = 3840;
+        two[1].height = 2160;
+        assert_eq!(look(&control, &two), on_target(&two[1]));
+        two[1].x = -3840;
+        assert_eq!(look(&control, &two), on_target(&two[1]));
+    }
+    #[test]
+    fn a_failed_window_call_is_tried_again() {
+        let control = BoardControl::new(None);
+        let two = [monitor("laptop", true), monitor("tv", false)];
+        // The apply failed: nothing is recorded, so the next look tries again.
+        assert!(decide(&mut control.lock(), &two).is_some());
+        assert_eq!(decide(&mut control.lock(), &two), on_target(&two[1]));
+    }
+    #[test]
+    fn closed_board_stays_hidden_while_the_monitors_are_the_same() {
+        let control = BoardControl::new(None);
+        let two = [monitor("laptop", true), monitor("tv", false)];
+        look(&control, &two);
         control.closed();
         assert_eq!(control.shown_on(), None);
+        for _ in 0..3 {
+            assert_eq!(look(&control, &two), None);
+        }
+    }
+    #[test]
+    fn closed_board_comes_back_when_the_monitors_change() {
+        let control = BoardControl::new(None);
+        let two = [monitor("laptop", true), monitor("tv", false)];
+        let three = [
+            monitor("laptop", true),
+            monitor("tv", false),
+            monitor("projector", false),
+        ];
+        look(&control, &two);
+        control.closed();
+        assert_eq!(look(&control, &three), on_target(&three[1]));
+    }
+    #[test]
+    fn closed_board_comes_back_when_asked() {
+        let control = BoardControl::new(None);
+        let two = [monitor("laptop", true), monitor("tv", false)];
+        look(&control, &two);
+        control.closed();
         control.choose(Some("tv".into()));
-        assert!(control.lock().applied.is_none());
+        assert_eq!(look(&control, &two), on_target(&two[1]));
     }
 }

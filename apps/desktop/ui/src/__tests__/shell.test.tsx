@@ -4,7 +4,14 @@ import App from "../App";
 import * as api from "../api";
 import { BoardWindow } from "../board/Board";
 
-vi.mock("../api");
+vi.mock("../api", async (importActual) => {
+  const actual = await importActual<typeof import("../api")>();
+  const mocked: Record<string, unknown> = {};
+  for (const [name, value] of Object.entries(actual)) {
+    mocked[name] = typeof value === "function" && name !== "isCommandError" ? vi.fn() : value;
+  }
+  return mocked;
+});
 vi.mock("../board/Board", () => ({
   BoardWindow: vi.fn(() => <main data-route="board" />),
 }));
@@ -17,13 +24,20 @@ const settings: api.Settings = {
   device: "Auto",
   last_tournament: null,
 };
-const handlers: Record<string, (payload: string) => void> = {};
+const closed: api.TournamentStatus = { open: false, notice: null, trainingExists: false };
+const START = "Start a training tournament";
+const handlers: {
+  panic?: () => void;
+  unavailable?: (u: api.MatUnavailable) => void;
+  operator?: () => void;
+  status?: () => void;
+} = {};
 
 beforeEach(() => {
   vi.clearAllMocks();
   vi.mocked(api.getSettings).mockResolvedValue(settings);
   vi.mocked(api.appVersion).mockResolvedValue("0.1.0");
-  vi.mocked(api.tournamentOpen).mockResolvedValue(false);
+  vi.mocked(api.tournamentOpen).mockResolvedValue(closed);
   vi.mocked(api.startTrainingTournament).mockResolvedValue();
   vi.mocked(api.onMatPanic).mockImplementation(async (h) => {
     handlers.panic = h;
@@ -31,6 +45,10 @@ beforeEach(() => {
   });
   vi.mocked(api.onMatUnavailable).mockImplementation(async (h) => {
     handlers.unavailable = h;
+    return () => {};
+  });
+  vi.mocked(api.onTournamentStatus).mockImplementation(async (h) => {
+    handlers.status = h;
     return () => {};
   });
   const operatorHandlers: ((v: never) => void)[] = [];
@@ -53,49 +71,113 @@ test("the board route is the board window with the animations setting", async ()
   expect(vi.mocked(BoardWindow).mock.calls.at(-1)?.[0]).toEqual({ animations: false });
 });
 
-test("with no tournament open the start screen starts a training one", async () => {
-  render(<App />);
-  const start = await screen.findByRole("button", { name: "Start a training tournament" });
-  vi.mocked(api.tournamentOpen).mockResolvedValue(true);
-  await userEvent.click(start);
-  expect(api.startTrainingTournament).toHaveBeenCalledTimes(1);
-  expect(screen.queryByRole("button", { name: "Start a training tournament" })).toBeNull();
-});
-
-test("a failed start says why and stays on the start screen", async () => {
-  vi.mocked(api.startTrainingTournament).mockRejectedValue("disk full");
-  render(<App />);
-  await userEvent.click(await screen.findByRole("button", { name: "Start a training tournament" }));
-  expect(await screen.findByRole("alert")).toHaveTextContent("disk full");
-  expect(screen.getByRole("button", { name: "Start a training tournament" })).toBeInTheDocument();
-});
-
-test("an open tournament shows no start screen", async () => {
-  vi.mocked(api.tournamentOpen).mockResolvedValue(true);
+test("the board window asks only for what its capability allows", async () => {
+  window.location.hash = "#/board";
   render(<App />);
   await screen.findByRole("main");
   await act(async () => {});
-  expect(screen.queryByRole("button", { name: "Start a training tournament" })).toBeNull();
+  expect(api.getSettings).toHaveBeenCalled();
+  expect(api.tournamentOpen).not.toHaveBeenCalled();
+  expect(api.appVersion).not.toHaveBeenCalled();
+});
+
+test("with no tournament open the start screen starts the training one", async () => {
+  render(<App />);
+  const start = await screen.findByRole("button", { name: START });
+  expect(screen.queryByRole("button", { name: "Start again" })).toBeNull();
+  await userEvent.click(start);
+  expect(api.startTrainingTournament).toHaveBeenCalledWith(false);
+  expect(screen.queryByRole("button", { name: START })).toBeNull();
+});
+
+test("a training tournament on file can start again", async () => {
+  vi.mocked(api.tournamentOpen).mockResolvedValue({ ...closed, trainingExists: true });
+  render(<App />);
+  await userEvent.click(await screen.findByRole("button", { name: "Start again" }));
+  expect(api.startTrainingTournament).toHaveBeenCalledWith(true);
+});
+
+test("a failed start says why in words, not the shell's text", async () => {
+  vi.mocked(api.startTrainingTournament).mockRejectedValue({
+    kind: "TrainingFailed",
+    message: "disk full",
+  });
+  render(<App />);
+  await userEvent.click(await screen.findByRole("button", { name: START }));
+  const alert = await screen.findByRole("alert");
+  expect(alert).toHaveTextContent("could not be prepared");
+  expect(alert).not.toHaveTextContent("disk full");
+  expect(screen.getByRole("button", { name: START })).toBeInTheDocument();
+});
+
+test("an unknown refusal has general words", async () => {
+  vi.mocked(api.startTrainingTournament).mockRejectedValue("bridge down");
+  render(<App />);
+  await userEvent.click(await screen.findByRole("button", { name: START }));
+  expect(await screen.findByRole("alert")).toHaveTextContent("That did not work");
+});
+
+test("a last tournament that is held by another program is said on the start screen", async () => {
+  vi.mocked(api.tournamentOpen).mockResolvedValue({
+    ...closed,
+    notice: { kind: "LastTournamentLocked", path: "C:/cup.champ" },
+  });
+  render(<App />);
+  expect(await screen.findByRole("status")).toHaveTextContent(
+    "Another program holds the last tournament's file: C:/cup.champ",
+  );
+  expect(screen.getByRole("button", { name: START })).toBeInTheDocument();
+});
+
+test("a slow startup's notice arrives when the startup is done", async () => {
+  render(<App />);
+  await screen.findByRole("button", { name: START });
+  expect(screen.queryByRole("status")).toBeNull();
+  vi.mocked(api.tournamentOpen).mockResolvedValue({
+    ...closed,
+    notice: { kind: "LastTournamentUnreadable", path: "C:/cup.champ" },
+  });
+  await act(async () => handlers.status!());
+  expect(await screen.findByRole("status")).toHaveTextContent("cannot be read: C:/cup.champ");
+});
+
+test("a missing last tournament is said on the start screen", async () => {
+  vi.mocked(api.tournamentOpen).mockResolvedValue({
+    ...closed,
+    notice: { kind: "LastTournamentMissing", path: "C:/cup.champ" },
+  });
+  render(<App />);
+  expect(await screen.findByRole("status")).toHaveTextContent("is not found: C:/cup.champ");
+});
+
+test("an open tournament shows no start screen", async () => {
+  vi.mocked(api.tournamentOpen).mockResolvedValue({ ...closed, open: true });
+  render(<App />);
+  await screen.findByRole("main");
+  await act(async () => {});
+  expect(screen.queryByRole("button", { name: START })).toBeNull();
 });
 
 test("the mat's first view leaves the start screen", async () => {
   render(<App />);
-  await screen.findByRole("button", { name: "Start a training tournament" });
-  act(() => handlers.operator(""));
-  expect(screen.queryByRole("button", { name: "Start a training tournament" })).toBeNull();
+  await screen.findByRole("button", { name: START });
+  act(() => handlers.operator!());
+  expect(screen.queryByRole("button", { name: START })).toBeNull();
 });
 
-test("the mat's fault and its unavailability reach the operator", async () => {
-  vi.mocked(api.tournamentOpen).mockResolvedValue(true);
+test("the mat's fault and its unavailability reach the operator in words", async () => {
+  vi.mocked(api.tournamentOpen).mockResolvedValue({ ...closed, open: true });
   render(<App />);
   await screen.findByRole("main");
   await act(async () => {});
-  act(() => handlers.unavailable("the file is locked"));
-  expect(screen.getByRole("alert")).toHaveTextContent("the file is locked");
+  act(() => handlers.unavailable!({ kind: "Store" }));
+  expect(screen.getByRole("alert")).toHaveTextContent("The tournament file does not open");
+  act(() => handlers.unavailable!({ kind: "NoSuchKind" }));
+  expect(screen.getByRole("alert")).toHaveTextContent("The mat cannot be opened");
   // The mat is back: its view arrives and the notice goes.
-  act(() => handlers.operator(""));
+  act(() => handlers.operator!());
   expect(screen.queryByRole("alert")).toBeNull();
-  act(() => handlers.panic("index out of bounds"));
+  act(() => handlers.panic!());
   expect(screen.getByRole("alert")).toHaveTextContent("opened again");
   await userEvent.click(screen.getByRole("button", { name: "OK" }));
   expect(screen.queryByRole("alert")).toBeNull();

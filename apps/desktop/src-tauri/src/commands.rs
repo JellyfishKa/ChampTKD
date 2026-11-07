@@ -8,10 +8,11 @@ use std::time::Duration;
 
 use champ_bout::SoundCue;
 use champ_mat::{BoardView, Clock, Lang, MatHandle, OperatorView, SystemClock};
-use tauri::AppHandle;
+use serde::Serialize;
+use tauri::{AppHandle, Emitter};
 
-use crate::board_window::{self, BoardControl, MonitorInfo};
-use crate::mat::{self, CommandError, EquipmentStatus, MatPlace, OpenMat};
+use crate::board_window::{self, BoardControl, MonitorInfo, MAIN_LABEL};
+use crate::mat::{self, CommandError, EquipmentStatus, MatPlace, OpenMat, StartupNotice};
 use crate::paths;
 use crate::settings::{self, Language, Settings};
 use crate::sound::SoundPlayer;
@@ -20,6 +21,27 @@ use crate::sound::SoundPlayer;
 pub const UI_LOG_MAX_CHARS: usize = 2000;
 /// The longest the start screen waits for the last tournament to open.
 const STARTUP_WAIT_MS: u64 = 10_000;
+/// The startup's work is done: `tournament_open` has its final answer.
+pub const STATUS_EVENT: &str = "tournament-status";
+
+/// Every command the shell answers, as `build.rs` declares them to the app manifest. A test holds
+/// this, `build.rs`, `main.rs` and the capabilities to one another.
+pub const COMMANDS: &[&str] = &[
+    "get_settings",
+    "set_language",
+    "log_ui_error",
+    "app_version",
+    "tournament_open",
+    "start_training_tournament",
+    "mat_command",
+    "get_operator_view",
+    "get_board_view",
+    "list_monitors",
+    "choose_board_monitor",
+    "show_board_preview",
+    "equipment_status",
+    "test_sound",
+];
 
 /// Shared application state: the settings, the open mat, the sound player and the board.
 pub struct AppState {
@@ -27,9 +49,12 @@ pub struct AppState {
     data_dir: PathBuf,
     settings: Mutex<Settings>,
     mat: Mutex<Option<OpenMat>>,
+    /// Why the last tournament was not opened at startup.
+    notice: Mutex<Option<StartupNotice>>,
     sound: OnceLock<Arc<SoundPlayer>>,
     board: Arc<BoardControl>,
-    /// The startup's own work is done: the last tournament is open, or there was none.
+    /// The startup's own work is done: the last tournament is open, or it is not and `notice`
+    /// says why.
     started: (Mutex<bool>, Condvar),
     /// The question before closing is on screen.
     asking_to_close: AtomicBool,
@@ -40,8 +65,18 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// What the start screen asks of the shell.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TournamentStatus {
+    pub open: bool,
+    pub notice: Option<StartupNotice>,
+    /// A training tournament is on file: «Начать заново» makes a new one in its place.
+    pub training_exists: bool,
+}
+
 impl AppState {
-    /// `dir` holds the settings and the sound overrides; `data_dir` the training tournaments.
+    /// `dir` holds the settings and the sound overrides; `data_dir` the training tournament.
     pub fn new(dir: PathBuf, data_dir: PathBuf, settings: Settings) -> Self {
         AppState {
             dir,
@@ -49,23 +84,29 @@ impl AppState {
             board: Arc::new(BoardControl::new(settings.board_monitor.clone())),
             settings: Mutex::new(settings),
             mat: Mutex::new(None),
+            notice: Mutex::new(None),
             sound: OnceLock::new(),
             started: (Mutex::new(false), Condvar::new()),
             asking_to_close: AtomicBool::new(false),
         }
     }
 
-    /// The startup's work: the sound player, then the last tournament when its file is there.
+    /// The startup's work: the sound player, then the last tournament when it can be opened.
     /// Not on the main thread.
     pub fn start(&self, app: AppHandle) {
         self.start_sound();
-        match self.current().last_tournament {
-            Some(db) if db.exists() => self.open_mat(app, db),
-            Some(db) => tracing::warn!("the last tournament is gone: {}", db.display()),
-            None => {}
+        if let Some(db) = self.current().last_tournament {
+            match mat::probe(&db) {
+                Ok(()) => self.open_in(&mut lock(&self.mat), app.clone(), db),
+                Err(notice) => *lock(&self.notice) = Some(notice),
+            }
         }
         *lock(&self.started.0) = true;
         self.started.1.notify_all();
+        // A window that asked before the wait ran out asks again.
+        if let Err(e) = app.emit_to(MAIN_LABEL, STATUS_EVENT, ()) {
+            tracing::warn!("the start screen was not told the startup is done: {e}");
+        }
     }
 
     /// Waits a while for `start`, so a window that has just loaded does not take a tournament
@@ -77,6 +118,14 @@ impl AppState {
             Duration::from_millis(STARTUP_WAIT_MS),
             |started| !*started,
         );
+    }
+
+    pub fn status(&self) -> TournamentStatus {
+        TournamentStatus {
+            open: self.mat_is_open(),
+            notice: lock(&self.notice).clone(),
+            training_exists: paths::training_file(&self.data_dir).exists(),
+        }
     }
 
     /// True when the question before closing may be asked; false while it is on screen already.
@@ -132,7 +181,7 @@ impl AppState {
     fn mat_handle(&self) -> Result<Arc<MatHandle>, String> {
         lock(&self.mat)
             .as_ref()
-            .map(OpenMat::handle)
+            .and_then(OpenMat::handle)
             .ok_or_else(|| "no tournament is open".to_string())
     }
 
@@ -140,18 +189,17 @@ impl AppState {
         lock(&self.mat).is_some()
     }
 
-    /// The mat on the tournament at `db`, in place of the one open. Not on the main thread.
-    pub fn open_mat(&self, app: AppHandle, db: PathBuf) {
+    /// The mat on the tournament at `db`, in place of the one in `slot`, under the caller's lock.
+    fn open_in(&self, slot: &mut Option<OpenMat>, app: AppHandle, db: PathBuf) {
         let place = MatPlace {
             training: paths::is_training(&self.data_dir, &db),
             device: self.current().device,
             db,
         };
         let sound = self.start_sound();
-        let mut mat = lock(&self.mat);
         // The old mat goes first: it holds the box's port.
-        drop(mat.take());
-        *mat = Some(OpenMat::open(app, sound, place));
+        drop(slot.take());
+        *slot = Some(OpenMat::open(app, sound, place));
     }
 
     /// The open mat, taken out to be dropped: at exit, before anything else, so the port is
@@ -169,16 +217,31 @@ impl AppState {
             .is_some_and(|b| b.on_board)
     }
 
-    /// A new training tournament, opened on the mat and remembered for the next start.
-    pub fn start_training(&self, app: AppHandle) -> Result<(), String> {
-        if self.mat_is_open() {
-            return Err("a tournament is already open".into());
+    /// The training tournament, opened on the mat and remembered for the next start. There is
+    /// one: it is made when there is none, and `fresh` makes a new one in place of the old.
+    pub fn start_training(&self, app: AppHandle, fresh: bool) -> Result<(), CommandError> {
+        let mut mat = lock(&self.mat);
+        if mat.is_some() {
+            return Err(CommandError::new(
+                "AlreadyOpen",
+                "a tournament is already open",
+            ));
         }
-        let now = SystemClock.now().0;
-        let db = paths::training_file(&self.data_dir, now);
-        create_training(&db, self.current().language, now)?;
-        self.update(|s| s.last_tournament = Some(db.clone()))?;
-        self.open_mat(app, db);
+        let db = paths::training_file(&self.data_dir);
+        let failed = |e: String| CommandError::new("TrainingFailed", &e);
+        if fresh {
+            mat::remove_tournament(&db).map_err(|e| failed(e.to_string()))?;
+        }
+        if db.exists() {
+            mat::probe(&db).map_err(|n| failed(format!("{n:?}")))?;
+        } else {
+            let seed = SystemClock.now().0;
+            create_training(&db, self.current().language, seed).map_err(failed)?;
+        }
+        self.update(|s| s.last_tournament = Some(db.clone()))
+            .map_err(|e| CommandError::new("SettingsNotSaved", &e))?;
+        *lock(&self.notice) = None;
+        self.open_in(&mut mat, app, db);
         Ok(())
     }
 }
@@ -235,22 +298,24 @@ pub fn app_version() -> String {
     env!("CARGO_PKG_VERSION").to_string()
 }
 
-/// False shows the start screen.
+/// Not open: the start screen, with the reason when the last tournament could not be opened.
 #[tauri::command(async)]
-pub fn tournament_open(state: tauri::State<AppState>) -> bool {
+pub fn tournament_open(state: tauri::State<AppState>) -> TournamentStatus {
     state.wait_started();
-    state.mat_is_open()
+    state.status()
 }
 
-/// The start screen's one action in stage 3.
+/// The start screen's actions in stage 3: «Начать учебный турнир», and «Начать заново» with
+/// `fresh`.
 #[tauri::command(async)]
 pub fn start_training_tournament(
     app: AppHandle,
     state: tauri::State<AppState>,
-) -> Result<(), String> {
-    clean(state.start_training(app).inspect_err(|e| {
-        tracing::warn!("cannot start a training tournament: {e}");
-    }))
+    fresh: bool,
+) -> Result<(), CommandError> {
+    state.start_training(app, fresh).inspect_err(|e| {
+        tracing::warn!("cannot start the training tournament: {e:?}");
+    })
 }
 
 /// `cmd` is read here, so that a bad command is a clean error (`mat::parse_command`). A refusal
@@ -293,9 +358,15 @@ pub fn list_monitors(app: AppHandle) -> Vec<MonitorInfo> {
 pub fn choose_board_monitor(
     state: tauri::State<AppState>,
     name: Option<String>,
-) -> Result<(), String> {
+) -> Result<(), CommandError> {
     state.board().choose(name.clone());
-    clean(state.update(|s| s.board_monitor = name).map(|_| ()))
+    state
+        .update(|s| s.board_monitor = name)
+        .map(|_| ())
+        .map_err(|e| {
+            tracing::warn!("cannot save the board's monitor: {e}");
+            CommandError::new("SettingsNotSaved", &e)
+        })
 }
 
 /// The board in a window on the main screen, for one screen only.
@@ -385,5 +456,76 @@ mod tests {
     fn ui_message_bound_counts_characters_not_bytes() {
         let out = sanitize_ui_message(&"ы".repeat(UI_LOG_MAX_CHARS + 10));
         assert_eq!(out.chars().count(), UI_LOG_MAX_CHARS);
+    }
+
+    /// The names inside `generate_handler![...]` in `main.rs`, and the quoted names in
+    /// `build.rs`'s list.
+    fn handler_names() -> Vec<String> {
+        let main = include_str!("main.rs");
+        let start = main.find("generate_handler![").unwrap();
+        let end = start + main[start..].find(']').unwrap();
+        main[start..end]
+            .split("commands::")
+            .skip(1)
+            .map(|s| s.trim_end_matches([',', ' ', '\n', '\r']).to_string())
+            .collect()
+    }
+    fn build_names() -> Vec<String> {
+        let build = include_str!("../build.rs");
+        let start = build.find("const COMMANDS").unwrap();
+        let end = start + build[start..].find("];").unwrap();
+        build[start..end]
+            .split('"')
+            .skip(1)
+            .step_by(2)
+            .map(str::to_string)
+            .collect()
+    }
+    fn capability(json: &str) -> (Vec<String>, Vec<String>) {
+        let v: serde_json::Value = serde_json::from_str(json).unwrap();
+        let strings = |key: &str| -> Vec<String> {
+            v[key]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|p| p.as_str().unwrap().to_string())
+                .collect()
+        };
+        (strings("windows"), strings("permissions"))
+    }
+    fn allow(command: &str) -> String {
+        format!("allow-{}", command.replace('_', "-"))
+    }
+
+    #[test]
+    fn every_command_is_declared_and_handled() {
+        let declared: Vec<String> = COMMANDS.iter().map(|s| s.to_string()).collect();
+        assert_eq!(handler_names(), declared);
+        assert_eq!(build_names(), declared);
+    }
+    #[test]
+    fn the_board_may_only_listen_and_read_its_view() {
+        let (windows, permissions) = capability(include_str!("../capabilities/board.json"));
+        assert_eq!(windows, ["board"]);
+        let mut expected = vec![
+            "core:event:allow-listen".to_string(),
+            "core:event:allow-unlisten".to_string(),
+            allow("get_board_view"),
+            allow("get_settings"),
+            allow("log_ui_error"),
+        ];
+        let mut got = permissions.clone();
+        expected.sort();
+        got.sort();
+        assert_eq!(got, expected);
+        assert!(!permissions.contains(&allow("mat_command")));
+    }
+    #[test]
+    fn the_main_window_has_every_command() {
+        let (windows, permissions) = capability(include_str!("../capabilities/main.json"));
+        assert_eq!(windows, ["main"]);
+        for command in COMMANDS {
+            assert!(permissions.contains(&allow(command)), "{command}");
+        }
     }
 }

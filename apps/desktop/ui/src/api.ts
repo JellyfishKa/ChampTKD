@@ -33,13 +33,36 @@ export function appVersion(): Promise<string> {
 
 // ---- the mat and the board (commands and events of the Tauri shell) ----
 
-/** False: no tournament is open, and the start screen is shown. */
-export function tournamentOpen(): Promise<boolean> {
-  return invoke<boolean>("tournament_open");
+/** Why the last tournament was not opened at startup; the start screen says it in words. */
+export interface StartupNotice {
+  kind: "LastTournamentMissing" | "LastTournamentLocked" | "LastTournamentUnreadable";
+  path: string;
 }
 
-export function startTrainingTournament(): Promise<void> {
-  return invoke<void>("start_training_tournament");
+export interface TournamentStatus {
+  /** False: no tournament is open, and the start screen is shown. */
+  open: boolean;
+  notice: StartupNotice | null;
+  /** A training tournament is on file: it can go on, or start again. */
+  trainingExists: boolean;
+}
+
+export function tournamentOpen(): Promise<TournamentStatus> {
+  return invoke<TournamentStatus>("tournament_open");
+}
+
+/** The shell's startup is done: `tournamentOpen` has its final answer. */
+export function onTournamentStatus(handler: () => void): Promise<() => void> {
+  return listen<null>("tournament-status", () => handler());
+}
+
+/**
+ * The training tournament: the one on file goes on, or a new one is made; `fresh` makes a new one
+ * in place of the old. Rejects with a `CommandError` (`AlreadyOpen`, `TrainingFailed`,
+ * `SettingsNotSaved`).
+ */
+export function startTrainingTournament(fresh: boolean): Promise<void> {
+  return invoke<void>("start_training_tournament", { fresh });
 }
 
 /**
@@ -84,12 +107,17 @@ export function onBoardView(handler: (view: BoardView) => void): Promise<() => v
   return listen<BoardView>("mat-board", (e) => handler(e.payload));
 }
 
-/** The mat stopped on a fault and was opened again from its journal; `text` is for the log. */
-export function onMatPanic(handler: (text: string) => void): Promise<() => void> {
-  return listen<string>("mat-panic", (e) => handler(e.payload));
+/** The mat stopped on a fault and was opened again from its journal; the reason is in the log. */
+export function onMatPanic(handler: () => void): Promise<() => void> {
+  return listen<null>("mat-panic", () => handler());
 }
 
-/** The mat cannot be opened, and the shell keeps trying; `text` says why. */
-export function onMatUnavailable(handler: (text: string) => void): Promise<() => void> {
-  return listen<string>("mat-unavailable", (e) => handler(e.payload));
+/** Why the mat cannot be opened, by the kind of its error; the text is in the log only. */
+export interface MatUnavailable {
+  kind: string;
+}
+
+/** The mat cannot be opened, and the shell keeps trying. */
+export function onMatUnavailable(handler: (u: MatUnavailable) => void): Promise<() => void> {
+  return listen<MatUnavailable>("mat-unavailable", (e) => handler(e.payload));
 }

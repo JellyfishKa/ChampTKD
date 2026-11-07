@@ -4,10 +4,11 @@ import { logUiError, onMatPanic, onMatUnavailable, onOperatorView } from "../api
 
 /**
  * The shell's word about the mat itself: a fault it recovered from, which stays until the
- * operator has read it, and a mat that cannot be opened, which goes once the mat is back.
+ * operator has read it, and a mat that cannot be opened, which goes once the mat is back. Both
+ * are in words by their kind; the reasons' own text is in the log only.
  */
 export default function MatNotices() {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const [panicked, setPanicked] = useState(false);
   const [unavailable, setUnavailable] = useState<string | null>(null);
 
@@ -20,7 +21,7 @@ export default function MatNotices() {
         (e) => logUiError(`Failed to listen to the mat: ${String(e)}`),
       );
     keep(onMatPanic(() => active && setPanicked(true)));
-    keep(onMatUnavailable((text) => active && setUnavailable(text)));
+    keep(onMatUnavailable((u) => active && setUnavailable(u.kind)));
     keep(onOperatorView(() => active && setUnavailable(null)));
     return () => {
       active = false;
@@ -28,11 +29,16 @@ export default function MatNotices() {
     };
   }, []);
 
+  const unavailableKey =
+    unavailable !== null && i18n.exists(`mat.unavailable.${unavailable}`)
+      ? `mat.unavailable.${unavailable}`
+      : "mat.unavailable.other";
+
   return (
     <>
       {unavailable !== null && (
         <p role="alert" className="mat-notice">
-          {t("mat.unavailable", { reason: unavailable })}
+          {t(unavailableKey)}
         </p>
       )}
       {panicked && (

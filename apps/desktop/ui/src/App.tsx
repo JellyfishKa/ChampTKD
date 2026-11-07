@@ -5,8 +5,10 @@ import {
   getSettings,
   logUiError,
   onOperatorView,
+  onTournamentStatus,
   tournamentOpen,
   type Settings,
+  type TournamentStatus,
 } from "./api";
 import { initI18n } from "./i18n";
 import LanguageSwitch from "./components/LanguageSwitch";
@@ -22,7 +24,9 @@ export default function App() {
   const [hash, setHash] = useState(window.location.hash);
   const [animations, setAnimations] = useState(true);
   /** `null` until the shell has said whether a tournament is open. */
-  const [open, setOpen] = useState<boolean | null>(null);
+  const [status, setStatus] = useState<TournamentStatus | null>(null);
+  const opened = () =>
+    setStatus((s) => ({ notice: null, trainingExists: s?.trainingExists ?? false, open: true }));
 
   useEffect(() => {
     const onHashChange = () => setHash(window.location.hash);
@@ -35,7 +39,7 @@ export default function App() {
   useEffect(() => {
     let active = true;
     let stop: (() => void) | undefined;
-    onOperatorView(() => active && setOpen(true)).then(
+    onOperatorView(() => active && opened()).then(
       (s) => (active ? (stop = s) : s()),
       (e) => logUiError(`Failed to listen to the mat: ${String(e)}`),
     );
@@ -66,17 +70,29 @@ export default function App() {
       // Always render: the user must never see an empty window.
       if (!cancelled) setReady(true);
     })();
-    appVersion()
-      .then((v) => !cancelled && setVersion(v))
-      .catch(() => !cancelled && setVersion(""));
-    tournamentOpen()
-      .then((o) => !cancelled && setOpen(o === true))
-      .catch((e) => {
-        logUiError(`Failed to ask whether a tournament is open: ${String(e)}`);
-        if (!cancelled) setOpen(false);
-      });
+    // The board's window may read only its view and the settings.
+    let stopStatus: (() => void) | undefined;
+    if (routeOf(window.location.hash) === "operator") {
+      appVersion()
+        .then((v) => !cancelled && setVersion(v))
+        .catch(() => !cancelled && setVersion(""));
+      const ask = () =>
+        tournamentOpen()
+          .then((s) => !cancelled && setStatus((now) => (now?.open ? now : s)))
+          .catch((e) => {
+            logUiError(`Failed to ask whether a tournament is open: ${String(e)}`);
+            if (!cancelled) setStatus({ open: false, notice: null, trainingExists: false });
+          });
+      // A slow startup answers once it is done.
+      onTournamentStatus(() => void ask()).then(
+        (s) => (cancelled ? s() : (stopStatus = s)),
+        (e) => logUiError(`Failed to listen to the startup: ${String(e)}`),
+      );
+      void ask();
+    }
     return () => {
       cancelled = true;
+      stopStatus?.();
     };
   }, []);
 
@@ -97,7 +113,13 @@ export default function App() {
       {version && <p>{t("app.version", { version })}</p>}
       <LanguageSwitch />
       <MatNotices />
-      {open === false && <StartScreen onStarted={() => setOpen(true)} />}
+      {status?.open === false && (
+        <StartScreen
+          notice={status.notice}
+          trainingExists={status.trainingExists}
+          onStarted={opened}
+        />
+      )}
     </main>
   );
 }
