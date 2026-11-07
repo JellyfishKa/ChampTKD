@@ -1,7 +1,7 @@
 import type { CSSProperties } from "react";
 import { useTranslation } from "react-i18next";
 import type { BoardView, Side } from "../lib/view";
-import { DuelBoard } from "./BoardParts";
+import { DuelBoard, type Perspective } from "./BoardParts";
 
 type Team = Extract<BoardView, { screen: "teamSparring" }>;
 
@@ -12,7 +12,15 @@ const EXTRA_FIGHT = 6;
  * A team match: the current fight's points as in sparring, the closed fights' differences in
  * the middle of each judge's row, one column a fight, and the sums of votes as the totals.
  */
-export default function TeamBoard({ view, animations }: { view: Team; animations: boolean }) {
+export default function TeamBoard({
+  view,
+  animations,
+  perspective = "hall",
+}: {
+  view: Team;
+  animations: boolean;
+  perspective?: Perspective;
+}) {
   const { t } = useTranslation();
   const { fights, tally } = view;
   // The Roman number, then a column a closed fight; the fight numbers line up below them.
@@ -80,6 +88,7 @@ export default function TeamBoard({ view, animations }: { view: Team; animations
       middle={middle}
       totals={{ testId: "tally", blue: tally.blue, middle: fightNumbers, red: tally.red }}
       animations={animations}
+      perspective={perspective}
     />
   );
 }

@@ -6,9 +6,37 @@ import { fitLines } from "./fitFont";
 // Pieces shared by the boards. Sizes are in the design's pixels at 1280×720; `--u` in
 // board.css turns them into the screen's.
 
-/** One design pixel on this screen, as `--u` in board.css. */
-function unit(): number {
-  return Math.min(window.innerWidth / 1280, window.innerHeight / 720);
+/**
+ * One design pixel of the board `el` is on, as `--u` in board.css: the window's for the hall's
+ * board, the box's for a small board inside another screen.
+ */
+function unit(el: HTMLElement): number {
+  const root = el.closest<HTMLElement>(".board, .sb-root");
+  const width = root?.clientWidth || window.innerWidth;
+  const height = root?.clientHeight || window.innerHeight;
+  return Math.min(width / 1280, height / 720);
+}
+
+/**
+ * Who looks at the board. The hall sees blue on the left and red on the right; the operator,
+ * on the judges' side of the mat, sees red on the left.
+ */
+export type Perspective = "hall" | "operator";
+
+/**
+ * The operator's small board keeps only what is read at a glance (names, time, scores) and never
+ * goes below this size on screen; the header and the clubs are left out.
+ */
+export const OPERATOR_MIN_PX = 12;
+
+/** The smallest size on screen for `perspective`, in screen pixels: none for the hall. */
+export function floorOf(perspective: Perspective): number {
+  return perspective === "operator" ? OPERATOR_MIN_PX : 0;
+}
+
+/** The sides from left to right as `perspective` sees them. */
+export function sidesInOrder(perspective: Perspective): [Side, Side] {
+  return perspective === "operator" ? ["Red", "Blue"] : ["Blue", "Red"];
 }
 
 let canvas: HTMLCanvasElement | null = null;
@@ -53,13 +81,18 @@ export function FitText({
   text,
   max,
   min,
+  floor = 0,
   className,
 }: {
   text: string;
   max: number;
   min: number;
+  /** Never smaller than this many screen pixels, whatever the board's size. */
+  floor?: number;
   className?: string;
 }) {
+  const scaled = `calc(${max} * var(--u))`;
+  const start = floor > 0 ? `max(${floor}px, ${scaled})` : scaled;
   const box = useRef<HTMLDivElement>(null);
   const line = useRef<HTMLSpanElement>(null);
 
@@ -70,12 +103,12 @@ export function FitText({
     const fit = () => {
       const width = b.clientWidth;
       if (width === 0) {
-        l.style.fontSize = `calc(${max} * var(--u))`;
+        l.style.fontSize = start;
         l.classList.remove("board-fit-wrap");
         return;
       }
-      const u = unit();
-      const { px, lines } = fitLines(text, width, max * u, min * u, measurer(l));
+      const u = unit(b);
+      const { px, lines } = fitLines(text, width, Math.max(max * u, floor), Math.max(min * u, floor), measurer(l));
       l.style.fontSize = `${px}px`;
       l.classList.toggle("board-fit-wrap", lines === 2);
     };
@@ -87,11 +120,11 @@ export function FitText({
     const watch = new ResizeObserver(fit);
     watch.observe(b);
     return () => watch.disconnect();
-  }, [text, max, min]);
+  }, [text, max, min, floor, start]);
 
   return (
     <div ref={box} className={`board-fit ${className ?? ""}`}>
-      <span ref={line} style={{ fontSize: `calc(${max} * var(--u))` }}>
+      <span ref={line} style={{ fontSize: start }}>
         {text}
       </span>
     </div>
@@ -192,11 +225,12 @@ export interface DuelProps {
   /** The row under the remarks: blue, middle, red. */
   totals: { testId: string; blue: ReactNode; middle: ReactNode; red: ReactNode };
   animations: boolean;
+  perspective: Perspective;
 }
 
 /**
- * Three columns for the hall: blue on the left, red on the right, a row per judge, the
- * remarks and warnings, the totals below; the winner over the lower part once decided.
+ * Three columns: the sides as `perspective` sees them, a row per judge, the remarks and
+ * warnings, the totals below; the winner over the lower part once decided.
  */
 export function DuelBoard(props: DuelProps) {
   const { t } = useTranslation();
@@ -209,7 +243,8 @@ export function DuelBoard(props: DuelProps) {
   const judges = red.cells.map((_, i) => i).filter((i) => red.cells[i] !== null || blue.cells[i] !== null);
   const left = secondsOf(props.time);
   const last = props.running && left !== null && left > 0 && left <= LAST_SECONDS;
-  const sides: [Side, BoardSide][] = [["Blue", blue], ["Red", red]];
+  const sides = sidesInOrder(props.perspective).map((side): [Side, BoardSide] => [side, side === "Red" ? red : blue]);
+  const total = (side: Side) => (side === "Red" ? props.totals.red : props.totals.blue);
 
   const column = (side: Side, s: BoardSide) => (
     <div key={`${side}${bout}`} className={`board-cells board-${side}`} data-testid="cells" data-side={side}>
@@ -218,23 +253,24 @@ export function DuelBoard(props: DuelProps) {
       ))}
     </div>
   );
-  const penalties = (side: Side, s: BoardSide) => (
-    <div className={`board-penalties board-penalties-${side}`}>
+  const penalties = (side: Side, s: BoardSide, at: "left" | "right") => (
+    <div className={`board-penalties board-penalties-${at}`}>
       <div className={`board-box board-${side}`}>{s.remarks}</div>
       <div className={`board-box board-${side}`}>{s.warnings}</div>
     </div>
   );
+  const compact = props.perspective === "operator";
   const person = (side: Side, s: BoardSide) => (
     <div key={`${side}${next}`} className={`board-person ${motion("next", animations, next)}`}>
-      <FitText className="board-name" text={s.name} max={44} min={28} />
-      <FitText className="board-club" text={s.club} max={32} min={28} />
+      <FitText className="board-name" text={s.name} max={44} min={28} floor={floorOf(props.perspective)} />
+      {!compact && <FitText className="board-club" text={s.club} max={32} min={28} />}
     </div>
   );
   const champion = winner === "Red" ? red : winner === "Blue" ? blue : null;
 
   return (
-    <div className="board board-duel">
-      <HeaderLine header={header} position={props.position} />
+    <div className={`board board-duel${compact ? " board-compact" : ""}`}>
+      {!compact && <HeaderLine header={header} position={props.position} />}
       <div className="board-names">
         {person(...sides[0])}
         <div>
@@ -263,22 +299,22 @@ export function DuelBoard(props: DuelProps) {
           {column(...sides[1])}
         </div>
         <div className="board-penalty-row">
-          {penalties(...sides[0])}
+          {penalties(...sides[0], "left")}
           <div className="board-penalty-labels">
-            <div>{t("board.remarks")}</div>
-            <div>{t("board.warnings")}</div>
+            <div>{compact ? "" : t("board.remarks")}</div>
+            <div>{compact ? "" : t("board.warnings")}</div>
           </div>
-          {penalties(...sides[1])}
+          {penalties(...sides[1], "right")}
         </div>
         <div className="board-totals" data-testid={props.totals.testId}>
-          <div role="cell" className="board-total board-Blue">
-            {props.totals.blue}
+          <div role="cell" className={`board-total board-${sides[0][0]}`}>
+            {total(sides[0][0])}
           </div>
           <div role="cell" className="board-total-middle">
             {props.totals.middle}
           </div>
-          <div role="cell" className="board-total board-Red">
-            {props.totals.red}
+          <div role="cell" className={`board-total board-${sides[1][0]}`}>
+            {total(sides[1][0])}
           </div>
         </div>
         {winner && champion && (
@@ -288,7 +324,13 @@ export function DuelBoard(props: DuelProps) {
             data-side={winner}
           >
             <div className="board-win-text board-win-label">{t("board.won")}</div>
-            <FitText className="board-win-text board-win-name" text={champion.name} max={104} min={48} />
+            <FitText
+              className="board-win-text board-win-name"
+              text={champion.name}
+              max={104}
+              min={48}
+              floor={floorOf(props.perspective)}
+            />
             {props.score && props.score.winner >= props.score.loser && (
               <div className="board-win-text board-win-score">
                 {t("board.votes", { winner: props.score.winner, loser: props.score.loser })}

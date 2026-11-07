@@ -284,12 +284,14 @@ fn division(id: i64, seq: u32, discipline: Discipline, entrants: &[DivisionEntry
         tul_format: TulFormat::Standard,
         scored_format: None,
         third_place_match: false,
+        // Draw numbers in the entrants' order, so the bracket cells show them.
         entrants: entrants
             .iter()
-            .map(|&id| DivisionEntry {
+            .zip(1..)
+            .map(|(&id, number)| DivisionEntry {
                 id,
                 participant: Participant::Athlete(EntryId(id.0)),
-                draw_number: None,
+                draw_number: Some(number),
             })
             .collect(),
         seq,

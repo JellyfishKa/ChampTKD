@@ -1,7 +1,7 @@
 import type { TFunction } from "i18next";
 import { useTranslation } from "react-i18next";
 import type { BoardView, RoundLine } from "../lib/view";
-import { DuelBoard } from "./BoardParts";
+import { DuelBoard, type Perspective } from "./BoardParts";
 
 type Sparring = Extract<BoardView, { screen: "sparring" }>;
 
@@ -17,7 +17,15 @@ function roundText(t: TFunction, round: RoundLine): string {
 }
 
 /** The personal bout: the judges' points, and the votes as the total. */
-export default function SparringBoard({ view, animations }: { view: Sparring; animations: boolean }) {
+export default function SparringBoard({
+  view,
+  animations,
+  perspective = "hall",
+}: {
+  view: Sparring;
+  animations: boolean;
+  perspective?: Perspective;
+}) {
   const { t } = useTranslation();
   const v = view.votes;
   const status = view.paused ? t("board.pause") : view.inBreak ? t("board.break") : roundText(t, view.round);
@@ -36,6 +44,7 @@ export default function SparringBoard({ view, animations }: { view: Sparring; an
       score={score}
       totals={{ testId: "votes", blue: v?.blue ?? "", middle: v?.draw ?? "", red: v?.red ?? "" }}
       animations={animations}
+      perspective={perspective}
     />
   );
 }

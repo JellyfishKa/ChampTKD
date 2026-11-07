@@ -278,12 +278,20 @@ export interface DivisionRow {
 export const CELL_STATES = ["waiting", "ready", "selected", "onBoard", "played", "bye"] as const;
 export type CellState = (typeof CELL_STATES)[number];
 
+/** An entrant in the operator's bracket: the board's line plus the draw number. */
+export interface EntrantLine extends PersonLine {
+  /** `null` before the draw. */
+  number: number | null;
+  /** A team's name stays whole; a person's is shortened to the surname and initials. */
+  team: boolean;
+}
+
 export interface BracketCell {
   key: BoutKey;
   number: number | null;
   position: BoutPositionView | null;
-  red: PersonLine | null;
-  blue: PersonLine | null;
+  red: EntrantLine | null;
+  blue: EntrantLine | null;
   winner: Side | null;
   state: CellState;
 }
@@ -403,8 +411,9 @@ export type StrikeResult = { Points: number } | "Refused" | "Void";
 export type DeviceChoice = "Auto" | "Hardware" | "Emulator" | "Manual";
 
 export type MatCommand =
-  | { SelectDivision: DivisionId }
-  | { SelectBout: { division: DivisionId; key: BoutKey } }
+  /** Refused with `NeedsConfirmation` while the bout on the board was played, unless `confirmed`. */
+  | { SelectDivision: { division: DivisionId; confirmed: boolean } }
+  | { SelectBout: { division: DivisionId; key: BoutKey; confirmed: boolean } }
   | "ShowOnBoard"
   | { ConfirmResult: { winner: Side; by: WinBy } }
   | { UndoResult: { confirmed: boolean } }

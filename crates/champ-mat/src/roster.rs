@@ -1,6 +1,6 @@
 //! Who stands behind a division entry id: the name and club the board shows.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use champ_core::{AthleteEntry, Delegation, Division, DivisionEntryId, Team};
 
@@ -9,6 +9,10 @@ const UNKNOWN_NAME: &str = "—";
 
 pub struct Roster {
     by_id: HashMap<DivisionEntryId, champ_bout::Participant>,
+    /// The entrants' draw numbers, once the division is drawn.
+    draw_numbers: HashMap<DivisionEntryId, u16>,
+    /// The entrants that are teams: their name is a team's, not a person's.
+    teams: HashSet<DivisionEntryId>,
 }
 
 impl Roster {
@@ -33,6 +37,17 @@ impl Roster {
                 .unwrap_or_default()
         };
         let mut by_id = HashMap::new();
+        let draw_numbers = d
+            .entrants
+            .iter()
+            .filter_map(|e| e.draw_number.map(|n| (e.id, n)))
+            .collect();
+        let team_ids = d
+            .entrants
+            .iter()
+            .filter(|e| matches!(e.participant, champ_core::Participant::Team(_)))
+            .map(|e| e.id)
+            .collect();
         for e in &d.entrants {
             let found = match e.participant {
                 champ_core::Participant::Athlete(id) => entries
@@ -48,7 +63,21 @@ impl Roster {
                 by_id.insert(e.id, champ_bout::Participant { name, club });
             }
         }
-        Roster { by_id }
+        Roster {
+            by_id,
+            draw_numbers,
+            teams: team_ids,
+        }
+    }
+
+    /// The entrant's number from the draw; `None` before the draw or for an unknown id.
+    pub fn draw_number(&self, id: DivisionEntryId) -> Option<u16> {
+        self.draw_numbers.get(&id).copied()
+    }
+
+    /// Whether the entrant is a team.
+    pub fn is_team(&self, id: DivisionEntryId) -> bool {
+        self.teams.contains(&id)
     }
 
     /// Unknown id: name "—", club empty, never a panic.

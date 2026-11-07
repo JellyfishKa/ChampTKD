@@ -70,5 +70,62 @@
       "withdrawn": "WITHDRAWN",
       "reround": "RE-STRIKE"
     }
+  },
+  "operator": {
+    "noView": "No connection to the mat. The program keeps trying…",
+    "failed": "That did not work. Try again; if it still fails, tell the chief secretary.",
+    "divisions": {
+      "title": "Categories on this mat",
+      "none": "No categories on this mat yet",
+      "onBoard": "On the board, {{played}} of {{bouts}} played",
+      "finished": "Finished, places decided",
+      "draft": "Bracket not ready yet",
+      "played": "{{played}} of {{bouts}} played",
+      "waiting": "Waiting, bouts: {{bouts}}",
+      "scoredRunning": "Performances under way",
+      "scoredWaiting": "Waiting for performances"
+    },
+    "bracket": {
+      "choose": "Choose a category on the left",
+      "noBracket": "This category has no bracket: entrants perform in turn.",
+      "sub": "Entrants: {{entrants}} · {{played}} of {{bouts}} played",
+      "hint": "Click a ready bout to choose it. Click a played bout to look at it. Red is on top of each pair.",
+      "bout": "Bout {{number}}",
+      "unnumbered": "Waiting for a pair",
+      "state": {
+        "ready": "ready",
+        "selected": "chosen",
+        "onBoard": "on the board",
+        "played": "played",
+        "waiting": "waiting for a pair",
+        "bye": "No bout"
+      },
+      "winner": "Winner",
+      "loser": "Loser",
+      "ofBout": "of bout {{number}}",
+      "noPair": "—",
+      "noPairNote": "no pair",
+      "places": "Places",
+      "placesLater": "Places appear once the bouts are played",
+      "eliminated": "out",
+      "withdrawn": "withdrawn"
+    },
+    "details": {
+      "title": "Bout {{number}}, {{stage}}",
+      "won": "{{name}} won",
+      "reopenText": "If the result changes, another entrant may stand in the next round. The correction goes to the journal and the secretary sees it.",
+      "notNow": "A played bout can be changed between bouts: bout {{number}} is on the board now.",
+      "reopen": "Open for correction",
+      "close": "Close"
+    },
+    "leave": {
+      "title": "Leave bout {{number}}?",
+      "text": "Bout {{number}} is not finished. If you choose another bout, this one leaves the board and its score is lost: it has to be fought again. The journal keeps a record of this.",
+      "stay": "Stay on bout {{number}}",
+      "leave": "Leave the bout"
+    },
+    "board": {
+      "none": "No bout chosen"
+    }
   }
 }

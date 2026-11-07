@@ -1,6 +1,6 @@
 import { useTranslation } from "react-i18next";
 import type { BoardView } from "../lib/view";
-import { HeaderLine } from "./BoardParts";
+import { HeaderLine, sidesInOrder, type Perspective } from "./BoardParts";
 import { JudgesTable, ScoreFrame, SideName } from "./ScoreParts";
 
 export type TraditionalView = Extract<BoardView, { screen: "traditional" }>;
@@ -13,17 +13,20 @@ export type TraditionalView = Extract<BoardView, { screen: "traditional" }>;
 export function TraditionalBoard({
   view,
   animations = true,
+  perspective = "hall",
 }: {
   view: TraditionalView;
   animations?: boolean;
+  perspective?: Perspective;
 }) {
   const { t } = useTranslation();
+  const [left, right] = sidesInOrder(perspective).map((s) => (s === "Red" ? view.red : view.blue));
   const tie = view.stage === "ended" && view.winner === null;
   return (
-    <ScoreFrame screen="traditional">
-      <HeaderLine header={view.header} />
+    <ScoreFrame screen="traditional" perspective={perspective}>
+      {perspective === "hall" && <HeaderLine header={view.header} />}
       <div className="sb-names">
-        <SideName side={view.blue} />
+        <SideName side={left} perspective={perspective} />
         <div className="sb-names-centre">
           {view.stage !== "running" && (
             <div className="sb-stage" data-stage>
@@ -34,13 +37,14 @@ export function TraditionalBoard({
             {view.time}
           </div>
         </div>
-        <SideName side={view.red} />
+        <SideName side={right} perspective={perspective} />
       </div>
       <JudgesTable
         red={view.red}
         blue={view.blue}
         winner={view.winner}
         animations={animations}
+        perspective={perspective}
         centre={
           tie && (
             <div className="sb-tie">
