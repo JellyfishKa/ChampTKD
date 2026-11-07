@@ -1,0 +1,13 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "board",
+  "description": "The hall's board: it listens for its view and reads it, the settings and nothing else; its errors go to the log",
+  "windows": ["board"],
+  "permissions": [
+    "core:event:allow-listen",
+    "core:event:allow-unlisten",
+    "allow-get-board-view",
+    "allow-get-settings",
+    "allow-log-ui-error"
+  ]
+}

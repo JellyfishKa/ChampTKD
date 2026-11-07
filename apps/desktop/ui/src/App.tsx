@@ -1,8 +1,20 @@
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { appVersion, getSettings, logUiError, type Language } from "./api";
+import {
+  appVersion,
+  getSettings,
+  logUiError,
+  onOperatorView,
+  onTournamentStatus,
+  tournamentOpen,
+  type Settings,
+  type TournamentStatus,
+} from "./api";
 import { initI18n } from "./i18n";
 import LanguageSwitch from "./components/LanguageSwitch";
+import MatNotices from "./components/MatNotices";
+import StartScreen from "./components/StartScreen";
+import { BoardWindow } from "./board/Board";
 import { routeOf } from "./lib/route";
 
 export default function App() {
@@ -10,6 +22,11 @@ export default function App() {
   const [ready, setReady] = useState(false);
   const [version, setVersion] = useState("");
   const [hash, setHash] = useState(window.location.hash);
+  const [animations, setAnimations] = useState(true);
+  /** `null` until the shell has said whether a tournament is open. */
+  const [status, setStatus] = useState<TournamentStatus | null>(null);
+  const opened = () =>
+    setStatus((s) => ({ notice: null, trainingExists: s?.trainingExists ?? false, open: true }));
 
   useEffect(() => {
     const onHashChange = () => setHash(window.location.hash);
@@ -17,19 +34,35 @@ export default function App() {
     return () => window.removeEventListener("hashchange", onHashChange);
   }, []);
 
+  // The mat's first view means a tournament is open, even when the shell said otherwise because
+  // it was still opening the last one.
+  useEffect(() => {
+    let active = true;
+    let stop: (() => void) | undefined;
+    onOperatorView(() => active && opened()).then(
+      (s) => (active ? (stop = s) : s()),
+      (e) => logUiError(`Failed to listen to the mat: ${String(e)}`),
+    );
+    return () => {
+      active = false;
+      stop?.();
+    };
+  }, []);
+
   useEffect(() => {
     let cancelled = false;
     (async () => {
-      // Settings failure falls back to the default language, Russian.
-      let language: Language = "ru";
+      // Settings failure falls back to the defaults: Russian, animations on.
+      let settings: Pick<Settings, "language" | "animations"> = { language: "ru", animations: true };
       try {
-        language = (await getSettings()).language;
+        settings = await getSettings();
       } catch (e) {
         console.error("Failed to load settings", e);
         logUiError(`Failed to load settings: ${String(e)}`);
       }
+      if (!cancelled) setAnimations(settings.animations !== false);
       try {
-        await initI18n(language);
+        await initI18n(settings.language);
       } catch (e) {
         console.error("Failed to initialise i18n", e);
         logUiError(`Failed to initialise i18n: ${String(e)}`);
@@ -37,18 +70,37 @@ export default function App() {
       // Always render: the user must never see an empty window.
       if (!cancelled) setReady(true);
     })();
-    appVersion()
-      .then((v) => !cancelled && setVersion(v))
-      .catch(() => !cancelled && setVersion(""));
+    // The board's window may read only its view and the settings.
+    let stopStatus: (() => void) | undefined;
+    if (routeOf(window.location.hash) === "operator") {
+      appVersion()
+        .then((v) => !cancelled && setVersion(v))
+        .catch(() => !cancelled && setVersion(""));
+      const ask = () =>
+        tournamentOpen()
+          .then((s) => !cancelled && setStatus((now) => (now?.open ? now : s)))
+          .catch((e) => {
+            logUiError(`Failed to ask whether a tournament is open: ${String(e)}`);
+            if (!cancelled) setStatus({ open: false, notice: null, trainingExists: false });
+          });
+      // A slow startup answers once it is done.
+      onTournamentStatus(() => void ask()).then(
+        (s) => (cancelled ? s() : (stopStatus = s)),
+        (e) => logUiError(`Failed to listen to the startup: ${String(e)}`),
+      );
+      void ask();
+    }
     return () => {
       cancelled = true;
+      stopStatus?.();
     };
   }, []);
 
   if (!ready) return null;
   const route = routeOf(hash);
+  if (route === "board") return <BoardWindow animations={animations} />;
   if (route !== "operator") {
-    // The board's and the equipment check's screens come with their own tasks.
+    // The equipment check's screen comes with its own task.
     return (
       <main data-route={route}>
         <h1>{t(`route.${route}`)}</h1>
@@ -60,6 +112,14 @@ export default function App() {
       <h1>{t("app.title")}</h1>
       {version && <p>{t("app.version", { version })}</p>}
       <LanguageSwitch />
+      <MatNotices />
+      {status?.open === false && (
+        <StartScreen
+          notice={status.notice}
+          trainingExists={status.trainingExists}
+          onStarted={opened}
+        />
+      )}
     </main>
   );
 }

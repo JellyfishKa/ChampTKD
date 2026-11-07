@@ -3,9 +3,15 @@ import { listen } from "@tauri-apps/api/event";
 import type { BoardView, MatCommand, OperatorView } from "./lib/view";
 
 export type Language = "ru" | "en";
+export type DeviceChoice = "Auto" | "Hardware" | "Emulator" | "Manual";
 export interface Settings {
   schema: number;
   language: Language;
+  /** The monitor the hall's board goes to; `null` picks the first that is not the main one. */
+  board_monitor: string | null;
+  animations: boolean;
+  device: DeviceChoice;
+  last_tournament: string | null;
 }
 
 export function getSettings(): Promise<Settings> {
@@ -27,6 +33,58 @@ export function appVersion(): Promise<string> {
 
 // ---- the mat and the board (commands and events of the Tauri shell) ----
 
+/** Why the last tournament was not opened at startup; the start screen says it in words. */
+export interface StartupNotice {
+  kind: "LastTournamentMissing" | "LastTournamentLocked" | "LastTournamentUnreadable";
+  path: string;
+}
+
+export interface TournamentStatus {
+  /** False: no tournament is open, and the start screen is shown. */
+  open: boolean;
+  notice: StartupNotice | null;
+  /** A training tournament is on file: it can go on, or start again. */
+  trainingExists: boolean;
+}
+
+export function tournamentOpen(): Promise<TournamentStatus> {
+  return invoke<TournamentStatus>("tournament_open");
+}
+
+/** The shell's startup is done: `tournamentOpen` has its final answer. */
+export function onTournamentStatus(handler: () => void): Promise<() => void> {
+  return listen<null>("tournament-status", () => handler());
+}
+
+/**
+ * The training tournament: the one on file goes on, or a new one is made; `fresh` makes a new one
+ * in place of the old. Rejects with a `CommandError` (`AlreadyOpen`, `TrainingFailed`,
+ * `SettingsNotSaved`).
+ */
+export function startTrainingTournament(fresh: boolean): Promise<void> {
+  return invoke<void>("start_training_tournament", { fresh });
+}
+
+/**
+ * How `sendCommand` rejects. `kind` is the mat's error by name (`NeedsConfirmation`,
+ * `JournalBehind`: a warning, the result is saved; `BoutRunning`, ...), or the shell's own
+ * `BadCommand` and `NotOpen`. `message` is one line, for the log rather than the operator.
+ */
+export interface CommandError {
+  kind: string;
+  message: string;
+}
+
+export function isCommandError(e: unknown): e is CommandError {
+  return (
+    typeof e === "object" &&
+    e !== null &&
+    typeof (e as CommandError).kind === "string" &&
+    typeof (e as CommandError).message === "string"
+  );
+}
+
+/** Rejects with a `CommandError`. */
 export function sendCommand(cmd: MatCommand): Promise<void> {
   return invoke<void>("mat_command", { cmd });
 }
@@ -56,4 +114,19 @@ export function onOperatorView(handler: (view: OperatorView) => void): Promise<(
 /** Resolves with the function that stops listening. */
 export function onBoardView(handler: (view: BoardView) => void): Promise<() => void> {
   return listen<BoardView>("mat-board", (e) => handler(e.payload));
+}
+
+/** The mat stopped on a fault and was opened again from its journal; the reason is in the log. */
+export function onMatPanic(handler: () => void): Promise<() => void> {
+  return listen<null>("mat-panic", () => handler());
+}
+
+/** Why the mat cannot be opened, by the kind of its error; the text is in the log only. */
+export interface MatUnavailable {
+  kind: string;
+}
+
+/** The mat cannot be opened, and the shell keeps trying. */
+export function onMatUnavailable(handler: (u: MatUnavailable) => void): Promise<() => void> {
+  return listen<MatUnavailable>("mat-unavailable", (e) => handler(e.payload));
 }

@@ -127,5 +127,33 @@
     "board": {
       "none": "No bout chosen"
     }
+  },
+  "close": {
+    "boutTitle": "A bout is on the board",
+    "boutBody": "A bout is on the board and its result is not confirmed yet. If you close the program, the bout goes on from the same place the next time it starts.\n\nClose the program?"
+  },
+  "start": {
+    "training": "Start a training tournament",
+    "again": "Start again",
+    "error": {
+      "AlreadyOpen": "A tournament is already open.",
+      "TrainingFailed": "The training tournament could not be prepared. Try «Start again»; details are in the program's log.",
+      "SettingsNotSaved": "The training tournament is not open: the settings could not be saved. Details are in the program's log.",
+      "other": "That did not work. Details are in the program's log."
+    },
+    "notice": {
+      "LastTournamentMissing": "The last tournament's file is not found: {{path}}",
+      "LastTournamentLocked": "Another program holds the last tournament's file: {{path}}. Close it and start ChampTKD again.",
+      "LastTournamentUnreadable": "The last tournament's file cannot be read: {{path}}. Details are in the program's log."
+    }
+  },
+  "mat": {
+    "panic": "The mat stopped on a fault. It was opened again, and the bout goes on from its journal.",
+    "unavailable": {
+      "Store": "The tournament file does not open: another program holds it, or it is damaged. The program tries again.",
+      "Journal": "The bouts' journal folder is not available. The program tries again.",
+      "other": "The mat cannot be opened. The program tries again; details are in the program's log."
+    },
+    "dismiss": "OK"
   }
 }
