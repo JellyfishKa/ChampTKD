@@ -4,7 +4,9 @@
 use serde::{Deserialize, Serialize};
 
 use crate::engine::{Awaiting, Edit, Engine, Phase, WinBy};
-use crate::guesses::{TRADITIONAL_AUTOSTOP_CUE, TRADITIONAL_START_STOPS_RUN};
+use crate::guesses::{
+    TRADITIONAL_AUTOSTOP_CUE, TRADITIONAL_START_STOPS_RUN, TRADITIONAL_STOP_CLEARS_CLOCK,
+};
 use crate::input::{IgnoreReason, Output};
 use crate::tul::{self, TulPerformance};
 use crate::types::{ClockTime, Mode, Side, SoundCue, TulLevel};
@@ -175,6 +177,9 @@ fn stop_stopwatch(e: &mut Engine, autostop: bool, out: &mut Vec<Output>) {
     run.current.stopwatch[side.index()] = seconds;
     run.current.time_zeroed[side.index()] = autostop || !time_is_valid(seconds);
     run.traditional = Some(next);
+    if !autostop && TRADITIONAL_STOP_CLEARS_CLOCK {
+        e.state.timer = ClockTime::ZERO;
+    }
     e.state.flags.main_timer_running = false;
     e.phase = Phase::Ready;
     tul::show_current(e);
@@ -255,8 +260,10 @@ mod tests {
         tk(&mut e, TkButton::Start);
         assert_eq!(stage(&e), TraditionalStage::BlueReady);
         assert_eq!(e.tul().unwrap().current.stopwatch, [61, 0]);
+        // The stop shape: the clock back at 0:00, the seconds kept in the stopwatch.
+        assert_eq!(e.state().timer, ClockTime::ZERO);
         e.advance(Ticks(7_000));
-        assert_eq!(e.state().timer, time(0, 61)); // frozen
+        assert_eq!(e.state().timer, ClockTime::ZERO); // stopped
         tk(&mut e, TkButton::Start);
         assert_eq!(e.state().timer, ClockTime::ZERO);
         e.advance(Ticks(7_100));
@@ -505,10 +512,14 @@ mod tests {
         assert_eq!(e.phase(), Phase::Ready);
         assert_eq!(stage(&e), TraditionalStage::BlueReady);
         assert!(!e.state().flags.main_timer_running);
-        assert_eq!(e.state().timer, time(0, 10));
+        assert_eq!(
+            e.state().timer,
+            ClockTime::ZERO,
+            "TRADITIONAL_STOP_CLEARS_CLOCK"
+        );
         assert_eq!(e.tul().unwrap().current.stopwatch, [10, 0]);
         run_for(&mut e, 10);
-        assert_eq!(e.state().timer, time(0, 10));
+        assert_eq!(e.state().timer, ClockTime::ZERO);
     }
 
     #[test]
@@ -608,12 +619,12 @@ mod tests {
         let mut e = tr();
         perform(&mut e, 59);
         let snapshot = e.state().clone();
-        assert_eq!(snapshot.timer, time(0, 59));
+        assert_eq!(snapshot.timer, ClockTime::ZERO);
         for mut target in [e, tr()] {
             target.restore(snapshot.clone());
             assert_eq!(target.phase(), Phase::Ready);
             assert_eq!(stage(&target), TraditionalStage::RedReady);
-            assert_eq!(target.state().timer, time(0, 59));
+            assert_eq!(target.state().timer, ClockTime::ZERO);
             assert_eq!(target.state().red.points, [0; 5]);
             perform(&mut target, 60);
             assert_eq!(stage(&target), TraditionalStage::BlueReady);

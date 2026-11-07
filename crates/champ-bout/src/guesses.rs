@@ -141,6 +141,26 @@ pub const INDIVIDUAL_TUL_LEVELS_CHANGE_SCORING: bool = false;
 /// Open question: `05-trad` records only `Stop` ending a run; `false` would refuse `Start` there.
 pub const TRADITIONAL_START_STOPS_RUN: bool = true;
 
+/// A stop of a traditional run by a press takes the clock back to 0:00 and the cards stand
+/// (`05-trad` 195.9 and 250.5); the stopwatch's seconds stay in the engine. The rules layer reads a
+/// run's end by this shape, or the 0:75 autostop (`rules::traditional_attempts`).
+/// Open question: both recorded stops were out of time. That a stop in time shows the same, with both
+/// sides' cards and the live votes, is not recorded.
+pub const TRADITIONAL_STOP_CLEARS_CLOCK: bool = true;
+
+/// A pause of a traditional run leaves the clock standing at its seconds, so a clock standing anywhere
+/// but 0:00 and 0:75 is never a run's end, whatever its time.
+/// Open question: no pause was recorded in `05-trad`.
+pub const TRADITIONAL_PAUSE_KEEPS_CLOCK: bool = true;
+
+/// A clear by `Stop` with no run on (`05-trad` 198.1) brings Red's cards back to 100 at 0:00, and the
+/// rules layer starts the runs over when Red's cards had gone below. After a Red run with nothing taken
+/// from Red the clear shows 0:00 and 100 on every card, as Blue's start does, so the next run may be
+/// Red's again: `true` holds the winner of such an attempt for the operator
+/// (`Prompt::TraditionalWinnerHeld`) instead of offering it.
+/// Open question: frames cannot tell the two apart; the device's sounds were not compared for it.
+pub const TRADITIONAL_UNMARKED_CLEAR_HOLDS_WINNER: bool = true;
+
 /// A fight lost by a third warning or a disqualification keeps its cards through the break, as a fight
 /// closed by the time does (`06-team` 155.9 to 159.3). `false`: they clear as the fight closes.
 /// Open question: no lost fight was recorded in team sparring. Unrecorded with it: the third warning

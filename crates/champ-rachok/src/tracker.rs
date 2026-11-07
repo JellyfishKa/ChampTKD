@@ -1,11 +1,14 @@
 //! Turns device frames into bout states. Device authority: `docs/legacy/10-rachok-capture.md`.
 
-use champ_bout::guesses::{EXTRA_ROUND_DISPLAY_NUMBER, EXTRA_WAIT_DISPLAY_NUMBER, SIDE_A_IS_RED};
+use champ_bout::guesses::{
+    EXTRA_ROUND_DISPLAY_NUMBER, EXTRA_WAIT_DISPLAY_NUMBER, SIDE_A_IS_RED,
+    TRADITIONAL_STOP_CLEARS_CLOCK,
+};
 use champ_bout::setup::EXTRA_ROUND_SECONDS;
 use champ_bout::{
-    decide, tul_attempt_result, tul_stage, BoutState, ClockTime, DeviceEvent, DeviceRaw, Flags,
-    LinkEvent, Mode, RoundKind, SideState, SoundCue, TeamTally, TulCards, TulMeeting, Votes,
-    TUL_RESULT_STAGE,
+    decide, time_is_valid, tul_attempt_result, tul_stage, BoutState, ClockTime, DeviceEvent,
+    DeviceRaw, Flags, LinkEvent, Mode, RoundKind, SideState, SoundCue, TeamTally, TulCards,
+    TulMeeting, Votes, TUL_RESULT_STAGE,
 };
 
 use crate::frame::{SideCells, StateFrame};
@@ -135,6 +138,13 @@ struct AttemptMemory {
     touched: bool,
     /// Both sides are out of time (05-trad 338.527).
     tied: bool,
+    /// The highest clock of the traditional run going on, 0 once it has ended.
+    run_clock: u16,
+    /// Traditional runs since the fresh board that went the distance (`time_is_valid`).
+    valid_runs: u8,
+    /// Two runs ended on the stop shape with the votes tied: the next fresh board is the next attempt,
+    /// as the engine's round 2 after `Awaiting::AnotherTul`.
+    vote_tied: bool,
 }
 
 impl Default for AttemptMemory {
@@ -149,6 +159,9 @@ impl Default for AttemptMemory {
             board_seen: false,
             touched: false,
             tied: false,
+            run_clock: 0,
+            valid_runs: 0,
+            vote_tied: false,
         }
     }
 }
@@ -254,24 +267,58 @@ impl AttemptMemory {
     /// A fresh board ends the attempt: a tie makes the next one, anything else on the board before it
     /// makes 1, and a board nobody touched leaves the number alone. All zero at 0:00 is the device passing
     /// from one board to the next after a stop (05-trad 196.011, 250.602) and says nothing.
+    ///
+    /// Two runs that went the distance, the second ended on the stop shape (`TRADITIONAL_STOP_CLEARS_CLOCK`)
+    /// with the votes tied on the cards, are a tie as well. A fresh board after a touched one that is no
+    /// such tie starts the runs over; an untouched one is Blue's start as much as a clear, and keeps them.
     fn follow_traditional(&mut self, timer: ClockTime, red: &[u8; 5], blue: &[u8; 5]) {
         let both = |value: u8| *red == [value; 5] && *blue == [value; 5];
+        let seconds = timer.total_seconds();
         if both(0) {
             self.tied |= self.board_seen && timer != ClockTime::ZERO;
         } else if both(TRADITIONAL_START) && timer == ClockTime::ZERO {
-            if self.tied {
+            if self.tied || self.vote_tied {
                 self.attempt = self.attempt.saturating_add(1);
             } else if self.touched {
                 self.attempt = 1;
             }
+            if self.tied || self.vote_tied || self.touched {
+                self.run_clock = 0;
+                self.valid_runs = 0;
+            }
+            self.end_run(seconds);
             self.board_seen = true;
             self.touched = false;
             self.tied = false;
+            self.vote_tied = false;
         } else {
             self.board_seen = true;
             self.touched |= !both(TRADITIONAL_START);
             self.tied = false;
+            if seconds > self.run_clock {
+                self.run_clock = seconds;
+                self.vote_tied = false;
+            } else if self.end_run(seconds) && self.valid_runs >= 2 {
+                let cards = TulCards {
+                    red: *red,
+                    blue: *blue,
+                };
+                let side_out = *red == [0; 5] || *blue == [0; 5];
+                self.vote_tied = !side_out && tul_attempt_result(&[cards]).is_none();
+            }
         }
+    }
+
+    /// The clock back at 0:00 ends the run going on; true when it did.
+    fn end_run(&mut self, seconds: u16) -> bool {
+        if !TRADITIONAL_STOP_CLEARS_CLOCK || seconds != 0 || self.run_clock == 0 {
+            return false;
+        }
+        if time_is_valid(self.run_clock) {
+            self.valid_runs = self.valid_runs.saturating_add(1);
+        }
+        self.run_clock = 0;
+        true
     }
 }
 
@@ -2621,6 +2668,63 @@ mod tests {
 
         let resumed = Tracker::resume(f.last().clone());
         assert!(resumed.bout_in_progress(), "the same from the journal");
+    }
+
+    /// A traditional run of 1:05 on these cards, ended by `Stop`: the clock back to 0:00.
+    fn trad_run(f: &mut Feed, red: [u8; 5], blue: [u8; 5], votes: [u8; 3]) {
+        let at = |seconds| {
+            let mut x = trad(seconds, 100, 100, votes);
+            x.a.cells = red;
+            x.b.cells = blue;
+            x
+        };
+        f.frame(at(1), 1000).frame(at(65), 64000).frame(at(0), 1000);
+    }
+
+    #[test]
+    fn a_tie_on_the_votes_keeps_the_traditional_meeting_in_progress() {
+        let fresh = trad(0, 100, 100, [0, 0, 0]);
+        let one_down = [98, 100, 100, 100, 100];
+        let tied = |f: &mut Feed| {
+            f.frame(fresh, 0);
+            trad_run(f, one_down, [100; 5], [0, 4, 1]);
+            trad_run(f, one_down, [100; 5], [0, 4, 1]);
+            f.tick(5000);
+            f.frame(trad(0, 0, 0, [0, 4, 1]), 1000).frame(fresh, 112);
+        };
+        let mut f = Feed::new();
+        tied(&mut f);
+        assert_eq!(f.last().round, 2, "the engine's round after the tie");
+        assert!(f.t.bout_in_progress());
+        f.tick(5000);
+        assert!(f.t.bout_in_progress());
+
+        // The next attempt decides, and the fresh board after it is free again.
+        let red_down = [100, 100, 100, 98, 100];
+        trad_run(&mut f, red_down, [100; 5], [0, 4, 1]);
+        trad_run(&mut f, red_down, [98, 98, 98, 100, 100], [3, 1, 1]);
+        f.frame(fresh, 1000);
+        assert_eq!(f.last().round, 1);
+        assert!(!f.t.bout_in_progress());
+
+        // Selecting a bout ends the unresolved tie.
+        let mut f = Feed::new();
+        tied(&mut f);
+        f.t.expect_mode(Mode::TraditionalSparring);
+        assert!(!f.t.bout_in_progress());
+    }
+
+    #[test]
+    fn a_decided_traditional_bout_is_no_tie() {
+        let fresh = trad(0, 100, 100, [0, 0, 0]);
+        let mut f = Feed::new();
+        f.frame(fresh, 0);
+        let red_down = [98, 98, 98, 100, 100];
+        trad_run(&mut f, red_down, [100; 5], [0, 2, 3]);
+        trad_run(&mut f, red_down, [100; 5], [0, 2, 3]);
+        f.frame(fresh, 1000);
+        assert_eq!(f.last().round, 1);
+        assert!(!f.t.bout_in_progress());
     }
 
     #[test]

@@ -499,20 +499,22 @@ fn both_runs(red: Vec<Step>, blue: Vec<Step>) -> Vec<Step> {
 fn derived_two_valid_runs_decide_as_the_engine_does() {
     let m = assert_meeting_agrees(
         traditional_scenario().setup,
-        vec![valid_run(&[], Side::Red), valid_run(&[1, 2, 3], Side::Blue)],
+        vec![
+            valid_run(&[4], Side::Red),
+            valid_run(&[1, 2, 3], Side::Blue),
+        ],
     );
     assert_eq!(m.winner, Some(Side::Red));
-    assert_eq!(m.attempts[0].votes, votes(3, 2, 0));
+    assert_eq!(m.attempts[0].votes, votes(3, 1, 1));
 }
 
 /// Two valid runs tied on the votes, 0-4-1: another attempt is due on both numberings. After `Stop` the
-/// engine stands at round 2, ready; the tracker still numbers it 1 and reads no bout in progress, as a
-/// frame cannot tell this board from a clear of a run left unfinished (05-trad 198.1), which keeps the
-/// number. That stays a known gap of the tracker for a recording with the owner; the held board still
-/// says another attempt is due, and the redo decides alone on both.
+/// engine stands at round 2, ready, and so does the tracker, with the bout in progress; the redo decides
+/// alone on both. States are compared throughout.
 #[test]
 fn a_tie_on_the_votes_of_two_valid_runs_asks_for_another_attempt() {
     let mut run = Conformance::new(traditional_scenario().setup);
+    run.compare_states = true;
     let setup = run.emulator.engine().setup().clone();
     run.play(&both_runs(
         valid_run(&[1], Side::Red),
@@ -526,14 +528,14 @@ fn a_tie_on_the_votes_of_two_valid_runs_asks_for_another_attempt() {
     run.play(&[tk(TkButton::Stop), wait(3)]);
     assert_eq!(run.emulator.phase(), Phase::Ready);
     assert_eq!(run.emulator.engine().state().round, 2);
-    assert_eq!(run.tracker.state().unwrap().round, 1);
-    assert!(!run.tracker.bout_in_progress());
+    assert_eq!(run.tracker.state().unwrap().round, 2);
+    assert!(run.tracker.bout_in_progress());
     for states in [run.engine_states.clone(), run.tracker_states()] {
         assert!(derive_tul(&setup, &states).another_tul_due);
     }
 
     run.play(&both_runs(
-        valid_run(&[], Side::Red),
+        valid_run(&[4], Side::Red),
         valid_run(&[1, 2, 3], Side::Blue),
     ));
     let m = meeting_agrees(&run, &setup);
