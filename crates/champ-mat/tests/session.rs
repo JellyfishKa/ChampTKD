@@ -752,6 +752,62 @@ fn two_tul_meeting_records_each_performance() {
     assert_eq!(session.store().load_outbox().unwrap().len(), 2);
 }
 
+fn tul_press(session: &mut MatSession, judge: u8, performer: Side, ms: i64) {
+    session
+        .handle(
+            MatCommand::Press(Input::Judge {
+                judge: JudgeId::new(judge).unwrap(),
+                button: JudgeButton::Tul {
+                    performer,
+                    button: champ_bout::TulButton::B1,
+                },
+            }),
+            at(ms),
+        )
+        .unwrap();
+    session.pump(at(ms));
+}
+
+#[test]
+fn a_traditional_bout_of_two_valid_runs_is_confirmed() {
+    let mut store = Store::open_in_memory().unwrap();
+    let entrants = ids(600, 2);
+    let mut d = division(6, 1, Discipline::Traditional, &entrants);
+    d.mode = champ_core::Mode::Pair;
+    save(&mut store, &d, &drawn(&entrants));
+    let setup =
+        BoutSetup::sparring(ROUND_PRESETS[0]).with_mode(champ_bout::Mode::TraditionalSparring);
+    let (mut session, _dir) = open_emulator(store, setup);
+    session.handle(MatCommand::ShowOnBoard, at(10)).unwrap();
+    session.pump(at(10));
+    // Red, then Blue, 1:05 each on the stopwatch; three judges take 0.5 from Blue.
+    tk(&mut session, TkButton::Start, 1_000);
+    session.pump(at(66_000));
+    tk(&mut session, TkButton::Stop, 66_000);
+    let journal = session.journal().unwrap();
+    assert_eq!(
+        journal.derived_tul().unwrap().winner,
+        None,
+        "Blue has not run"
+    );
+    tk(&mut session, TkButton::Start, 70_000);
+    for judge in 1..=3 {
+        tul_press(&mut session, judge, Side::Blue, 71_000 + i64::from(judge));
+    }
+    session.pump(at(135_000));
+    tk(&mut session, TkButton::Stop, 135_000);
+    let journal = session.journal().unwrap();
+    assert_eq!(journal.derived_tul().unwrap().winner, Some(Side::Red));
+    session
+        .handle(confirm(Side::Red, WinBy::Votes), at(136_000))
+        .unwrap();
+    let b = bracket_of(&session, 6);
+    let bout = b.bout(FINAL).unwrap();
+    assert_eq!(bout.attempts.len(), 1);
+    assert_eq!(bout.winner, Some(champ_core::Side::Red));
+    assert_eq!(session.store().load_outbox().unwrap().len(), 1);
+}
+
 // ---- a team match with an extra bout ----
 
 fn member_entry(id: i64, name: &str) -> AthleteEntry {
