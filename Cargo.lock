@@ -566,6 +566,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "champ-mat"
+version = "0.1.0"
+dependencies = [
+ "champ-bout",
+ "champ-core",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "champ-rachok"
 version = "0.1.0"
 dependencies = [

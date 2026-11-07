@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/champ-core", "crates/champ-bout", "crates/champ-store", "crates/champ-rachok", "apps/desktop/src-tauri"]
+members = ["crates/champ-core", "crates/champ-bout", "crates/champ-store", "crates/champ-rachok", "crates/champ-mat", "apps/desktop/src-tauri"]
 
 [workspace.package]
 version = "0.1.0"

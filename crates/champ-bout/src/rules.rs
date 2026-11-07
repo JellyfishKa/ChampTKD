@@ -73,6 +73,9 @@ pub enum Prompt {
 pub struct DerivedResult {
     /// [Red, Blue] by judges 1-4.
     pub true_points: [[i16; 4]; 2],
+    /// The pressed points before any deduction, of the same period, [Red, Blue] by judges 1-4; a
+    /// score the presses took below zero shows as 0. `true_points` is this less the deduction.
+    pub raw_points: [[u16; 4]; 2],
     /// Of the current scoring period, [Red, Blue]; the same for `warnings`.
     pub remarks: [u8; 2],
     pub warnings: [u8; 2],
@@ -87,6 +90,9 @@ pub struct TeamMatchResult {
     pub tally: TeamTally,
     /// The closed fights in order, the extra bout last when it was held.
     pub fight_votes: Vec<Votes>,
+    /// The fight number of each of `fight_votes` (6 is the extra bout), which skips or repeats when
+    /// the board did.
+    pub fight_numbers: Vec<u8>,
     pub winner: Option<Side>,
     pub extra_bout_due: bool,
     pub prompts: Vec<Prompt>,
@@ -129,6 +135,7 @@ const NO_VOTES: Votes = Votes {
 /// What the cards of one scoring period say.
 struct Period {
     true_points: [[i16; 4]; 2],
+    raw_points: [[u16; 4]; 2],
     remarks: [u8; 2],
     warnings: [u8; 2],
     votes: Votes,
@@ -158,6 +165,7 @@ fn current_period(setup: &BoutSetup, storage: DevicePointStorage, states: &[Bout
     let (first, last) = (&period[0], &period[period.len() - 1]);
     let mut result = Period {
         true_points: [[0; 4]; 2],
+        raw_points: [[0; 4]; 2],
         remarks: [0; 2],
         warnings: [0; 2],
         votes: NO_VOTES,
@@ -185,8 +193,10 @@ fn current_period(setup: &BoutSetup, storage: DevicePointStorage, states: &[Bout
             } else {
                 effective(0, remarks, warnings)
             };
-            result.true_points[side.index()][judge.index()] =
-                pressed_points(storage, period, side, judge).saturating_add(deduction);
+            let pressed = pressed_points(storage, period, side, judge);
+            result.raw_points[side.index()][judge.index()] =
+                u16::try_from(pressed.max(0)).unwrap_or(0);
+            result.true_points[side.index()][judge.index()] = pressed.saturating_add(deduction);
         }
         if result.disqualified.is_none() && penalty_disqualifies(setup.rules, remarks, warnings) {
             result.disqualified = Some(side);
@@ -255,6 +265,7 @@ pub fn derive(
 ) -> DerivedResult {
     let mut result = DerivedResult {
         true_points: [[0; 4]; 2],
+        raw_points: [[0; 4]; 2],
         remarks: [0; 2],
         warnings: [0; 2],
         votes: NO_VOTES,
@@ -270,6 +281,7 @@ pub fn derive(
     }
     let period = current_period(setup, storage, states);
     result.true_points = period.true_points;
+    result.raw_points = period.raw_points;
     result.remarks = period.remarks;
     result.warnings = period.warnings;
     result.device_votes = last.votes;
@@ -484,6 +496,7 @@ pub fn derive_team_match(
 
     let mut tally = starting_tally(&setup.team);
     let mut all_votes = Vec::new();
+    let mut all_numbers = Vec::new();
     let mut last_closed_fight = 0;
     let mut extra_bout: Option<Option<Votes>> = None;
     let groups: Vec<_> = fight_frames.chunk_by(|a, b| a.round == b.round).collect();
@@ -526,6 +539,7 @@ pub fn derive_team_match(
         }
         if let Some(votes) = votes {
             all_votes.push(votes);
+            all_numbers.push(round);
             if round != TEAM_EXTRA_BOUT_ROUND || TEAM_EXTRA_BOUT_VOTES_ADDED {
                 add_votes(&mut tally, votes);
             }
@@ -573,6 +587,7 @@ pub fn derive_team_match(
     TeamMatchResult {
         tally,
         fight_votes: all_votes,
+        fight_numbers: all_numbers,
         winner,
         extra_bout_due,
         prompts,

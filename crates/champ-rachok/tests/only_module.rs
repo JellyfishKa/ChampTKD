@@ -25,6 +25,7 @@ fn no_other_crate_names_a_start_byte() {
         "crates/champ-bout/src",
         "crates/champ-core/src",
         "crates/champ-store/src",
+        "crates/champ-mat/src",
         "apps/desktop/src-tauri/src",
     ] {
         visit(&root.join(dir), &mut |path, text| {

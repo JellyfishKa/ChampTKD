@@ -1,0 +1,10 @@
+[package]
+name = "champ-mat"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+champ-core = { path = "../champ-core" }
+champ-bout = { path = "../champ-bout" }
+thiserror = "2"
