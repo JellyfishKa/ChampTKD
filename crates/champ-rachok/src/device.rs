@@ -11,7 +11,7 @@ use champ_bout::{
 };
 
 use crate::link::{lock, LinkStatus, Ports, Reader, Shared, DEVICE_NAME};
-use crate::queue::{EventQueue, QUEUE_CAPACITY};
+use crate::queue::{EventQueue, LatencyStats, QUEUE_CAPACITY};
 use crate::serial::SerialPorts;
 use crate::tracker::Tracker;
 
@@ -50,6 +50,11 @@ impl RachokDevice {
     /// For the equipment check screen.
     pub fn link_status(&self) -> LinkStatus {
         lock(&self.shared).status.clone()
+    }
+
+    /// From the read that completed a frame to `poll` returning its event, over all events so far.
+    pub fn latency(&self) -> LatencyStats {
+        self.queue.latency()
     }
 }
 

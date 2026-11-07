@@ -21,7 +21,7 @@ pub use link::{
 };
 pub use outgoing::{encode_text, setup_frame, SETUP_FRAME_LEN};
 pub use parser::{Frame, Parser};
-pub use queue::{EventQueue, QUEUE_CAPACITY};
+pub use queue::{EventQueue, LatencyStats, QUEUE_CAPACITY};
 pub use serial::SerialPorts;
 pub use tracker::{
     Tracker, BLINK_WINDOW_MS, FIRST_TECHNICAL_SETTLED_MS, TALLY_SETTLE_MS,

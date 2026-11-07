@@ -4,12 +4,13 @@ mod common;
 
 use champ_bout::guesses::DEVICE_POINT_STORAGE;
 use champ_bout::{
-    derive, derive_team_match, derive_tul, BoutSetup, BoutState, ClockTime, DeviceEvent, Journal,
-    JournalRecord, LinkEvent, Mode, Outcome, Prompt, RoundKind, Side, SoundCue, UnixMillis,
-    Verdict, Votes, WinBy, ROUND_PRESETS, TEAM_ROUND_PRESETS,
+    derive, derive_team_match, derive_tul, BoutSetup, BoutState, ClockTime, DeviceEvent, DeviceRaw,
+    Journal, JournalRecord, LinkEvent, Mode, Outcome, Prompt, RoundKind, Side, SoundCue,
+    UnixMillis, Verdict, Votes, WinBy, ROUND_PRESETS, TEAM_ROUND_PRESETS,
 };
 use champ_rachok::{
-    Frame, Parser, SilenceWatch, Tracker, LINE_QUIET_MS, READ_TIMEOUT_MS, SILENCE_LOST_MS,
+    EventQueue, Frame, Parser, SideCells, SilenceWatch, StateFrame, Tracker, LINE_QUIET_MS,
+    READ_TIMEOUT_MS, SILENCE_LOST_MS,
 };
 use champ_store::bout_journal::{read, JournalWriter};
 use common::{device_frames, load, replay};
@@ -510,4 +511,108 @@ fn tul_recording_survives_the_journal_file() {
     let replayed = Journal::replay(stored).unwrap();
     assert_eq!(replayed.derived_tul(), journal.derived_tul());
     assert!(replayed.derived_tul().is_some());
+}
+
+// Line timing. 14400 8N1 is 1440 bytes a second, 38 ms a `B0` send of 55 bytes.
+
+/// One `B0` send as the line carries it: the frame twice, the end byte, six filler bytes.
+fn line_send(f: &StateFrame) -> Vec<u8> {
+    let raw = f.encode();
+    let mut bytes = raw.to_vec();
+    bytes.extend(raw);
+    bytes.push(0xB3);
+    bytes.extend([0xFF; 6]);
+    bytes
+}
+
+/// A short send after `prev`: the frame, then 31 bytes of the buffer it overwrote the start of.
+fn sound_send(sound: u8, prev: &StateFrame) -> Vec<u8> {
+    let frame = [0xB6, sound, 0xB3];
+    let mut buffer = prev.encode().to_vec();
+    buffer.push(0xB3);
+    buffer.extend([0xFF; 6]);
+    buffer[..frame.len()].copy_from_slice(&frame);
+    let mut bytes = frame.to_vec();
+    bytes.extend(&buffer[..31]);
+    bytes
+}
+
+/// A running sparring board `at_ms` into a bout: the timer falls, a cell changes every frame.
+fn frame_at(at_ms: u64) -> StateFrame {
+    let empty = SideCells {
+        cells: [0; 5],
+        remarks: 0,
+        warnings: 0,
+    };
+    let mut a = empty;
+    a.cells[0] = (at_ms / 38 % 100) as u8;
+    StateFrame {
+        minutes: 1,
+        seconds: 59 - (at_ms / 1000 % 60) as u8,
+        a,
+        b: empty,
+        round: 1,
+        votes: [0; 3],
+        flags: (at_ms / 38 % 2) as u8 * 2,
+    }
+}
+
+/// Parser and tracker over `bytes` stamped `at_ms`, events appended to `out`.
+fn feed_line(
+    p: &mut Parser,
+    t: &mut Tracker,
+    bytes: &[u8],
+    at_ms: u64,
+    out: &mut Vec<DeviceEvent>,
+) {
+    let mut frames = Vec::new();
+    p.feed(bytes, &mut frames);
+    for frame in frames {
+        t.on_frame(&frame, at_ms, out);
+    }
+}
+
+#[test]
+fn recorded_peak_through_parser_and_tracker_is_cheap() {
+    // Whole of 03-sparring-3 in one go, far above line rate. A second of line is 1440 bytes.
+    let total: usize = load("03-sparring-3").iter().map(|c| c.bytes.len()).sum();
+    let began = std::time::Instant::now();
+    let r = replay("03-sparring-3", 0, u32::MAX);
+    let per_line_second = began.elapsed().as_secs_f64() / (total as f64 / 1440.0);
+    assert!(per_line_second < 0.05, "{per_line_second}");
+    assert!(!r.states.is_empty());
+}
+
+#[test]
+fn line_ceiling_for_a_minute_with_a_slow_consumer_loses_no_sound_or_link() {
+    // 26 sends a second, every frame different, one sound a second, a consumer polling at 2 Hz one
+    // event at a time, and a queue small enough to overflow: states may go, sounds and links may not.
+    let q = EventQueue::new(64);
+    let (mut p, mut t, mut out) = (Parser::new(), Tracker::new(), Vec::new());
+    let (mut sounds, mut popped) = (0, Vec::new());
+    for at_ms in (0..60_000u64).step_by(38) {
+        let f = frame_at(at_ms);
+        feed_line(&mut p, &mut t, &line_send(&f), at_ms, &mut out);
+        if at_ms % 1000 < 38 {
+            feed_line(&mut p, &mut t, &sound_send(0xD4, &f), at_ms, &mut out);
+            sounds += 1;
+        }
+        if at_ms % 10_000 < 38 {
+            q.push(DeviceEvent::Link(LinkEvent::Lost));
+        }
+        for e in out.drain(..) {
+            q.push(e);
+        }
+        if at_ms % 500 < 38 {
+            popped.extend(q.pop());
+        }
+    }
+    popped.extend(std::iter::from_fn(|| q.pop()));
+    let count = |pred: fn(&DeviceEvent) -> bool| popped.iter().filter(|e| pred(e)).count();
+    assert_eq!(count(|e| matches!(e, DeviceEvent::Sound(_))), sounds);
+    assert_eq!(count(|e| matches!(e, DeviceEvent::Link(_))), 6);
+    assert!(
+        count(|e| matches!(e, DeviceEvent::Raw(DeviceRaw::EventsDropped { .. }))) > 0,
+        "the queue was meant to overflow"
+    );
 }

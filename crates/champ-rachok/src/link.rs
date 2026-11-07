@@ -114,6 +114,8 @@ pub(crate) struct Reader {
     shared: Arc<Mutex<Shared>>,
     stop: Arc<AtomicBool>,
     began: Instant,
+    /// When the last read returned: the start of the latency of what that read completed.
+    read_at: Instant,
     /// With `won`, the one entry is the device.
     open: Vec<OpenPort>,
     won: bool,
@@ -138,6 +140,7 @@ impl Reader {
             shared,
             stop,
             began: Instant::now(),
+            read_at: Instant::now(),
             open: Vec::new(),
             won: false,
             next_try_ms: 0,
@@ -244,6 +247,7 @@ impl Reader {
             match self.open[at].port.read(&mut buf) {
                 Ok(0) => self.nothing_read(at),
                 Ok(n) => {
+                    self.read_at = Instant::now();
                     let now = self.now_ms();
                     let open = &mut self.open[at];
                     open.last_bytes_ms = now;
@@ -272,6 +276,7 @@ impl Reader {
     }
 
     fn nothing_read(&mut self, at: usize) {
+        self.read_at = Instant::now();
         let now = self.now_ms();
         let open = &mut self.open[at];
         if !open.told_quiet && now.saturating_sub(open.last_bytes_ms) >= LINE_QUIET_MS {
@@ -333,11 +338,11 @@ impl Reader {
         self.tries = 0;
         self.lost_reported = false;
         self.update_status();
-        self.queue
-            .push(DeviceEvent::Link(LinkEvent::Connected(DeviceInfo {
-                kind: DeviceKind::Hardware,
-                description,
-            })));
+        let connected = DeviceEvent::Link(LinkEvent::Connected(DeviceInfo {
+            kind: DeviceKind::Hardware,
+            description,
+        }));
+        self.queue.push_read_at(connected, self.read_at);
     }
 
     fn deliver(&mut self, frame: &Frame) {
@@ -355,7 +360,7 @@ impl Reader {
 
     fn send(&self, events: Vec<DeviceEvent>) {
         for event in events {
-            self.queue.push(event);
+            self.queue.push_read_at(event, self.read_at);
         }
     }
 
@@ -1106,5 +1111,46 @@ mod tests {
                 accepts_restore: DEVICE_APPLIES_RESTORE
             }
         );
+    }
+
+    /// A running board with the red first cell at `n`.
+    fn points(n: u8) -> Vec<u8> {
+        let mut f = frame(1, 50, 1);
+        f.a.cells[0] = n;
+        f.flags = 2;
+        send_of(f)
+    }
+
+    #[test]
+    fn seven_points_at_thirty_two_ms_all_reach_the_consumer() {
+        // 03-sparring-3: 7 new points in one frame, 32 ms from the one before.
+        let script = vec![
+            Bytes(points(0)),
+            Silence(32),
+            Bytes(points(7)),
+            Silence(32),
+            Bytes(points(14)),
+        ];
+        let mut d = RachokDevice::start_with(FakePorts::one("COM3", script), None);
+        let seen = wait_for(
+            &mut d,
+            |e| matches!(e, DeviceEvent::State(s) if s.red.points[0] == 14),
+        );
+        assert!(seen
+            .iter()
+            .any(|e| matches!(e, DeviceEvent::State(s) if s.red.points[0] == 7)));
+    }
+
+    #[test]
+    fn frame_to_poll_latency_is_small_on_a_fake_line() {
+        let script: Vec<_> = (0..200)
+            .flat_map(|i| [Bytes(points(i % 90)), Silence(32)])
+            .collect();
+        let mut d = RachokDevice::start_with(FakePorts::one("COM3", script), None);
+        drain_for(&mut d, 8_000);
+        let l = d.latency();
+        assert!(l.samples > 100, "{l:?}");
+        assert!(l.p99_ms < 100, "{l:?}");
+        assert!(l.p50_ms <= l.p99_ms && l.p99_ms <= l.max_ms, "{l:?}");
     }
 }

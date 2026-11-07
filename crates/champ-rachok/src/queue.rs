@@ -2,16 +2,82 @@
 
 use std::collections::VecDeque;
 use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::time::Instant;
 
 use champ_bout::{DeviceEvent, DeviceRaw};
 
 pub const QUEUE_CAPACITY: usize = 4096;
+/// The latency histogram has one bin per millisecond up to this; slower ones count in the last.
+const LATENCY_BINS: usize = 5_000;
 
-#[derive(Debug, Default)]
+/// How long events waited between the read that completed their frame and `pop`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct LatencyStats {
+    pub samples: u64,
+    pub p50_ms: u32,
+    pub p99_ms: u32,
+    pub max_ms: u32,
+}
+
+/// Fixed histogram in 1 ms bins up to 5 s, so that taking a sample never allocates.
+#[derive(Debug)]
+struct Latency {
+    bins: Vec<u64>,
+    samples: u64,
+    max_ms: u32,
+}
+
+impl Latency {
+    fn new() -> Latency {
+        Latency {
+            bins: vec![0; LATENCY_BINS + 1],
+            samples: 0,
+            max_ms: 0,
+        }
+    }
+
+    fn record(&mut self, waited: std::time::Duration) {
+        let ms = u32::try_from(waited.as_millis()).unwrap_or(u32::MAX);
+        self.bins[(ms as usize).min(LATENCY_BINS)] += 1;
+        self.samples += 1;
+        self.max_ms = self.max_ms.max(ms);
+    }
+
+    /// The smallest bin that holds at least `percent` of the samples.
+    fn percentile(&self, percent: u64) -> u32 {
+        let wanted = (self.samples * percent).div_ceil(100).max(1);
+        let mut seen = 0;
+        for (ms, count) in self.bins.iter().enumerate() {
+            seen += count;
+            if seen >= wanted {
+                return ms as u32;
+            }
+        }
+        0
+    }
+
+    fn stats(&self) -> LatencyStats {
+        if self.samples == 0 {
+            return LatencyStats::default();
+        }
+        LatencyStats {
+            samples: self.samples,
+            p50_ms: self.percentile(50),
+            p99_ms: self.percentile(99),
+            max_ms: self.max_ms,
+        }
+    }
+}
+
+/// `None`: made by the queue itself (a drop notice), not by a frame.
+type Entry = (Option<Instant>, DeviceEvent);
+
+#[derive(Debug)]
 struct Inner {
-    events: VecDeque<DeviceEvent>,
+    events: VecDeque<Entry>,
     /// Dropped and not yet said so in the queue.
     dropped: u32,
+    latency: Latency,
 }
 
 #[derive(Debug)]
@@ -24,7 +90,11 @@ impl EventQueue {
     pub fn new(capacity: usize) -> EventQueue {
         EventQueue {
             capacity,
-            inner: Mutex::default(),
+            inner: Mutex::new(Inner {
+                events: VecDeque::new(),
+                dropped: 0,
+                latency: Latency::new(),
+            }),
         }
     }
 
@@ -32,11 +102,16 @@ impl EventQueue {
     /// `Sound` stay, even past the capacity. Frames are totals, so a later state holds what an earlier
     /// one said. The next push after a drop adds `Raw(EventsDropped { count })`.
     pub fn push(&self, event: DeviceEvent) {
+        self.push_read_at(event, Instant::now());
+    }
+
+    /// As `push`; `read_at` is when the read that completed the event's frame returned.
+    pub fn push_read_at(&self, event: DeviceEvent, read_at: Instant) {
         let mut inner = self.lock();
         inner.report_dropped(self.capacity);
         let keeps_its_place = matches!(event, DeviceEvent::Link(_) | DeviceEvent::Sound(_));
         if inner.make_room(self.capacity) || keeps_its_place {
-            inner.events.push_back(event);
+            inner.events.push_back((Some(read_at), event));
         } else {
             inner.dropped = inner.dropped.saturating_add(1);
         }
@@ -44,10 +119,18 @@ impl EventQueue {
 
     pub fn pop(&self) -> Option<DeviceEvent> {
         let mut inner = self.lock();
-        inner.events.pop_front().or_else(|| {
-            let count = std::mem::take(&mut inner.dropped);
-            (count > 0).then_some(DeviceEvent::Raw(DeviceRaw::EventsDropped { count }))
-        })
+        if let Some((read_at, event)) = inner.events.pop_front() {
+            if let Some(read_at) = read_at {
+                inner.latency.record(read_at.elapsed());
+            }
+            return Some(event);
+        }
+        let count = std::mem::take(&mut inner.dropped);
+        (count > 0).then_some(DeviceEvent::Raw(DeviceRaw::EventsDropped { count }))
+    }
+
+    pub fn latency(&self) -> LatencyStats {
+        self.lock().latency.stats()
     }
 
     fn lock(&self) -> MutexGuard<'_, Inner> {
@@ -64,8 +147,8 @@ impl Inner {
         let oldest = self
             .events
             .iter()
-            .position(|e| matches!(e, DeviceEvent::State(_)))
-            .or_else(|| self.events.iter().position(is_droppable_raw));
+            .position(|(_, e)| matches!(e, DeviceEvent::State(_)))
+            .or_else(|| self.events.iter().position(|(_, e)| is_droppable_raw(e)));
         let Some(at) = oldest else {
             return false;
         };
@@ -79,7 +162,7 @@ impl Inner {
         if self.dropped == 0 {
             return;
         }
-        let waiting = self.events.iter_mut().find_map(|e| match e {
+        let waiting = self.events.iter_mut().find_map(|(_, e)| match e {
             DeviceEvent::Raw(DeviceRaw::EventsDropped { count }) => Some(count),
             _ => None,
         });
@@ -88,7 +171,7 @@ impl Inner {
         } else if self.make_room(capacity) {
             let count = std::mem::take(&mut self.dropped);
             let notice = DeviceEvent::Raw(DeviceRaw::EventsDropped { count });
-            self.events.push_back(notice);
+            self.events.push_back((None, notice));
         }
     }
 }
@@ -204,5 +287,53 @@ mod tests {
         assert_eq!(count(&DeviceEvent::Link(LinkEvent::Lost)), 10);
         assert_eq!(count(&DeviceEvent::Sound(SoundCue::Stop)), 10);
         assert_eq!(dropped_count(&all), 10, "every state, counted");
+    }
+
+    #[test]
+    fn latency_is_read_from_the_stamp_to_the_pop() {
+        let q = EventQueue::new(8);
+        assert_eq!(q.latency(), LatencyStats::default());
+        let long_ago = Instant::now() - std::time::Duration::from_millis(40);
+        q.push_read_at(state(1), long_ago);
+        q.push(state(2));
+        assert_eq!(q.latency().samples, 0, "nothing waits until it is popped");
+        drain(&q);
+        let l = q.latency();
+        assert_eq!(l.samples, 2);
+        assert!((40..1000).contains(&l.max_ms), "{l:?}");
+        assert!(l.p50_ms < 40, "the fresh one is the median: {l:?}");
+        assert_eq!(l.p99_ms, l.max_ms);
+    }
+
+    #[test]
+    fn drop_notices_are_no_latency_sample() {
+        let q = EventQueue::new(2);
+        for second in 0..10 {
+            q.push(state(second));
+        }
+        let all = drain(&q);
+        assert!(dropped_count(&all) > 0);
+        let states = all
+            .iter()
+            .filter(|e| matches!(e, DeviceEvent::State(_)))
+            .count();
+        assert_eq!(q.latency().samples, states as u64, "the notice is not one");
+    }
+
+    #[test]
+    fn the_histogram_puts_percentiles_in_their_bins() {
+        let mut h = Latency::new();
+        for ms in 1..=100 {
+            h.record(std::time::Duration::from_millis(ms));
+        }
+        h.record(std::time::Duration::from_secs(60));
+        let l = h.stats();
+        assert_eq!(l.samples, 101);
+        assert_eq!(l.p50_ms, 51);
+        assert_eq!(l.p99_ms, 100);
+        assert_eq!(
+            l.max_ms, 60_000,
+            "the exact maximum, though it is binned at 5 s"
+        );
     }
 }
