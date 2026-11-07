@@ -5,10 +5,10 @@ use std::path::{Path, PathBuf};
 
 use champ_bout::{
     BoutSetup, BoutState, ClockTime, DeviceCommand, DeviceError, DeviceEvent, DeviceKind, Edit,
-    EditError, Emulator, IgnoreReason, Input, Journal, JournalRecord, LinkEvent, ManualAction,
-    ManualDevice, Mode, OperatorAction, Outcome, Prompt, RecordBody, RemarkDeduction, RoundKind,
-    RuleClock, RuleTimerKind, SetupDifference, Side, SoundCue, Ticks, UnixMillis, WinBy,
-    ROUND_PRESETS, TUL_START_TENTHS,
+    EditError, Emulator, IgnoreReason, Input, Journal, JournalRecord, JudgingDevice, LinkEvent,
+    ManualAction, ManualDevice, Mode, OperatorAction, Outcome, Prompt, RecordBody, RemarkDeduction,
+    RoundKind, RuleClock, RuleTimerKind, SetupDifference, Side, SoundCue, Ticks, TulChoice,
+    UnixMillis, WinBy, ROUND_PRESETS, TUL_START_TENTHS,
 };
 use champ_core::{
     BoutKey, Bracket, BracketError, Division, DivisionEntryId, DivisionId, EntryId,
@@ -20,7 +20,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::bridge::{self, BridgeError};
 use crate::device_slot::{DeviceChoice, DeviceSlot, HardwareFactory};
-use crate::recovery::{self, cancelled_ids, Banner, Found};
+use crate::recovery::{self, cancelled_ids, Banner, DamagedJournal, Found};
 use crate::results::{results, ChosenTul, Payload, Played};
 use crate::{bout_setup, Lang, Roster, SetupMapError};
 
@@ -101,6 +101,8 @@ pub enum MatError {
     NothingToConfirm,
     #[error("the bout's journal is not being written, so its result cannot be saved")]
     JournalNotWriting,
+    #[error("the result is saved, but its journal is behind: it is written when the disk is back")]
+    JournalBehind,
     #[error("the box still shows the last bout: clear it with STOP before a result by the cards")]
     BoardNotCleared,
     #[error("this needs the operator's confirmation")]
@@ -172,6 +174,10 @@ struct OnBoard {
     /// last bout's.
     gate_open: bool,
     extra_fighters: Option<(String, String)>,
+    /// Put back on the board after a restart of the program.
+    resumed: bool,
+    /// An earlier file of this bout's journal, kept and never written again.
+    damaged: Option<DamagedJournal>,
 }
 
 impl OnBoard {
@@ -194,9 +200,15 @@ impl OnBoard {
             return false;
         }
         match recovery::reopen_writer(&self.path, &self.journal) {
-            Ok(writer) => {
+            Ok((writer, kept)) => {
                 self.writer = Some(writer);
                 self.failed_at = None;
+                if let Some(kept) = kept {
+                    self.damaged = Some(DamagedJournal {
+                        kept,
+                        lost_from: None,
+                    });
+                }
                 true
             }
             Err(_) => {
@@ -216,8 +228,7 @@ impl OnBoard {
         let Some(state) = self.journal.last_state() else {
             return false;
         };
-        state.flags.main_timer_running
-            || !board_idle(state)
+        recovery::going_on(state)
             || self
                 .journal
                 .derived_tul()
@@ -263,10 +274,12 @@ pub struct MatSession {
     rule_clock: RuleClock,
     rule_second_at: Option<UnixMillis>,
     link_lost: bool,
-    /// The board before the box's power went, while the operator has not taken over.
-    restarted: Option<BoutState>,
-    /// `Banner::Resumed` while the resumed bout is on the board.
-    resumed: Option<Banner>,
+    /// The board before the box's power went and the index of its `Restarted` in the journal,
+    /// while the operator has not taken over (`recovery::pending_restart`).
+    restarted: Option<(BoutState, usize)>,
+    /// Bouts off the board whose result is saved and whose journal file is behind: written when
+    /// the disk is back.
+    behind: Vec<OnBoard>,
 }
 
 impl MatSession {
@@ -317,9 +330,9 @@ impl MatSession {
             rule_second_at: None,
             link_lost: false,
             restarted: None,
-            resumed: None,
+            behind: Vec::new(),
         };
-        session.last_confirmed = session.recover_last_confirmed()?;
+        session.last_confirmed = session.recover_last_confirmed(now)?;
         match session.store.load_mat_state()? {
             Some(state) if state.on_board => session.resume(state, now)?,
             _ => session.select_next()?,
@@ -358,16 +371,22 @@ impl MatSession {
     /// The first that holds of a journal not written, a box restarted, a link lost and a resumed
     /// bout.
     pub fn banner(&self) -> Option<Banner> {
-        if !self.journal_writing() {
+        if !self.journal_writing() || !self.behind.is_empty() {
             return Some(Banner::JournalFailed);
         }
-        if let Some(last) = &self.restarted {
+        if let Some((last, _)) = &self.restarted {
             return Some(Banner::DeviceRestarted { last: last.clone() });
         }
         if self.link_lost {
             return Some(Banner::LinkLost);
         }
-        self.resumed.clone()
+        let board = self.board.as_ref()?;
+        if board.resumed {
+            return Some(Banner::Resumed {
+                damaged: board.damaged.clone(),
+            });
+        }
+        board.damaged.clone().map(Banner::JournalDamaged)
     }
 
     /// The last frame the device sent, journaled or not.
@@ -443,6 +462,7 @@ impl MatSession {
                         OperatorAction::TulChosen {
                             number: pass_no,
                             name: tul.0.clone(),
+                            selection: tul_choice(selection),
                         },
                     );
                 }
@@ -517,6 +537,9 @@ impl MatSession {
         if let Some(board) = &mut self.board {
             pumped.changed |= board.retry_writer(now);
         }
+        let waiting = self.behind.len();
+        self.behind.retain_mut(|b| !b.retry_writer(now));
+        pumped.changed |= self.behind.len() != waiting;
         let at = self.ticks(now);
         self.slot.advance(at);
         while let Some(started) = self.rule_second_at {
@@ -651,7 +674,6 @@ impl MatSession {
         self.prompts.clear();
         self.dismissed.clear();
         self.restarted = None;
-        self.resumed = None;
         Ok(())
     }
 
@@ -723,6 +745,36 @@ impl MatSession {
         setup: BoutSetup,
         now: UnixMillis,
     ) -> OnBoard {
+        let mut journal = Journal::new();
+        journal.record_setup(now, setup.clone());
+        journal.record_operator(
+            now,
+            OperatorAction::BoutSelected {
+                bout_number: setup.bout_number,
+            },
+        );
+        for chosen in &self.chosen_tuls {
+            journal.record_operator(
+                now,
+                OperatorAction::TulChosen {
+                    number: chosen.pass_no,
+                    name: chosen.tul.0.clone(),
+                    selection: tul_choice(chosen.selection),
+                },
+            );
+        }
+        self.start_board(division, key, setup, journal, now)
+    }
+
+    /// The bout on the board in a new journal file, which gets every record of `journal` first.
+    fn start_board(
+        &self,
+        division: DivisionId,
+        key: BoutKey,
+        setup: BoutSetup,
+        journal: Journal,
+        now: UnixMillis,
+    ) -> OnBoard {
         let (path, writer) = create_journal(
             &self.journals.join(division.0.to_string()),
             setup.bout_number,
@@ -732,30 +784,20 @@ impl MatSession {
         let mut board = OnBoard {
             division,
             key,
-            setup: setup.clone(),
+            setup,
             path,
+            gate_open: journal.last_state().is_some(),
+            extra_fighters: named_extra_fighters(&journal),
             journal: Journal::new(),
             writer,
             failed_at,
-            gate_open: false,
-            extra_fighters: None,
+            resumed: false,
+            damaged: None,
         };
-        let record = board.journal.record_setup(now, setup.clone()).clone();
-        board.write(record);
-        board.record_operator(
-            now,
-            OperatorAction::BoutSelected {
-                bout_number: setup.bout_number,
-            },
-        );
-        for chosen in &self.chosen_tuls {
-            board.record_operator(
-                now,
-                OperatorAction::TulChosen {
-                    number: chosen.pass_no,
-                    name: chosen.tul.0.clone(),
-                },
-            );
+        board.journal = journal;
+        let records = board.journal.records().to_vec();
+        for record in records {
+            board.write(record);
         }
         board
     }
@@ -777,8 +819,10 @@ impl MatSession {
 
     // ---- after a restart of the program ----
 
-    /// The newest result of the outbox that still stands, with its journal.
-    fn recover_last_confirmed(&self) -> Result<Option<Confirmed>, MatError> {
+    /// The newest result of the outbox that still stands, with its journal. A journal the
+    /// confirmation never reached (a crash inside the confirmation, or one left behind by a failed
+    /// write) is completed from the row.
+    fn recover_last_confirmed(&self, now: UnixMillis) -> Result<Option<Confirmed>, MatError> {
         let outbox = self.store.load_outbox()?;
         let Some(row) = recovery::last_result(&outbox) else {
             return Ok(None);
@@ -787,21 +831,26 @@ impl MatSession {
             .journals
             .join(row.division.0.to_string())
             .join(&row.journal);
+        let carried = recovery::confirmation_of(&row.payload_json);
+        if let Some(outcome) = carried {
+            recovery::complete_confirmation(&path, outcome, now)?;
+        }
         Ok(Some(Confirmed {
             division: row.division,
             key: row.bout,
-            outcome: recovery::confirmed_in(&path),
+            outcome: recovery::confirmed_in(&path).or(carried),
             base: self.seq_base(row.division, row.bout, &row.journal)?,
             path,
         }))
     }
 
     /// The bout of `state` back on the board, nothing sent to the box:
-    /// - its result saved (outbox rows of its journal: the crash came inside the confirmation) or
-    ///   cancelled in the journal: not put back, the mat state cleared;
-    /// - its journal read: appended to from the next frame, a torn tail dropped;
-    /// - its journal damaged (kept under a new name) or missing: a new journal for the bout with
-    ///   the gate open, for the box shows this bout.
+    /// - its result saved (outbox rows of its journal: the crash came inside the confirmation):
+    ///   not put back, the mat state cleared; cancelled in the journal: not put back either;
+    /// - its journal read: appended to from the next frame, a torn tail dropped, a power cut not
+    ///   taken over offered again;
+    /// - its journal damaged (kept under a new name) or missing: a new journal for the bout from
+    ///   the good records before the damage. The gate stays as those records leave it.
     fn resume(&mut self, state: MatState, now: UnixMillis) -> Result<(), MatError> {
         let (division, key) = (state.division, state.bout);
         let name = journal_name(&state.journal_path);
@@ -811,13 +860,17 @@ impl MatSession {
             .iter()
             .any(|i| i.division == division && i.bout == key && i.journal == name);
         if saved {
+            // Its result is the newest: `recover_last_confirmed`, run first by `open`, has given
+            // the journal its confirmation from the row.
             self.store.save_mat_state(None)?;
             return self.select_next();
         }
         let (journal, writer) = match recovery::find_journal(&state.journal_path) {
             Found::Read { journal, writer } => (journal, writer),
-            Found::Damaged { kept } => return self.resume_anew(division, key, Some(kept), now),
-            Found::Missing => return self.resume_anew(division, key, None, now),
+            Found::Damaged { journal, damaged } => {
+                return self.resume_anew(division, key, journal, Some(damaged), now)
+            }
+            Found::Missing => return self.resume_anew(division, key, Journal::new(), None, now),
         };
         if recovery::last_word(&journal) == Some(None) {
             self.store.save_mat_state(None)?;
@@ -825,14 +878,12 @@ impl MatSession {
             return Ok(());
         }
         let Some(setup) = journal.setup().cloned() else {
-            return self.resume_anew(division, key, None, now);
+            return self.resume_anew(division, key, Journal::new(), None, now);
         };
         let (writer, failed_at) = match writer {
             Ok(writer) => (Some(writer), None),
             Err(_) => (None, Some(now)),
         };
-        let tuls = chosen_tuls(&journal);
-        self.frame = journal.last_state().cloned();
         let board = OnBoard {
             division,
             key,
@@ -843,18 +894,20 @@ impl MatSession {
             journal,
             writer,
             failed_at,
+            resumed: true,
+            damaged: None,
         };
-        self.put_back(board, None)?;
-        self.chosen_tuls = tuls;
-        Ok(())
+        self.put_back(board, now)
     }
 
-    /// The bout in a new journal after its own was lost.
+    /// The bout in a new journal after its own was lost: the good records of the old one, or a
+    /// fresh start when they hold no setup.
     fn resume_anew(
         &mut self,
         division: DivisionId,
         key: BoutKey,
-        damaged: Option<PathBuf>,
+        kept: Journal,
+        damaged: Option<DamagedJournal>,
         now: UnixMillis,
     ) -> Result<(), MatError> {
         let Ok(setup) = self.build_setup(division, key) else {
@@ -862,24 +915,67 @@ impl MatSession {
             self.store.save_mat_state(None)?;
             return self.select_next();
         };
-        let mut board = self.new_board(division, key, setup, now);
-        board.gate_open = true;
+        let mut board = match kept.setup().cloned() {
+            Some(setup) => self.start_board(division, key, setup, kept, now),
+            None => self.new_board(division, key, setup, now),
+        };
+        board.resumed = true;
+        board.damaged = damaged;
         let path = board.path.clone();
-        self.put_back(board, damaged)?;
+        self.put_back(board, now)?;
         self.save_on_board(division, key, path)
     }
 
-    fn put_back(&mut self, board: OnBoard, damaged: Option<PathBuf>) -> Result<(), MatError> {
+    /// The resumed bout on the board, with the device going on from its journal: the box's
+    /// tracker seeded with it, manual entry taking over, the emulator restored. A power cut the
+    /// journal holds and nobody took over is offered again.
+    fn put_back(&mut self, board: OnBoard, now: UnixMillis) -> Result<(), MatError> {
         let setup = board.setup.clone();
+        let tuls = chosen_tuls(&board.journal);
+        let pending = recovery::pending_restart(&board.journal);
+        self.frame = board.journal.last_state().cloned();
         self.set_selected(board.division, Some(board.key));
+        self.chosen_tuls = tuls;
         self.board = Some(board);
-        self.resumed = Some(Banner::Resumed { damaged });
-        // The box's tracker goes on from the journal.
-        if self.slot.kind() == DeviceKind::Hardware {
-            self.open_hardware(&setup)?;
+        match self.slot.kind() {
+            DeviceKind::Hardware => {
+                self.open_hardware(&setup)?;
+                self.restarted = pending;
+            }
+            DeviceKind::Manual => self.take_over(now)?,
+            DeviceKind::Emulator => {
+                let mut emulator = Emulator::new(setup).map_err(setup_error)?;
+                emulator.power_on(self.ticks(now));
+                drain(&mut emulator);
+                if let Some(last) = self.journal().and_then(Journal::last_state).cloned() {
+                    emulator.command(DeviceCommand::RestoreState(last))?;
+                }
+                self.slot = DeviceSlot::Emulator(emulator);
+                self.settle_device(now);
+            }
         }
         self.refresh_hints();
         Ok(())
+    }
+
+    /// A device just put in the slot: its link news are taken, and only its last board is shown
+    /// and journaled, so that the blank board a new device starts with never comes between the
+    /// bout's boards.
+    fn settle_device(&mut self, now: UnixMillis) {
+        let mut last = None;
+        for event in drain(self.slot.device()) {
+            match event {
+                DeviceEvent::State(state) => last = Some(state),
+                DeviceEvent::Link(LinkEvent::Lost) => self.link_lost = true,
+                DeviceEvent::Link(LinkEvent::Connected(_)) => self.link_lost = false,
+                DeviceEvent::Link(LinkEvent::Restarted)
+                | DeviceEvent::Sound(_)
+                | DeviceEvent::Raw(_) => {}
+            }
+        }
+        if let Some(state) = last {
+            self.on_frame(state, now);
+        }
     }
 
     /// A refusal by the device is a hint, never an error: the operator sets the box by hand.
@@ -906,25 +1002,21 @@ impl MatSession {
                 board.write(record);
             }
         }
-        // The bout goes on on the box after its restart: the operator chose not to take over.
-        if self.restarted.is_some() && (state.flags.main_timer_running || !board_idle(&state)) {
-            self.restarted = None;
-        }
         self.frame = Some(state);
         self.refresh_hints();
     }
 
     /// The box's power went. A box that takes a restore is sent the board before the cut; else
-    /// the operator is offered to go on by hand. Nothing to offer when nothing was played.
+    /// the operator is offered to go on by hand. Nothing to offer when nothing was played. A
+    /// second restart before the take-over (a flicker) keeps the board of the first.
     fn on_restart(&mut self) {
+        if self.restarted.is_some() {
+            return;
+        }
         let Some(board) = &self.board else {
             return;
         };
-        // The power-on board has not come yet: `played` is still the bout's.
-        if !board.played() {
-            return;
-        }
-        let Some(last) = board.journal.state_before_restart().cloned() else {
+        let Some((last, at)) = recovery::pending_restart(&board.journal) else {
             return;
         };
         let device = self.slot.device();
@@ -935,7 +1027,7 @@ impl MatSession {
         {
             return;
         }
-        self.restarted = Some(last);
+        self.restarted = Some((last, at));
     }
 
     fn refresh_hints(&mut self) {
@@ -1046,15 +1138,15 @@ impl MatSession {
         Ok(())
     }
 
-    /// Manual entry from the journal's board before the box's power went
-    /// (`ManualDevice::take_over`), so the bout goes on by hand. In the countdown modes the
-    /// operator is then asked for the time.
+    /// Manual entry from the board before the box's power went (`ManualDevice::take_over` on the
+    /// journal up to the pending cut, or the whole journal), so the bout goes on by hand. In the
+    /// countdown modes the operator is then asked for the time.
     fn take_over(&mut self, now: UnixMillis) -> Result<(), MatError> {
-        let taken = self
-            .board
-            .as_ref()
-            .and_then(|b| ManualDevice::take_over(&b.journal));
-        let mut manual = match taken {
+        let until = self.restarted.as_ref().map(|(_, at)| *at);
+        let cut = self.board.as_ref().map(|b| {
+            recovery::journal_for_take_over(&b.journal, until.unwrap_or(b.journal.records().len()))
+        });
+        let mut manual = match cut.as_ref().and_then(ManualDevice::take_over) {
             Some(made) => made,
             None => ManualDevice::new(self.current_setup()),
         }
@@ -1064,12 +1156,15 @@ impl MatSession {
         self.restarted = None;
         self.hints
             .retain(|h| !matches!(h, Hint::SetupNotSent(_) | Hint::SetTheTime { .. }));
-        let ask = self.board.as_ref().and_then(|b| {
-            let countdown = matches!(b.setup.mode, Mode::Sparring | Mode::TeamSparring);
-            let last = b.journal.state_before_restart().filter(|_| countdown)?;
-            Some(Hint::SetTheTime { from: last.timer })
-        });
-        self.hints.extend(ask);
+        let countdown = self
+            .board
+            .as_ref()
+            .is_some_and(|b| matches!(b.setup.mode, Mode::Sparring | Mode::TeamSparring));
+        let last = cut.as_ref().and_then(Journal::last_state);
+        if let Some(last) = last.filter(|_| countdown) {
+            self.hints.push(Hint::SetTheTime { from: last.timer });
+        }
+        self.settle_device(now);
         Ok(())
     }
 
@@ -1104,22 +1199,24 @@ impl MatSession {
             fighters,
         };
         let steps = results(&mut bracket, &d, key, &played, Outcome { winner, by }, base)?;
-        let items: Vec<OutboxItem> = steps
-            .into_iter()
-            .map(|(seq, payload_json)| OutboxItem {
+        let mut items = Vec::with_capacity(steps.len());
+        for (seq, payload) in steps {
+            items.push(OutboxItem {
                 id: outbox_id(division, key, seq),
                 at: now,
                 division,
                 bout: key,
                 attempt_seq: seq,
                 journal: journal.clone(),
-                payload_json,
-            })
-            .collect();
+                payload_json: recovery::with_confirmation(&payload, winner, by)
+                    .map_err(StoreError::from)?,
+            });
+        }
         self.store.save_bout_result(&d, &bracket, &items)?;
 
         let board = self.board.as_mut().ok_or(MatError::NotOnBoard)?;
         board.record_operator(now, OperatorAction::WinnerConfirmed { winner, by });
+        let behind = board.writer.is_none();
         let path = board.path.clone();
         self.last_confirmed = Some(Confirmed {
             division,
@@ -1128,8 +1225,19 @@ impl MatSession {
             path,
             base,
         });
+        if behind {
+            // The journal in memory holds the confirmation; the retry writes it.
+            if let Some(board) = self.board.take() {
+                self.behind.push(board);
+                self.store.save_mat_state(None)?;
+            }
+        }
         self.drop_board()?;
-        self.select_next()
+        self.select_next()?;
+        if behind {
+            return Err(MatError::JournalBehind);
+        }
+        Ok(())
     }
 
     /// The highest attempt number of this bout's outbox rows from other journals: the bout's
@@ -1273,8 +1381,18 @@ impl MatSession {
         let journal = journal_name(&last.path);
         let rows = self.standing_rows(last.division, last.key, Some(&journal))?;
         self.save_cancellation(&d, &b, last.key, &rows, journal, now)?;
-        cancel_in_journal(&last.path, now)?;
+        self.cancel_in_journal(&last.path, now)?;
         self.set_selected(last.division, Some(last.key));
+        Ok(())
+    }
+
+    /// `ResultCancelled` at the end of a closed journal: in memory for one still behind, which
+    /// the retry writes whole, else appended to its file.
+    fn cancel_in_journal(&mut self, path: &Path, now: UnixMillis) -> Result<(), MatError> {
+        match self.behind.iter_mut().find(|b| b.path == path) {
+            Some(board) => board.record_operator(now, OperatorAction::ResultCancelled),
+            None => cancel_in_journal(path, now)?,
+        }
         Ok(())
     }
 
@@ -1295,7 +1413,7 @@ impl MatSession {
         let journal = path.as_deref().map(journal_name).unwrap_or_default();
         self.save_cancellation(&d, &b, key, &rows, journal, now)?;
         if let Some(path) = &path {
-            cancel_in_journal(path, now)?;
+            self.cancel_in_journal(path, now)?;
         }
         self.leave_board()?;
         if self
@@ -1329,21 +1447,42 @@ fn setup_error(e: champ_bout::SetupError) -> MatError {
     MatError::Setup(SetupMapError::Setup(e))
 }
 
-/// The tuls chosen in a journal, the last choice of each pass. How a tul was chosen is not
-/// journaled: after a restart it reads as the paper cards.
+/// The tuls chosen in a journal, the last choice of each pass.
 fn chosen_tuls(journal: &Journal) -> Vec<ChosenTul> {
     let mut chosen: Vec<ChosenTul> = Vec::new();
     for record in journal.records() {
-        if let RecordBody::Operator(OperatorAction::TulChosen { number, name }) = &record.body {
+        if let RecordBody::Operator(OperatorAction::TulChosen {
+            number,
+            name,
+            selection,
+        }) = &record.body
+        {
             chosen.retain(|t| t.pass_no != *number);
             chosen.push(ChosenTul {
                 pass_no: *number,
                 tul: TulName(name.clone()),
-                selection: TulSelection::Manual,
+                selection: match *selection {
+                    TulChoice::Assigned => TulSelection::Assigned,
+                    TulChoice::Drawn { seed } => TulSelection::Drawn { seed },
+                    TulChoice::Manual => TulSelection::Manual,
+                },
             });
         }
     }
     chosen
+}
+
+fn tul_choice(selection: TulSelection) -> TulChoice {
+    match selection {
+        TulSelection::Assigned => TulChoice::Assigned,
+        TulSelection::Drawn { seed } => TulChoice::Drawn { seed },
+        TulSelection::Manual => TulChoice::Manual,
+    }
+}
+
+/// Every event a device has queued.
+fn drain(device: &mut dyn JudgingDevice) -> Vec<DeviceEvent> {
+    std::iter::from_fn(|| device.poll()).collect()
 }
 
 /// The fighters of the extra bout last named in a journal.
@@ -1358,7 +1497,7 @@ fn named_extra_fighters(journal: &Journal) -> Option<(String, String)> {
 
 /// Idle or the start of a bout: every point cell zero and no penalties. A team sparring's judge-5
 /// cell is the match tally, and a tul-like idle shows 100 tenths (`64h`) on every cell.
-fn board_idle(state: &BoutState) -> bool {
+pub(crate) fn board_idle(state: &BoutState) -> bool {
     let cells = |points: &[u8]| -> Vec<u8> {
         if state.mode == Mode::TeamSparring {
             points[..4].to_vec()
@@ -1442,4 +1581,174 @@ fn latest_journal(dir: &Path, number: u32) -> Option<PathBuf> {
         })
         .max_by_key(|(started, _)| *started)
         .map(|(_, path)| path)
+}
+
+#[cfg(test)]
+mod tests {
+    //! Appends that fail in the middle of a bout and in the confirmation itself, with
+    //! `JournalWriter::fail_next_write`. Names are invented.
+
+    use super::*;
+    use champ_bout::{JudgeButton, JudgeId, TkButton};
+    use champ_core::{
+        draw, Discipline, DivisionEntry, DivisionFormat, DrawEntrant, DrawMode, Reporting, Sex,
+        SparringVariant, TulFormat, TulsPerMeeting,
+    };
+
+    use crate::device_slot::HardwareDevice;
+
+    fn ms(at: i64) -> UnixMillis {
+        UnixMillis(1_762_300_000_000 + at)
+    }
+
+    /// One sparring division of two entrants, on manual entry.
+    fn session(dir: &Path) -> MatSession {
+        let mut store = Store::open_in_memory().unwrap();
+        let ids = [DivisionEntryId(1), DivisionEntryId(2)];
+        let division = Division {
+            id: DivisionId(1),
+            name: Some("Группа 1".into()),
+            source_category: None,
+            mode: champ_core::Mode::Individual,
+            discipline: Discipline::Sparring(SparringVariant::Standard),
+            sex: Some(Sex::Male),
+            age: None,
+            qual: None,
+            weight: None,
+            round_rules: None,
+            format: DivisionFormat::Bracket,
+            reporting: Reporting::NonReporting,
+            tuls_per_meeting: TulsPerMeeting::One,
+            tul_format: TulFormat::Standard,
+            scored_format: None,
+            third_place_match: false,
+            entrants: ids
+                .iter()
+                .map(|&id| DivisionEntry {
+                    id,
+                    participant: Participant::Athlete(EntryId(id.0)),
+                    draw_number: None,
+                })
+                .collect(),
+            seq: 1,
+        };
+        let entrants: Vec<DrawEntrant> = ids
+            .iter()
+            .map(|&id| DrawEntrant {
+                id,
+                key: None,
+                seed: None,
+            })
+            .collect();
+        let bracket = draw(&entrants, DrawMode::Spread, 1).unwrap().0;
+        store
+            .save_division(&division, Some(&bracket), None)
+            .unwrap();
+        let manual = ManualDevice::new(BoutSetup::sparring(ROUND_PRESETS[0])).unwrap();
+        let no_box: HardwareFactory = Box::new(|_: Option<&Journal>| -> Box<dyn HardwareDevice> {
+            unreachable!("these tests have no box")
+        });
+        MatSession::open(
+            store,
+            dir.to_path_buf(),
+            DeviceSlot::Manual(manual),
+            no_box,
+            ms(0),
+        )
+        .unwrap()
+    }
+
+    fn on_the_board(dir: &Path) -> MatSession {
+        let mut s = session(dir);
+        s.handle(MatCommand::ShowOnBoard, ms(10)).unwrap();
+        s.pump(ms(10));
+        s
+    }
+
+    fn fail_next_append(s: &mut MatSession) {
+        s.board
+            .as_mut()
+            .and_then(|b| b.writer.as_mut())
+            .unwrap()
+            .fail_next_write();
+    }
+
+    fn file_of(path: &Path) -> Journal {
+        Journal::replay(bout_journal::read(path).unwrap().records).unwrap()
+    }
+
+    #[test]
+    fn an_append_failing_mid_bout_blocks_the_result_until_the_file_is_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = on_the_board(dir.path());
+        s.handle(
+            MatCommand::Press(Input::Timekeeper(TkButton::Start)),
+            ms(100),
+        )
+        .unwrap();
+        s.pump(ms(100));
+        fail_next_append(&mut s);
+        s.handle(
+            MatCommand::Press(Input::Judge {
+                judge: JudgeId::new(1).unwrap(),
+                button: JudgeButton::Point {
+                    side: Side::Red,
+                    value: 1,
+                },
+            }),
+            ms(200),
+        )
+        .unwrap();
+        s.pump(ms(200));
+        // The writer refuses from then on; the bout and its frames go on.
+        assert!(!s.journal_writing());
+        assert_eq!(s.banner(), Some(Banner::JournalFailed));
+        assert_eq!(s.frame().unwrap().red.points[0], 1);
+        assert!(matches!(
+            s.handle(
+                MatCommand::ConfirmResult {
+                    winner: Side::Red,
+                    by: WinBy::NoShow
+                },
+                ms(300)
+            ),
+            Err(MatError::JournalNotWriting)
+        ));
+        s.pump(ms(1_100));
+        assert!(!s.journal_writing());
+        s.pump(ms(1_200));
+        assert!(s.journal_writing());
+        let path = s.journal_path().unwrap().to_path_buf();
+        assert_eq!(file_of(&path).records(), s.journal().unwrap().records());
+    }
+
+    #[test]
+    fn an_append_failing_in_the_confirmation_keeps_the_result_and_catches_up() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = on_the_board(dir.path());
+        let path = s.journal_path().unwrap().to_path_buf();
+        fail_next_append(&mut s);
+        let confirm = MatCommand::ConfirmResult {
+            winner: Side::Red,
+            by: WinBy::NoShow,
+        };
+        assert!(matches!(
+            s.handle(confirm.clone(), ms(100)),
+            Err(MatError::JournalBehind)
+        ));
+        // Saved, off the board, and said so until the file has the confirmation.
+        assert_eq!(s.store().load_outbox().unwrap().len(), 1);
+        assert_eq!(s.on_board(), None);
+        assert_eq!(s.store().load_mat_state().unwrap(), None);
+        assert_eq!(s.banner(), Some(Banner::JournalFailed));
+        s.handle(confirm, ms(150)).unwrap();
+        assert!(recovery::last_word(&file_of(&path)).is_none());
+
+        s.pump(ms(1_100));
+        assert_eq!(s.banner(), None);
+        assert_eq!(
+            recovery::last_word(&file_of(&path)),
+            Some(Some((Side::Red, WinBy::NoShow)))
+        );
+    }
 }

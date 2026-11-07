@@ -17,12 +17,39 @@ pub struct UnixMillis(pub i64);
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum OperatorAction {
-    BoutSelected { bout_number: u16 },
-    WinnerConfirmed { winner: Side, by: WinBy },
+    BoutSelected {
+        bout_number: u16,
+    },
+    WinnerConfirmed {
+        winner: Side,
+        by: WinBy,
+    },
     ResultCancelled,
     Manual(ManualAction),
-    TulChosen { number: u8, name: String },
-    ExtraBoutFighters { red: String, blue: String },
+    TulChosen {
+        number: u8,
+        name: String,
+        /// A journal written before it reads as `Manual`.
+        #[serde(default)]
+        selection: TulChoice,
+    },
+    ExtraBoutFighters {
+        red: String,
+        blue: String,
+    },
+}
+
+/// How a tul was chosen, as `champ_core::TulSelection`: kept in the journal so that a drawn tul
+/// keeps its seed after a restart of the program.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TulChoice {
+    Assigned,
+    Drawn {
+        seed: u64,
+    },
+    /// The paper cards.
+    #[default]
+    Manual,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -533,12 +560,27 @@ mod tests {
     }
 
     #[test]
+    fn a_tul_chosen_before_its_selection_was_journaled_reads_as_manual() {
+        let old = r#"{"TulChosen":{"number":1,"name":"Чон-Джи"}}"#;
+        let action: OperatorAction = serde_json::from_str(old).unwrap();
+        assert_eq!(
+            action,
+            OperatorAction::TulChosen {
+                number: 1,
+                name: "Чон-Джи".to_string(),
+                selection: TulChoice::Manual,
+            }
+        );
+    }
+
+    #[test]
     fn operator_records_tul_and_extra_bout_fighters() {
         let mut j = Journal::new();
         j.record_setup(UnixMillis(1), setup().with_mode(Mode::Tul));
         let tul = OperatorAction::TulChosen {
             number: 2,
             name: "Дан-Гун".to_string(),
+            selection: TulChoice::Drawn { seed: 7 },
         };
         let fighters = OperatorAction::ExtraBoutFighters {
             red: "Иван Тестов".to_string(),

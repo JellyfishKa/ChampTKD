@@ -28,7 +28,7 @@ pub struct JournalWriter {
     /// Set after a failed append; the writer refuses further appends until the file is
     /// reopened with `open_append`.
     poisoned: bool,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     fail_next_write: bool,
 }
 
@@ -38,9 +38,15 @@ impl JournalWriter {
             file,
             good_len,
             poisoned: false,
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             fail_next_write: false,
         }
+    }
+
+    /// Tests only: the next append writes half its record and fails, as a full disk does.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn fail_next_write(&mut self) {
+        self.fail_next_write = true;
     }
 
     /// Fails with `AlreadyExists` when the file is there.
@@ -105,7 +111,7 @@ impl JournalWriter {
     }
 
     fn write_frame(&mut self, buf: &[u8]) -> io::Result<()> {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         if self.fail_next_write {
             self.file.write_all(&buf[..buf.len() / 2])?;
             return Err(io::Error::other("injected write failure"));
@@ -128,6 +134,15 @@ pub fn read(path: &Path) -> io::Result<ReadReport> {
         records: scan.records,
         torn_tail: scan.torn_tail,
     })
+}
+
+/// The whole, valid records before the first damage, and the byte the damage starts at; `None`
+/// when the file has none (a torn tail is no damage). `read` refuses a damaged file whole; this is
+/// for keeping what came before the damage.
+pub fn read_until_damage(path: &Path) -> io::Result<(Vec<JournalRecord>, Option<usize>)> {
+    let bytes = std::fs::read(path)?;
+    let (scan, damage) = scan_prefix(&bytes);
+    Ok((scan.records, damage.map(|(at, _)| at)))
 }
 
 struct Scan {
@@ -161,24 +176,36 @@ fn contains_valid_frame(bytes: &[u8]) -> bool {
 }
 
 fn scan(bytes: &[u8]) -> io::Result<Scan> {
+    let (scan, damage) = scan_prefix(bytes);
+    match damage {
+        Some((_, e)) => Err(e),
+        None => Ok(scan),
+    }
+}
+
+/// The whole, valid records up to the first damage, and the damage: its byte and the error `read`
+/// gives for it. A torn tail is no damage.
+fn scan_prefix(bytes: &[u8]) -> (Scan, Option<(usize, io::Error)>) {
     let magic_len = JOURNAL_MAGIC.len();
+    let empty = |torn_tail| Scan {
+        records: Vec::new(),
+        valid_len: 0,
+        torn_tail,
+    };
     if bytes.len() < magic_len {
         return if JOURNAL_MAGIC.starts_with(bytes) {
-            Ok(Scan {
-                records: Vec::new(),
-                valid_len: 0,
-                torn_tail: true,
-            })
+            (empty(true), None)
         } else {
-            Err(invalid("bad journal magic"))
+            (empty(false), Some((0, invalid("bad journal magic"))))
         };
     }
     if &bytes[..magic_len] != JOURNAL_MAGIC {
-        return Err(invalid("bad journal magic"));
+        return (empty(false), Some((0, invalid("bad journal magic"))));
     }
     let mut records = Vec::new();
     let mut pos = magic_len;
     let mut torn_tail = false;
+    let mut damage = None;
     while pos < bytes.len() {
         let rest = &bytes[pos..];
         if rest.len() < HEADER_LEN {
@@ -190,43 +217,52 @@ fn scan(bytes: &[u8]) -> io::Result<Scan> {
         if len == 0 && crc == 0 {
             if rest.iter().all(|b| *b == 0) {
                 torn_tail = true;
-                break;
+            } else {
+                damage = Some(invalid("empty record inside the journal"));
             }
-            return Err(invalid("empty record inside the journal"));
+            break;
         }
         if len > MAX_RECORD_LEN {
-            return Err(invalid("record length out of range"));
+            damage = Some(invalid("record length out of range"));
+            break;
         }
         let end = HEADER_LEN + len as usize;
         if rest.len() < end {
             if contains_valid_frame(&rest[HEADER_LEN..]) {
-                return Err(invalid(format!(
+                damage = Some(invalid(format!(
                     "record at byte {pos} claims {len} bytes but a valid record follows inside them"
                 )));
+            } else {
+                torn_tail = true;
             }
-            torn_tail = true;
             break;
         }
         let body = &rest[HEADER_LEN..end];
         if crc32fast::hash(body) != crc {
             if rest[end..].iter().all(|b| *b == 0) {
                 torn_tail = true;
+            } else {
+                damage = Some(invalid(format!(
+                    "checksum mismatch in the record at byte {pos}"
+                )));
+            }
+            break;
+        }
+        match serde_json::from_slice(body) {
+            Ok(rec) => records.push(rec),
+            Err(e) => {
+                damage = Some(invalid(format!("unreadable record at byte {pos}: {e}")));
                 break;
             }
-            return Err(invalid(format!(
-                "checksum mismatch in the record at byte {pos}"
-            )));
         }
-        let rec = serde_json::from_slice(body)
-            .map_err(|e| invalid(format!("unreadable record at byte {pos}: {e}")))?;
-        records.push(rec);
         pos += end;
     }
-    Ok(Scan {
+    let scan = Scan {
         records,
         valid_len: pos,
         torn_tail,
-    })
+    };
+    (scan, damage.map(|e| (pos, e)))
 }
 
 #[cfg(test)]
@@ -539,6 +575,27 @@ mod tests {
         let rep = read(&p).unwrap();
         assert_eq!(rep.records, recs(3));
         assert!(!rep.torn_tail);
+    }
+
+    #[test]
+    fn read_until_damage_keeps_the_records_before_it() {
+        let (_d, p) = written(3);
+        let mut bytes = std::fs::read(&p).unwrap();
+        let first_len =
+            HEADER_LEN + u32::from_le_bytes([bytes[8], bytes[9], bytes[10], bytes[11]]) as usize;
+        let second = JOURNAL_MAGIC.len() + first_len;
+        bytes[second + HEADER_LEN + 2] ^= 0x20;
+        std::fs::write(&p, &bytes).unwrap();
+        assert!(read(&p).is_err());
+        let (records, damage) = read_until_damage(&p).unwrap();
+        assert_eq!(records, recs(1));
+        assert_eq!(damage, Some(second));
+        // A torn tail is no damage.
+        let (_d, p) = written(2);
+        let mut bytes = std::fs::read(&p).unwrap();
+        bytes.extend_from_slice(&[9, 0, 0, 0, 1]);
+        std::fs::write(&p, &bytes).unwrap();
+        assert_eq!(read_until_damage(&p).unwrap(), (recs(2), None));
     }
 
     #[test]
