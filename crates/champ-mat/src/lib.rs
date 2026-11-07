@@ -4,12 +4,14 @@
 
 pub mod bridge;
 pub mod device_slot;
+pub mod recovery;
 pub mod results;
 pub mod roster;
 pub mod session;
 pub mod setup;
 
 pub use device_slot::{DeviceChoice, DeviceSlot, HardwareDevice, HardwareFactory, LinkLine};
+pub use recovery::Banner;
 pub use roster::Roster;
 pub use session::{Hint, MatCommand, MatError, MatSession, PromptId, Pumped, ShownPrompt};
 pub use setup::{bout_setup, category_label, device_mode, Lang, SetupMapError};

@@ -1,8 +1,8 @@
 //! The judging device of a mat: the box, the emulator or manual entry, behind one interface.
 
 use champ_bout::{
-    DeviceError, DeviceKind, Edit, EditError, Emulator, Input, JudgingDevice, ManualAction,
-    ManualDevice, Ticks,
+    DeviceError, DeviceKind, Edit, EditError, Emulator, Input, Journal, JudgingDevice,
+    ManualAction, ManualDevice, Ticks,
 };
 use serde::{Deserialize, Serialize};
 
@@ -19,8 +19,10 @@ pub trait HardwareDevice: JudgingDevice + Send {
     fn link_line(&self) -> LinkLine;
 }
 
-/// Opens the box anew, for a switch back to it.
-pub type HardwareFactory = Box<dyn FnMut() -> Box<dyn HardwareDevice> + Send>;
+/// Opens the box anew, for a switch back to it and after a restart of the program. The journal of
+/// the bout on the board, when there is one, seeds the box's tracker
+/// (`RachokDevice::resume_from`).
+pub type HardwareFactory = Box<dyn FnMut(Option<&Journal>) -> Box<dyn HardwareDevice> + Send>;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum DeviceChoice {

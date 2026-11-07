@@ -7,8 +7,9 @@ use std::sync::{Arc, Mutex};
 
 use champ_bout::{
     BoutSetup, BoutState, Capabilities, ClockTime, DeviceCommand, DeviceError, DeviceEvent,
-    DeviceInfo, DeviceKind, Edit, Emulator, Input, JudgeButton, JudgeId, JudgingDevice,
-    OperatorAction, RecordBody, RemarkDeduction, Side, TkButton, UnixMillis, WinBy, ROUND_PRESETS,
+    DeviceInfo, DeviceKind, Edit, Emulator, Input, Journal, JudgeButton, JudgeId, JudgingDevice,
+    LinkEvent, OperatorAction, RecordBody, RemarkDeduction, Side, TkButton, UnixMillis, WinBy,
+    ROUND_PRESETS,
 };
 use champ_core::{
     draw, Affiliation, AthleteEntry, AttemptOutcome, BoutKey, Bracket, BracketError, Delegation,
@@ -17,9 +18,11 @@ use champ_core::{
     Sex, SparringTieBreak, SparringVariant, Team, TeamId, TeamMember, TournamentSettings,
     TulFormat, TulsPerMeeting, WinMethod,
 };
-use champ_mat::{DeviceSlot, HardwareDevice, Hint, LinkLine, MatCommand, MatError, MatSession};
+use champ_mat::{
+    Banner, DeviceSlot, HardwareDevice, Hint, LinkLine, MatCommand, MatError, MatSession,
+};
 use champ_store::bout_journal;
-use champ_store::Store;
+use champ_store::{MatState, Store};
 use tempfile::TempDir;
 
 const T0: i64 = 1_762_300_000_000;
@@ -38,14 +41,17 @@ struct Fake {
     queue: Arc<Mutex<VecDeque<DeviceEvent>>>,
     commands: Arc<Mutex<Vec<DeviceCommand>>>,
     refuse: Option<DeviceError>,
+    /// `Capabilities::accepts_restore`.
+    restores: bool,
 }
 
 impl Fake {
     fn push(&self, state: BoutState) {
-        self.queue
-            .lock()
-            .unwrap()
-            .push_back(DeviceEvent::State(state));
+        self.push_event(DeviceEvent::State(state));
+    }
+
+    fn push_event(&self, event: DeviceEvent) {
+        self.queue.lock().unwrap().push_back(event);
     }
 
     fn setups(&self) -> usize {
@@ -68,7 +74,7 @@ impl JudgingDevice for Fake {
     fn capabilities(&self) -> Capabilities {
         Capabilities {
             accepts_setup: true,
-            accepts_restore: false,
+            accepts_restore: self.restores,
         }
     }
     fn command(&mut self, cmd: DeviceCommand) -> Result<(), DeviceError> {
@@ -89,7 +95,13 @@ impl HardwareDevice for Fake {
 }
 
 fn no_hardware() -> champ_mat::HardwareFactory {
-    Box::new(|| Box::new(Fake::default()) as Box<dyn HardwareDevice>)
+    Box::new(|_: Option<&Journal>| Box::new(Fake::default()) as Box<dyn HardwareDevice>)
+}
+
+/// The same scripted box each time the session opens it.
+fn this_box(fake: &Fake) -> champ_mat::HardwareFactory {
+    let fake = fake.clone();
+    Box::new(move |_: Option<&Journal>| Box::new(fake.clone()) as Box<dyn HardwareDevice>)
 }
 
 /// A sparring board: red and blue cards of judges 1 to 4.
@@ -165,19 +177,19 @@ fn save(store: &mut Store, d: &Division, b: &Bracket) {
 /// Division 1 is finished; division 2 has four entrants, two semifinals and a final.
 fn two_divisions() -> Store {
     let mut store = Store::open_in_memory().unwrap();
+    fill_two_divisions(&mut store);
+    store
+}
+
+fn fill_two_divisions(store: &mut Store) {
     let standard = Discipline::Sparring(SparringVariant::Standard);
     let first = ids(100, 2);
     let mut done = drawn(&first);
     done.decide(FINAL, champ_core::Side::Red, WinMethod::ManualEntry)
         .unwrap();
-    save(&mut store, &division(1, 1, standard, &first), &done);
+    save(store, &division(1, 1, standard, &first), &done);
     let second = ids(200, 4);
-    save(
-        &mut store,
-        &division(2, 2, standard, &second),
-        &drawn(&second),
-    );
-    store
+    save(store, &division(2, 2, standard, &second), &drawn(&second));
 }
 
 fn bracket_of(session: &MatSession, id: i64) -> Bracket {
@@ -1261,4 +1273,420 @@ fn nothing_to_take_back_writes_no_cancellation_row() {
         .unwrap();
     assert_eq!(b.bout(FINAL).unwrap().winner, None);
     assert!(mat.session.store().load_outbox().unwrap().is_empty());
+}
+
+// ---- recovery: a crash, the link and the power ----
+
+/// A mat on a store file, so that a crash can be played: the session is dropped, and the store,
+/// the journals and the box stay.
+struct Crashable {
+    fake: Fake,
+    dir: TempDir,
+}
+
+impl Crashable {
+    fn new() -> (Crashable, MatSession) {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Store::open(&dir.path().join("mat.db")).unwrap();
+        fill_two_divisions(&mut store);
+        drop(store);
+        let crash = Crashable {
+            fake: Fake::default(),
+            dir,
+        };
+        let session = crash.reopen(at(0));
+        (crash, session)
+    }
+
+    fn store(&self) -> Store {
+        Store::open(&self.dir.path().join("mat.db")).unwrap()
+    }
+
+    fn reopen(&self, now: UnixMillis) -> MatSession {
+        MatSession::open(
+            self.store(),
+            self.dir.path().join("journals"),
+            DeviceSlot::Hardware(Box::new(self.fake.clone())),
+            this_box(&self.fake),
+            now,
+        )
+        .unwrap()
+    }
+
+    fn pump(&self, session: &mut MatSession, state: BoutState, ms: i64) {
+        self.fake.push(state);
+        session.pump(at(ms));
+    }
+}
+
+/// Division 2's first semifinal on the board, red ahead 2 to 0 with the timer running.
+fn crashable_mid_bout() -> (Crashable, MatSession) {
+    let (crash, mut session) = Crashable::new();
+    session.handle(MatCommand::ShowOnBoard, at(10)).unwrap();
+    crash.pump(&mut session, idle(), 20);
+    crash.pump(&mut session, board([1, 1, 0, 0], [0; 4], true), 30);
+    (crash, session)
+}
+
+fn replayed(path: &Path) -> Journal {
+    Journal::replay(bout_journal::read(path).unwrap().records).unwrap()
+}
+
+#[test]
+fn restart_mid_bout_continues_the_journal() {
+    let (crash, session) = crashable_mid_bout();
+    let on_board = session.on_board().unwrap();
+    let path = session.journal_path().unwrap().to_path_buf();
+    let before = records(&path).len();
+    let setups = crash.fake.setups();
+    drop(session);
+
+    let mut session = crash.reopen(at(1_000));
+    assert_eq!(session.on_board(), Some(on_board));
+    assert_eq!(session.journal_path(), Some(path.as_path()));
+    assert_eq!(session.banner(), Some(Banner::Resumed { damaged: None }));
+    // Nothing is sent to the box.
+    assert_eq!(crash.fake.setups(), setups);
+    // The next frame is the same bout's, with its diff against the last journaled one.
+    crash.pump(
+        &mut session,
+        board([1, 1, 1, 0], [0, 0, 0, 1], false),
+        1_100,
+    );
+    assert_eq!(records(&path).len(), before + 1);
+    let journal = replayed(&path);
+    assert_eq!(journal.snapshots().len(), 3);
+    session
+        .handle(confirm(Side::Red, WinBy::Votes), at(1_200))
+        .unwrap();
+    assert_eq!(session.store().load_outbox().unwrap().len(), 1);
+    assert_eq!(session.banner(), None);
+}
+
+#[test]
+fn torn_tail_is_dropped_on_resume() {
+    let (crash, session) = crashable_mid_bout();
+    let path = session.journal_path().unwrap().to_path_buf();
+    let kept = records(&path);
+    drop(session);
+    // Power went while a record was written: its length and a part of it.
+    let mut bytes = std::fs::read(&path).unwrap();
+    bytes.extend_from_slice(&[40, 0, 0, 0, 1, 2, 3, 4, 0x7b, 0x22]);
+    std::fs::write(&path, bytes).unwrap();
+    assert!(bout_journal::read(&path).unwrap().torn_tail);
+
+    let mut session = crash.reopen(at(1_000));
+    assert_eq!(session.journal_path(), Some(path.as_path()));
+    let report = bout_journal::read(&path).unwrap();
+    assert!(!report.torn_tail);
+    assert_eq!(records(&path), kept);
+    crash.pump(&mut session, board([1, 1, 1, 0], [0; 4], true), 1_100);
+    assert_eq!(replayed(&path).snapshots().len(), 3);
+}
+
+#[test]
+fn corrupt_journal_is_kept_and_bout_goes_on() {
+    let (crash, session) = crashable_mid_bout();
+    let on_board = session.on_board().unwrap();
+    let path = session.journal_path().unwrap().to_path_buf();
+    drop(session);
+    // A bad byte in the first record, with good records after it.
+    let mut bytes = std::fs::read(&path).unwrap();
+    bytes[8 + 8 + 2] ^= 0x20;
+    std::fs::write(&path, &bytes).unwrap();
+    assert!(bout_journal::read(&path).is_err());
+
+    let mut session = crash.reopen(at(1_000));
+    let damaged = path.with_file_name(format!(
+        "{}.damaged",
+        path.file_name().unwrap().to_str().unwrap()
+    ));
+    assert_eq!(std::fs::read(&damaged).unwrap(), bytes);
+    assert!(!path.exists());
+    assert_eq!(
+        session.banner(),
+        Some(Banner::Resumed {
+            damaged: Some(damaged)
+        })
+    );
+    // A new journal for the same bout.
+    assert_eq!(session.on_board(), Some(on_board));
+    let fresh = session.journal_path().unwrap().to_path_buf();
+    assert_ne!(fresh, path);
+    assert_eq!(
+        crash
+            .store()
+            .load_mat_state()
+            .unwrap()
+            .unwrap()
+            .journal_path,
+        fresh
+    );
+    assert!(matches!(records(&fresh)[0], RecordBody::Setup(_)));
+    // The box shows this bout: its frames are journaled at once, and the result is saved.
+    crash.pump(
+        &mut session,
+        board([1, 1, 1, 0], [0, 0, 0, 1], false),
+        1_100,
+    );
+    assert_eq!(replayed(&fresh).snapshots().len(), 1);
+    session
+        .handle(confirm(Side::Red, WinBy::Votes), at(1_200))
+        .unwrap();
+    assert_eq!(session.store().load_outbox().unwrap().len(), 1);
+}
+
+#[test]
+fn confirm_replayed_after_crash_changes_nothing() {
+    let (crash, mut session) = crashable_mid_bout();
+    let (division, key) = session.on_board().unwrap();
+    let path = session.journal_path().unwrap().to_path_buf();
+    crash.pump(&mut session, board([1, 1, 1, 0], [0, 0, 0, 1], false), 40);
+    session
+        .handle(confirm(Side::Red, WinBy::Votes), at(50))
+        .unwrap();
+    drop(session);
+    // The crash came after `WinnerConfirmed` and before the mat state was cleared.
+    crash
+        .store()
+        .save_mat_state(Some(&MatState {
+            division,
+            bout: key,
+            journal_path: path.clone(),
+            on_board: true,
+        }))
+        .unwrap();
+    let journal_before = records(&path);
+    let outbox_before = crash.store().load_outbox().unwrap();
+
+    let mut session = crash.reopen(at(1_000));
+    // The result was saved: the bout is not offered again.
+    assert_eq!(session.on_board(), None);
+    assert_ne!(session.selected(), Some((division, Some(key))));
+    assert_eq!(session.store().load_mat_state().unwrap(), None);
+    assert!(matches!(
+        session.handle(confirm(Side::Blue, WinBy::Votes), at(1_100)),
+        Err(MatError::NothingToConfirm)
+    ));
+    session
+        .handle(confirm(Side::Red, WinBy::Votes), at(1_100))
+        .unwrap();
+    assert_eq!(session.store().load_outbox().unwrap(), outbox_before);
+    assert_eq!(records(&path), journal_before);
+    let b = bracket_of(&session, division.0);
+    assert_eq!(b.bout(key).unwrap().attempts.len(), 1);
+    assert_eq!(b.bout(key).unwrap().winner, Some(champ_core::Side::Red));
+}
+
+#[test]
+fn undo_after_a_restart_takes_back_the_last_result() {
+    let (crash, mut session) = crashable_mid_bout();
+    let (division, key) = session.on_board().unwrap();
+    let path = session.journal_path().unwrap().to_path_buf();
+    crash.pump(&mut session, board([1, 1, 1, 0], [0, 0, 0, 1], false), 40);
+    session
+        .handle(confirm(Side::Red, WinBy::Votes), at(50))
+        .unwrap();
+    drop(session);
+
+    // The last result is found again in the outbox and its journal.
+    let mut session = crash.reopen(at(1_000));
+    session
+        .handle(MatCommand::UndoResult { confirmed: true }, at(1_100))
+        .unwrap();
+    let b = bracket_of(&session, division.0);
+    assert_eq!(b.bout(key).unwrap().winner, None);
+    assert!(b.bout(key).unwrap().attempts.is_empty());
+    let outbox = session.store().load_outbox().unwrap();
+    assert_eq!(outbox.len(), 2);
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&outbox[1].payload_json).unwrap()["cancels"],
+        serde_json::json!([outbox[0].id])
+    );
+    assert!(matches!(
+        records(&path).last(),
+        Some(RecordBody::Operator(OperatorAction::ResultCancelled))
+    ));
+    assert_eq!(session.selected(), Some((division, Some(key))));
+    drop(session);
+
+    // A cancelled result is not found again, and its rows stay as stored.
+    let mut session = crash.reopen(at(2_000));
+    assert!(matches!(
+        session.handle(MatCommand::UndoResult { confirmed: true }, at(2_100)),
+        Err(MatError::NothingToConfirm)
+    ));
+    assert_eq!(session.store().load_outbox().unwrap(), outbox);
+}
+
+#[test]
+fn link_lost_keeps_the_bout() {
+    let mut mat = red_won_on_the_board();
+    let on_board = mat.session.on_board();
+    mat.fake.push_event(DeviceEvent::Link(LinkEvent::Lost));
+    mat.session.pump(at(30));
+    assert_eq!(mat.session.banner(), Some(Banner::LinkLost));
+    assert_eq!(mat.session.on_board(), on_board);
+    let journal = mat.session.journal().unwrap();
+    assert!(matches!(
+        journal.records().last().map(|r| &r.body),
+        Some(RecordBody::Link(LinkEvent::Lost))
+    ));
+    let snapshots_before = journal.snapshots().len();
+
+    let info = mat.fake.info();
+    mat.fake
+        .push_event(DeviceEvent::Link(LinkEvent::Connected(info)));
+    mat.session.pump(at(40));
+    assert_eq!(mat.session.banner(), None);
+    mat.frame(board([2, 1, 1, 0], [0, 0, 0, 1], false));
+    assert_eq!(snapshots(&mat.session).len(), snapshots_before + 1);
+}
+
+/// Division 2's first semifinal stopped at 1:40 with red ahead, then the box's power went.
+fn box_restarted() -> (Mat, BoutState) {
+    let mut mat = open(two_divisions());
+    mat.cmd(MatCommand::ShowOnBoard).unwrap();
+    mat.frame(idle());
+    let mut mid = board([2, 1, 0, 0], [0, 1, 0, 0], false);
+    mid.timer = ClockTime::from_seconds(100);
+    mat.frame(mid.clone());
+    mat.fake.push_event(DeviceEvent::Link(LinkEvent::Restarted));
+    mat.fake.push(idle());
+    mat.session.pump(at(30));
+    (mat, mid)
+}
+
+#[test]
+fn restarted_offers_takeover_and_scores_return() {
+    let (mut mat, mid) = box_restarted();
+    assert_eq!(
+        mat.session.banner(),
+        Some(Banner::DeviceRestarted { last: mid.clone() })
+    );
+    // The power-on board is journaled as it came.
+    assert_eq!(mat.session.journal().unwrap().last_state(), Some(&idle()));
+
+    mat.cmd(MatCommand::TakeOverManually).unwrap();
+    assert_eq!(mat.session.device().kind(), DeviceKind::Manual);
+    mat.session.pump(at(40));
+    assert_eq!(mat.session.banner(), None);
+    let last = mat.session.journal().unwrap().last_state().unwrap().clone();
+    assert_eq!(last.red.points, mid.red.points);
+    assert_eq!(last.blue.points, mid.blue.points);
+    assert!(!last.flags.main_timer_running);
+}
+
+#[test]
+fn a_box_that_restores_is_sent_the_last_board() {
+    let fake = Fake {
+        restores: true,
+        ..Fake::default()
+    };
+    let mut mat = open_with(two_divisions(), fake);
+    mat.cmd(MatCommand::ShowOnBoard).unwrap();
+    mat.frame(idle());
+    let mid = board([2, 1, 0, 0], [0, 1, 0, 0], false);
+    mat.frame(mid.clone());
+    mat.fake.push_event(DeviceEvent::Link(LinkEvent::Restarted));
+    mat.session.pump(at(30));
+    assert_eq!(mat.session.banner(), None);
+    assert!(mat
+        .fake
+        .commands
+        .lock()
+        .unwrap()
+        .contains(&DeviceCommand::RestoreState(mid)));
+}
+
+#[test]
+fn time_is_asked_only_in_countdown_modes() {
+    let (mut mat, mid) = box_restarted();
+    mat.cmd(MatCommand::TakeOverManually).unwrap();
+    mat.session.pump(at(40));
+    assert!(mat
+        .session
+        .hints()
+        .contains(&Hint::SetTheTime { from: mid.timer }));
+    let set = ClockTime::from_seconds(70);
+    mat.session
+        .handle(MatCommand::SetTime(set), at(50))
+        .unwrap();
+    mat.session.pump(at(50));
+    assert_eq!(
+        mat.session.journal().unwrap().last_state().unwrap().timer,
+        set
+    );
+    assert!(!mat
+        .session
+        .hints()
+        .iter()
+        .any(|h| matches!(h, Hint::SetTheTime { .. })));
+
+    // A tul is not asked.
+    let setup = BoutSetup::sparring(ROUND_PRESETS[0]).with_mode(champ_bout::Mode::Tul);
+    let (mut session, _dir) = open_emulator(tul_store(), setup);
+    session.handle(MatCommand::ShowOnBoard, at(10)).unwrap();
+    session.pump(at(10));
+    tk(&mut session, TkButton::Start, 1_000);
+    session
+        .handle(MatCommand::TakeOverManually, at(1_500))
+        .unwrap();
+    session.pump(at(1_500));
+    assert_eq!(session.device().kind(), DeviceKind::Manual);
+    assert!(!session
+        .hints()
+        .iter()
+        .any(|h| matches!(h, Hint::SetTheTime { .. })));
+}
+
+/// The journal folder of division 2 cannot be made: a file stands in its place.
+fn disk_refuses(mat: &Mat) {
+    std::fs::write(mat.journal_dir(), b"not a folder").unwrap();
+}
+
+#[test]
+fn journal_failure_keeps_the_board_and_blocks_the_result() {
+    let mut mat = open(two_divisions());
+    disk_refuses(&mat);
+    mat.cmd(MatCommand::ShowOnBoard).unwrap();
+    assert!(mat.session.on_board().is_some());
+    assert!(!mat.session.journal_writing());
+    assert_eq!(mat.session.banner(), Some(Banner::JournalFailed));
+    mat.frame(idle());
+    let won = board([1, 1, 1, 0], [0, 0, 0, 1], false);
+    mat.frame(won.clone());
+    // The screens still get the frames.
+    assert_eq!(mat.session.frame(), Some(&won));
+    assert!(matches!(
+        mat.cmd(confirm(Side::Red, WinBy::Votes)),
+        Err(MatError::JournalNotWriting)
+    ));
+    assert!(mat.session.on_board().is_some());
+    assert!(mat.session.store().load_outbox().unwrap().is_empty());
+}
+
+#[test]
+fn journal_recovers_when_the_disk_returns() {
+    let mut mat = open(two_divisions());
+    disk_refuses(&mat);
+    mat.cmd(MatCommand::ShowOnBoard).unwrap();
+    mat.frame(idle());
+    mat.frame(board([1, 1, 1, 0], [0, 0, 0, 1], false));
+    std::fs::remove_file(mat.journal_dir()).unwrap();
+    // Not before a second has gone.
+    mat.session.pump(at(500));
+    assert!(!mat.session.journal_writing());
+    mat.session.pump(at(1_010));
+    assert!(mat.session.journal_writing());
+    assert_eq!(mat.session.banner(), None);
+    // The file holds the whole bout, from its setup.
+    let path = mat.session.journal_path().unwrap().to_path_buf();
+    let journal = replayed(&path);
+    assert_eq!(journal.records(), mat.session.journal().unwrap().records());
+    assert_eq!(journal.snapshots().len(), 2);
+    mat.session
+        .handle(confirm(Side::Red, WinBy::Votes), at(1_100))
+        .unwrap();
+    assert_eq!(mat.session.store().load_outbox().unwrap().len(), 1);
 }
