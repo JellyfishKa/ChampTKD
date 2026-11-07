@@ -1,0 +1,560 @@
+/* The operator's screen, after docs/design/Operator.dc.html: three white panels on a light
+   grey ground. Officials read it from a little way off: large type, large targets. */
+
+.op-screen {
+  --op-ground: #ecece7;
+  --op-panel: #ffffff;
+  --op-ink: #16181d;
+  --op-ink-soft: #33373f;
+  --op-muted: #555a64;
+  --op-faint: #8a8e96;
+  --op-line: #c9c9c2;
+  --op-cell: #ecece7;
+  --op-hover: #f1f1ec;
+  --op-blue-ui: #1f5fbf;
+  --op-blue-ui-dark: #184e9e;
+  --op-chosen: #dce6f7;
+  --op-chosen-pair: #eef3fb;
+  --op-live: #1b6b35;
+  --op-live-bg: #e4f3e8;
+  --op-red: #e00000;
+  --op-blue: #0000e6;
+  --op-danger: #b3261e;
+  --op-danger-dark: #951f18;
+  --op-alert-bg: #fbe3e1;
+  --op-alert-ink: #8c1d18;
+  /* The bracket's geometry: the narrowest round, the places column, a first-round pair's slot. */
+  --op-round-min: 136px;
+  --op-places: 140px;
+  --op-slot: 112px;
+
+  position: fixed;
+  inset: 0;
+  box-sizing: border-box;
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  background: var(--op-ground);
+  color: var(--op-ink);
+  font-family: "Segoe UI", Arial, sans-serif;
+  font-size: 15px;
+}
+
+.op-screen button {
+  font: inherit;
+  color: inherit;
+}
+
+.op-no-view {
+  align-items: center;
+  justify-content: center;
+  font-size: 20px;
+  color: var(--op-muted);
+}
+
+.op-columns {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  gap: 8px;
+}
+
+.op-panel {
+  min-height: 0;
+  box-sizing: border-box;
+  padding: 12px;
+  border-radius: 10px;
+  background: var(--op-panel);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.op-panel-title {
+  padding: 2px 10px 4px;
+  font-size: 17px;
+  font-weight: 600;
+}
+
+.op-empty {
+  padding: 16px 10px;
+  font-size: 16px;
+  color: var(--op-muted);
+}
+
+.op-failed {
+  padding: 10px 14px;
+  border-radius: 8px;
+  background: var(--op-alert-bg);
+  color: var(--op-alert-ink);
+  font-size: 15px;
+  font-weight: 600;
+}
+
+/* ---- left: the mat's categories ---- */
+
+.op-divisions {
+  width: 240px;
+  flex: none;
+  padding: 10px;
+}
+
+.op-division-list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.op-division {
+  display: block;
+  width: 100%;
+  min-height: 56px;
+  padding: 8px 10px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  text-align: left;
+  line-height: 1.3;
+  cursor: pointer;
+}
+
+.op-division:hover {
+  background: var(--op-hover);
+}
+
+.op-division-selected,
+.op-division-selected:hover {
+  background: var(--op-chosen);
+}
+
+.op-division-label {
+  display: block;
+  font-weight: 600;
+}
+
+.op-division-state {
+  display: block;
+  margin-top: 2px;
+  font-size: 14px;
+}
+
+.op-tone-plain {
+  color: var(--op-ink-soft);
+}
+
+.op-tone-live {
+  color: var(--op-live);
+  font-weight: 600;
+}
+
+.op-tone-done {
+  color: var(--op-muted);
+}
+
+/* ---- centre: the bracket ---- */
+
+.op-centre {
+  flex: 1;
+  min-width: 0;
+}
+
+.op-centre-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  column-gap: 12px;
+  min-width: 0;
+}
+
+.op-centre-title {
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-size: 19px;
+  font-weight: 600;
+}
+
+.op-centre-sub {
+  flex: none;
+  font-size: 14px;
+  color: var(--op-muted);
+  white-space: nowrap;
+}
+
+.op-hint {
+  margin-top: -4px;
+  font-size: 13px;
+  color: var(--op-muted);
+}
+
+.op-bracket-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+}
+
+.op-bracket {
+  display: grid;
+  gap: 8px;
+  height: 100%;
+  box-sizing: border-box;
+  padding-bottom: 4px;
+}
+
+.op-round {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+/* The round's name stays in sight while a large bracket scrolls. */
+.op-round-title {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--op-panel);
+  flex: none;
+  height: 22px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--op-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Every pair sits in an equal share of its round: pair p of a round lands between pairs 2p and
+   2p + 1 of the round before, as on a paper bracket. */
+.op-round-pairs {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+}
+
+.op-slot {
+  flex: 1 1 0;
+  min-height: 0;
+  display: flex;
+  align-items: center;
+}
+
+.op-pair {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  width: 100%;
+  box-sizing: border-box;
+  padding: 3px;
+  border: 2px solid transparent;
+  border-radius: 8px;
+  background: transparent;
+  text-align: left;
+  cursor: default;
+}
+
+button.op-pair {
+  cursor: pointer;
+}
+
+.op-pair-ready {
+  border-color: var(--op-line);
+}
+
+.op-pair-ready:hover,
+.op-pair-ready:focus-visible {
+  border-color: var(--op-blue-ui);
+}
+
+.op-pair-played:hover,
+.op-pair-played:focus-visible {
+  border-color: #b9c7de;
+}
+
+.op-pair-selected {
+  border-color: var(--op-blue-ui);
+  background: var(--op-chosen-pair);
+}
+
+.op-pair-onBoard {
+  border-color: var(--op-live);
+  background: var(--op-live-bg);
+}
+
+.op-pair-label {
+  height: 16px;
+  padding-left: 2px;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 16px;
+  color: var(--op-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.op-pair-selected .op-pair-label {
+  color: var(--op-blue-ui-dark);
+}
+
+.op-pair-onBoard .op-pair-label {
+  color: var(--op-live);
+}
+
+.op-entrant {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  min-width: 0;
+  height: 40px;
+  box-sizing: border-box;
+  padding: 0 8px;
+  border-left: 5px solid transparent;
+  border-radius: 6px;
+  background: var(--op-cell);
+  line-height: 1.2;
+}
+
+.op-entrant-Red {
+  border-left-color: var(--op-red);
+}
+
+.op-entrant-Blue {
+  border-left-color: var(--op-blue);
+}
+
+.op-entrant-name,
+.op-entrant-club {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.op-entrant-name {
+  font-size: 14px;
+  font-weight: 500;
+}
+
+.op-entrant-club {
+  font-size: 12px;
+  color: var(--op-muted);
+}
+
+.op-won .op-entrant-name {
+  font-weight: 700;
+}
+
+.op-lost .op-entrant-name {
+  color: var(--op-muted);
+}
+
+.op-entrant-empty .op-entrant-name {
+  color: var(--op-faint);
+}
+
+/* ---- the places, and the bout for third place above them ---- */
+
+.op-places-column {
+  justify-content: center;
+  gap: 4px;
+}
+
+.op-third {
+  margin-bottom: 16px;
+}
+
+.op-places {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.op-places-later {
+  font-size: 13px;
+  color: var(--op-muted);
+}
+
+.op-place {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.op-place .op-entrant {
+  flex: 1;
+  border-left-color: transparent;
+  background: #f6f6f2;
+}
+
+.op-place .op-entrant-name {
+  font-weight: 600;
+}
+
+.op-place-mark {
+  width: 34px;
+  flex: none;
+  font-size: 17px;
+  font-weight: 700;
+}
+
+/* ---- right: the small board and the bout's actions ---- */
+
+.op-right {
+  width: 340px;
+  flex: none;
+}
+
+.op-mini-board {
+  position: relative;
+  flex: none;
+  aspect-ratio: 16 / 9;
+  container-type: size;
+  border-radius: 10px;
+  overflow: hidden;
+  background: #000000;
+}
+
+/* The hall's board, scaled to this box instead of the window. Its base type scales too: the
+   window's 16px would make every line of text taller than the board's rows. */
+.op-mini-board .board,
+.op-mini-board .sb-root {
+  position: absolute;
+  --u: min(calc(100cqw / 1280), calc(100cqh / 720));
+  font-size: calc(16 * var(--u));
+  cursor: default;
+}
+
+.op-mini-board-empty {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 16px;
+  color: #c2c5cc;
+}
+
+.op-actions {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+/* ---- dialogs ---- */
+
+.op-dialog-shade {
+  position: fixed;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(22, 24, 29, 0.45);
+}
+
+.op-dialog {
+  width: min(600px, calc(100vw - 48px));
+  box-sizing: border-box;
+  padding: 22px;
+  border-radius: 12px;
+  background: var(--op-panel);
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.op-dialog-title {
+  font-size: 21px;
+  font-weight: 600;
+  line-height: 1.25;
+}
+
+.op-dialog-body {
+  font-size: 16px;
+  line-height: 1.45;
+}
+
+.op-dialog-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+  margin-top: 4px;
+}
+
+.op-button {
+  min-height: 48px;
+  padding: 0 20px;
+  border: none;
+  border-radius: 8px;
+  background: var(--op-cell);
+  font-size: 16px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.op-button:hover {
+  background: #dfdfd8;
+}
+
+.op-screen .op-button-main {
+  background: var(--op-blue-ui);
+  color: #ffffff;
+  font-weight: 600;
+}
+
+.op-button-main:hover {
+  background: var(--op-blue-ui-dark);
+}
+
+.op-screen .op-button-danger {
+  background: var(--op-danger);
+  color: #ffffff;
+  font-weight: 600;
+}
+
+.op-button-danger:hover {
+  background: var(--op-danger-dark);
+}
+
+.op-details {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.op-details .op-entrant {
+  height: 48px;
+}
+
+.op-details .op-entrant-name {
+  font-size: 16px;
+}
+
+.op-details-won {
+  margin-top: 4px;
+  font-weight: 600;
+}
+
+.op-details-note {
+  color: var(--op-ink-soft);
+  font-size: 15px;
+}
+
+/* ---- the main window at its smallest, 1024 by 700 ---- */
+
+@media (max-width: 1180px) {
+  .op-divisions {
+    width: 210px;
+  }
+
+  .op-right {
+    width: 300px;
+  }
+}

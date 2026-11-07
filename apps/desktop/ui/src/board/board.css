@@ -186,11 +186,11 @@
   gap: calc(6 * var(--u));
 }
 
-.board-penalties-Blue {
+.board-penalties-left {
   align-items: flex-end;
 }
 
-.board-penalties-Red {
+.board-penalties-right {
   align-items: flex-start;
 }
 

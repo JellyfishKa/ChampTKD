@@ -1,11 +1,20 @@
+import { Fragment } from "react";
 import { useTranslation } from "react-i18next";
 import type { BoardView, PersonLine, Side } from "../lib/view";
-import { FitText, HeaderLine, boutKey, motion, useChangeCount } from "./BoardParts";
+import { FitText, HeaderLine, boutKey, motion, sidesInOrder, useChangeCount, type Perspective } from "./BoardParts";
 
 type Waiting = Extract<BoardView, { screen: "waiting" }>;
 
 /** Between bouts: the tournament, and the next pair when one is chosen. */
-export default function WaitingBoard({ view, animations }: { view: Waiting; animations: boolean }) {
+export default function WaitingBoard({
+  view,
+  animations,
+  perspective = "hall",
+}: {
+  view: Waiting;
+  animations: boolean;
+  perspective?: Perspective;
+}) {
   const { t } = useTranslation();
   const { next } = view;
   const changes = useChangeCount(next ? boutKey(next.header, next.red, next.blue) : "");
@@ -25,8 +34,9 @@ export default function WaitingBoard({ view, animations }: { view: Waiting; anim
           <div className="board-status">{t("board.next")}</div>
           <HeaderLine header={next.header} />
           <div className="board-waiting-pair">
-            {person("Blue", next.blue)}
-            {person("Red", next.red)}
+            {sidesInOrder(perspective).map((side) => (
+              <Fragment key={side}>{person(side, side === "Red" ? next.red : next.blue)}</Fragment>
+            ))}
           </div>
         </div>
       )}

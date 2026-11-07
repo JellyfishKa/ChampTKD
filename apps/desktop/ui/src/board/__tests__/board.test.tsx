@@ -1,4 +1,4 @@
-import { render, screen, within } from "@testing-library/react";
+import { cleanup, render, screen, within } from "@testing-library/react";
 import { initI18n } from "../../i18n";
 import type { BoardView } from "../../lib/view";
 import Board from "../Board";
@@ -182,4 +182,58 @@ test("tul and traditional mark the win with motion only when animations are on",
     expect(on.container.querySelector(".motion-win")).not.toBeNull();
     on.unmount();
   }
+});
+
+/** The `data-side` values of the elements matching `selector`, in DOM order. */
+const sidesOf = (root: HTMLElement, selector: string) =>
+  [...root.querySelectorAll(selector)].map((e) => e.getAttribute("data-side"));
+
+test("operator_perspective_puts_red_left", () => {
+  // Sparring: names, cells and votes all mirrored.
+  const duel = render(<Board view={sparring} perspective="operator" />);
+  expect(before(screen.getByText("Небывалов Илья"), screen.getByText("Примеров Глеб"))).toBe(true);
+  expect(sidesOf(duel.container, '[data-testid="cells"]')).toEqual(["Red", "Blue"]);
+  const [vLeft, , vRight] = within(screen.getByTestId("votes")).getAllByRole("cell");
+  expect(vLeft).toHaveTextContent("2");
+  expect(vRight).toHaveTextContent("1");
+  duel.unmount();
+
+  // Team: the tally follows the sides.
+  render(<Board view={team} perspective="operator" />);
+  const [tLeft, , tRight] = within(screen.getByTestId("tally")).getAllByRole("cell");
+  expect(tLeft).toHaveTextContent("4");
+  expect(tRight).toHaveTextContent("2");
+  cleanup();
+
+  // Tul and traditional: the columns, and the tul's votes line.
+  for (const v of [tulResult, traditional]) {
+    const { container, unmount } = render(<Board view={v} perspective="operator" />);
+    expect(sidesOf(container, ".sb-column[data-side]")).toEqual(["red", "blue"]);
+    unmount();
+  }
+  const votes = render(<Board view={tulResult} perspective="operator" />);
+  expect([...votes.container.querySelectorAll("[data-vote]")].map((e) => e.getAttribute("data-vote"))).toEqual([
+    "red",
+    "draw",
+    "blue",
+  ]);
+  votes.unmount();
+
+  // Waiting: the next pair, red first.
+  render(<Board view={waiting} perspective="operator" />);
+  expect(before(screen.getByText("Небывалов Илья"), screen.getByText("Примеров Глеб"))).toBe(true);
+});
+
+test("the_hall_keeps_blue_left_by_default", () => {
+  for (const v of [tulResult, traditional]) {
+    const { container, unmount } = render(<Board view={v} />);
+    expect(sidesOf(container, ".sb-column[data-side]")).toEqual(["blue", "red"]);
+    unmount();
+  }
+  const { container } = render(<Board view={tulResult} perspective="hall" />);
+  expect([...container.querySelectorAll("[data-vote]")].map((e) => e.getAttribute("data-vote"))).toEqual([
+    "blue",
+    "draw",
+    "red",
+  ]);
 });

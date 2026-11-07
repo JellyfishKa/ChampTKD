@@ -1,6 +1,6 @@
 import { useTranslation } from "react-i18next";
-import type { BoardView, TulStageView } from "../lib/view";
-import { FitText, HeaderLine } from "./BoardParts";
+import type { BoardView, Side, TulStageView, Votes } from "../lib/view";
+import { FitText, HeaderLine, sidesInOrder, type Perspective } from "./BoardParts";
 import { JudgesTable, ScoreFrame, SideName } from "./ScoreParts";
 
 export type TulView = Extract<BoardView, { screen: "tul" }>;
@@ -26,44 +26,60 @@ function stageKey(s: TulStageView): { key: string; n?: number } {
   }
 }
 
+function vote(side: Side, votes: Votes) {
+  const colour = side === "Red" ? "red" : "blue";
+  return (
+    <span className={`sb-vote-${colour}`} data-vote={colour}>
+      {votes[colour]}
+    </span>
+  );
+}
+
 /** Personal and team tul: the same screen, names are the team's in a team tul. */
-export function TulBoard({ view, animations = true }: { view: TulView; animations?: boolean }) {
+export function TulBoard({
+  view,
+  animations = true,
+  perspective = "hall",
+}: {
+  view: TulView;
+  animations?: boolean;
+  perspective?: Perspective;
+}) {
   const { t } = useTranslation();
   const { key, n } = stageKey(view.stage);
   const stage = t(key, { n });
   const votes = view.votes;
+  const order = sidesInOrder(perspective);
+  const [left, right] = order.map((s) => (s === "Red" ? view.red : view.blue));
   return (
     <ScoreFrame screen="tul">
       <HeaderLine header={view.header} />
       <div className="sb-names">
-        <SideName side={view.blue} />
+        <SideName side={left} />
         <div className="sb-names-centre">
           <div className="sb-stage" data-stage>
             <FitText text={stage} max={30} min={28} />
           </div>
           {view.tulName && <FitText className="sb-tul-name" text={view.tulName} max={64} min={30} />}
         </div>
-        <SideName side={view.red} />
+        <SideName side={right} />
       </div>
       <JudgesTable
         red={view.red}
         blue={view.blue}
         winner={view.winner}
         animations={animations}
+        perspective={perspective}
         centre={
           votes && (
             <div className="sb-votes" data-votes>
               <div className="sb-votes-caption">{t("board.votesCaption")}</div>
               <div className="sb-votes-line">
-                <span className="sb-vote-blue" data-vote="blue">
-                  {votes.blue}
-                </span>
+                {vote(order[0], votes)}
                 <span className="sb-vote-draw" data-vote="draw">
                   {votes.draw}
                 </span>
-                <span className="sb-vote-red" data-vote="red">
-                  {votes.red}
-                </span>
+                {vote(order[1], votes)}
               </div>
             </div>
           )

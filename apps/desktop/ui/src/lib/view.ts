@@ -403,8 +403,9 @@ export type StrikeResult = { Points: number } | "Refused" | "Void";
 export type DeviceChoice = "Auto" | "Hardware" | "Emulator" | "Manual";
 
 export type MatCommand =
-  | { SelectDivision: DivisionId }
-  | { SelectBout: { division: DivisionId; key: BoutKey } }
+  /** Refused with `NeedsConfirmation` while the bout on the board was played, unless `confirmed`. */
+  | { SelectDivision: { division: DivisionId; confirmed: boolean } }
+  | { SelectBout: { division: DivisionId; key: BoutKey; confirmed: boolean } }
   | "ShowOnBoard"
   | { ConfirmResult: { winner: Side; by: WinBy } }
   | { UndoResult: { confirmed: boolean } }
