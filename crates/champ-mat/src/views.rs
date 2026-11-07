@@ -2,6 +2,7 @@
 //! operator's screen. The windows draw these as they are and compute nothing. Red and blue stay
 //! named fields: only the UI puts them left or right.
 
+use champ_bout::guesses::EXTRA_TIMER_AT_ZERO_IS_TIED_WAIT;
 use champ_bout::{
     decide, tul_stage, BoutSetup, BoutState, ClockTime, DeviceKind, Journal, Mode, Outcome, Prompt,
     RoundKind, RuleTimerKind, Side, TeamTally, Verdict, Votes, WinBy, EXTRA_ROUND_SECONDS,
@@ -11,13 +12,14 @@ use champ_core::{
     places, AthleteEntry, BoutKey, BoutPosition, Bracket, Delegation, Division, DivisionEntryId,
     DivisionId, DivisionState, Place, RoundStage, ScoredList, Team,
 };
+use champ_store::{Store, StoreError};
 use serde::Serialize;
 
 use crate::device_slot::LinkLine;
 use crate::recovery::Banner;
 use crate::results::ground_changed;
 use crate::session::{Hint, MatSession, PromptId};
-use crate::{board_category, category_label, Roster};
+use crate::{board_category, bout_setup, category_label, Roster};
 
 // ---- the hall's board ----
 
@@ -387,6 +389,10 @@ pub enum PrimaryAction {
 pub struct OperatorView {
     pub device: DeviceLine,
     pub banner: Option<Banner>,
+    /// Results saved whose journal file is behind them: with `JournalFailed` while the bout's
+    /// journal writes, the next bout can still be confirmed (`MatError::JournalBehind` is no
+    /// refusal).
+    pub results_behind: u32,
     pub hints: Vec<Hint>,
     pub divisions: Vec<DivisionRow>,
     pub selected_division: Option<DivisionDetail>,
@@ -401,26 +407,27 @@ pub struct OperatorView {
 // ---- builders ----
 
 impl MatSession {
+    /// The bout on the board; after a confirmation the finished bout with its winner until the
+    /// next one is shown; the leaders of a selected scored event; else the waiting screen.
     pub fn board_view(&self) -> BoardView {
-        if let Some((division, key)) = self.on_board() {
-            if let Some(screen) = self.bout_screen(division, key) {
-                return screen;
-            }
+        if let Some(screen) = self.bout_screen() {
+            return screen;
         }
-        let tournament = Tournament::load(self);
-        if let Some((division, _)) = self.selected() {
-            if let Some(leaders) = self.leaders(&tournament, division) {
-                return leaders;
-            }
+        if let Some(finished) = self.finished_board() {
+            return finished.clone();
+        }
+        let data = self.view_data();
+        if let Some(leaders) = self.selected().and_then(|(d, _)| self.leaders(data, d)) {
+            return leaders;
         }
         BoardView::Waiting {
-            tournament: tournament.name.clone(),
-            next: self.next_pair(&tournament),
+            tournament: data.name.clone(),
+            next: self.next_pair(data),
         }
     }
 
     pub fn operator_view(&self) -> OperatorView {
-        let tournament = Tournament::load(self);
+        let data = self.view_data();
         let rule_clock = self.rule_clock();
         OperatorView {
             device: DeviceLine {
@@ -428,10 +435,11 @@ impl MatSession {
                 link: self.device().link_line(),
             },
             banner: self.banner(),
+            results_behind: u32::try_from(self.results_behind()).unwrap_or(u32::MAX),
             hints: self.hints().to_vec(),
-            divisions: self.division_rows(&tournament),
-            selected_division: self.division_detail(&tournament),
-            bout: self.bout_panel(),
+            divisions: self.division_rows(data),
+            selected_division: self.division_detail(data),
+            bout: self.bout_panel(data),
             prompts: self
                 .prompts()
                 .iter()
@@ -453,18 +461,25 @@ impl MatSession {
                     blue: rule_clock.medical_remaining(Side::Blue),
                 },
             },
-            primary_action: self.primary_action(&tournament),
+            primary_action: self.primary_action(data),
             can_undo: self.can_undo(),
         }
     }
 
     // ---- the bout ----
 
-    fn header(&self, d: &Division, b: Option<&Bracket>, key: BoutKey) -> BoardHeader {
+    /// The bout's header; with its division unknown to the views, no category and no position.
+    fn header(&self, data: &ViewData, division: DivisionId, key: BoutKey) -> BoardHeader {
+        let found = data.division(division);
         BoardHeader {
             mat: self.mat(),
-            category: board_category(d, self.lang()),
-            position: b.and_then(|b| b.bout_position(key).ok()).map(position_view),
+            category: found
+                .map(|c| board_category(&c.division, self.lang()))
+                .unwrap_or_default(),
+            position: found
+                .and_then(|c| c.bracket.as_ref())
+                .and_then(|b| b.bout_position(key).ok())
+                .map(position_view),
         }
     }
 
@@ -472,8 +487,8 @@ impl MatSession {
     /// before it, the bout's start. After a power cut nobody took over yet, the board before the
     /// cut, not the blank box.
     fn on_board_reading(&self) -> Option<(&BoutSetup, Reading<'_>)> {
+        let setup = self.board_setup()?;
         let journal = self.journal()?;
-        let setup = journal.setup()?;
         let frame = self
             .restarted_board()
             .or_else(|| self.frame())
@@ -487,22 +502,24 @@ impl MatSession {
         Some((setup, reading))
     }
 
-    fn bout_screen(&self, division: DivisionId, key: BoutKey) -> Option<BoardView> {
-        let (d, b, _) = self.store().load_division(division).ok()?;
+    /// `None` only when no bout is on the board.
+    fn bout_screen(&self) -> Option<BoardView> {
+        let (division, key) = self.on_board()?;
         let (setup, reading) = self.on_board_reading()?;
-        Some(self.screen(&d, b.as_ref(), key, setup, &reading))
+        Some(self.screen(self.view_data(), division, key, setup, &reading))
     }
 
     fn screen(
         &self,
-        d: &Division,
-        b: Option<&Bracket>,
+        data: &ViewData,
+        division: DivisionId,
         key: BoutKey,
         setup: &BoutSetup,
         r: &Reading,
     ) -> BoardView {
-        let header = self.header(d, b, key);
+        let header = self.header(data, division, key);
         let s = &r.state;
+        let winner = r.winner.map(|o| o.winner);
         match setup.mode {
             Mode::Sparring => BoardView::Sparring {
                 header,
@@ -513,7 +530,7 @@ impl MatSession {
                 red: sparring_side(setup, s, Side::Red),
                 blue: sparring_side(setup, s, Side::Blue),
                 votes: r.shown.then_some(s.votes),
-                winner: r.winner().map(|o| o.winner),
+                winner,
             },
             Mode::TeamSparring => BoardView::TeamSparring {
                 header,
@@ -529,7 +546,7 @@ impl MatSession {
                     draws: 0,
                 }),
                 fights: r.journal.map(fight_lines).unwrap_or_default(),
-                winner: r.winner().map(|o| o.winner),
+                winner,
             },
             Mode::Tul | Mode::TeamTul => {
                 let stage = r.tul_stage(setup);
@@ -551,7 +568,7 @@ impl MatSession {
                     red: tul_side(setup, s, Side::Red, cells.map(|c| c[0])),
                     blue: tul_side(setup, s, Side::Blue, cells.map(|c| c[1])),
                     votes: r.tul_votes(),
-                    winner: r.winner().map(|o| o.winner),
+                    winner,
                 }
             }
             Mode::TraditionalSparring => BoardView::Traditional {
@@ -560,16 +577,14 @@ impl MatSession {
                 stage: r.traditional_stage(),
                 red: tul_side(setup, s, Side::Red, None),
                 blue: tul_side(setup, s, Side::Blue, None),
-                winner: r.winner().map(|o| o.winner),
+                winner,
             },
         }
     }
 
     /// The selected bout, or the one on the board, for the operator's panel.
-    fn bout_panel(&self) -> Option<BoutPanel> {
+    fn bout_panel(&self, data: &ViewData) -> Option<BoutPanel> {
         if let Some((division, key)) = self.on_board() {
-            let (d, b, _) = self.store().load_division(division).ok()?;
-            let b = b?;
             let (setup, reading) = self.on_board_reading()?;
             let phase = if self.gate_open() {
                 reading.phase(setup)
@@ -579,17 +594,18 @@ impl MatSession {
             return Some(BoutPanel {
                 division,
                 key,
-                number: b.bout(key).ok()?.number,
+                number: u32::from(setup.bout_number),
                 on_board: true,
                 phase,
-                board: self.screen(&d, Some(&b), key, setup, &reading),
+                board: self.screen(data, division, key, setup, &reading),
             });
         }
         let (division, key) = self.selected()?;
         let key = key?;
-        let (d, b, _) = self.store().load_division(division).ok()?;
-        let b = b?;
-        let setup = self.setup_of(division, key)?;
+        let cached = data.division(division)?;
+        let b = cached.bracket.as_ref()?;
+        let roster = data.roster(&cached.division);
+        let setup = bout_setup(&cached.division, b, key, &roster, self.lang()).ok()?;
         let reading = Reading::new(&setup, None, None);
         Some(BoutPanel {
             division,
@@ -597,21 +613,21 @@ impl MatSession {
             number: b.bout(key).ok()?.number,
             on_board: false,
             phase: BoutPhase::Selected,
-            board: self.screen(&d, Some(&b), key, &setup, &reading),
+            board: self.screen(data, division, key, &setup, &reading),
         })
     }
 
-    fn primary_action(&self, tournament: &Tournament) -> PrimaryAction {
+    fn primary_action(&self, data: &ViewData) -> PrimaryAction {
         if self.on_board().is_some() {
             return self.action_on_board();
         }
         if let Some((_, Some(_))) = self.selected() {
             return PrimaryAction::ShowOnBoard;
         }
-        for (_, d) in &tournament.divisions {
-            if let Some(key) = self.next_bout_in(d.id) {
+        for cached in &data.divisions {
+            if let Some(key) = cached.bracket.as_ref().and_then(next_bout) {
                 return PrimaryAction::NextBout {
-                    division: d.id,
+                    division: cached.division.id,
                     key,
                 };
             }
@@ -631,7 +647,11 @@ impl MatSession {
         if refused && !self.bout_played() {
             return set_up_box(setup);
         }
-        match reading.winner() {
+        // Before the box is cleared nothing on it is the bout's.
+        if !self.gate_open() {
+            return PrimaryAction::None;
+        }
+        match reading.winner {
             Some(outcome) if !reading.state.flags.main_timer_running => {
                 PrimaryAction::ConfirmWinner {
                     winner: outcome.winner,
@@ -650,44 +670,42 @@ impl MatSession {
 
     // ---- the waiting and the leaders' screens ----
 
-    fn next_pair(&self, tournament: &Tournament) -> Option<PairLine> {
+    fn next_pair(&self, data: &ViewData) -> Option<PairLine> {
         let (division, key) = self.selected()?;
         let key = key?;
-        let (d, b, _) = self.store().load_division(division).ok()?;
-        let b = b?;
-        let (red, blue) = b.bout_entrants(key).ok()?;
-        let roster = tournament.roster(&d);
+        let cached = data.division(division)?;
+        let (red, blue) = cached.bracket.as_ref()?.bout_entrants(key).ok()?;
+        let roster = data.roster(&cached.division);
         Some(PairLine {
-            header: self.header(&d, Some(&b), key),
+            header: self.header(data, division, key),
             red: person(&roster, red?),
             blue: person(&roster, blue?),
         })
     }
 
-    fn leaders(&self, tournament: &Tournament, division: DivisionId) -> Option<BoardView> {
-        let (d, _, list) = self.store().load_division(division).ok()?;
-        let list = list?;
+    fn leaders(&self, data: &ViewData, division: DivisionId) -> Option<BoardView> {
+        let cached = data.division(division)?;
+        let list = cached.list.as_ref()?;
         Some(BoardView::Leaders {
             header: BoardHeader {
                 mat: self.mat(),
-                category: board_category(&d, self.lang()),
+                category: board_category(&cached.division, self.lang()),
                 position: None,
             },
-            rows: leader_rows(&list, &tournament.roster(&d)),
+            rows: leader_rows(list, &data.roster(&cached.division)),
         })
     }
 
     // ---- divisions and the bracket ----
 
-    fn division_rows(&self, tournament: &Tournament) -> Vec<DivisionRow> {
+    fn division_rows(&self, data: &ViewData) -> Vec<DivisionRow> {
         let selected = self.selected().map(|(d, _)| d);
         let on_board = self.on_board().map(|(d, _)| d);
-        tournament
-            .divisions
+        data.divisions
             .iter()
-            .map(|(_, d)| {
-                let (b, list) = tournament.contents(d.id);
-                let (state, played, bouts) = match (&b, &list) {
+            .map(|cached| {
+                let d = &cached.division;
+                let (state, played, bouts) = match (&cached.bracket, &cached.list) {
                     (Some(b), _) => {
                         let (played, bouts) = bout_counts(b);
                         (b.state(), played, bouts)
@@ -701,7 +719,7 @@ impl MatSession {
                     state,
                     played,
                     bouts,
-                    scored: list.is_some(),
+                    scored: cached.list.is_some(),
                     selected: selected == Some(d.id),
                     on_board: on_board == Some(d.id),
                 }
@@ -709,21 +727,22 @@ impl MatSession {
             .collect()
     }
 
-    fn division_detail(&self, tournament: &Tournament) -> Option<DivisionDetail> {
+    fn division_detail(&self, data: &ViewData) -> Option<DivisionDetail> {
         let (division, selected_key) = self.selected()?;
-        let (d, b, list) = self.store().load_division(division).ok()?;
-        let roster = tournament.roster(&d);
+        let cached = data.division(division)?;
+        let roster = data.roster(&cached.division);
         let on_board = self
             .on_board()
             .filter(|(id, _)| *id == division)
             .map(|(_, key)| key);
         Some(DivisionDetail {
             id: division,
-            label: category_label(&d, self.lang()),
-            bracket: b
+            label: category_label(&cached.division, self.lang()),
+            bracket: cached
+                .bracket
                 .as_ref()
                 .map(|b| bracket_view(b, &roster, selected_key, on_board)),
-            scored: list.as_ref().map(|list| ScoredView {
+            scored: cached.list.as_ref().map(|list| ScoredView {
                 rows: leader_rows(list, &roster),
                 rerounds: list
                     .required_rerounds()
@@ -735,50 +754,81 @@ impl MatSession {
     }
 }
 
-/// The tournament's divisions in their order, and who stands behind their entries, read once per
-/// view.
-struct Tournament {
+/// A division as the views read it.
+#[derive(Debug, Clone)]
+pub(crate) struct CachedDivision {
+    division: Division,
+    bracket: Option<Bracket>,
+    list: Option<ScoredList>,
+}
+
+/// What the views read from the store: the divisions in their order and who stands behind their
+/// entries. The session keeps it and reads it again after its own writes.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct ViewData {
     name: String,
-    divisions: Vec<(u32, Division)>,
-    contents: Vec<(DivisionId, Option<Bracket>, Option<ScoredList>)>,
+    divisions: Vec<CachedDivision>,
     entries: Vec<AthleteEntry>,
     teams: Vec<Team>,
     delegations: Vec<Delegation>,
 }
 
-impl Tournament {
-    fn load(session: &MatSession) -> Tournament {
-        let store = session.store();
+impl ViewData {
+    pub(crate) fn load(store: &Store) -> Result<ViewData, StoreError> {
         let mut divisions = Vec::new();
-        let mut contents = Vec::new();
-        for id in store.list_divisions().unwrap_or_default() {
-            if let Ok((d, b, list)) = store.load_division(id) {
-                contents.push((id, b, list));
-                divisions.push((d.seq, d));
-            }
+        for id in store.list_divisions()? {
+            let (division, bracket, list) = store.load_division(id)?;
+            divisions.push(CachedDivision {
+                division,
+                bracket,
+                list,
+            });
         }
-        divisions.sort_by_key(|(seq, d)| (*seq, d.id));
-        Tournament {
-            name: store.load_settings().map(|s| s.name).unwrap_or_default(),
+        divisions.sort_by_key(|c| (c.division.seq, c.division.id));
+        let name = match store.load_settings() {
+            Ok(settings) => settings.name,
+            Err(StoreError::NotFound(_)) => String::new(),
+            Err(e) => return Err(e),
+        };
+        Ok(ViewData {
+            name,
             divisions,
-            contents,
-            entries: store.load_entries().unwrap_or_default(),
-            teams: store.load_teams().unwrap_or_default(),
-            delegations: store.load_delegations().unwrap_or_default(),
-        }
+            entries: store.load_entries()?,
+            teams: store.load_teams()?,
+            delegations: store.load_delegations()?,
+        })
+    }
+
+    fn division(&self, id: DivisionId) -> Option<&CachedDivision> {
+        self.divisions.iter().find(|c| c.division.id == id)
     }
 
     fn roster(&self, d: &Division) -> Roster {
         Roster::build(d, &self.entries, &self.teams, &self.delegations)
     }
+}
 
-    fn contents(&self, id: DivisionId) -> (Option<Bracket>, Option<ScoredList>) {
-        self.contents
-            .iter()
-            .find(|(d, _, _)| *d == id)
-            .map(|(_, b, list)| (b.clone(), list.clone()))
-            .unwrap_or_default()
+/// The pending bout with the lowest number, as `SelectDivision` picks it.
+fn next_bout(b: &Bracket) -> Option<BoutKey> {
+    b.pending_bouts()
+        .into_iter()
+        .min_by_key(|&key| b.bout(key).map_or(u32::MAX, |bout| bout.number))
+}
+
+/// The board of a confirmed bout, with the winner the operator confirmed.
+pub(crate) fn with_winner(mut view: BoardView, side: Side) -> BoardView {
+    match &mut view {
+        BoardView::Sparring { winner, paused, .. }
+        | BoardView::TeamSparring { winner, paused, .. } => {
+            *winner = Some(side);
+            *paused = false;
+        }
+        BoardView::Tul { winner, .. } | BoardView::Traditional { winner, .. } => {
+            *winner = Some(side);
+        }
+        BoardView::Waiting { .. } | BoardView::Leaders { .. } => {}
     }
+    view
 }
 
 /// What the frame says, read once for the board, the operator's phase and the main action.
@@ -795,7 +845,8 @@ struct Reading<'a> {
     /// blinks at 0:00, and that is no pause for the hall.
     wait: bool,
     started: bool,
-    setup_mode: Mode,
+    /// The rules layer's winner, once the box shows the bout.
+    winner: Option<Outcome>,
 }
 
 impl<'a> Reading<'a> {
@@ -804,7 +855,10 @@ impl<'a> Reading<'a> {
         let shown = frame.is_some();
         let countdown = matches!(setup.mode, Mode::Sparring | Mode::TeamSparring);
         let flags = state.flags;
-        let wait = countdown && flags.extra_timer_running && state.timer == ClockTime::ZERO;
+        let wait = countdown
+            && EXTRA_TIMER_AT_ZERO_IS_TIED_WAIT
+            && flags.extra_timer_running
+            && state.timer == ClockTime::ZERO;
         let second_timer = countdown && flags.extra_timer_running && !wait;
         let snapshots = journal.map(Journal::snapshots).unwrap_or_default();
         let time = if second_timer {
@@ -821,7 +875,14 @@ impl<'a> Reading<'a> {
             && !flags.in_break
             && state.timer != ClockTime::ZERO
             && Some(state.timer.total_seconds()) != period_seconds(setup, &state);
-        let paused = countdown && shown && (second_timer || (started && stopped_with_time_left));
+        let winner = journal
+            .filter(|_| shown)
+            .and_then(|j| rules_winner(setup.mode, j));
+        // A decided bout stands still for its result, not for a pause.
+        let paused = countdown
+            && shown
+            && winner.is_none()
+            && (second_timer || (started && stopped_with_time_left));
         Reading {
             state,
             shown,
@@ -830,7 +891,7 @@ impl<'a> Reading<'a> {
             paused,
             wait,
             started,
-            setup_mode: setup.mode,
+            winner,
         }
     }
 
@@ -847,27 +908,6 @@ impl<'a> Reading<'a> {
             kind: self.state.round_kind,
             index,
             count: setup.rounds,
-        }
-    }
-
-    /// The rules layer's winner, once the box shows the bout.
-    fn winner(&self) -> Option<Outcome> {
-        let j = self.journal.filter(|_| self.shown)?;
-        match self.setup_mode {
-            Mode::Sparring => match j.derived()?.verdict {
-                Verdict::Winner(outcome) => Some(outcome),
-                Verdict::Undecided | Verdict::ExtraRoundDue | Verdict::FirstTechnicalDue => None,
-            },
-            Mode::TeamSparring => j.derived_team_match()?.winner.map(|winner| Outcome {
-                winner,
-                by: WinBy::MatchScore,
-            }),
-            Mode::Tul | Mode::TeamTul | Mode::TraditionalSparring => {
-                j.derived_tul()?.winner.map(|winner| Outcome {
-                    winner,
-                    by: WinBy::Votes,
-                })
-            }
         }
     }
 
@@ -947,7 +987,7 @@ impl<'a> Reading<'a> {
             BoutPhase::Running
         } else if self.paused {
             BoutPhase::Paused
-        } else if self.winner().is_some() {
+        } else if self.winner.is_some() {
             BoutPhase::Ended
         } else if self.started
             || self
@@ -957,6 +997,26 @@ impl<'a> Reading<'a> {
             BoutPhase::Running
         } else {
             BoutPhase::Ready
+        }
+    }
+}
+
+/// The rules layer's winner of the bout in `j`.
+fn rules_winner(mode: Mode, j: &Journal) -> Option<Outcome> {
+    match mode {
+        Mode::Sparring => match j.derived()?.verdict {
+            Verdict::Winner(outcome) => Some(outcome),
+            Verdict::Undecided | Verdict::ExtraRoundDue | Verdict::FirstTechnicalDue => None,
+        },
+        Mode::TeamSparring => j.derived_team_match()?.winner.map(|winner| Outcome {
+            winner,
+            by: WinBy::MatchScore,
+        }),
+        Mode::Tul | Mode::TeamTul | Mode::TraditionalSparring => {
+            j.derived_tul()?.winner.map(|winner| Outcome {
+                winner,
+                by: WinBy::Votes,
+            })
         }
     }
 }

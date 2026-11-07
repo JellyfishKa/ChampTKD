@@ -149,6 +149,7 @@
     "action": "none"
   },
   "prompts": [],
+  "resultsBehind": 0,
   "ruleTimers": {
     "active": null,
     "medicalLeft": {

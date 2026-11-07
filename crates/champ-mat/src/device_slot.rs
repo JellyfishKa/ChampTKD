@@ -9,9 +9,16 @@ use serde::{Deserialize, Serialize};
 /// What the link to the box is doing, for the operator's device line.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum LinkLine {
+    /// No port for the box: not plugged in, or the link is lost.
     Searching,
-    PortOpenSilent { port: String },
-    Connected { port: String },
+    /// The box's USB chip is there without a port: its driver is missing (spec 6.2).
+    DriverMissing,
+    PortOpenSilent {
+        port: String,
+    },
+    Connected {
+        port: String,
+    },
 }
 
 /// The box as the desktop shell wraps it; `champ-mat` never names the adapter itself.

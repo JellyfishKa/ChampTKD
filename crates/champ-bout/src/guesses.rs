@@ -72,6 +72,13 @@ pub const TEAM_FIGHT_END_CUE: Option<SoundCue> = Some(SoundCue::LastSeconds);
 
 // ---- Open ----
 
+/// The second-timer bit with the clock at 0:00 in sparring and team sparring is the box waiting
+/// after a tied round, not a doctor or equipment pause: the bit blinks through that wait
+/// (`03-sparring-4` 108.887 to 142.461), and the board shows no «ПАУЗА» for it. Open question:
+/// whether a doctor or equipment timer started at 0:00 sends the same frame; it would then show no
+/// pause in the hall. Add it to the doctor-timer run of the hardware checks.
+pub const EXTRA_TIMER_AT_ZERO_IS_TIED_WAIT: bool = true;
+
 /// Technical pause length (07-firmware-analysis 4.5, key D0, "по умолчанию 1:00", marked [Г]).
 /// Open question: capture check 6; the default is read from the manual text only.
 pub const TECH_PAUSE_SECONDS: u16 = 60;

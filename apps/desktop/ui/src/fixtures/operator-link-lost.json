@@ -71,11 +71,7 @@
   "canUndo": true,
   "device": {
     "kind": "Hardware",
-    "link": {
-      "Connected": {
-        "port": "COM3"
-      }
-    }
+    "link": "Searching"
   },
   "divisions": [
     {
@@ -104,6 +100,7 @@
     "action": "none"
   },
   "prompts": [],
+  "resultsBehind": 0,
   "ruleTimers": {
     "active": null,
     "medicalLeft": {

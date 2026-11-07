@@ -22,6 +22,7 @@ use crate::bridge::{self, BridgeError};
 use crate::device_slot::{DeviceChoice, DeviceSlot, HardwareFactory};
 use crate::recovery::{self, cancelled_ids, Banner, DamagedJournal, Found};
 use crate::results::{results, ChosenTul, Payload, Played};
+use crate::views::{BoardView, ViewData};
 use crate::{bout_setup, Lang, Roster, SetupMapError};
 
 const MILLIS_PER_TICK: i64 = 10;
@@ -282,6 +283,11 @@ pub struct MatSession {
     behind: Vec<OnBoard>,
     /// The mat's number in the board's header, set by the shell.
     mat: Option<u16>,
+    /// What the views read from the store, read again after the session's own writes. A read
+    /// that fails keeps the last good data: the hall's board never changes for it.
+    view_data: ViewData,
+    /// The bout last confirmed, with its winner, shown in the hall until the next bout is shown.
+    finished_board: Option<BoardView>,
 }
 
 impl MatSession {
@@ -334,6 +340,8 @@ impl MatSession {
             restarted: None,
             behind: Vec::new(),
             mat: None,
+            view_data: ViewData::default(),
+            finished_board: None,
         };
         session.complete_journals(now)?;
         session.last_confirmed = session.recover_last_confirmed()?;
@@ -341,6 +349,7 @@ impl MatSession {
             Some(state) if state.on_board => session.resume(state, now)?,
             _ => session.select_next()?,
         }
+        session.refresh_views();
         Ok(session)
     }
 
@@ -455,19 +464,54 @@ impl MatSession {
         self.last_confirmed.is_some() || self.bout_played()
     }
 
-    /// The bout `SelectDivision` picks next: the pending one with the lowest number.
-    pub(crate) fn next_bout_in(&self, division: DivisionId) -> Option<BoutKey> {
-        self.next_bout_of(division).ok().flatten()
+    /// The setup of the bout on the board.
+    pub(crate) fn board_setup(&self) -> Option<&BoutSetup> {
+        self.board.as_ref().map(|b| &b.setup)
     }
 
-    /// The setup a bout would be shown with, for the operator's preview of the selected bout.
-    pub(crate) fn setup_of(&self, division: DivisionId, key: BoutKey) -> Option<BoutSetup> {
-        self.build_setup(division, key).ok()
+    pub(crate) fn view_data(&self) -> &ViewData {
+        &self.view_data
+    }
+
+    pub(crate) fn finished_board(&self) -> Option<&BoardView> {
+        self.finished_board.as_ref()
+    }
+
+    /// Results saved whose journal file is behind them.
+    pub(crate) fn results_behind(&self) -> usize {
+        self.behind.len()
     }
 
     // ---- commands ----
 
     pub fn handle(&mut self, cmd: MatCommand, now: UnixMillis) -> Result<(), MatError> {
+        let writes = matches!(
+            cmd,
+            MatCommand::ConfirmResult { .. }
+                | MatCommand::UndoResult { .. }
+                | MatCommand::ReopenBout { .. }
+                | MatCommand::StartTeamMatch { .. }
+                | MatCommand::SetStrike { .. }
+        );
+        let done = self.apply(cmd, now);
+        // A refusal may come after a write: `JournalBehind` follows a saved result.
+        if writes {
+            self.refresh_views();
+        }
+        done
+    }
+
+    /// The store as the views read it, again; a failed read keeps the last good data.
+    fn refresh_views(&mut self) {
+        match ViewData::load(&self.store) {
+            Ok(data) => self.view_data = data,
+            Err(e) => {
+                eprintln!("the screens keep their last data: the store could not be read: {e}")
+            }
+        }
+    }
+
+    fn apply(&mut self, cmd: MatCommand, now: UnixMillis) -> Result<(), MatError> {
         match cmd {
             MatCommand::SelectDivision(division) => {
                 let key = self.next_bout_of(division)?;
@@ -480,13 +524,17 @@ impl MatSession {
                 if !confirmed {
                     return Err(MatError::NeedsConfirmation);
                 }
-                self.undo(now)
+                self.undo(now)?;
+                self.finished_board = None;
+                Ok(())
             }
             MatCommand::ReopenBout { key, confirmed } => {
                 if !confirmed {
                     return Err(MatError::NeedsConfirmation);
                 }
-                self.reopen(key, now)
+                self.reopen(key, now)?;
+                self.finished_board = None;
+                Ok(())
             }
             MatCommand::Press(input) => {
                 let at = self.ticks(now);
@@ -781,6 +829,7 @@ impl MatSession {
         let board = self.new_board(division, key, setup.clone(), now);
         let path = board.path.clone();
         self.board = Some(board);
+        self.finished_board = None;
         self.hints.clear();
         self.send_setup(&setup);
         // A box that is idle already shows the new bout's start: it opens the gate at once.
@@ -1318,6 +1367,7 @@ impl MatSession {
             });
         }
         self.store.save_bout_result(&d, &bracket, &items)?;
+        self.finished_board = Some(crate::views::with_winner(self.board_view(), winner));
 
         let board = self.board.as_mut().ok_or(MatError::NotOnBoard)?;
         board.record_operator(now, OperatorAction::WinnerConfirmed { winner, by });

@@ -36,11 +36,17 @@ fn at(ms: i64) -> champ_bout::UnixMillis {
 struct Fake {
     queue: Arc<Mutex<VecDeque<DeviceEvent>>>,
     refuse: Option<DeviceError>,
+    /// What the shell reports of the link; connected on COM3 when `None`.
+    link: Arc<Mutex<Option<LinkLine>>>,
 }
 
 impl Fake {
     fn push(&self, event: DeviceEvent) {
         self.queue.lock().unwrap().push_back(event);
+    }
+
+    fn set_link(&self, link: LinkLine) {
+        *self.link.lock().unwrap() = Some(link);
     }
 }
 
@@ -67,16 +73,20 @@ impl JudgingDevice for Fake {
 
 impl HardwareDevice for Fake {
     fn link_line(&self) -> LinkLine {
-        LinkLine::Connected {
-            port: "COM3".into(),
-        }
+        self.link
+            .lock()
+            .unwrap()
+            .clone()
+            .unwrap_or(LinkLine::Connected {
+                port: "COM3".into(),
+            })
     }
 }
 
 struct Mat {
     session: MatSession,
     fake: Fake,
-    _dir: TempDir,
+    dir: TempDir,
     now: i64,
 }
 
@@ -86,7 +96,11 @@ impl Mat {
     }
 
     fn open_with(store: Store, fake: Fake) -> Mat {
-        let dir = tempfile::tempdir().unwrap();
+        Mat::open_in(tempfile::tempdir().unwrap(), store, fake, 0)
+    }
+
+    /// The journals in `dir` itself.
+    fn open_in(dir: TempDir, store: Store, fake: Fake, now: i64) -> Mat {
         let factory = {
             let fake = fake.clone();
             Box::new(move |_: Option<&Journal>| Box::new(fake.clone()) as Box<dyn HardwareDevice>)
@@ -96,15 +110,15 @@ impl Mat {
             dir.path().to_path_buf(),
             DeviceSlot::Hardware(Box::new(fake.clone())),
             factory,
-            at(0),
+            at(now),
         )
         .unwrap();
         session.set_mat(Some(3));
         Mat {
             session,
             fake,
-            _dir: dir,
-            now: 0,
+            dir,
+            now,
         }
     }
 
@@ -313,7 +327,10 @@ fn people(store: &mut Store, base: i64, n: i64) {
 }
 
 fn base_store() -> Store {
-    let mut store = Store::open_in_memory().unwrap();
+    base_in(Store::open_in_memory().unwrap())
+}
+
+fn base_in(mut store: Store) -> Store {
     store
         .save_settings(&TournamentSettings {
             name: "Кубок Вымышленного края".into(),
@@ -329,7 +346,11 @@ fn base_store() -> Store {
 
 /// Division 1 finished, division 2: four entrants, two semifinals and a final.
 fn two_divisions() -> Store {
-    let mut store = base_store();
+    two_divisions_in(Store::open_in_memory().unwrap())
+}
+
+fn two_divisions_in(store: Store) -> Store {
+    let mut store = base_in(store);
     let standard = Discipline::Sparring(SparringVariant::Standard);
     people(&mut store, 100, 2);
     let first = ids(100, 2);
@@ -495,7 +516,15 @@ fn a_power_cut_keeps_the_last_board_in_the_hall() {
 
 #[test]
 fn board_has_no_bout_number_or_discipline() {
-    let mut mat = Mat::open(two_divisions());
+    // Bout numbers no other value on the board can take.
+    let mut store = two_divisions();
+    let (d, b, _) = store.load_division(DivisionId(2)).unwrap();
+    let mut b = b.unwrap();
+    for bout in b.bouts.values_mut() {
+        bout.number += 4400;
+    }
+    store.save_division(&d, Some(&b), None).unwrap();
+    let mut mat = Mat::open(store);
     let waiting = mat.board_json();
     assert_eq!(waiting["screen"], "waiting");
     assert_eq!(waiting["tournament"], "Кубок Вымышленного края");
@@ -506,6 +535,7 @@ fn board_has_no_bout_number_or_discipline() {
         .bout(key)
         .unwrap()
         .number;
+    assert!(number > 4400);
     for board in [waiting, mat.board_json()] {
         let header = if board["screen"] == "waiting" {
             &board["next"]["header"]
@@ -527,7 +557,8 @@ fn board_has_no_bout_number_or_discipline() {
         // The screen's tag names the layout; no word of the discipline is shown.
         assert!(!text.contains("спарринг"), "{text}");
         assert!(!text.contains("number"), "{text}");
-        assert!(!text.contains(&format!("\"{number}\"")));
+        assert!(!text.contains(&number.to_string()), "{text}");
+        assert!(!json_text(header).contains(&number.to_string()));
     }
 }
 
@@ -780,6 +811,236 @@ fn operator_sees_the_bout_and_the_device() {
     assert_eq!((rows[0].played, rows[0].bouts), (1, 1));
 }
 
+#[test]
+fn the_finished_bout_stays_on_the_board_until_the_next_is_shown() {
+    let mut mat = red_won();
+    let before = mat.board();
+    mat.cmd(MatCommand::ConfirmResult {
+        winner: Side::Red,
+        by: WinBy::Votes,
+    });
+    assert_eq!(mat.session.on_board(), None);
+    let board = mat.board();
+    let (
+        BoardView::Sparring {
+            winner, red, time, ..
+        },
+        BoardView::Sparring {
+            red: red_before, ..
+        },
+    ) = (&board, &before)
+    else {
+        panic!("the finished bout, got {board:?}");
+    };
+    assert_eq!(*winner, Some(Side::Red));
+    assert_eq!(red, red_before);
+    assert_eq!(time, "0:00");
+    // The operator already has the next bout to show.
+    assert_eq!(
+        mat.session.operator_view().primary_action,
+        PrimaryAction::ShowOnBoard
+    );
+    mat.cmd(MatCommand::ShowOnBoard);
+    let BoardView::Sparring { winner, red, .. } = mat.board() else {
+        panic!("the next bout");
+    };
+    assert_eq!(winner, None);
+    assert_ne!(&red.name, &red_before.name);
+}
+
+#[test]
+fn an_undone_result_leaves_the_board() {
+    let mut mat = red_won();
+    mat.cmd(MatCommand::ConfirmResult {
+        winner: Side::Red,
+        by: WinBy::Votes,
+    });
+    mat.cmd(MatCommand::UndoResult { confirmed: true });
+    assert_eq!(mat.board_json()["screen"], "waiting");
+}
+
+#[test]
+fn a_view_after_a_confirm_shows_the_new_result() {
+    let mut mat = red_won();
+    let (_, key) = mat.session.on_board().unwrap();
+    mat.cmd(MatCommand::ConfirmResult {
+        winner: Side::Red,
+        by: WinBy::Votes,
+    });
+    let view = mat.session.operator_view();
+    let bracket = view.selected_division.unwrap().bracket.unwrap();
+    let played = bracket.rounds[0].iter().find(|c| c.key == key).unwrap();
+    assert_eq!(played.state, CellState::Played);
+    assert_eq!(played.winner, Some(Side::Red));
+    let final_cell = &bracket.rounds[1][0];
+    assert_eq!(final_cell.red.as_ref(), played.red.as_ref());
+    assert_eq!(view.divisions[1].played, 1);
+}
+
+#[test]
+fn a_store_that_cannot_be_read_keeps_the_last_view() {
+    let mut mat = sparring_running();
+    let board = mat.board();
+    let operator = mat.session.operator_view();
+    mat.session.store().fail_reads(true);
+    // Commands that write read the store again for the views; both reads fail here.
+    let refused = mat.session.handle(
+        MatCommand::StartTeamMatch {
+            coin_winner: None,
+            first_out: None,
+            red_absent: 0,
+            blue_absent: 0,
+            absent_penalty: 5,
+        },
+        at(5_000),
+    );
+    assert!(refused.is_err());
+    assert!(mat
+        .session
+        .handle(
+            MatCommand::ConfirmResult {
+                winner: Side::Red,
+                by: WinBy::Votes,
+            },
+            at(5_010),
+        )
+        .is_err());
+    assert_eq!(mat.board(), board);
+    let now = mat.session.operator_view();
+    assert_eq!(now.divisions, operator.divisions);
+    assert_eq!(now.selected_division, operator.selected_division);
+    assert_eq!(now.bout, operator.bout);
+    // A frame during the failure still reaches the hall.
+    mat.frame(sparring([4, 2, 4, 3], [2, 3, 2, 3], 60, true));
+    let BoardView::Sparring { red, header, .. } = mat.board() else {
+        panic!("still the bout, never the waiting screen");
+    };
+    assert_eq!(red.cells[0], Some(4));
+    assert_eq!(header.category, "Мужчины, 14-15 лет");
+    mat.session.store().fail_reads(false);
+}
+
+#[test]
+fn a_winner_is_no_pause() {
+    let mut mat = sparring_running();
+    // Three warnings stop the bout with time left: decided, not paused.
+    let mut out = sparring([3, 2, 4, 3], [2, 3, 2, 3], 40, false);
+    out.red.remarks = 1;
+    out.blue.warnings = 3;
+    mat.frame(out);
+    let board = mat.board();
+    let BoardView::Sparring { paused, winner, .. } = &board else {
+        panic!("a sparring board, got {board:?}");
+    };
+    assert_eq!(*winner, Some(Side::Red), "{board:?}");
+    assert!(!paused);
+}
+
+// ---- more of the tournament, invented ----
+
+/// Six entrants with the third place on: two byes in the first round. `decided` bouts are given
+/// to red in the order of their numbers.
+fn bracket_store(decided: usize) -> Store {
+    let mut store = base_store();
+    people(&mut store, 900, 6);
+    let entrants = ids(900, 6);
+    let mut d = division(
+        9,
+        1,
+        Discipline::Sparring(SparringVariant::Standard),
+        &entrants,
+    );
+    d.third_place_match = true;
+    let mut b = drawn(&entrants);
+    b.set_third_place_match(true).unwrap();
+    for _ in 0..decided {
+        let Some(key) = b
+            .pending_bouts()
+            .into_iter()
+            .min_by_key(|&k| b.bout(k).unwrap().number)
+        else {
+            break;
+        };
+        b.decide(key, champ_core::Side::Red, WinMethod::ManualEntry)
+            .unwrap();
+    }
+    store.save_division(&d, Some(&b), None).unwrap();
+    store
+}
+
+/// Only the finished division: nothing left to play.
+fn finished_only() -> Store {
+    let mut store = base_store();
+    let standard = Discipline::Sparring(SparringVariant::Standard);
+    people(&mut store, 100, 2);
+    let first = ids(100, 2);
+    let mut done = drawn(&first);
+    done.decide(FINAL, champ_core::Side::Red, WinMethod::ManualEntry)
+        .unwrap();
+    store
+        .save_division(&division(1, 1, standard, &first), Some(&done), None)
+        .unwrap();
+    store
+}
+
+fn team_tul_store() -> Store {
+    let mut store = team_store();
+    let (mut d, b, _) = store.load_division(DivisionId(6)).unwrap();
+    d.discipline = Discipline::Tul;
+    store.save_division(&d, b.as_ref(), None).unwrap();
+    store
+}
+
+/// A result saved whose journal lacks its confirmation and cannot be written: the mat opens with
+/// the journal behind, and the next bout on the board writes a journal of its own.
+fn journal_behind() -> (Mat, PathBuf) {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("mat.db");
+    let fake = Fake::default();
+    let store = two_divisions_in(Store::open(&db).unwrap());
+    let mut mat = Mat::open_in(dir, store, fake.clone(), 0);
+    mat.cmd(MatCommand::ShowOnBoard);
+    mat.frame(idle());
+    mat.frame(sparring([1, 1, 1, 0], [0, 0, 0, 1], 0, false));
+    let path = mat.session.journal_path().unwrap().to_path_buf();
+    mat.cmd(MatCommand::ConfirmResult {
+        winner: Side::Red,
+        by: WinBy::Votes,
+    });
+    let Mat { session, dir, .. } = mat;
+    drop(session);
+    let mut kept = champ_store::bout_journal::read(&path).unwrap().records;
+    kept.pop();
+    std::fs::remove_file(&path).unwrap();
+    let mut writer = champ_store::bout_journal::JournalWriter::create(&path).unwrap();
+    for record in &kept {
+        writer.append(record).unwrap();
+    }
+    drop(writer);
+    set_readonly(&path, true);
+    let store = Store::open(&db).unwrap();
+    let mut mat = Mat::open_in(dir, store, fake, 1_000);
+    mat.cmd(MatCommand::ShowOnBoard);
+    mat.frame(idle());
+    (mat, path)
+}
+
+fn set_readonly(path: &std::path::Path, readonly: bool) {
+    let mut permissions = std::fs::metadata(path).unwrap().permissions();
+    permissions.set_readonly(readonly);
+    std::fs::set_permissions(path, permissions).unwrap();
+}
+
+#[test]
+fn a_result_behind_its_journal_is_told_apart() {
+    let (mat, path) = journal_behind();
+    let view = mat.session.operator_view();
+    assert_eq!(view.banner, Some(champ_mat::Banner::JournalFailed));
+    assert_eq!(view.results_behind, 1);
+    assert!(mat.session.journal_writing());
+    set_readonly(&path, false);
+}
+
 // ---- fixtures ----
 
 fn tul_store(tuls: TulsPerMeeting) -> Store {
@@ -900,6 +1161,7 @@ fn fixtures() -> Vec<(&'static str, Value)> {
     out.push(("operator-confirm", mat.operator_json()));
 
     let mut mat = sparring_running();
+    mat.fake.set_link(LinkLine::Searching);
     mat.event(DeviceEvent::Link(LinkEvent::Lost));
     out.push(("operator-link-lost", mat.operator_json()));
 
@@ -965,6 +1227,162 @@ fn fixtures() -> Vec<(&'static str, Value)> {
     mat.cmd(MatCommand::SelectDivision(DivisionId(8)));
     out.push(("board-leaders", mat.board_json()));
     out.push(("operator-scored", mat.operator_json()));
+
+    // ---- banners and hints ----
+
+    let mut mat = Mat::open(two_divisions());
+    // A file where the division's journal folder goes: the journal cannot be made.
+    std::fs::write(mat.dir.path().join("2"), b"not a folder").unwrap();
+    mat.cmd(MatCommand::ShowOnBoard);
+    out.push(("operator-journal-failed", mat.operator_json()));
+
+    let (mat, path) = journal_behind();
+    out.push(("operator-journal-behind", mat.operator_json()));
+    set_readonly(&path, false);
+
+    let fake = Fake {
+        refuse: Some(DeviceError::BoutInProgress),
+        ..Fake::default()
+    };
+    let mut mat = Mat::open_with(two_divisions(), fake);
+    mat.cmd(MatCommand::ShowOnBoard);
+    out.push(("operator-setup-refused", mat.operator_json()));
+
+    let mut mat = Mat::open(two_divisions());
+    mat.cmd(MatCommand::ShowOnBoard);
+    // The idle box set to 1:30 rounds.
+    let mut other_time = idle();
+    other_time.timer = ClockTime::from_seconds(90);
+    mat.frame(other_time);
+    out.push(("operator-set-up-the-box", mat.operator_json()));
+
+    // ---- primary actions and divisions ----
+
+    let mut mat = Mat::open(two_divisions());
+    mat.cmd(MatCommand::SelectDivision(DivisionId(1)));
+    out.push(("operator-next-bout", mat.operator_json()));
+
+    let mat = Mat::open(finished_only());
+    out.push(("operator-no-ready-bouts", mat.operator_json()));
+    out.push(("board-waiting-empty", mat.board_json()));
+
+    // ---- device lines ----
+
+    for (name, link) in [
+        (
+            "operator-device-silent",
+            LinkLine::PortOpenSilent {
+                port: "COM3".into(),
+            },
+        ),
+        ("operator-device-no-driver", LinkLine::DriverMissing),
+        ("operator-device-none", LinkLine::Searching),
+    ] {
+        let mat = Mat::open(two_divisions());
+        mat.fake.set_link(link);
+        out.push((name, mat.operator_json()));
+    }
+    for (name, choice) in [
+        ("operator-device-manual", champ_mat::DeviceChoice::Manual),
+        (
+            "operator-device-emulator",
+            champ_mat::DeviceChoice::Emulator,
+        ),
+    ] {
+        let mut mat = Mat::open(two_divisions());
+        mat.cmd(MatCommand::SwitchDevice(choice));
+        out.push((name, mat.operator_json()));
+    }
+
+    // ---- brackets ----
+
+    let mat = Mat::open(bracket_store(2));
+    out.push(("operator-bracket", mat.operator_json()));
+    let mut mat = Mat::open(bracket_store(usize::MAX));
+    mat.cmd(MatCommand::SelectDivision(DivisionId(9)));
+    out.push(("operator-bracket-finished", mat.operator_json()));
+
+    // ---- phases and boards ----
+
+    let mut mat = Mat::open(two_divisions());
+    mat.frame(sparring([3, 2, 2, 1], [0, 1, 0, 0], 0, false));
+    mat.cmd(MatCommand::ShowOnBoard);
+    mat.frame(sparring([3, 2, 2, 1], [0, 1, 0, 0], 0, false));
+    out.push(("operator-stale-board", mat.operator_json()));
+    out.push(("board-stale", mat.board_json()));
+
+    let mut mat = sparring_running();
+    let mut rest = sparring([5, 4, 6, 3], [4, 3, 4, 5], 45, true);
+    rest.flags.in_break = true;
+    mat.frame(rest);
+    out.push(("board-sparring-break", mat.board_json()));
+    out.push(("operator-break", mat.operator_json()));
+
+    let mut mat = sparring_running();
+    let mut wait = sparring([3, 3, 3, 3], [3, 3, 3, 3], 0, false);
+    wait.round = 1;
+    wait.flags.extra_timer_running = true;
+    mat.frame(wait);
+    out.push(("board-sparring-tied-wait", mat.board_json()));
+    out.push(("operator-tied-wait", mat.operator_json()));
+    let mut extra = sparring([1, 0, 0, 0], [0, 0, 0, 0], 41, true);
+    extra.round = 2;
+    extra.round_kind = RoundKind::Extra;
+    mat.frame(extra);
+    out.push(("board-sparring-extra", mat.board_json()));
+
+    let mut mat = red_won();
+    mat.cmd(MatCommand::ConfirmResult {
+        winner: Side::Red,
+        by: WinBy::Votes,
+    });
+    out.push(("board-sparring-confirmed", mat.board_json()));
+    out.push(("operator-after-confirm", mat.operator_json()));
+
+    let mut mat = Mat::open(tul_store(TulsPerMeeting::One));
+    mat.cmd(MatCommand::ShowOnBoard);
+    mat.frame(tul_board(1, [100; 5], [100; 5]));
+    // The same cards for both: a tie, and a tie-break tul is due.
+    mat.frame(tul_board(1, [97, 98, 96, 99, 95], [97, 98, 96, 99, 95]));
+    mat.frame(tul_board(3, [97, 98, 96, 99, 0], [97, 98, 96, 99, 0]));
+    out.push(("operator-tul-tied", mat.operator_json()));
+    let mut again = tul_board(1, [96, 98, 97, 97, 96], [100; 5]);
+    again.round = 2;
+    mat.frame(again);
+    out.push(("board-tul-tie-break", mat.board_json()));
+
+    let mut mat = Mat::open(team_tul_store());
+    mat.cmd(MatCommand::ShowOnBoard);
+    let team_tul = |seconds: u8, red: [u8; 5], blue: [u8; 5]| {
+        let mut s = tul_board(seconds, red, blue);
+        s.mode = champ_bout::Mode::TeamTul;
+        s
+    };
+    mat.frame(team_tul(1, [100; 5], [100; 5]));
+    mat.frame(team_tul(1, [95, 96, 97, 94, 96], [97, 97, 98, 96, 95]));
+    out.push(("board-team-tul", mat.board_json()));
+
+    let mut mat = Mat::open(traditional_store());
+    mat.cmd(MatCommand::ShowOnBoard);
+    let trad = |seconds: u8, red: [u8; 5], blue: [u8; 5], running: bool| {
+        let mut s = BoutState::blank(champ_bout::Mode::TraditionalSparring);
+        s.timer = ClockTime {
+            minutes: 0,
+            seconds,
+        };
+        s.red.points = red;
+        s.blue.points = blue;
+        s.flags.main_timer_running = running;
+        s
+    };
+    mat.frame(trad(0, [100; 5], [100; 5], false));
+    mat.frame(trad(64, [95, 96, 94, 97, 95], [100; 5], true));
+    mat.frame(trad(66, [95, 96, 94, 97, 95], [100; 5], false));
+    mat.frame(trad(40, [95, 96, 94, 97, 95], [98, 97, 99, 96, 97], true));
+    // Blue past 0:75: out of time, its score zeroed.
+    mat.frame(trad(76, [95, 96, 94, 97, 95], [0; 5], false));
+    out.push(("board-traditional-ended", mat.board_json()));
+    out.push(("operator-traditional-ended", mat.operator_json()));
 
     out
 }

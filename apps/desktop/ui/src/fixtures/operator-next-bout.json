@@ -1,0 +1,113 @@
+{
+  "banner": null,
+  "bout": null,
+  "canUndo": false,
+  "device": {
+    "kind": "Hardware",
+    "link": {
+      "Connected": {
+        "port": "COM3"
+      }
+    }
+  },
+  "divisions": [
+    {
+      "bouts": 1,
+      "id": 1,
+      "label": "Мужчины, 14-15 лет, Спарринг",
+      "onBoard": false,
+      "played": 1,
+      "scored": false,
+      "selected": true,
+      "state": "Finished"
+    },
+    {
+      "bouts": 3,
+      "id": 2,
+      "label": "Мужчины, 14-15 лет, Спарринг",
+      "onBoard": false,
+      "played": 0,
+      "scored": false,
+      "selected": false,
+      "state": "Drawn"
+    }
+  ],
+  "hints": [],
+  "primaryAction": {
+    "action": "nextBout",
+    "division": 2,
+    "key": {
+      "Main": {
+        "pair": 0,
+        "round": 2
+      }
+    }
+  },
+  "prompts": [],
+  "resultsBehind": 0,
+  "ruleTimers": {
+    "active": null,
+    "medicalLeft": {
+      "blue": 180,
+      "red": 180
+    }
+  },
+  "selectedDivision": {
+    "bracket": {
+      "places": [
+        {
+          "entrant": {
+            "club": "Южный край",
+            "name": "Примеров Глеб"
+          },
+          "place": {
+            "Exact": 1
+          }
+        },
+        {
+          "entrant": {
+            "club": "Северная обл.",
+            "name": "Выдумкин Арсений"
+          },
+          "place": {
+            "Exact": 2
+          }
+        }
+      ],
+      "rounds": [
+        [
+          {
+            "blue": {
+              "club": "Северная обл.",
+              "name": "Выдумкин Арсений"
+            },
+            "key": {
+              "Main": {
+                "pair": 0,
+                "round": 1
+              }
+            },
+            "number": 1,
+            "position": {
+              "count": 1,
+              "index": 1,
+              "stage": {
+                "kind": "final"
+              }
+            },
+            "red": {
+              "club": "Южный край",
+              "name": "Примеров Глеб"
+            },
+            "state": "played",
+            "winner": "Red"
+          }
+        ]
+      ],
+      "thirdPlace": null
+    },
+    "id": 1,
+    "label": "Мужчины, 14-15 лет, Спарринг",
+    "scored": null
+  }
+}

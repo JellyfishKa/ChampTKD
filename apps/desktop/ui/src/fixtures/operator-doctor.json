@@ -104,6 +104,7 @@
     "action": "none"
   },
   "prompts": [],
+  "resultsBehind": 0,
   "ruleTimers": {
     "active": {
       "kind": "Medical",

@@ -126,6 +126,9 @@ const DRAFT_BRACKET_DEPTH: u8 = 1;
 #[derive(Debug)]
 pub struct Store {
     conn: Connection,
+    /// Every read fails while set, for the tests of crates that read the store.
+    #[cfg(any(test, feature = "test-support"))]
+    fail_reads: std::cell::Cell<bool>,
 }
 
 impl Store {
@@ -152,7 +155,11 @@ impl Store {
         conn.pragma_update(None, "foreign_keys", true)?;
         conn.pragma_update(None, "synchronous", "FULL")?;
         migrations::apply(&mut conn)?;
-        Ok(Store { conn })
+        Ok(Store {
+            conn,
+            #[cfg(any(test, feature = "test-support"))]
+            fail_reads: std::cell::Cell::new(false),
+        })
     }
 
     pub fn schema_version(&self) -> Result<u32, StoreError> {
@@ -179,8 +186,18 @@ impl Store {
         &self,
         work: impl FnOnce(&Connection) -> Result<T, StoreError>,
     ) -> Result<T, StoreError> {
+        #[cfg(any(test, feature = "test-support"))]
+        if self.fail_reads.get() {
+            return Err(StoreError::Corrupt("reads made to fail".into()));
+        }
         let tx = self.conn.unchecked_transaction()?;
         work(&tx)
+    }
+
+    /// Makes every read fail, or read again.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn fail_reads(&self, on: bool) {
+        self.fail_reads.set(on);
     }
 
     /// Settings that do not validate are refused and nothing changes.

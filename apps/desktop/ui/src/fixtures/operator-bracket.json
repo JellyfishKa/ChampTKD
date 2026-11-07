@@ -1,0 +1,290 @@
+{
+  "banner": null,
+  "bout": {
+    "board": {
+      "blue": {
+        "cells": [
+          0,
+          0,
+          0,
+          0,
+          null
+        ],
+        "club": "Южный край",
+        "name": "Образцова Нина",
+        "remarks": 0,
+        "total": null,
+        "warnings": 0
+      },
+      "header": {
+        "category": "Мужчины, 14-15 лет",
+        "mat": 3,
+        "position": {
+          "count": 2,
+          "index": 1,
+          "stage": {
+            "kind": "semifinal"
+          }
+        }
+      },
+      "inBreak": false,
+      "paused": false,
+      "red": {
+        "cells": [
+          0,
+          0,
+          0,
+          0,
+          null
+        ],
+        "club": "Горный край",
+        "name": "Небывалов Илья",
+        "remarks": 0,
+        "total": null,
+        "warnings": 0
+      },
+      "round": {
+        "count": 2,
+        "index": 1,
+        "kind": "Regular"
+      },
+      "screen": "sparring",
+      "time": "2:00",
+      "votes": null,
+      "winner": null
+    },
+    "division": 9,
+    "key": {
+      "Main": {
+        "pair": 0,
+        "round": 2
+      }
+    },
+    "number": 3,
+    "onBoard": false,
+    "phase": "selected"
+  },
+  "canUndo": false,
+  "device": {
+    "kind": "Hardware",
+    "link": {
+      "Connected": {
+        "port": "COM3"
+      }
+    }
+  },
+  "divisions": [
+    {
+      "bouts": 6,
+      "id": 9,
+      "label": "Мужчины, 14-15 лет, Спарринг",
+      "onBoard": false,
+      "played": 2,
+      "scored": false,
+      "selected": true,
+      "state": "Running"
+    }
+  ],
+  "hints": [],
+  "primaryAction": {
+    "action": "showOnBoard"
+  },
+  "prompts": [],
+  "resultsBehind": 0,
+  "ruleTimers": {
+    "active": null,
+    "medicalLeft": {
+      "blue": 180,
+      "red": 180
+    }
+  },
+  "selectedDivision": {
+    "bracket": {
+      "places": [],
+      "rounds": [
+        [
+          {
+            "blue": {
+              "club": "Северная обл.",
+              "name": "Выдумкин Арсений"
+            },
+            "key": {
+              "Main": {
+                "pair": 0,
+                "round": 3
+              }
+            },
+            "number": 1,
+            "position": {
+              "count": 2,
+              "index": 1,
+              "stage": {
+                "kind": "quarterfinal"
+              }
+            },
+            "red": {
+              "club": "Горный край",
+              "name": "Небывалов Илья"
+            },
+            "state": "played",
+            "winner": "Red"
+          },
+          {
+            "blue": null,
+            "key": {
+              "Main": {
+                "pair": 1,
+                "round": 3
+              }
+            },
+            "number": null,
+            "position": null,
+            "red": {
+              "club": "Южный край",
+              "name": "Образцова Нина"
+            },
+            "state": "bye",
+            "winner": null
+          },
+          {
+            "blue": {
+              "club": "Южный край",
+              "name": "Примеров Глеб"
+            },
+            "key": {
+              "Main": {
+                "pair": 2,
+                "round": 3
+              }
+            },
+            "number": 2,
+            "position": {
+              "count": 2,
+              "index": 2,
+              "stage": {
+                "kind": "quarterfinal"
+              }
+            },
+            "red": {
+              "club": "Северная обл.",
+              "name": "Задумкина Вера"
+            },
+            "state": "played",
+            "winner": "Red"
+          },
+          {
+            "blue": null,
+            "key": {
+              "Main": {
+                "pair": 3,
+                "round": 3
+              }
+            },
+            "number": null,
+            "position": null,
+            "red": {
+              "club": "Озёрная обл.",
+              "name": "Сочинёнов Тимур"
+            },
+            "state": "bye",
+            "winner": null
+          }
+        ],
+        [
+          {
+            "blue": {
+              "club": "Южный край",
+              "name": "Образцова Нина"
+            },
+            "key": {
+              "Main": {
+                "pair": 0,
+                "round": 2
+              }
+            },
+            "number": 3,
+            "position": {
+              "count": 2,
+              "index": 1,
+              "stage": {
+                "kind": "semifinal"
+              }
+            },
+            "red": {
+              "club": "Горный край",
+              "name": "Небывалов Илья"
+            },
+            "state": "selected",
+            "winner": null
+          },
+          {
+            "blue": {
+              "club": "Озёрная обл.",
+              "name": "Сочинёнов Тимур"
+            },
+            "key": {
+              "Main": {
+                "pair": 1,
+                "round": 2
+              }
+            },
+            "number": 4,
+            "position": {
+              "count": 2,
+              "index": 2,
+              "stage": {
+                "kind": "semifinal"
+              }
+            },
+            "red": {
+              "club": "Северная обл.",
+              "name": "Задумкина Вера"
+            },
+            "state": "ready",
+            "winner": null
+          }
+        ],
+        [
+          {
+            "blue": null,
+            "key": {
+              "Main": {
+                "pair": 0,
+                "round": 1
+              }
+            },
+            "number": null,
+            "position": {
+              "count": 1,
+              "index": 1,
+              "stage": {
+                "kind": "final"
+              }
+            },
+            "red": null,
+            "state": "waiting",
+            "winner": null
+          }
+        ]
+      ],
+      "thirdPlace": {
+        "blue": null,
+        "key": "ThirdPlace",
+        "number": null,
+        "position": {
+          "count": 1,
+          "index": 1,
+          "stage": {
+            "kind": "thirdPlace"
+          }
+        },
+        "red": null,
+        "state": "waiting",
+        "winner": null
+      }
+    },
+    "id": 9,
+    "label": "Мужчины, 14-15 лет, Спарринг",
+    "scored": null
+  }
+}

@@ -1,0 +1,198 @@
+{
+  "banner": null,
+  "bout": {
+    "board": {
+      "blue": {
+        "cells": [
+          0,
+          0,
+          0,
+          0,
+          null
+        ],
+        "club": "Южный край",
+        "name": "Примеров Глеб",
+        "remarks": 0,
+        "total": null,
+        "warnings": 0
+      },
+      "header": {
+        "category": "Мужчины, 14-15 лет",
+        "mat": 3,
+        "position": {
+          "count": 2,
+          "index": 1,
+          "stage": {
+            "kind": "semifinal"
+          }
+        }
+      },
+      "inBreak": false,
+      "paused": false,
+      "red": {
+        "cells": [
+          0,
+          0,
+          0,
+          0,
+          null
+        ],
+        "club": "Горный край",
+        "name": "Небывалов Илья",
+        "remarks": 0,
+        "total": null,
+        "warnings": 0
+      },
+      "round": {
+        "count": 2,
+        "index": 1,
+        "kind": "Regular"
+      },
+      "screen": "sparring",
+      "time": "2:00",
+      "votes": null,
+      "winner": null
+    },
+    "division": 2,
+    "key": {
+      "Main": {
+        "pair": 0,
+        "round": 2
+      }
+    },
+    "number": 1,
+    "onBoard": false,
+    "phase": "selected"
+  },
+  "canUndo": false,
+  "device": {
+    "kind": "Hardware",
+    "link": {
+      "PortOpenSilent": {
+        "port": "COM3"
+      }
+    }
+  },
+  "divisions": [
+    {
+      "bouts": 1,
+      "id": 1,
+      "label": "Мужчины, 14-15 лет, Спарринг",
+      "onBoard": false,
+      "played": 1,
+      "scored": false,
+      "selected": false,
+      "state": "Finished"
+    },
+    {
+      "bouts": 3,
+      "id": 2,
+      "label": "Мужчины, 14-15 лет, Спарринг",
+      "onBoard": false,
+      "played": 0,
+      "scored": false,
+      "selected": true,
+      "state": "Drawn"
+    }
+  ],
+  "hints": [],
+  "primaryAction": {
+    "action": "showOnBoard"
+  },
+  "prompts": [],
+  "resultsBehind": 0,
+  "ruleTimers": {
+    "active": null,
+    "medicalLeft": {
+      "blue": 180,
+      "red": 180
+    }
+  },
+  "selectedDivision": {
+    "bracket": {
+      "places": [],
+      "rounds": [
+        [
+          {
+            "blue": {
+              "club": "Южный край",
+              "name": "Примеров Глеб"
+            },
+            "key": {
+              "Main": {
+                "pair": 0,
+                "round": 2
+              }
+            },
+            "number": 1,
+            "position": {
+              "count": 2,
+              "index": 1,
+              "stage": {
+                "kind": "semifinal"
+              }
+            },
+            "red": {
+              "club": "Горный край",
+              "name": "Небывалов Илья"
+            },
+            "state": "selected",
+            "winner": null
+          },
+          {
+            "blue": {
+              "club": "Озёрная обл.",
+              "name": "Сочинёнов Тимур"
+            },
+            "key": {
+              "Main": {
+                "pair": 1,
+                "round": 2
+              }
+            },
+            "number": 2,
+            "position": {
+              "count": 2,
+              "index": 2,
+              "stage": {
+                "kind": "semifinal"
+              }
+            },
+            "red": {
+              "club": "Северная обл.",
+              "name": "Выдумкин Арсений"
+            },
+            "state": "ready",
+            "winner": null
+          }
+        ],
+        [
+          {
+            "blue": null,
+            "key": {
+              "Main": {
+                "pair": 0,
+                "round": 1
+              }
+            },
+            "number": null,
+            "position": {
+              "count": 1,
+              "index": 1,
+              "stage": {
+                "kind": "final"
+              }
+            },
+            "red": null,
+            "state": "waiting",
+            "winner": null
+          }
+        ]
+      ],
+      "thirdPlace": null
+    },
+    "id": 2,
+    "label": "Мужчины, 14-15 лет, Спарринг",
+    "scored": null
+  }
+}
