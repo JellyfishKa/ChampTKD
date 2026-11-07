@@ -1,6 +1,13 @@
 import { readdirSync } from "node:fs";
 import { join } from "node:path";
-import type { BoardView, OperatorView } from "./view";
+import {
+  BOARD_SCREENS,
+  FREE_TEXT_FIELDS,
+  KNOWN_KEYS,
+  KNOWN_LITERALS,
+  type BoardView,
+  type OperatorView,
+} from "./view";
 import f_board_leaders from "../fixtures/board-leaders.json";
 import f_board_sparring_break from "../fixtures/board-sparring-break.json";
 import f_board_sparring_confirmed from "../fixtures/board-sparring-confirmed.json";
@@ -111,7 +118,7 @@ const board: Record<string, Widen<BoardView>> = {
   "board-waiting": f_board_waiting,
 };
 
-const SCREENS = ["waiting", "sparring", "tul", "traditional", "teamSparring", "leaders"];
+const SCREENS: readonly string[] = BOARD_SCREENS;
 
 test("every fixture on disk is checked against its type", () => {
   const onDisk = readdirSync(join(__dirname, "..", "fixtures"))
@@ -131,4 +138,39 @@ test("the operator's panel board carries a known screen tag", () => {
   for (const [name, view] of Object.entries(operator)) {
     if (view.bout) expect(SCREENS, name).toContain(view.bout.board.screen);
   }
+});
+
+/** What is wrong in a value: keys view.ts does not know, strings that are no known literal. */
+function problems(value: unknown, field: string, path: string): string[] {
+  if (typeof value === "string") {
+    return FREE_TEXT_FIELDS.has(field) || KNOWN_LITERALS.has(value)
+      ? []
+      : [`${path}: unknown string "${value}"`];
+  }
+  if (Array.isArray(value)) return value.flatMap((v, i) => problems(v, field, `${path}[${i}]`));
+  if (value && typeof value === "object") {
+    return Object.entries(value).flatMap(([k, v]) => [
+      ...(KNOWN_KEYS.has(k) ? [] : [`${path}.${k}: unknown key`]),
+      ...problems(v, k, `${path}.${k}`),
+    ]);
+  }
+  return [];
+}
+
+test("every string and key of every fixture is known to view.ts", () => {
+  for (const [name, view] of Object.entries({ ...operator, ...board })) {
+    expect(problems(view, "", name), name).toEqual([]);
+  }
+});
+
+test("the walk catches an unknown string and an unknown key, also in bout.board", () => {
+  const view = structuredClone(operator["operator-running"]) as unknown as {
+    bout: { board: { winner: string; extraField?: number } };
+  };
+  view.bout.board.winner = "Green";
+  view.bout.board.extraField = 1;
+  expect(problems(view, "", "v")).toEqual([
+    `v.bout.board.winner: unknown string "Green"`,
+    "v.bout.board.extraField: unknown key",
+  ]);
 });

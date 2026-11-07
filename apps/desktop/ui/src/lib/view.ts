@@ -5,7 +5,8 @@
 
 // ---- primitives from champ-core and champ-bout ----
 
-export type Side = "Red" | "Blue";
+export const SIDES = ["Red", "Blue"] as const;
+export type Side = (typeof SIDES)[number];
 export type DivisionId = number;
 export type DivisionEntryId = number;
 export type PromptId = number;
@@ -14,37 +15,25 @@ export type JudgeId = number;
 
 export type BoutKey = { Main: { round: number; pair: number } } | "ThirdPlace";
 
+export const PLACE_UNITS = ["SharedThird", "Eliminated", "Withdrawn"] as const;
 export type Place =
   | { Exact: number }
-  | "SharedThird"
-  | { Range: { from: number; to: number } }
-  | "Eliminated"
-  | "Withdrawn";
+  | (typeof PLACE_UNITS)[number]
+  | { Range: { from: number; to: number } };
 
-export type DivisionState = "Draft" | "Drawn" | "Running" | "Finished";
-export type BoutMode = "Sparring" | "Tul" | "TeamTul" | "TraditionalSparring" | "TeamSparring";
-export type DeviceKind = "Hardware" | "Emulator" | "Manual";
-export type RoundKind = "Regular" | "Extra" | "FirstTechnical";
-export type RuleTimerKind = "NoShow" | "CoachReplacement" | "Medical" | "Equipment";
+export const DIVISION_STATES = ["Draft", "Drawn", "Running", "Finished"] as const;
+export type DivisionState = (typeof DIVISION_STATES)[number];
+export const BOUT_MODES = ["Sparring", "Tul", "TeamTul", "TraditionalSparring", "TeamSparring"] as const;
+export type BoutMode = (typeof BOUT_MODES)[number];
+export const DEVICE_KINDS = ["Hardware", "Emulator", "Manual"] as const;
+export type DeviceKind = (typeof DEVICE_KINDS)[number];
+export const ROUND_KINDS = ["Regular", "Extra", "FirstTechnical"] as const;
+export type RoundKind = (typeof ROUND_KINDS)[number];
+export const RULE_TIMER_KINDS = ["NoShow", "CoachReplacement", "Medical", "Equipment"] as const;
+export type RuleTimerKind = (typeof RULE_TIMER_KINDS)[number];
 
-export type WinBy =
-  | "Votes"
-  | "ExtraRound"
-  | "FirstTechnical"
-  | "Warnings"
-  | "PenaltySum"
-  | "Disqualification"
-  | "NoShow"
-  | "EquipmentNotReplaced"
-  | "CoachNotReplaced"
-  | "MedicalTimeExceeded"
-  | "CannotContinueOpponentAtFault"
-  | "CannotContinueOwnFault"
-  | "BothInjuredOnPoints"
-  | "RefusedOfficials"
-  | "ProtestDecision"
-  | "MatchScore"
-  | "Operator";
+export const WIN_BY = ["Votes", "ExtraRound", "FirstTechnical", "Warnings", "PenaltySum", "Disqualification", "NoShow", "EquipmentNotReplaced", "CoachNotReplaced", "MedicalTimeExceeded", "CannotContinueOpponentAtFault", "CannotContinueOwnFault", "BothInjuredOnPoints", "RefusedOfficials", "ProtestDecision", "MatchScore", "Operator"] as const;
+export type WinBy = (typeof WIN_BY)[number];
 
 export interface Votes {
   red: number;
@@ -89,29 +78,27 @@ export type Prompt =
   | { TeamTallyDiffersFromDevice: { device: TeamTally; computed: TeamTally } }
   | { TulTotalDiffersFromDevice: { judge: JudgeId; device: number; computed: number } };
 
+export const SETUP_ERROR_UNITS = ["RuleSetNeedsSparringMode"] as const;
 export type SetupError =
   | { RoundSecondsOutOfRange: number }
   | { RoundsOutOfRange: number }
   | { BreakSecondsOutOfRange: number }
   | { TeamSparringNeedsFiveRounds: number }
   | { TulsPerMeetingOutOfRange: number }
-  | "RuleSetNeedsSparringMode"
+  | (typeof SETUP_ERROR_UNITS)[number]
   | { TooManyMissingMembers: number };
 
-export type DeviceError =
-  | "NotConnected"
-  | "Unsupported"
-  | "BoutInProgress"
-  | { InvalidSetup: SetupError };
+export const DEVICE_ERROR_UNITS = ["NotConnected", "Unsupported", "BoutInProgress"] as const;
+export type DeviceError = (typeof DEVICE_ERROR_UNITS)[number] | { InvalidSetup: SetupError };
 
 export type SetupDifference =
   | { Mode: { expected_code: string; shown: BoutMode } }
   | { RoundTime: { expected: ClockTime; shown: ClockTime } }
   | { Rounds: { expected: number; shown: number } };
 
+export const LINK_LINE_UNITS = ["Searching", "DriverMissing"] as const;
 export type LinkLine =
-  | "Searching"
-  | "DriverMissing"
+  | (typeof LINK_LINE_UNITS)[number]
   | { PortOpenSilent: { port: string } }
   | { Connected: { port: string } };
 
@@ -120,15 +107,16 @@ export interface DamagedJournal {
   lost_from: number | null;
 }
 
+export const BANNER_UNITS = ["JournalFailed", "LinkLost"] as const;
 export type Banner =
-  | "JournalFailed"
-  | "LinkLost"
+  | (typeof BANNER_UNITS)[number]
   | { DeviceRestarted: { last: BoutState } }
   | { Resumed: { damaged: DamagedJournal | null } }
   | { JournalDamaged: DamagedJournal };
 
+export const HINT_UNITS = ["StaleBoard"] as const;
 export type Hint =
-  | "StaleBoard"
+  | (typeof HINT_UNITS)[number]
   | { SetupNotSent: DeviceError }
   | { SetUpTheBox: SetupDifference[] }
   | { SetTheTime: { from: ClockTime } };
@@ -184,7 +172,8 @@ export interface PairLine {
   blue: PersonLine;
 }
 
-export type TulStage = "ready" | "firstTul" | "secondTul" | "result";
+export const TUL_STAGES = ["ready", "firstTul", "secondTul", "result"] as const;
+export type TulStage = (typeof TUL_STAGES)[number];
 
 export interface TulStageView {
   stage: TulStage;
@@ -193,7 +182,8 @@ export interface TulStageView {
   tuls: number;
 }
 
-export type TraditionalStageView = "ready" | "running" | "ended";
+export const TRADITIONAL_STAGES = ["ready", "running", "ended"] as const;
+export type TraditionalStageView = (typeof TRADITIONAL_STAGES)[number];
 
 export interface FightLine {
   fight: number;
@@ -285,7 +275,8 @@ export interface DivisionRow {
   onBoard: boolean;
 }
 
-export type CellState = "waiting" | "ready" | "selected" | "onBoard" | "played" | "bye";
+export const CELL_STATES = ["waiting", "ready", "selected", "onBoard", "played", "bye"] as const;
+export type CellState = (typeof CELL_STATES)[number];
 
 export interface BracketCell {
   key: BoutKey;
@@ -320,15 +311,8 @@ export interface DivisionDetail {
   scored: ScoredView | null;
 }
 
-export type BoutPhase =
-  | "selected"
-  | "staleBoard"
-  | "ready"
-  | "running"
-  | "paused"
-  | "break"
-  | "tiedWait"
-  | "ended";
+export const BOUT_PHASES = ["selected", "staleBoard", "ready", "running", "paused", "break", "tiedWait", "ended"] as const;
+export type BoutPhase = (typeof BOUT_PHASES)[number];
 
 export interface BoutPanel {
   division: DivisionId;
@@ -452,3 +436,58 @@ export type MatCommand =
   | "TakeOverManually"
   | { SetTime: ClockTime }
   | { DismissPrompt: PromptId };
+
+// ---- what the fixtures may contain (checked by value in `fixtures.test.ts`) ----
+
+/** Tags of the tagged unions; the lists must cover the types (checked below). */
+export const BOARD_SCREENS = ["waiting", "sparring", "tul", "traditional", "teamSparring", "leaders"] as const;
+export const STAGE_KINDS = ["final", "semifinal", "quarterfinal", "fraction", "thirdPlace"] as const;
+export const ACTIONS = ["showOnBoard", "confirmWinner", "nextBout", "setUpBox", "none"] as const;
+
+type Covers<U, L extends readonly unknown[]> = [U] extends [L[number]] ? true : never;
+export const TAG_LISTS_COVER_THE_TYPES: [
+  Covers<BoardView["screen"], typeof BOARD_SCREENS>,
+  Covers<StageView["kind"], typeof STAGE_KINDS>,
+  Covers<PrimaryAction["action"], typeof ACTIONS>,
+] = [true, true, true];
+
+/** Every string of a view that is not free text. */
+export const KNOWN_LITERALS: ReadonlySet<string> = new Set<string>([
+  ...SIDES, ...DIVISION_STATES, ...BOUT_MODES, ...DEVICE_KINDS, ...ROUND_KINDS,
+  ...RULE_TIMER_KINDS, ...WIN_BY, ...TUL_STAGES, ...TRADITIONAL_STAGES, ...CELL_STATES,
+  ...BOUT_PHASES, ...PLACE_UNITS, ...SETUP_ERROR_UNITS, ...DEVICE_ERROR_UNITS,
+  ...LINK_LINE_UNITS, ...BANNER_UNITS, ...HINT_UNITS, ...BOARD_SCREENS, ...STAGE_KINDS,
+  ...ACTIONS, "ThirdPlace",
+]);
+
+/** Fields whose strings are free text: names, clubs, titles, ports, paths, clock faces. */
+export const FREE_TEXT_FIELDS: ReadonlySet<string> = new Set([
+  "name", "club", "category", "tournament", "tulName", "label", "port", "kept", "time", "expected_code",
+]);
+
+/** Every key a view may carry: field names and the variant names of externally tagged enums. */
+export const KNOWN_KEYS: ReadonlySet<string> = new Set([
+  // boards
+  "screen", "tournament", "next", "header", "mat", "category", "position", "stage", "index", "count",
+  "kind", "denominator", "name", "club", "time", "round", "paused", "inBreak", "red", "blue", "votes",
+  "winner", "draw", "team", "tulName", "attempt", "tieBreak", "tuls", "cells", "remarks", "warnings",
+  "total", "fight", "tally", "draws", "fights", "differences", "rows", "rank", "strikesDone",
+  "strikesTotal", "finished", "eliminated", "withdrawn", "inReround",
+  // operator
+  "device", "link", "banner", "resultsBehind", "hints", "divisions", "selectedDivision", "bout",
+  "prompts", "ruleTimers", "primaryAction", "canUndo", "id", "label", "state", "played", "bouts",
+  "scored", "selected", "onBoard", "bracket", "rounds", "thirdPlace", "places", "key", "number",
+  "place", "entrant", "rerounds", "division", "phase", "board", "prompt", "active", "seconds",
+  "medicalLeft", "action", "by", "storedAs", "mode",
+  // externally tagged variants and their fields
+  "Main", "pair", "Exact", "Range", "from", "to", "Connected", "PortOpenSilent", "port",
+  "DeviceRestarted", "Resumed", "JournalDamaged", "last", "damaged", "kept", "lost_from",
+  "SetupNotSent", "SetUpTheBox", "SetTheTime", "InvalidSetup", "Mode", "RoundTime", "Rounds",
+  "expected", "expected_code", "shown", "minutes", "seconds",
+  "RoundSecondsOutOfRange", "RoundsOutOfRange", "BreakSecondsOutOfRange",
+  "TeamSparringNeedsFiveRounds", "TulsPerMeetingOutOfRange", "TooManyMissingMembers",
+  "DisqualifyNow", "ResultDiffersFromDevice", "TrueScoreBelowZero", "TeamTallyDiffersFromDevice",
+  "TulTotalDiffersFromDevice", "side", "judge", "true_points", "device", "computed",
+  // bout state (snake_case)
+  "timer", "points", "round_kind", "flags", "in_break", "main_timer_running", "extra_timer_running",
+]);
