@@ -20,7 +20,8 @@ use champ_core::{
 };
 use champ_mat::recovery::DamagedJournal;
 use champ_mat::{
-    Banner, DeviceSlot, HardwareDevice, Hint, LinkLine, MatCommand, MatError, MatSession,
+    Banner, BoardView, DeviceSlot, HardwareDevice, Hint, LinkLine, MatCommand, MatError,
+    MatSession, PrimaryAction,
 };
 use champ_store::bout_journal;
 use champ_store::{MatState, Store};
@@ -366,6 +367,7 @@ fn select_refused_while_running() {
     let select = |key| MatCommand::SelectBout {
         division: DivisionId(2),
         key,
+        confirmed: false,
     };
     let (other, back) = (select(other_semi), select(first));
     mat.cmd(other.clone()).unwrap();
@@ -374,18 +376,27 @@ fn select_refused_while_running() {
     mat.cmd(MatCommand::ShowOnBoard).unwrap();
     mat.frame(idle());
 
-    // The timer runs: refused.
+    // The timer runs: asked first.
     let mut running = idle();
     running.flags.main_timer_running = true;
     mat.frame(running);
-    assert!(matches!(mat.cmd(other.clone()), Err(MatError::BoutRunning)));
     assert!(matches!(
-        mat.cmd(MatCommand::SelectDivision(DivisionId(1))),
-        Err(MatError::BoutRunning)
+        mat.cmd(other.clone()),
+        Err(MatError::NeedsConfirmation)
     ));
-    // Stopped with points: still refused.
+    assert!(matches!(
+        mat.cmd(MatCommand::SelectDivision {
+            division: DivisionId(1),
+            confirmed: false,
+        }),
+        Err(MatError::NeedsConfirmation)
+    ));
+    // Stopped with points: still asked.
     mat.frame(board([1, 0, 0, 0], [0, 0, 0, 0], false));
-    assert!(matches!(mat.cmd(other.clone()), Err(MatError::BoutRunning)));
+    assert!(matches!(
+        mat.cmd(other.clone()),
+        Err(MatError::NeedsConfirmation)
+    ));
     assert!(mat.session.on_board().is_some());
     // Cancelled, the operator may go.
     mat.cmd(MatCommand::UndoResult { confirmed: true }).unwrap();
@@ -430,8 +441,14 @@ fn an_unresolved_tul_tie_counts_as_a_bout_in_progress() {
     assert!(journal.derived_tul().unwrap().another_tul_due);
     assert!(!journal.last_state().unwrap().flags.main_timer_running);
     assert!(matches!(
-        session.handle(MatCommand::SelectDivision(DivisionId(7)), at(3_000)),
-        Err(MatError::BoutRunning)
+        session.handle(
+            MatCommand::SelectDivision {
+                division: DivisionId(7),
+                confirmed: false,
+            },
+            at(3_000)
+        ),
+        Err(MatError::NeedsConfirmation)
     ));
 }
 
@@ -750,6 +767,222 @@ fn two_tul_meeting_records_each_performance() {
     assert_eq!(bout.attempts.len(), 2);
     assert_eq!(bout.winner, Some(champ_core::Side::Red));
     assert_eq!(session.store().load_outbox().unwrap().len(), 2);
+}
+
+fn tul_press(session: &mut MatSession, judge: u8, performer: Side, ms: i64) {
+    session
+        .handle(
+            MatCommand::Press(Input::Judge {
+                judge: JudgeId::new(judge).unwrap(),
+                button: JudgeButton::Tul {
+                    performer,
+                    button: champ_bout::TulButton::B1,
+                },
+            }),
+            at(ms),
+        )
+        .unwrap();
+    session.pump(at(ms));
+}
+
+/// A traditional division of one pair on the emulator, on the board.
+fn traditional_on_the_board() -> (MatSession, TempDir) {
+    let mut store = Store::open_in_memory().unwrap();
+    let entrants = ids(600, 2);
+    let mut d = division(6, 1, Discipline::Traditional, &entrants);
+    d.mode = champ_core::Mode::Pair;
+    save(&mut store, &d, &drawn(&entrants));
+    // A second division to go to.
+    let others = ids(800, 2);
+    let mut other = division(8, 2, Discipline::Traditional, &others);
+    other.mode = champ_core::Mode::Pair;
+    save(&mut store, &other, &drawn(&others));
+    let setup =
+        BoutSetup::sparring(ROUND_PRESETS[0]).with_mode(champ_bout::Mode::TraditionalSparring);
+    let (mut session, dir) = open_emulator(store, setup);
+    session.handle(MatCommand::ShowOnBoard, at(10)).unwrap();
+    session.pump(at(10));
+    (session, dir)
+}
+
+fn offers_a_winner(session: &MatSession) -> bool {
+    let board_winner = match session.board_view() {
+        BoardView::Traditional { winner, .. } => winner,
+        other => panic!("a traditional board, got {other:?}"),
+    };
+    let offered = matches!(
+        session.operator_view().primary_action,
+        PrimaryAction::ConfirmWinner { .. }
+    );
+    assert_eq!(offered, board_winner.is_some());
+    offered
+}
+
+/// Red's run of 1:05 from `from` ms, judge 4 taking 0.5 from Red, and Blue's start 4 s after it with
+/// three judges taking 0.5 from Blue.
+fn red_run_then_blue_start(session: &mut MatSession, from: i64) {
+    tk(session, TkButton::Start, from);
+    tul_press(session, 4, Side::Red, from + 1_000);
+    session.pump(at(from + 65_000));
+    tk(session, TkButton::Stop, from + 65_000);
+    assert!(!offers_a_winner(session), "Blue has not run");
+    tk(session, TkButton::Start, from + 69_000);
+    for judge in 1..=3 {
+        tul_press(session, judge, Side::Blue, from + 70_000 + i64::from(judge));
+    }
+}
+
+#[test]
+fn a_traditional_bout_of_two_valid_runs_is_confirmed() {
+    let (mut session, _dir) = traditional_on_the_board();
+    red_run_then_blue_start(&mut session, 1_000);
+    assert!(!offers_a_winner(&session));
+    session.pump(at(135_000));
+    tk(&mut session, TkButton::Stop, 135_000);
+    let journal = session.journal().unwrap();
+    assert_eq!(journal.derived_tul().unwrap().winner, Some(Side::Red));
+    assert!(offers_a_winner(&session));
+    assert!(matches!(
+        session.operator_view().primary_action,
+        PrimaryAction::ConfirmWinner {
+            winner: Side::Red,
+            by: WinBy::Votes,
+            ..
+        }
+    ));
+    session
+        .handle(confirm(Side::Red, WinBy::Votes), at(136_000))
+        .unwrap();
+    let b = bracket_of(&session, 6);
+    let bout = b.bout(FINAL).unwrap();
+    assert_eq!(bout.attempts.len(), 1);
+    assert_eq!(bout.winner, Some(champ_core::Side::Red));
+    assert_eq!(session.store().load_outbox().unwrap().len(), 1);
+}
+
+#[test]
+fn a_pause_in_blues_run_after_a_minute_offers_no_winner() {
+    let (mut session, _dir) = traditional_on_the_board();
+    red_run_then_blue_start(&mut session, 1_000);
+    session.pump(at(132_000));
+    tk(&mut session, TkButton::Pause, 132_000);
+    session.pump(at(140_000));
+    let journal = session.journal().unwrap();
+    assert!(!journal.last_state().unwrap().flags.main_timer_running);
+    assert_eq!(journal.derived_tul().unwrap().winner, None);
+    assert!(!offers_a_winner(&session));
+}
+
+#[test]
+fn an_abort_in_blues_run_after_a_minute_offers_no_winner() {
+    let (mut session, _dir) = traditional_on_the_board();
+    red_run_then_blue_start(&mut session, 1_000);
+    session.pump(at(132_000));
+    tk(&mut session, TkButton::RoundAbort, 132_000);
+    session.pump(at(140_000));
+    assert_eq!(
+        session.journal().unwrap().derived_tul().unwrap().winner,
+        None
+    );
+    assert!(!offers_a_winner(&session));
+    // Blue runs again, and its stop decides.
+    tk(&mut session, TkButton::Start, 141_000);
+    session.pump(at(206_000));
+    tk(&mut session, TkButton::Stop, 206_000);
+    assert!(offers_a_winner(&session));
+}
+
+#[test]
+fn an_abort_in_reds_run_after_a_minute_and_reds_repeat_offer_no_winner() {
+    let (mut session, _dir) = traditional_on_the_board();
+    tk(&mut session, TkButton::Start, 1_000);
+    tul_press(&mut session, 4, Side::Red, 2_000);
+    session.pump(at(63_000));
+    tk(&mut session, TkButton::RoundAbort, 63_000);
+    // Red again, with the deduction standing.
+    tk(&mut session, TkButton::Start, 66_000);
+    session.pump(at(131_000));
+    tk(&mut session, TkButton::Stop, 131_000);
+    assert_eq!(
+        session.journal().unwrap().derived_tul().unwrap().winner,
+        None
+    );
+    assert!(!offers_a_winner(&session), "Blue has not run");
+    tk(&mut session, TkButton::Start, 135_000);
+    for judge in 1..=3 {
+        tul_press(&mut session, judge, Side::Blue, 136_000 + i64::from(judge));
+    }
+    session.pump(at(200_000));
+    tk(&mut session, TkButton::Stop, 200_000);
+    assert!(offers_a_winner(&session));
+}
+
+#[test]
+fn reds_run_on_an_untouched_board_asks_before_the_bout_leaves() {
+    let (mut session, _dir) = traditional_on_the_board();
+    tk(&mut session, TkButton::Start, 1_000);
+    session.pump(at(66_000));
+    tk(&mut session, TkButton::Stop, 66_000);
+    session.pump(at(70_000));
+    let state = session.journal().unwrap().last_state().unwrap().clone();
+    assert_eq!(
+        (state.timer, state.red.points, state.blue.points),
+        (champ_bout::ClockTime::ZERO, [100; 5], [100; 5]),
+        "the board reads idle"
+    );
+    assert!(matches!(
+        session.handle(
+            MatCommand::SelectDivision {
+                division: DivisionId(8),
+                confirmed: false,
+            },
+            at(71_000)
+        ),
+        Err(MatError::NeedsConfirmation)
+    ));
+    assert!(session.on_board().is_some());
+    // Confirmed, the bout leaves the board, its journal closed with the cancellation.
+    let path = session.journal_path().unwrap().to_path_buf();
+    session
+        .handle(
+            MatCommand::SelectDivision {
+                division: DivisionId(8),
+                confirmed: true,
+            },
+            at(72_000),
+        )
+        .unwrap();
+    assert_eq!(session.on_board(), None);
+    assert_eq!(session.selected().map(|(d, _)| d), Some(DivisionId(8)));
+    assert_eq!(
+        records(&path).last(),
+        Some(&RecordBody::Operator(OperatorAction::ResultCancelled))
+    );
+}
+
+#[test]
+fn a_red_run_with_nothing_taken_holds_the_winner_for_the_operator() {
+    let (mut session, _dir) = traditional_on_the_board();
+    tk(&mut session, TkButton::Start, 1_000);
+    session.pump(at(66_000));
+    tk(&mut session, TkButton::Stop, 66_000);
+    tk(&mut session, TkButton::Start, 70_000);
+    for judge in 1..=3 {
+        tul_press(&mut session, judge, Side::Blue, 71_000 + i64::from(judge));
+    }
+    session.pump(at(135_000));
+    tk(&mut session, TkButton::Stop, 135_000);
+    assert!(!offers_a_winner(&session));
+    assert!(session
+        .prompts()
+        .iter()
+        .any(|p| p.prompt == champ_bout::Prompt::TraditionalWinnerHeld { winner: Side::Red }));
+    // The operator's own confirmation still stands on the cards.
+    session
+        .handle(confirm(Side::Red, WinBy::Votes), at(136_000))
+        .unwrap();
+    let b = bracket_of(&session, 6);
+    assert_eq!(b.bout(FINAL).unwrap().winner, Some(champ_core::Side::Red));
 }
 
 // ---- a team match with an extra bout ----
@@ -1258,6 +1491,7 @@ fn nothing_to_take_back_writes_no_cancellation_row() {
     mat.cmd(MatCommand::SelectBout {
         division: DivisionId(8),
         key: FINAL,
+        confirmed: false,
     })
     .unwrap();
     mat.cmd(MatCommand::ReopenBout {

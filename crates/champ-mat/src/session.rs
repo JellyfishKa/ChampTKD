@@ -32,10 +32,17 @@ const JOURNAL_RETRY_MILLIS: i64 = 1_000;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum MatCommand {
-    SelectDivision(DivisionId),
+    /// While the bout on the board was played, refused with `NeedsConfirmation` unless `confirmed`;
+    /// confirmed, the bout leaves the board with `ResultCancelled` in its journal, as `UndoResult` does.
+    /// The operator is never held on a bout. The same holds for `SelectBout`.
+    SelectDivision {
+        division: DivisionId,
+        confirmed: bool,
+    },
     SelectBout {
         division: DivisionId,
         key: BoutKey,
+        confirmed: bool,
     },
     ShowOnBoard,
     ConfirmResult {
@@ -242,7 +249,8 @@ impl OnBoard {
         self.write(record);
     }
 
-    /// Timer running, anything on the cards, or a tul tie not yet resolved.
+    /// Timer running, anything on the cards, a tul tie not yet resolved, or a traditional run ended
+    /// on a board that reads idle (nothing taken from anyone).
     fn played(&self) -> bool {
         let Some(state) = self.journal.last_state() else {
             return false;
@@ -251,7 +259,7 @@ impl OnBoard {
             || self
                 .journal
                 .derived_tul()
-                .is_some_and(|m| m.another_tul_due)
+                .is_some_and(|m| m.another_tul_due || m.runs_ended > 0)
     }
 }
 
@@ -531,11 +539,18 @@ impl MatSession {
 
     fn apply(&mut self, cmd: MatCommand, now: UnixMillis) -> Result<(), MatError> {
         match cmd {
-            MatCommand::SelectDivision(division) => {
+            MatCommand::SelectDivision {
+                division,
+                confirmed,
+            } => {
                 let key = self.next_bout_of(division)?;
-                self.select(division, key)
+                self.select(division, key, confirmed, now)
             }
-            MatCommand::SelectBout { division, key } => self.select(division, Some(key)),
+            MatCommand::SelectBout {
+                division,
+                key,
+                confirmed,
+            } => self.select(division, Some(key), confirmed, now),
             MatCommand::ShowOnBoard => self.show_on_board(now),
             MatCommand::ConfirmResult { winner, by } => self.confirm(winner, by, now),
             MatCommand::UndoResult { confirmed } => {
@@ -814,13 +829,28 @@ impl MatSession {
         Ok(())
     }
 
-    fn select(&mut self, division: DivisionId, key: Option<BoutKey>) -> Result<(), MatError> {
+    fn select(
+        &mut self,
+        division: DivisionId,
+        key: Option<BoutKey>,
+        confirmed: bool,
+        now: UnixMillis,
+    ) -> Result<(), MatError> {
         if let (Some(board), Some(key)) = (&self.board, key) {
             if board.division == division && board.key == key {
                 return Ok(());
             }
         }
-        self.leave_board()?;
+        match &mut self.board {
+            Some(board) if board.played() => {
+                if !confirmed {
+                    return Err(MatError::NeedsConfirmation);
+                }
+                board.record_operator(now, OperatorAction::ResultCancelled);
+                self.drop_board()?;
+            }
+            _ => self.leave_board()?,
+        }
         self.set_selected(division, key);
         Ok(())
     }

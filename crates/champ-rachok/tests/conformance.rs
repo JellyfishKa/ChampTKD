@@ -478,43 +478,95 @@ fn team_flow_comes_back_the_same() {
     assert_conforms(team_scenario());
 }
 
-/// A known gap, not a target; it goes to a recording with the owner. Two valid runs tied on the votes,
-/// 0-4-1. `traditional_attempts` concludes only on a side out of time, so neither the engine's states
-/// nor the tracker's say another tul is due, and neither has a winner, while the engine waits for it.
-/// After `Stop` the engine stands at round 2, ready; the tracker reads a new meeting, attempt 1 on a
-/// fresh board, not in progress. A frame cannot tell this board from a clear of a run left unfinished
-/// (05-trad 198.1), which keeps the number.
+/// One team's valid run: `Start`, the 0.5 presses of judges `judges` on `deducted`, 1:05, `Stop`.
+fn valid_run(judges: &[u8], deducted: Side) -> Vec<Step> {
+    let mut steps = vec![tk(TkButton::Start)];
+    steps.extend(
+        judges
+            .iter()
+            .map(|j| tul_press(*j, deducted, TulButton::B1)),
+    );
+    steps.extend([wait(65), tk(TkButton::Stop), wait(3)]);
+    steps
+}
+
+/// Red's run, then Blue's.
+fn both_runs(red: Vec<Step>, blue: Vec<Step>) -> Vec<Step> {
+    red.into_iter().chain(blue).collect()
+}
+
 #[test]
-fn a_tie_on_the_votes_of_two_valid_runs_reads_as_a_new_meeting() {
+fn derived_two_valid_runs_decide_as_the_engine_does() {
+    let m = assert_meeting_agrees(
+        traditional_scenario().setup,
+        vec![
+            valid_run(&[4], Side::Red),
+            valid_run(&[1, 2, 3], Side::Blue),
+        ],
+    );
+    assert_eq!(m.winner, Some(Side::Red));
+    assert_eq!(m.attempts[0].votes, votes(3, 1, 1));
+}
+
+/// A round abort at 1:02 in Red's run and `Start` at once, inside the tracker's blink window: the
+/// tracker's states show the aborted clock running and then the `Start`'s 0:00 stopped, with no all-zero
+/// board between, so no run ended there. Red's repeat is one run, and nothing is offered on either side.
+#[test]
+fn an_abort_and_a_quick_start_end_no_run() {
     let mut run = Conformance::new(traditional_scenario().setup);
     let setup = run.emulator.engine().setup().clone();
     run.play(&[
         tk(TkButton::Start),
-        wait(65),
-        tul_press(1, Side::Red, TulButton::B1),
-        tk(TkButton::Stop),
-        wait(3),
+        tul_press(4, Side::Red, TulButton::B1),
+        wait(62),
+        tk(TkButton::RoundAbort),
         tk(TkButton::Start),
         wait(65),
         tk(TkButton::Stop),
         wait(3),
     ]);
+    assert_eq!(run.emulator.engine().outcome(), None);
+    for states in [run.engine_states.clone(), run.tracker_states()] {
+        let m = derive_tul(&setup, &states);
+        assert_eq!(m.runs_ended, 1);
+        assert_eq!(m.winner, None);
+        assert!(!m.another_tul_due);
+    }
+}
+
+/// Two valid runs tied on the votes, 0-4-1: another attempt is due on both numberings. After `Stop` the
+/// engine stands at round 2, ready, and so does the tracker, with the bout in progress; the redo decides
+/// alone on both. States are compared throughout.
+#[test]
+fn a_tie_on_the_votes_of_two_valid_runs_asks_for_another_attempt() {
+    let mut run = Conformance::new(traditional_scenario().setup);
+    run.compare_states = true;
+    let setup = run.emulator.engine().setup().clone();
+    run.play(&both_runs(
+        valid_run(&[1], Side::Red),
+        valid_run(&[], Side::Blue),
+    ));
     assert_eq!(run.emulator.phase(), Phase::Awaiting(Awaiting::AnotherTul));
     assert_eq!(run.emulator.engine().state().votes, votes(0, 4, 1));
-    for states in [run.engine_states.clone(), run.tracker_states()] {
-        let meeting = derive_tul(&setup, &states);
-        assert_eq!(meeting.winner, None);
-        assert!(!meeting.another_tul_due);
-    }
+    let m = meeting_agrees(&run, &setup);
+    assert!(m.another_tul_due);
 
     run.play(&[tk(TkButton::Stop), wait(3)]);
     assert_eq!(run.emulator.phase(), Phase::Ready);
     assert_eq!(run.emulator.engine().state().round, 2);
-    assert_eq!(run.tracker.state().unwrap().round, 1);
-    assert!(!run.tracker.bout_in_progress());
-    let meeting = derive_tul(&setup, &run.tracker_states());
-    let last = meeting.attempts.last().unwrap();
-    assert_eq!((last.number, last.votes), (1, votes(0, 5, 0)));
+    assert_eq!(run.tracker.state().unwrap().round, 2);
+    assert!(run.tracker.bout_in_progress());
+    for states in [run.engine_states.clone(), run.tracker_states()] {
+        assert!(derive_tul(&setup, &states).another_tul_due);
+    }
+
+    run.play(&both_runs(
+        valid_run(&[4], Side::Red),
+        valid_run(&[1, 2, 3], Side::Blue),
+    ));
+    let m = meeting_agrees(&run, &setup);
+    assert_eq!(m.winner, Some(Side::Red));
+    assert_eq!(m.attempts.len(), 2);
 }
 
 // ---- `derive_tul` reads the engine's numbering and the tracker's alike ----

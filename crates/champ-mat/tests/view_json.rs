@@ -742,7 +742,10 @@ fn primary_action_follows_the_bout() {
     assert_eq!(action(&mat), PrimaryAction::ShowOnBoard);
 
     // A finished division chosen while another has bouts: the next bout is offered.
-    mat.cmd(MatCommand::SelectDivision(DivisionId(1)));
+    mat.cmd(MatCommand::SelectDivision {
+        division: DivisionId(1),
+        confirmed: false,
+    });
     let PrimaryAction::NextBout { division, .. } = action(&mat) else {
         panic!("next bout, got {:?}", action(&mat));
     };
@@ -1224,7 +1227,10 @@ fn fixtures() -> Vec<(&'static str, Value)> {
     out.push(("board-traditional", mat.board_json()));
 
     let mut mat = Mat::open(scored_store());
-    mat.cmd(MatCommand::SelectDivision(DivisionId(8)));
+    mat.cmd(MatCommand::SelectDivision {
+        division: DivisionId(8),
+        confirmed: false,
+    });
     out.push(("board-leaders", mat.board_json()));
     out.push(("operator-scored", mat.operator_json()));
 

@@ -265,7 +265,8 @@ impl Engine {
         self.break_left
     }
 
-    /// Emits one `StateChanged` when the input changed `state`, none otherwise.
+    /// Emits one `StateChanged` when the input changed `state`, none otherwise. A traditional stop by a
+    /// press emits the all-zero board it passes through first (`traditional::passing_board`).
     pub fn apply(&mut self, input: Input) -> Vec<Output> {
         let before = self.state.clone();
         let mut out = Vec::new();
@@ -760,6 +761,10 @@ impl Engine {
 
     fn on_round_abort(&mut self) -> Result<(), IgnoreReason> {
         match self.phase {
+            Phase::Running if self.state.mode == Mode::TraditionalSparring => {
+                traditional::abort(self);
+                Ok(())
+            }
             Phase::Running => {
                 timer::to_ready(self);
                 Ok(())
