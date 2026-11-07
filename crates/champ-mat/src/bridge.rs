@@ -1,11 +1,15 @@
 //! The journal's results as the bracket's attempts: what a finished bout writes into the bracket.
 
-use champ_bout::{Journal, Outcome, RoundKind, Votes, WinBy};
+use champ_bout::{decide, Journal, Outcome, RoundKind, Votes, WinBy, TEAM_EXTRA_BOUT_ROUND};
 use champ_core::{
     Attempt, AttemptOutcome, AttemptScores, EntryId, JudgeTotal, JudgeTulScore, SideStats,
-    SparringScores, TeamBout, TeamBoutResult, Tenths, TulName, TulPass, TulPassKind, TulScore,
-    TulSelection, VoteTally, WinMethod,
+    SparringScores, TeamBout, TeamBoutResult, TeamExtraBout, TeamExtraResult, Tenths, TulName,
+    TulPass, TulPassKind, TulScore, TulSelection, VoteTally, WinMethod,
 };
+
+/// The number the first technique after a tied extra bout takes among a team match's extra
+/// records: the one after the extra bout's.
+pub const TEAM_FIRST_TECHNIQUE_SEQ: u8 = TEAM_EXTRA_BOUT_ROUND + 1;
 
 pub fn core_side(s: champ_bout::Side) -> champ_core::Side {
     match s {
@@ -183,6 +187,50 @@ pub fn team_bout(
     })
 }
 
+/// The extra bout of a team match as `record_team_extra` takes it, with the fighters the coaches
+/// chose: fight `TEAM_EXTRA_BOUT_ROUND` by its votes, counted from the cards. When those votes tie
+/// and the match has a winner, the first technique decided it: a second record,
+/// `TEAM_FIRST_TECHNIQUE_SEQ`, won by the match's winner. An extra bout not closed in the journal
+/// is an error.
+pub fn team_extra_bouts(
+    red_fighter: EntryId,
+    blue_fighter: EntryId,
+    j: &Journal,
+) -> Result<Vec<TeamExtraBout>, BridgeError> {
+    let not_closed = BridgeError::FightNotClosed(TEAM_EXTRA_BOUT_ROUND);
+    let m = j.derived_team_match().ok_or(not_closed)?;
+    let at = m
+        .fight_numbers
+        .iter()
+        .rposition(|&n| n == TEAM_EXTRA_BOUT_ROUND)
+        .ok_or(not_closed)?;
+    let votes = *m.fight_votes.get(at).ok_or(not_closed)?;
+    let record = |seq, result| TeamExtraBout {
+        seq,
+        red_fighter,
+        blue_fighter,
+        result,
+    };
+    let mut out = vec![record(
+        TEAM_EXTRA_BOUT_ROUND,
+        TeamExtraResult::Votes {
+            judges: Vec::new(),
+            red: SideStats::default(),
+            blue: SideStats::default(),
+            tally: tally_of(votes),
+        },
+    )];
+    if let (None, Some(winner)) = (decide(votes), m.winner) {
+        out.push(record(
+            TEAM_FIRST_TECHNIQUE_SEQ,
+            TeamExtraResult::FirstTechnique {
+                winner: core_side(winner),
+            },
+        ));
+    }
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -321,6 +369,37 @@ mod tests {
         assert_eq!(scores.judges[0], JudgeTotal { red: 0, blue: 0 });
         assert_eq!(scores.tally.blue, 4);
         assert_recomputes(&scores);
+    }
+
+    #[test]
+    fn full_light_with_once_stores_what_core_counts_with_once() {
+        // Red 2 on judge 1, six remarks: under `Once` judge 1 stays Red's.
+        let mut s = BoutState::blank(Mode::Sparring);
+        s.red.points[0] = 2;
+        s.red.remarks = 6;
+        s.timer = ClockTime::from_seconds(30);
+        let setup = BoutSetup::sparring(ROUND_PRESETS[0])
+            .with_rules(champ_bout::RuleSet::FullLight)
+            .with_remark_deduction(champ_bout::RemarkDeduction::Once);
+        let scores = scores_of(&journal(setup, vec![s]));
+        assert_eq!(
+            scores.tally,
+            VoteTally {
+                red: 1,
+                blue: 3,
+                tie: 0
+            }
+        );
+        assert_eq!(
+            champ_core::sparring_tally(
+                &scores.judges,
+                scores.red,
+                scores.blue,
+                champ_core::SparringVariant::FullLight,
+                champ_core::FlRemarkDeduction::Once,
+            ),
+            scores.tally
+        );
     }
 
     #[test]
@@ -506,6 +585,89 @@ mod tests {
         );
         let second = team_bout(2, None, None, &j).unwrap();
         assert_eq!(tally_of_bout(&second).blue, 3);
+    }
+
+    /// Five fights at two votes apiece: the match is level and goes to the extra bout.
+    fn level_match() -> Vec<BoutState> {
+        (1..=5)
+            .map(|round| fight(round, [1, 1, 0, 0], [0, 0, 1, 1], (0, 0)))
+            .collect()
+    }
+
+    fn started_team_final(j: &Journal) -> Bracket {
+        let mut b = two_entrants();
+        b.start_team_match(FINAL, None, None, 0, 0, 0).unwrap();
+        for seq in 1..=5 {
+            b.record_team_bout(FINAL, team_bout(seq, None, None, j).unwrap())
+                .unwrap();
+        }
+        assert!(matches!(
+            b.team_match_status(FINAL).unwrap(),
+            champ_core::TeamMatchStatus::NeedsExtraBout { .. }
+        ));
+        b
+    }
+
+    #[test]
+    fn the_extra_bout_of_a_team_match_decides_it_through_record_team_extra() {
+        let mut frames = level_match();
+        frames.push(fight(6, [1, 1, 1, 0], [0, 0, 0, 1], (0, 0)));
+        let j = team_journal(frames);
+        let extra = team_extra_bouts(EntryId(3), EntryId(8), &j).unwrap();
+        assert_eq!(extra.len(), 1);
+        assert_eq!(extra[0].seq, TEAM_EXTRA_BOUT_ROUND);
+        assert_eq!(
+            (extra[0].red_fighter, extra[0].blue_fighter),
+            (EntryId(3), EntryId(8))
+        );
+        let mut b = started_team_final(&j);
+        let status = b.record_team_extra(FINAL, extra[0].clone()).unwrap();
+        assert!(matches!(
+            status,
+            champ_core::TeamMatchStatus::Decided {
+                side: champ_core::Side::Red,
+                method: WinMethod::TeamExtraBout,
+                ..
+            }
+        ));
+        assert_eq!(b.bout(FINAL).unwrap().winner, Some(champ_core::Side::Red));
+    }
+
+    #[test]
+    fn a_tied_extra_bout_is_followed_by_the_first_technique() {
+        let mut frames = level_match();
+        frames.push(fight(6, [1, 1, 0, 0], [0, 0, 1, 1], (0, 0)));
+        let mut action = fight(6, [0; 4], [0; 4], (0, 0));
+        action.round_kind = RoundKind::FirstTechnical;
+        action.round = 0;
+        frames.push(action.clone());
+        let mut scored = action;
+        scored.blue.points[..2].copy_from_slice(&[1, 1]);
+        frames.push(scored);
+        let j = team_journal(frames);
+        assert_eq!(
+            j.derived_team_match().unwrap().winner,
+            Some(champ_bout::Side::Blue)
+        );
+        let extra = team_extra_bouts(EntryId(3), EntryId(8), &j).unwrap();
+        assert_eq!(
+            extra.iter().map(|e| e.seq).collect::<Vec<_>>(),
+            vec![TEAM_EXTRA_BOUT_ROUND, TEAM_FIRST_TECHNIQUE_SEQ]
+        );
+        let mut b = started_team_final(&j);
+        for record in extra {
+            b.record_team_extra(FINAL, record).unwrap();
+        }
+        assert_eq!(b.bout(FINAL).unwrap().winner, Some(champ_core::Side::Blue));
+    }
+
+    #[test]
+    fn an_extra_bout_not_closed_is_an_error() {
+        let j = team_journal(level_match());
+        assert_eq!(
+            team_extra_bouts(EntryId(3), EntryId(8), &j),
+            Err(BridgeError::FightNotClosed(TEAM_EXTRA_BOUT_ROUND))
+        );
     }
 
     /// An engine driven by inputs, its boards written to a journal as the app does.

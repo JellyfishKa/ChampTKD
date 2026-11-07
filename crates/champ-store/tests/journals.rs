@@ -360,12 +360,12 @@ fn version_one_file(path: &Path) {
 
 #[test]
 fn version_one_file_upgrades_in_place() {
-    assert_eq!(SCHEMA_VERSION, 2);
+    assert_eq!(SCHEMA_VERSION, 3);
     let (_dir, path) = temp_db();
     version_one_file(&path);
 
     let store = Store::open(&path).unwrap();
-    assert_eq!(store.schema_version().unwrap(), 2);
+    assert_eq!(store.schema_version().unwrap(), 3);
     let entries = store.load_entries().unwrap();
     assert_eq!(entries.len(), 1);
     assert_eq!(entries[0].full_name, "Ёлкина  Анна ");
@@ -384,7 +384,7 @@ fn version_one_file_upgrades_in_place() {
 
     // A second open has nothing left to run.
     let again = Store::open(&path).unwrap();
-    assert_eq!(again.schema_version().unwrap(), 2);
+    assert_eq!(again.schema_version().unwrap(), 3);
     assert_eq!(again.load_entries().unwrap().len(), 1);
 }
 

@@ -6,8 +6,9 @@ use crate::rules::{
     derive, derive_team_match, derive_tul, DerivedResult, TeamMatchResult, TulMeeting,
 };
 use crate::{
-    effective, BoutSetup, BoutState, Change, ClockTime, DeviceRaw, JudgeId, LinkEvent,
-    ManualAction, Mode, RoundKind, Side, SideState, SoundCue, StateDiff, WinBy, VOTING_JUDGES,
+    effective, effective_in, BoutSetup, BoutState, Change, ClockTime, DeviceRaw, JudgeId,
+    LinkEvent, ManualAction, Mode, RoundKind, Side, SideState, SoundCue, StateDiff, WinBy,
+    VOTING_JUDGES,
 };
 
 /// Milliseconds since the Unix epoch; supplied by the caller, never read here.
@@ -170,8 +171,8 @@ impl Journal {
                     time: state.timer,
                     red: state.red,
                     blue: state.blue,
-                    red_total: total(state, &state.red),
-                    blue_total: total(state, &state.blue),
+                    red_total: total(self.setup(), state, &state.red),
+                    blue_total: total(self.setup(), state, &state.blue),
                     changes: diff.changes.clone(),
                 });
             }
@@ -237,9 +238,9 @@ impl Journal {
     }
 }
 
-/// Sparring modes: the sum of the effective points of judges 1-4. Tul-like modes: the sum of
-/// all five judges' tenths, shown but never deciding.
-fn total(state: &BoutState, side: &SideState) -> i16 {
+/// Sparring modes: the sum of the effective points of judges 1-4, under the setup's rules when
+/// there is one. Tul-like modes: the sum of all five judges' tenths, shown but never deciding.
+fn total(setup: Option<&BoutSetup>, state: &BoutState, side: &SideState) -> i16 {
     if state.mode.is_tul_like() {
         JudgeId::ALL
             .iter()
@@ -248,7 +249,13 @@ fn total(state: &BoutState, side: &SideState) -> i16 {
     } else {
         VOTING_JUDGES
             .iter()
-            .map(|j| effective(side.points[j.index()], side.remarks, side.warnings))
+            .map(|j| {
+                let points = side.points[j.index()];
+                match setup {
+                    Some(setup) => effective_in(setup, points, side.remarks, side.warnings),
+                    None => effective(points, side.remarks, side.warnings),
+                }
+            })
             .sum()
     }
 }

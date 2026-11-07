@@ -10,7 +10,7 @@ use crate::guesses::{
 };
 use crate::penalties::{
     disqualification_reason, disqualification_winner, effective, penalty_disqualifies,
-    votes_on_disqualification,
+    penalty_points, votes_on_disqualification,
 };
 use crate::setup::BoutSetup;
 use crate::team::{
@@ -191,7 +191,7 @@ fn current_period(setup: &BoutSetup, storage: DevicePointStorage, states: &[Bout
             let deduction = if last.round_kind == RoundKind::FirstTechnical {
                 0
             } else {
-                effective(0, remarks, warnings)
+                -penalty_points(setup.rules, setup.remark_deduction, remarks, warnings)
             };
             let pressed = pressed_points(storage, period, side, judge);
             result.raw_points[side.index()][judge.index()] =

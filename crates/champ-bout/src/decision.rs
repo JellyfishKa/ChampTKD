@@ -9,10 +9,10 @@ use crate::guesses::{
 };
 use crate::input::Output;
 use crate::penalties::{
-    disqualification_reason, disqualification_winner, disqualify, effective, penalty_disqualifies,
-    votes_on_disqualification,
+    disqualification_reason, disqualification_winner, disqualify, penalty_disqualifies,
+    penalty_points, votes_on_disqualification, RemarkDeduction,
 };
-use crate::setup::EXTRA_ROUND_SECONDS;
+use crate::setup::{RuleSet, EXTRA_ROUND_SECONDS};
 use crate::team;
 use crate::tul;
 use crate::types::{
@@ -38,14 +38,25 @@ pub(crate) const FIRST_TECHNICAL_ROUND_NUMBERS: [u8; 2] = [9, 0];
 /// device's own comparison floors at 0 (03-sparring-5: one and two warnings on 0:0 still read 0-4-0);
 /// the rules table is the owner's and stays as it is.
 pub fn votes(state: &BoutState) -> Votes {
+    votes_with(state, RuleSet::Standard, RemarkDeduction::EachTime)
+}
+
+/// `votes` with the remarks counted as `rules` and `deduction` say.
+pub fn votes_with(state: &BoutState, rules: RuleSet, deduction: RemarkDeduction) -> Votes {
     votes_by(|side, judge| {
         let s = state.side(side);
+        let points = i16::from(s.points[judge.index()]);
         if state.round_kind == RoundKind::FirstTechnical {
-            i16::from(s.points[judge.index()])
+            points
         } else {
-            effective(s.points[judge.index()], s.remarks, s.warnings)
+            points - penalty_points(rules, deduction, s.remarks, s.warnings)
         }
     })
+}
+
+/// The votes of the engine's board under its setup.
+pub(crate) fn engine_votes(e: &Engine) -> Votes {
+    votes_with(&e.state, e.setup.rules, e.setup.remark_deduction)
 }
 
 /// The per-judge comparison, whoever supplies the scores (the rules layer has its own true ones).
@@ -84,7 +95,7 @@ pub(crate) fn end_of_last_round(e: &mut Engine) {
         RoundKind::Extra => (WinBy::ExtraRound, Awaiting::FirstTechnical),
         RoundKind::Regular | RoundKind::FirstTechnical => (WinBy::Votes, Awaiting::ExtraRound),
     };
-    let current = votes(&e.state);
+    let current = engine_votes(e);
     e.state.votes = current;
     e.state.flags.main_timer_running = false;
     match decide(current) {
@@ -121,7 +132,7 @@ pub(crate) fn await_first_technical(e: &mut Engine) {
 /// live, as the frame shows.
 pub(crate) fn zero_board_in_the_wait(e: &mut Engine) {
     zero_board(e);
-    e.state.votes = votes(&e.state);
+    e.state.votes = engine_votes(e);
 }
 
 /// A loss by penalties is decided while the bout has not stopped (03-sparring-5).
@@ -144,7 +155,7 @@ pub(crate) fn after_scoring_change(e: &mut Engine) {
         }
     }
     if VOTES_UPDATED_LIVE {
-        e.state.votes = votes(&e.state);
+        e.state.votes = engine_votes(e);
     }
 }
 
@@ -177,7 +188,7 @@ pub(crate) fn check_first_technical(e: &mut Engine, out: &mut Vec<Output>) {
         )
         && e.outcome.is_none()
     {
-        let current = votes(&e.state);
+        let current = engine_votes(e);
         if let Some(winner) = decide(current) {
             finish_first_technical(e, winner, current);
             team::record_first_action(e, current);
@@ -326,7 +337,7 @@ pub(crate) fn conclude_restored(e: &mut Engine, was_running: bool) {
     // a break, or into a cleared board at the end of the match.
     let shown = e.state.votes;
     if (e.state.mode != Mode::TeamSparring || team::in_extra_bout(&e.state))
-        && shown != votes(&e.state)
+        && shown != engine_votes(e)
     {
         if let Some(winner) = disqualification_winner(shown) {
             lost_on_restore(e, winner.other(), WinBy::Disqualification);
@@ -334,7 +345,7 @@ pub(crate) fn conclude_restored(e: &mut Engine, was_running: bool) {
         }
     }
     if e.state.round_kind == RoundKind::FirstTechnical {
-        let current = votes(&e.state);
+        let current = engine_votes(e);
         if let Some(winner) = decide(current) {
             finish_first_technical(e, winner, current);
         }

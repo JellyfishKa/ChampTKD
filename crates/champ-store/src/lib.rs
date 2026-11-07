@@ -9,7 +9,7 @@ mod migrations;
 mod store;
 
 pub use migrations::SCHEMA_VERSION;
-pub use store::{Store, StoreError};
+pub use store::{MatState, OutboxItem, Store, StoreError};
 
 pub mod bout_journal;
 

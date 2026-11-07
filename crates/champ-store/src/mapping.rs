@@ -401,14 +401,14 @@ fn affiliation_col(row: &Row) -> Result<Affiliation, StoreError> {
     })
 }
 
-fn format_bout_key(key: BoutKey) -> String {
+pub(crate) fn format_bout_key(key: BoutKey) -> String {
     match key {
         BoutKey::Main { round, pair } => format!("{round}:{pair}"),
         BoutKey::ThirdPlace => "third".to_string(),
     }
 }
 
-fn bout_key_col(row: &Row, column: &str) -> Result<BoutKey, StoreError> {
+pub(crate) fn bout_key_col(row: &Row, column: &str) -> Result<BoutKey, StoreError> {
     let text: String = row.get(column)?;
     if text == "third" {
         return Ok(BoutKey::ThirdPlace);

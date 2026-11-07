@@ -1,0 +1,927 @@
+//! The mat session from the selected bout to the saved result, with a scripted device or the
+//! emulator, an in-memory store and a journal folder of its own. Names are invented.
+
+use std::collections::{BTreeSet, VecDeque};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+
+use champ_bout::{
+    BoutSetup, BoutState, Capabilities, ClockTime, DeviceCommand, DeviceError, DeviceEvent,
+    DeviceInfo, DeviceKind, Edit, Emulator, Input, JudgeButton, JudgeId, JudgingDevice,
+    OperatorAction, RecordBody, RemarkDeduction, Side, TkButton, UnixMillis, WinBy, ROUND_PRESETS,
+};
+use champ_core::{
+    draw, Affiliation, AthleteEntry, AttemptOutcome, BoutKey, Bracket, BracketError, Delegation,
+    DelegationId, Discipline, Division, DivisionEntry, DivisionEntryId, DivisionFormat, DivisionId,
+    DrawEntrant, DrawMode, EntryId, FlRemarkDeduction, Mode, Participant, Reporting, RoundRules,
+    Sex, SparringTieBreak, SparringVariant, Team, TeamId, TeamMember, TournamentSettings,
+    TulFormat, TulsPerMeeting, WinMethod,
+};
+use champ_mat::{DeviceSlot, HardwareDevice, Hint, LinkLine, MatCommand, MatError, MatSession};
+use champ_store::bout_journal;
+use champ_store::Store;
+use tempfile::TempDir;
+
+const T0: i64 = 1_762_300_000_000;
+const FINAL: BoutKey = BoutKey::Main { round: 1, pair: 0 };
+const SEMI_0: BoutKey = BoutKey::Main { round: 2, pair: 0 };
+const SEMI_1: BoutKey = BoutKey::Main { round: 2, pair: 1 };
+
+fn at(ms: i64) -> UnixMillis {
+    UnixMillis(T0 + ms)
+}
+
+// ---- a scripted box ----
+
+#[derive(Clone, Default)]
+struct Fake {
+    queue: Arc<Mutex<VecDeque<DeviceEvent>>>,
+    commands: Arc<Mutex<Vec<DeviceCommand>>>,
+    refuse: Option<DeviceError>,
+}
+
+impl Fake {
+    fn push(&self, state: BoutState) {
+        self.queue
+            .lock()
+            .unwrap()
+            .push_back(DeviceEvent::State(state));
+    }
+
+    fn setups(&self) -> usize {
+        self.commands
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|c| matches!(c, DeviceCommand::SetupBout(_)))
+            .count()
+    }
+}
+
+impl JudgingDevice for Fake {
+    fn info(&self) -> DeviceInfo {
+        DeviceInfo {
+            kind: DeviceKind::Hardware,
+            description: "scripted box".into(),
+        }
+    }
+    fn capabilities(&self) -> Capabilities {
+        Capabilities {
+            accepts_setup: true,
+            accepts_restore: false,
+        }
+    }
+    fn command(&mut self, cmd: DeviceCommand) -> Result<(), DeviceError> {
+        self.commands.lock().unwrap().push(cmd);
+        self.refuse.map_or(Ok(()), Err)
+    }
+    fn poll(&mut self) -> Option<DeviceEvent> {
+        self.queue.lock().unwrap().pop_front()
+    }
+}
+
+impl HardwareDevice for Fake {
+    fn link_line(&self) -> LinkLine {
+        LinkLine::Connected {
+            port: "COM3".into(),
+        }
+    }
+}
+
+fn no_hardware() -> champ_mat::HardwareFactory {
+    Box::new(|| Box::new(Fake::default()) as Box<dyn HardwareDevice>)
+}
+
+/// A sparring board: red and blue cards of judges 1 to 4.
+fn board(red: [u8; 4], blue: [u8; 4], running: bool) -> BoutState {
+    let mut s = BoutState::blank(champ_bout::Mode::Sparring);
+    s.timer = ClockTime::from_seconds(if running { 100 } else { 0 });
+    s.round = 1;
+    s.red.points[..4].copy_from_slice(&red);
+    s.blue.points[..4].copy_from_slice(&blue);
+    s.flags.main_timer_running = running;
+    s
+}
+
+fn idle() -> BoutState {
+    let mut s = board([0; 4], [0; 4], false);
+    s.timer = ClockTime::from_seconds(120);
+    s.round = 2;
+    s
+}
+
+// ---- the tournament ----
+
+fn division(id: i64, seq: u32, discipline: Discipline, entrants: &[DivisionEntryId]) -> Division {
+    Division {
+        id: DivisionId(id),
+        name: Some(format!("Группа {id}")),
+        source_category: None,
+        mode: champ_core::Mode::Individual,
+        discipline,
+        sex: Some(Sex::Male),
+        age: None,
+        qual: None,
+        weight: None,
+        round_rules: None,
+        format: DivisionFormat::Bracket,
+        reporting: Reporting::NonReporting,
+        tuls_per_meeting: TulsPerMeeting::One,
+        tul_format: TulFormat::Standard,
+        scored_format: None,
+        third_place_match: false,
+        entrants: entrants
+            .iter()
+            .map(|&id| DivisionEntry {
+                id,
+                participant: Participant::Athlete(EntryId(id.0)),
+                draw_number: None,
+            })
+            .collect(),
+        seq,
+    }
+}
+
+fn drawn(ids: &[DivisionEntryId]) -> Bracket {
+    let entrants: Vec<DrawEntrant> = ids
+        .iter()
+        .map(|&id| DrawEntrant {
+            id,
+            key: None,
+            seed: None,
+        })
+        .collect();
+    draw(&entrants, DrawMode::Spread, 1).unwrap().0
+}
+
+fn ids(base: i64, n: i64) -> Vec<DivisionEntryId> {
+    (1..=n).map(|i| DivisionEntryId(base + i)).collect()
+}
+
+fn save(store: &mut Store, d: &Division, b: &Bracket) {
+    store.save_division(d, Some(b), None).unwrap();
+}
+
+/// Division 1 is finished; division 2 has four entrants, two semifinals and a final.
+fn two_divisions() -> Store {
+    let mut store = Store::open_in_memory().unwrap();
+    let standard = Discipline::Sparring(SparringVariant::Standard);
+    let first = ids(100, 2);
+    let mut done = drawn(&first);
+    done.decide(FINAL, champ_core::Side::Red, WinMethod::ManualEntry)
+        .unwrap();
+    save(&mut store, &division(1, 1, standard, &first), &done);
+    let second = ids(200, 4);
+    save(
+        &mut store,
+        &division(2, 2, standard, &second),
+        &drawn(&second),
+    );
+    store
+}
+
+fn bracket_of(session: &MatSession, id: i64) -> Bracket {
+    session
+        .store()
+        .load_division(DivisionId(id))
+        .unwrap()
+        .1
+        .unwrap()
+}
+
+fn first_pending(b: &Bracket) -> BoutKey {
+    b.pending_bouts()
+        .into_iter()
+        .min_by_key(|&k| b.bout(k).unwrap().number)
+        .unwrap()
+}
+
+struct Mat {
+    session: MatSession,
+    fake: Fake,
+    dir: TempDir,
+}
+
+fn open_with(store: Store, fake: Fake) -> Mat {
+    let dir = tempfile::tempdir().unwrap();
+    let session = MatSession::open(
+        store,
+        dir.path().to_path_buf(),
+        DeviceSlot::Hardware(Box::new(fake.clone())),
+        no_hardware(),
+        at(0),
+    )
+    .unwrap();
+    Mat { session, fake, dir }
+}
+
+fn open(store: Store) -> Mat {
+    open_with(store, Fake::default())
+}
+
+fn open_emulator(store: Store, setup: BoutSetup) -> (MatSession, TempDir) {
+    let dir = tempfile::tempdir().unwrap();
+    let mut emulator = Emulator::new(setup).unwrap();
+    emulator.power_on(champ_bout::Ticks(0));
+    let session = MatSession::open(
+        store,
+        dir.path().to_path_buf(),
+        DeviceSlot::Emulator(emulator),
+        no_hardware(),
+        at(0),
+    )
+    .unwrap();
+    (session, dir)
+}
+
+impl Mat {
+    fn cmd(&mut self, cmd: MatCommand) -> Result<(), MatError> {
+        self.session.handle(cmd, at(10))
+    }
+
+    fn frame(&mut self, state: BoutState) {
+        self.fake.push(state);
+        self.session.pump(at(20));
+    }
+
+    fn journal_dir(&self) -> PathBuf {
+        self.dir.path().join("2")
+    }
+}
+
+fn journal_files(dir: &Path) -> Vec<PathBuf> {
+    std::fs::read_dir(dir)
+        .map(|entries| entries.map(|e| e.unwrap().path()).collect())
+        .unwrap_or_default()
+}
+
+fn records(path: &Path) -> Vec<RecordBody> {
+    bout_journal::read(path)
+        .unwrap()
+        .records
+        .into_iter()
+        .map(|r| r.body)
+        .collect()
+}
+
+fn snapshots(session: &MatSession) -> Vec<BoutState> {
+    session.journal().unwrap().snapshots()
+}
+
+fn confirm(winner: Side, by: WinBy) -> MatCommand {
+    MatCommand::ConfirmResult { winner, by }
+}
+
+/// Division 2's first semifinal on the board, the stale gate passed, and red 3 votes to 1.
+fn red_won_on_the_board() -> Mat {
+    let mut mat = open(two_divisions());
+    mat.cmd(MatCommand::ShowOnBoard).unwrap();
+    mat.frame(idle());
+    mat.frame(board([1, 1, 0, 0], [0, 0, 0, 0], true));
+    mat.frame(board([1, 1, 1, 0], [0, 0, 0, 1], false));
+    mat
+}
+
+// ---- the tests ----
+
+#[test]
+fn next_bout_is_selected_on_open() {
+    let mat = open(two_divisions());
+    let expected = first_pending(&bracket_of(&mat.session, 2));
+    assert_eq!(
+        mat.session.selected(),
+        Some((DivisionId(2), Some(expected)))
+    );
+    // Selected, not on the board: no journal yet.
+    assert_eq!(mat.session.on_board(), None);
+    assert!(mat.session.journal().is_none());
+    assert!(journal_files(&mat.journal_dir()).is_empty());
+}
+
+#[test]
+fn show_on_board_writes_setup_first() {
+    let mut mat = open(two_divisions());
+    mat.cmd(MatCommand::ShowOnBoard).unwrap();
+    let files = journal_files(&mat.journal_dir());
+    assert_eq!(files.len(), 1);
+    let name = files[0].file_name().unwrap().to_str().unwrap().to_string();
+    assert!(name.starts_with("bout-") && name.ends_with(&format!("-{}.jnl", T0 + 10)));
+    let body = records(&files[0]);
+    let RecordBody::Setup(setup) = &body[0] else {
+        panic!("the first record is the setup, got {:?}", body[0]);
+    };
+    assert_eq!(setup.category, "Группа 2");
+    assert_eq!(mat.fake.setups(), 1);
+    let state = mat.session.store().load_mat_state().unwrap().unwrap();
+    assert!(state.on_board);
+    assert_eq!(state.division, DivisionId(2));
+    assert_eq!(state.journal_path, files[0]);
+    assert_eq!(mat.session.journal_path(), Some(files[0].as_path()));
+}
+
+#[test]
+fn stale_board_is_not_the_new_bout() {
+    let mut mat = open(two_divisions());
+    // The box still shows the last bout when the new one goes on the board.
+    mat.frame(board([3, 2, 2, 1], [0, 1, 0, 0], false));
+    mat.cmd(MatCommand::ShowOnBoard).unwrap();
+    mat.frame(board([3, 2, 2, 1], [0, 1, 0, 0], false));
+    assert!(snapshots(&mat.session).is_empty());
+    assert!(mat.session.hints().contains(&Hint::StaleBoard));
+    // Shown to the operator all the same.
+    assert_eq!(mat.session.frame().unwrap().red.points[0], 3);
+    // СТОП clears it: from the idle frame on, the frames are the new bout's.
+    mat.frame(idle());
+    mat.frame(board([1, 0, 0, 0], [0, 0, 0, 0], true));
+    assert_eq!(
+        snapshots(&mat.session),
+        vec![idle(), board([1, 0, 0, 0], [0, 0, 0, 0], true)]
+    );
+    assert!(!mat.session.hints().contains(&Hint::StaleBoard));
+}
+
+#[test]
+fn select_refused_while_running() {
+    let mut mat = open(two_divisions());
+    mat.cmd(MatCommand::ShowOnBoard).unwrap();
+    mat.frame(idle());
+    // Nothing played: the operator may switch, and back.
+    let (_, Some(first)) = mat.session.selected().unwrap() else {
+        panic!("a bout is selected");
+    };
+    let other_semi = if first == SEMI_0 { SEMI_1 } else { SEMI_0 };
+    let select = |key| MatCommand::SelectBout {
+        division: DivisionId(2),
+        key,
+    };
+    let (other, back) = (select(other_semi), select(first));
+    mat.cmd(other.clone()).unwrap();
+    assert_eq!(mat.session.on_board(), None);
+    mat.cmd(back).unwrap();
+    mat.cmd(MatCommand::ShowOnBoard).unwrap();
+    mat.frame(idle());
+
+    // The timer runs: refused.
+    let mut running = idle();
+    running.flags.main_timer_running = true;
+    mat.frame(running);
+    assert!(matches!(mat.cmd(other.clone()), Err(MatError::BoutRunning)));
+    assert!(matches!(
+        mat.cmd(MatCommand::SelectDivision(DivisionId(1))),
+        Err(MatError::BoutRunning)
+    ));
+    // Stopped with points: still refused.
+    mat.frame(board([1, 0, 0, 0], [0, 0, 0, 0], false));
+    assert!(matches!(mat.cmd(other.clone()), Err(MatError::BoutRunning)));
+    assert!(mat.session.on_board().is_some());
+    // Cancelled, the operator may go.
+    mat.cmd(MatCommand::UndoResult { confirmed: true }).unwrap();
+    mat.cmd(other).unwrap();
+    assert_eq!(
+        mat.session.selected(),
+        Some((DivisionId(2), Some(other_semi)))
+    );
+}
+
+/// Two personal tul divisions of two entrants: 3 first, then 7.
+fn tul_store() -> Store {
+    let mut store = Store::open_in_memory().unwrap();
+    for (id, seq) in [(3, 1), (7, 2)] {
+        let entrants = ids(id * 100, 2);
+        save(
+            &mut store,
+            &division(id, seq, Discipline::Tul, &entrants),
+            &drawn(&entrants),
+        );
+    }
+    store
+}
+
+fn tk(session: &mut MatSession, button: TkButton, ms: i64) {
+    session
+        .handle(MatCommand::Press(Input::Timekeeper(button)), at(ms))
+        .unwrap();
+    session.pump(at(ms));
+}
+
+#[test]
+fn an_unresolved_tul_tie_counts_as_a_bout_in_progress() {
+    let setup = BoutSetup::sparring(ROUND_PRESETS[0]).with_mode(champ_bout::Mode::Tul);
+    let (mut session, _dir) = open_emulator(tul_store(), setup);
+    session.handle(MatCommand::ShowOnBoard, at(10)).unwrap();
+    session.pump(at(10));
+    // Two untouched boards: the tul ties and another is due; the cards show 100 everywhere.
+    tk(&mut session, TkButton::Start, 1_000);
+    tk(&mut session, TkButton::Stop, 2_000);
+    let journal = session.journal().unwrap();
+    assert!(journal.derived_tul().unwrap().another_tul_due);
+    assert!(!journal.last_state().unwrap().flags.main_timer_running);
+    assert!(matches!(
+        session.handle(MatCommand::SelectDivision(DivisionId(7)), at(3_000)),
+        Err(MatError::BoutRunning)
+    ));
+}
+
+#[test]
+fn double_confirm_is_one_result() {
+    let mut mat = red_won_on_the_board();
+    let (division, key) = mat.session.on_board().unwrap();
+    mat.cmd(confirm(Side::Red, WinBy::Votes)).unwrap();
+    mat.cmd(confirm(Side::Red, WinBy::Votes)).unwrap();
+    let b = bracket_of(&mat.session, division.0);
+    assert_eq!(b.bout(key).unwrap().attempts.len(), 1);
+    let outbox = mat.session.store().load_outbox().unwrap();
+    assert_eq!(outbox.len(), 1);
+    assert_eq!(outbox[0].attempt_seq, 1);
+    let BoutKey::Main { round, pair } = key else {
+        panic!("a main bout");
+    };
+    assert_eq!(outbox[0].id, format!("2-{round}-{pair}-1"));
+    // Another winner for the same bout is not a repeat.
+    assert!(matches!(
+        mat.cmd(confirm(Side::Blue, WinBy::Votes)),
+        Err(MatError::NothingToConfirm)
+    ));
+}
+
+#[test]
+fn confirm_advances_the_winner_and_selects_next() {
+    let mut mat = red_won_on_the_board();
+    let (_, key) = mat.session.on_board().unwrap();
+    let path = mat.session.journal_path().unwrap().to_path_buf();
+    let before = bracket_of(&mat.session, 2);
+    let (red, _) = before.bout_entrants(key).unwrap();
+    mat.cmd(confirm(Side::Red, WinBy::Votes)).unwrap();
+
+    let b = bracket_of(&mat.session, 2);
+    assert_eq!(b.bout(key).unwrap().winner, Some(champ_core::Side::Red));
+    let (final_red, final_blue) = b.bout_entrants(FINAL).unwrap();
+    assert!(final_red == red || final_blue == red);
+    // The journal is closed with the confirmation, and the next bout is selected.
+    assert_eq!(mat.session.on_board(), None);
+    assert_eq!(mat.session.store().load_mat_state().unwrap(), None);
+    assert!(matches!(
+        records(&path).last(),
+        Some(RecordBody::Operator(OperatorAction::WinnerConfirmed {
+            winner: Side::Red,
+            by: WinBy::Votes
+        }))
+    ));
+    assert_eq!(
+        mat.session.selected(),
+        Some((DivisionId(2), Some(first_pending(&b))))
+    );
+    assert_ne!(first_pending(&b), key);
+}
+
+#[test]
+fn a_winner_the_votes_deny_is_refused_and_the_bout_stays() {
+    let mut mat = red_won_on_the_board();
+    assert!(matches!(
+        mat.cmd(confirm(Side::Blue, WinBy::Votes)),
+        Err(MatError::Bracket(BracketError::OutcomeContradictsVotes(_)))
+    ));
+    assert!(mat.session.on_board().is_some());
+    assert!(mat.session.store().load_outbox().unwrap().is_empty());
+}
+
+#[test]
+fn undo_needs_confirmation() {
+    let mut mat = red_won_on_the_board();
+    let (_, key) = mat.session.on_board().unwrap();
+    let path = mat.session.journal_path().unwrap().to_path_buf();
+    mat.cmd(confirm(Side::Red, WinBy::Votes)).unwrap();
+    assert!(matches!(
+        mat.cmd(MatCommand::UndoResult { confirmed: false }),
+        Err(MatError::NeedsConfirmation)
+    ));
+    assert!(matches!(
+        mat.cmd(MatCommand::ReopenBout {
+            key,
+            confirmed: false
+        }),
+        Err(MatError::NeedsConfirmation)
+    ));
+    assert!(bracket_of(&mat.session, 2)
+        .bout(key)
+        .unwrap()
+        .winner
+        .is_some());
+
+    // The next bout is on the board, unplayed: it makes way for the undo.
+    mat.cmd(MatCommand::ShowOnBoard).unwrap();
+    assert_ne!(mat.session.on_board().map(|(_, k)| k), Some(key));
+    mat.cmd(MatCommand::UndoResult { confirmed: true }).unwrap();
+    assert_eq!(mat.session.on_board(), None);
+    assert_eq!(mat.session.store().load_mat_state().unwrap(), None);
+    let b = bracket_of(&mat.session, 2);
+    assert_eq!(b.bout(key).unwrap().winner, None);
+    assert!(b.bout(key).unwrap().attempts.is_empty());
+    assert!(matches!(
+        records(&path).last(),
+        Some(RecordBody::Operator(OperatorAction::ResultCancelled))
+    ));
+    assert_eq!(mat.session.selected(), Some((DivisionId(2), Some(key))));
+
+    // Given again, the result has outbox rows of its own.
+    mat.cmd(MatCommand::ShowOnBoard).unwrap();
+    mat.session.pump(at(30));
+    mat.fake.push(idle());
+    mat.fake.push(board([0, 0, 0, 1], [1, 1, 1, 0], false));
+    mat.session.pump(at(40));
+    mat.session
+        .handle(confirm(Side::Blue, WinBy::Votes), at(50))
+        .unwrap();
+    let outbox = mat.session.store().load_outbox().unwrap();
+    assert_eq!(
+        outbox.iter().map(|i| i.attempt_seq).collect::<Vec<_>>(),
+        vec![1, 2]
+    );
+    let b = bracket_of(&mat.session, 2);
+    assert_eq!(b.bout(key).unwrap().winner, Some(champ_core::Side::Blue));
+}
+
+#[test]
+fn hardware_refuses_press() {
+    let mut mat = open(two_divisions());
+    let press = MatCommand::Press(Input::Judge {
+        judge: JudgeId::new(1).unwrap(),
+        button: JudgeButton::Point {
+            side: Side::Red,
+            value: 1,
+        },
+    });
+    assert!(matches!(
+        mat.cmd(press),
+        Err(MatError::Device(DeviceError::Unsupported))
+    ));
+    assert!(matches!(
+        mat.cmd(MatCommand::ManualEdit(Edit::Round(1))),
+        Err(MatError::Device(DeviceError::Unsupported))
+    ));
+}
+
+#[test]
+fn setup_refused_by_device_is_only_a_hint() {
+    let fake = Fake {
+        refuse: Some(DeviceError::BoutInProgress),
+        ..Fake::default()
+    };
+    let mut mat = open_with(two_divisions(), fake);
+    mat.cmd(MatCommand::ShowOnBoard).unwrap();
+    assert!(mat.session.on_board().is_some());
+    assert!(mat
+        .session
+        .hints()
+        .contains(&Hint::SetupNotSent(DeviceError::BoutInProgress)));
+    assert_eq!(journal_files(&mat.journal_dir()).len(), 1);
+    // The bout goes on from the box's own frames.
+    mat.frame(idle());
+    assert_eq!(snapshots(&mat.session).len(), 1);
+}
+
+/// A 1:00 x 1 bout of two entrants on the emulator.
+fn one_round_store(discipline: Discipline) -> Store {
+    let mut store = Store::open_in_memory().unwrap();
+    let entrants = ids(400, 2);
+    let mut d = division(4, 1, discipline, &entrants);
+    d.round_rules = Some(RoundRules {
+        round_seconds: 60,
+        break_seconds: 30,
+        rounds: 1,
+        tie_break: SparringTieBreak::default(),
+    });
+    save(&mut store, &d, &drawn(&entrants));
+    store
+}
+
+fn point(session: &mut MatSession, judge: u8, side: Side, ms: i64) {
+    session
+        .handle(
+            MatCommand::Press(Input::Judge {
+                judge: JudgeId::new(judge).unwrap(),
+                button: JudgeButton::Point { side, value: 1 },
+            }),
+            at(ms),
+        )
+        .unwrap();
+    session.pump(at(ms));
+}
+
+#[test]
+fn tie_keeps_the_bout_open_for_the_extra_round() {
+    let standard = Discipline::Sparring(SparringVariant::Standard);
+    let (mut session, _dir) = open_emulator(
+        one_round_store(standard),
+        BoutSetup::sparring(ROUND_PRESETS[0]),
+    );
+    session.handle(MatCommand::ShowOnBoard, at(10)).unwrap();
+    session.pump(at(10));
+    tk(&mut session, TkButton::Start, 1_000);
+    session.pump(at(62_000));
+    let derived = session.journal().unwrap().derived().unwrap();
+    assert_eq!(derived.verdict, champ_bout::Verdict::ExtraRoundDue);
+    // A winner by votes the cards do not give is refused, and the bout stays on the board.
+    assert!(matches!(
+        session.handle(confirm(Side::Red, WinBy::Votes), at(63_000)),
+        Err(MatError::Bracket(BracketError::OutcomeContradictsVotes(_)))
+    ));
+    assert!(session.on_board().is_some());
+
+    // The extra round in the same journal.
+    tk(&mut session, TkButton::Start, 64_000);
+    for judge in 1..=3 {
+        point(&mut session, judge, Side::Red, 65_000 + i64::from(judge));
+    }
+    session.pump(at(130_000));
+    session
+        .handle(confirm(Side::Red, WinBy::ExtraRound), at(131_000))
+        .unwrap();
+    let b = bracket_of(&session, 4);
+    let attempts = &b.bout(FINAL).unwrap().attempts;
+    assert_eq!(attempts.len(), 2);
+    assert_eq!(attempts[0].outcome, AttemptOutcome::Tie);
+    assert_eq!(
+        attempts[1].outcome,
+        AttemptOutcome::Winner {
+            side: champ_core::Side::Red,
+            method: WinMethod::ExtraRound
+        }
+    );
+    assert_eq!(session.store().load_outbox().unwrap().len(), 2);
+}
+
+#[test]
+fn full_light_once_comes_from_the_tournament() {
+    let mut store = one_round_store(Discipline::Sparring(SparringVariant::FullLight));
+    store
+        .save_settings(&TournamentSettings {
+            fl_remark_deduction: FlRemarkDeduction::Once,
+            ..TournamentSettings::default()
+        })
+        .unwrap();
+    let mut mat = open(store);
+    mat.cmd(MatCommand::ShowOnBoard).unwrap();
+    let RecordBody::Setup(setup) = &mat.session.journal().unwrap().records()[0].body else {
+        panic!("setup first");
+    };
+    assert_eq!(setup.rules, champ_bout::RuleSet::FullLight);
+    assert_eq!(setup.remark_deduction, RemarkDeduction::Once);
+    // Red 2 on judge 1 and six remarks: judge 1 stays Red's under `Once`.
+    mat.frame(idle());
+    let mut cards = board([2, 0, 0, 0], [0, 0, 0, 0], false);
+    cards.red.remarks = 6;
+    mat.frame(cards);
+    let derived = mat.session.journal().unwrap().derived().unwrap();
+    assert_eq!(derived.votes.red, 1);
+    assert_eq!(derived.votes.blue, 3);
+    mat.cmd(confirm(Side::Blue, WinBy::Votes)).unwrap();
+    let b = bracket_of(&mat.session, 4);
+    let attempt = &b.bout(FINAL).unwrap().attempts[0];
+    let champ_core::AttemptScores::Sparring(scores) = &attempt.scores else {
+        panic!("sparring scores");
+    };
+    assert_eq!(scores.red.remarks, 6);
+    assert_eq!(
+        champ_core::sparring_tally(
+            &scores.judges,
+            scores.red,
+            scores.blue,
+            SparringVariant::FullLight,
+            FlRemarkDeduction::Once
+        ),
+        scores.tally
+    );
+}
+
+#[test]
+fn two_tul_meeting_records_each_performance() {
+    let mut store = Store::open_in_memory().unwrap();
+    let entrants = ids(500, 2);
+    let mut d = division(5, 1, Discipline::Tul, &entrants);
+    d.tuls_per_meeting = TulsPerMeeting::Two;
+    save(&mut store, &d, &drawn(&entrants));
+    let setup = BoutSetup::sparring(ROUND_PRESETS[0])
+        .with_mode(champ_bout::Mode::Tul)
+        .with_tuls(2);
+    let (mut session, _dir) = open_emulator(store, setup);
+    session.handle(MatCommand::ShowOnBoard, at(10)).unwrap();
+    session.pump(at(10));
+    tk(&mut session, TkButton::Start, 1_000);
+    tk(&mut session, TkButton::Start, 2_000);
+    for judge in 1..=2 {
+        session
+            .handle(
+                MatCommand::Press(Input::Judge {
+                    judge: JudgeId::new(judge).unwrap(),
+                    button: JudgeButton::Tul {
+                        performer: Side::Blue,
+                        button: champ_bout::TulButton::B1,
+                    },
+                }),
+                at(3_000),
+            )
+            .unwrap();
+    }
+    tk(&mut session, TkButton::Stop, 4_000);
+    session
+        .handle(confirm(Side::Red, WinBy::Votes), at(5_000))
+        .unwrap();
+    let b = bracket_of(&session, 5);
+    let bout = b.bout(FINAL).unwrap();
+    assert_eq!(bout.attempts.len(), 2);
+    assert_eq!(bout.winner, Some(champ_core::Side::Red));
+    assert_eq!(session.store().load_outbox().unwrap().len(), 2);
+}
+
+// ---- a team match with an extra bout ----
+
+fn member_entry(id: i64, name: &str) -> AthleteEntry {
+    AthleteEntry {
+        id: EntryId(id),
+        delegation_id: DelegationId(1),
+        full_name: name.into(),
+        sex: Sex::Male,
+        birth_date: None,
+        sport_rank: None,
+        tech_qual: None,
+        tul_qual: None,
+        weight: None,
+        weight_text: String::new(),
+        affiliation: Affiliation::default(),
+        is_judge: false,
+        document: None,
+        source_file: None,
+        disciplines: Default::default(),
+    }
+}
+
+fn team(id: i64, name: &str, members: &[i64]) -> Team {
+    Team {
+        id: TeamId(id),
+        delegation_id: DelegationId(1),
+        mode: Mode::Team,
+        name: name.into(),
+        sex: Some(Sex::Male),
+        age: None,
+        qual: None,
+        disciplines: BTreeSet::from([Discipline::Sparring(SparringVariant::Standard)]),
+        members: members
+            .iter()
+            .map(|&m| TeamMember {
+                entry_id: EntryId(m),
+                is_captain: false,
+                is_reserve: false,
+            })
+            .collect(),
+        affiliation: Affiliation::default(),
+    }
+}
+
+fn team_store() -> Store {
+    let mut store = Store::open_in_memory().unwrap();
+    store
+        .save_delegations(&[Delegation {
+            id: DelegationId(1),
+            name: "Сборная".into(),
+            affiliation: Affiliation::default(),
+        }])
+        .unwrap();
+    store
+        .save_entries(&[
+            member_entry(11, "Иван Тестов"),
+            member_entry(21, "Пётр Образцов"),
+        ])
+        .unwrap();
+    store
+        .save_teams(&[team(1, "Первые", &[11]), team(2, "Вторые", &[21])])
+        .unwrap();
+    let entrants = ids(600, 2);
+    let mut d = division(
+        6,
+        1,
+        Discipline::Sparring(SparringVariant::Standard),
+        &entrants,
+    );
+    d.mode = Mode::Team;
+    for (entry, team) in d.entrants.iter_mut().zip([1, 2]) {
+        entry.participant = Participant::Team(TeamId(team));
+    }
+    save(&mut store, &d, &drawn(&entrants));
+    store
+}
+
+fn fight(round: u8, red: [u8; 4], blue: [u8; 4]) -> BoutState {
+    let mut s = BoutState::blank(champ_bout::Mode::TeamSparring);
+    s.red.points[..4].copy_from_slice(&red);
+    s.blue.points[..4].copy_from_slice(&blue);
+    s.round = round;
+    s
+}
+
+#[test]
+fn team_match_with_an_extra_bout_reaches_the_bracket() {
+    let mut mat = open(team_store());
+    mat.cmd(MatCommand::ShowOnBoard).unwrap();
+    let mut idle_team = BoutState::blank(champ_bout::Mode::TeamSparring);
+    idle_team.round = 5;
+    mat.frame(idle_team);
+    for round in 1..=5 {
+        mat.frame(fight(round, [1, 1, 0, 0], [0, 0, 1, 1]));
+    }
+    mat.frame(fight(6, [0, 0, 0, 1], [1, 1, 1, 0]));
+    // Without the fighters the extra bout cannot be written.
+    assert!(matches!(
+        mat.cmd(confirm(Side::Blue, WinBy::MatchScore)),
+        Err(MatError::ExtraFightersMissing)
+    ));
+    // Red is the upper slot: name each team's member by the side the draw gave it.
+    let (red, _) = bracket_of(&mat.session, 6).bout_entrants(FINAL).unwrap();
+    let (red_name, blue_name, red_id, blue_id) = if red == Some(DivisionEntryId(601)) {
+        ("Иван Тестов", "Пётр Образцов", EntryId(11), EntryId(21))
+    } else {
+        ("Пётр Образцов", "Иван Тестов", EntryId(21), EntryId(11))
+    };
+    mat.cmd(MatCommand::ExtraBoutFighters {
+        red: "Нет Такого".into(),
+        blue: blue_name.into(),
+    })
+    .unwrap();
+    assert!(matches!(
+        mat.cmd(confirm(Side::Blue, WinBy::MatchScore)),
+        Err(MatError::UnknownFighter(_))
+    ));
+    mat.cmd(MatCommand::ExtraBoutFighters {
+        red: red_name.into(),
+        blue: blue_name.into(),
+    })
+    .unwrap();
+    mat.cmd(confirm(Side::Blue, WinBy::MatchScore)).unwrap();
+    let b = bracket_of(&mat.session, 6);
+    let bout = b.bout(FINAL).unwrap();
+    assert_eq!(bout.winner, Some(champ_core::Side::Blue));
+    let team = bout.team.as_ref().unwrap();
+    assert_eq!(team.bouts.len(), 5);
+    assert_eq!(team.extra.len(), 1);
+    assert_eq!(
+        (team.extra[0].red_fighter, team.extra[0].blue_fighter),
+        (red_id, blue_id)
+    );
+    assert_eq!(session_outbox_seqs(&mat.session), vec![1, 2, 3, 4, 5, 6]);
+}
+
+fn session_outbox_seqs(session: &MatSession) -> Vec<u8> {
+    session
+        .store()
+        .load_outbox()
+        .unwrap()
+        .iter()
+        .map(|i| i.attempt_seq)
+        .collect()
+}
+
+fn tul_board(seconds: u8, red: [u8; 5], blue: [u8; 5]) -> BoutState {
+    let mut s = BoutState::blank(champ_bout::Mode::Tul);
+    s.timer = ClockTime {
+        minutes: 0,
+        seconds,
+    };
+    s.round = 1;
+    s.red.points = red;
+    s.blue.points = blue;
+    s
+}
+
+#[test]
+fn equal_prompts_are_shown_once_and_dismissed_stay_away() {
+    let mut mat = open(tul_store());
+    mat.cmd(MatCommand::ShowOnBoard).unwrap();
+    mat.frame(tul_board(1, [100; 5], [100; 5]));
+    // The result frame says 9.5 at judge 1 for both, where the cards sum to 10.0: the rules layer
+    // raises the same sideless prompt twice.
+    let result = tul_board(3, [95, 100, 100, 100, 0], [95, 100, 100, 100, 0]);
+    mat.frame(result.clone());
+    let derived = mat.session.journal().unwrap().derived_tul().unwrap();
+    let raised = derived
+        .prompts
+        .iter()
+        .filter(|p| matches!(p, champ_bout::Prompt::TulTotalDiffersFromDevice { .. }))
+        .count();
+    assert_eq!(raised, 2);
+    let prompts = mat.session.prompts().to_vec();
+    assert_eq!(prompts.len(), 1, "{prompts:?}");
+    assert!(matches!(
+        prompts[0].prompt,
+        champ_bout::Prompt::TulTotalDiffersFromDevice {
+            device: 95,
+            computed: 100,
+            ..
+        }
+    ));
+    // Shown, deciding nothing: the bout stays on the board.
+    assert!(mat.session.on_board().is_some());
+    mat.cmd(MatCommand::DismissPrompt(prompts[0].id)).unwrap();
+    assert!(mat.session.prompts().is_empty());
+    mat.frame(result);
+    assert!(mat.session.prompts().is_empty());
+}

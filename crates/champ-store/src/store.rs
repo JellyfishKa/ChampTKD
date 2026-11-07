@@ -1,8 +1,9 @@
 //! The public store: opening, one transaction per write, core operations applied in place.
 
 use std::collections::BTreeSet;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
+use champ_bout::UnixMillis;
 use champ_core::{
     apply_protest_decision, record_protest_on_scored, AthleteEntry, Attempt, AutoPlacement,
     BoutKey, Bracket, Brigade, CategoryScheme, Correction, Delegation, Disqualification, Division,
@@ -531,6 +532,134 @@ impl Store {
                 top = top.max(highest(source, column, filter)?);
             }
             Ok(top + 1)
+        })
+    }
+}
+
+/// One result of a mat, kept for whoever carries results on. `id` is
+/// `{division}-{round or 3rd}-{pair}-{attempt_seq}` and stays the same when the bout is replayed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OutboxItem {
+    pub id: String,
+    pub at: UnixMillis,
+    pub division: DivisionId,
+    pub bout: BoutKey,
+    pub attempt_seq: u8,
+    pub payload_json: String,
+}
+
+/// The bout a mat has selected or on the board, and the journal it writes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MatState {
+    pub division: DivisionId,
+    pub bout: BoutKey,
+    pub journal_path: PathBuf,
+    pub on_board: bool,
+}
+
+impl Store {
+    /// In one transaction. An item whose id is already stored changes nothing and is not an error.
+    pub fn save_bout_result(
+        &mut self,
+        d: &Division,
+        b: &Bracket,
+        item: &OutboxItem,
+    ) -> Result<(), StoreError> {
+        self.write(|c| {
+            let stored: i64 = c.query_row(
+                "SELECT count(*) FROM mat_outbox WHERE id = ?1",
+                [&item.id],
+                |row| row.get(0),
+            )?;
+            if stored > 0 {
+                return Ok(());
+            }
+            let known: i64 = c.query_row(
+                "SELECT count(*) FROM division WHERE id = ?1",
+                [d.id.0],
+                |row| row.get(0),
+            )?;
+            if known == 0 {
+                return Err(division_not_found(d.id));
+            }
+            c.execute(
+                "INSERT INTO mat_outbox (id, \"at\", division_id, bout, attempt_seq, payload_json)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                rusqlite::params![
+                    item.id,
+                    item.at.0,
+                    item.division.0,
+                    mapping::format_bout_key(item.bout),
+                    item.attempt_seq,
+                    item.payload_json,
+                ],
+            )?;
+            mapping::write_bracket(c, d.id, Some(b))
+        })
+    }
+
+    /// In the order saved.
+    pub fn load_outbox(&self) -> Result<Vec<OutboxItem>, StoreError> {
+        self.read(|c| {
+            let mut statement = c.prepare(
+                "SELECT id, \"at\", division_id, bout, attempt_seq, payload_json
+                 FROM mat_outbox ORDER BY pos",
+            )?;
+            let mut rows = statement.query([])?;
+            let mut out = Vec::new();
+            while let Some(row) = rows.next()? {
+                out.push(OutboxItem {
+                    id: row.get("id")?,
+                    at: UnixMillis(row.get("at")?),
+                    division: DivisionId(row.get("division_id")?),
+                    bout: mapping::bout_key_col(row, "bout")?,
+                    attempt_seq: row.get("attempt_seq")?,
+                    payload_json: row.get("payload_json")?,
+                });
+            }
+            Ok(out)
+        })
+    }
+
+    /// `None` clears it.
+    pub fn save_mat_state(&mut self, s: Option<&MatState>) -> Result<(), StoreError> {
+        self.write(|c| {
+            c.execute("DELETE FROM mat_state", [])?;
+            if let Some(s) = s {
+                let path = s
+                    .journal_path
+                    .to_str()
+                    .ok_or_else(|| StoreError::Corrupt("mat_state.journal_path".to_string()))?;
+                c.execute(
+                    "INSERT INTO mat_state (id, division_id, bout, journal_path, on_board)
+                     VALUES (1, ?1, ?2, ?3, ?4)",
+                    rusqlite::params![
+                        s.division.0,
+                        mapping::format_bout_key(s.bout),
+                        path,
+                        s.on_board
+                    ],
+                )?;
+            }
+            Ok(())
+        })
+    }
+
+    pub fn load_mat_state(&self) -> Result<Option<MatState>, StoreError> {
+        self.read(|c| {
+            let mut statement = c.prepare(
+                "SELECT division_id, bout, journal_path, on_board FROM mat_state WHERE id = 1",
+            )?;
+            let mut rows = statement.query([])?;
+            let Some(row) = rows.next()? else {
+                return Ok(None);
+            };
+            Ok(Some(MatState {
+                division: DivisionId(row.get("division_id")?),
+                bout: mapping::bout_key_col(row, "bout")?,
+                journal_path: PathBuf::from(row.get::<_, String>("journal_path")?),
+                on_board: row.get("on_board")?,
+            }))
         })
     }
 }

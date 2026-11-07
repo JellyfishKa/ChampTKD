@@ -3,6 +3,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::guesses::EXTRA_TIMER_DEFAULT_INDEX;
+use crate::penalties::RemarkDeduction;
 use crate::team::{fighters_clear, is_idle_frame};
 use crate::types::{BoutState, ClockTime, Mode, RoundKind};
 
@@ -166,6 +167,9 @@ pub struct BoutSetup {
     pub extra_timers: ExtraTimerPreset,
     pub tuls_per_meeting: u8,
     pub team: TeamSetup,
+    /// Read in full-light and light-low only. Missing in a journal written before it: `EachTime`.
+    #[serde(default)]
+    pub remark_deduction: RemarkDeduction,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, thiserror::Error)]
@@ -207,6 +211,7 @@ impl BoutSetup {
             extra_timers: EXTRA_TIMER_PRESETS[EXTRA_TIMER_DEFAULT_INDEX],
             tuls_per_meeting: 1,
             team: TeamSetup::default(),
+            remark_deduction: RemarkDeduction::EachTime,
         }
     }
 
@@ -222,6 +227,11 @@ impl BoutSetup {
 
     pub fn with_tuls(mut self, tuls: u8) -> BoutSetup {
         self.tuls_per_meeting = tuls;
+        self
+    }
+
+    pub fn with_remark_deduction(mut self, deduction: RemarkDeduction) -> BoutSetup {
+        self.remark_deduction = deduction;
         self
     }
 
