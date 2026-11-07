@@ -3,7 +3,8 @@
 use serde::{Deserialize, Serialize};
 
 use crate::guesses::EXTRA_TIMER_DEFAULT_INDEX;
-use crate::types::Mode;
+use crate::team::{fighters_clear, is_idle_frame};
+use crate::types::{BoutState, ClockTime, Mode, RoundKind};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct RoundPreset {
@@ -254,6 +255,77 @@ impl BoutSetup {
         Ok(())
     }
 }
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SetupDifference {
+    /// Tell the operator to press F2 until the service board shows this code.
+    Mode {
+        expected_code: &'static str,
+        shown: Mode,
+    },
+    /// Tell the operator to press F1 until the board shows this.
+    RoundTime {
+        expected: ClockTime,
+        shown: ClockTime,
+    },
+    Rounds {
+        expected: u8,
+        shown: u8,
+    },
+}
+
+/// Compares an idle board with the bout. Empty when they agree or when `state` is not idle. Between
+/// sparring and team only the time and rounds of a proven team idle are compared, because a cleared
+/// team box reads like sparring (06-team 63.439). Press counts are never given: firmware differs.
+pub fn setup_differences(setup: &BoutSetup, state: &BoutState) -> Vec<SetupDifference> {
+    let idle = !state.flags.main_timer_running
+        && !state.flags.extra_timer_running
+        && !state.flags.in_break
+        && state.round_kind == RoundKind::Regular
+        && fighters_clear(state);
+    if !idle {
+        return Vec::new();
+    }
+    let team_pair = matches!(
+        (setup.mode, state.mode),
+        (
+            Mode::Sparring | Mode::TeamSparring,
+            Mode::Sparring | Mode::TeamSparring
+        )
+    );
+    if setup.mode != state.mode {
+        if team_pair {
+            return Vec::new();
+        }
+        return vec![SetupDifference::Mode {
+            expected_code: setup.mode.indicator(),
+            shown: state.mode,
+        }];
+    }
+    if setup.mode.is_tul_like() {
+        return Vec::new();
+    }
+    if setup.mode == Mode::TeamSparring && !is_idle_frame(state, setup) {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    let expected = ClockTime {
+        minutes: (setup.round_seconds / 60) as u8,
+        seconds: (setup.round_seconds % 60) as u8,
+    };
+    if state.timer != expected {
+        out.push(SetupDifference::RoundTime {
+            expected,
+            shown: state.timer,
+        });
+    }
+    if state.round != setup.rounds {
+        out.push(SetupDifference::Rounds {
+            expected: setup.rounds,
+            shown: state.round,
+        });
+    }
+    out
+}
 
 #[cfg(test)]
 mod tests {
@@ -384,6 +456,83 @@ mod tests {
                 .validate(),
             Err(SetupError::RuleSetNeedsSparringMode)
         );
+    }
+
+    #[test]
+    fn tells_which_mode_to_set_by_its_code() {
+        let want = BoutSetup::sparring(ROUND_PRESETS[0]).with_mode(Mode::Tul);
+        let mut shown = BoutState::blank(Mode::Sparring);
+        shown.timer = ClockTime {
+            minutes: 2,
+            seconds: 0,
+        };
+        shown.round = 2;
+        assert_eq!(
+            setup_differences(&want, &shown),
+            vec![SetupDifference::Mode {
+                expected_code: "717",
+                shown: Mode::Sparring
+            }]
+        );
+    }
+
+    #[test]
+    fn tells_the_time_when_the_mode_agrees() {
+        let want = BoutSetup::sparring(ROUND_PRESETS[2]);
+        let mut shown = BoutState::blank(Mode::Sparring);
+        shown.timer = ClockTime {
+            minutes: 2,
+            seconds: 0,
+        };
+        shown.round = 2;
+        assert_eq!(
+            setup_differences(&want, &shown),
+            vec![SetupDifference::RoundTime {
+                expected: ClockTime {
+                    minutes: 1,
+                    seconds: 0
+                },
+                shown: ClockTime {
+                    minutes: 2,
+                    seconds: 0
+                }
+            }]
+        );
+    }
+
+    #[test]
+    fn says_nothing_during_a_bout() {
+        let want = BoutSetup::sparring(ROUND_PRESETS[0]).with_mode(Mode::Tul);
+        let mut shown = BoutState::blank(Mode::Sparring);
+        shown.flags.main_timer_running = true;
+        assert!(setup_differences(&want, &shown).is_empty());
+    }
+
+    #[test]
+    fn rounds_differ_and_agreeing_boards_are_silent() {
+        let want = BoutSetup::sparring(ROUND_PRESETS[0]);
+        let mut shown = BoutState::blank(Mode::Sparring);
+        shown.timer = ClockTime {
+            minutes: 2,
+            seconds: 0,
+        };
+        shown.round = 1;
+        assert_eq!(
+            setup_differences(&want, &shown),
+            vec![SetupDifference::Rounds {
+                expected: 2,
+                shown: 1
+            }]
+        );
+        shown.round = 2;
+        assert!(setup_differences(&want, &shown).is_empty());
+    }
+
+    #[test]
+    fn a_cleared_team_box_reads_like_sparring_and_is_not_compared() {
+        let want = BoutSetup::sparring(TEAM_ROUND_PRESETS[0]).with_mode(Mode::TeamSparring);
+        let shown = BoutState::blank(Mode::Sparring);
+        assert!(setup_differences(&want, &shown).is_empty());
     }
 
     #[test]
