@@ -3,7 +3,7 @@
 use std::collections::VecDeque;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
-use champ_bout::{DeviceEvent, DeviceRaw};
+use champ_bout::{DeviceEvent, DeviceRaw, LinkEvent};
 
 pub const QUEUE_CAPACITY: usize = 4096;
 
@@ -66,10 +66,8 @@ impl Inner {
         if self.events.len() < capacity {
             return true;
         }
-        let oldest = self
-            .events
-            .iter()
-            .position(|e| matches!(e, DeviceEvent::State(_)))
+        let oldest = (0..self.events.len())
+            .find(|at| self.is_droppable_state(*at))
             .or_else(|| self.events.iter().position(is_droppable_raw));
         let Some(at) = oldest else {
             return false;
@@ -77,6 +75,21 @@ impl Inner {
         self.events.remove(at);
         self.dropped = self.dropped.saturating_add(1);
         true
+    }
+
+    /// A `State`, unless it is the last board before a `Restarted`: that one is what the journal's
+    /// `state_before_restart` takes over from, and no later state holds it.
+    fn is_droppable_state(&self, at: usize) -> bool {
+        if !matches!(self.events[at], DeviceEvent::State(_)) {
+            return false;
+        }
+        let next = self.events.iter().skip(at + 1).find(|e| {
+            matches!(
+                e,
+                DeviceEvent::State(_) | DeviceEvent::Link(LinkEvent::Restarted)
+            )
+        });
+        !matches!(next, Some(DeviceEvent::Link(LinkEvent::Restarted)))
     }
 
     /// Adds to a notice still in the queue, so that notices never crowd out events or each other.
@@ -210,6 +223,25 @@ mod tests {
         assert_eq!(count(&DeviceEvent::Sound(SoundCue::Stop)), 10);
         assert_eq!(count(&state(1)), 1, "the newest state stays");
         assert_eq!(dropped_count(&all), 9, "every other state, counted");
+    }
+
+    #[test]
+    fn the_last_board_before_a_restart_is_never_dropped() {
+        let q = EventQueue::new(4);
+        q.push(state(40));
+        q.push(state(41));
+        q.push(DeviceEvent::Link(LinkEvent::Restarted));
+        for second in 0..10 {
+            q.push(state(second));
+        }
+        let all = drain(&q);
+        let restart = all
+            .iter()
+            .position(|e| *e == DeviceEvent::Link(LinkEvent::Restarted))
+            .unwrap();
+        assert_eq!(all[restart - 1], state(41), "{all:?}");
+        assert!(!all.contains(&state(40)));
+        assert!(all.contains(&state(9)), "the newest stays too");
     }
 
     #[test]

@@ -432,6 +432,25 @@ impl Tracker {
         tracker
     }
 
+    /// The journal holds a `D4` after the last round start (`Journal`'s sounds): the clear that
+    /// follows is a normal one, not a power cut, though this tracker did not hear it.
+    pub fn stop_was_heard(&mut self) {
+        self.stop_heard = true;
+    }
+
+    /// After a panic in the reader: resumed from the last state, as a restart of the program would
+    /// resume it, keeping the selected bout's mode, a heard `D4` and the meeting's attempts. The
+    /// frame-by-frame memory (blinks, the previous frame) is dropped.
+    pub(crate) fn resume_after_reader_panic(&mut self) {
+        let resumed = self.last.clone().map_or_else(Tracker::new, Tracker::resume);
+        *self = Tracker {
+            attempts: std::mem::take(&mut self.attempts),
+            expected: self.expected,
+            stop_heard: self.stop_heard,
+            ..resumed
+        };
+    }
+
     fn resumed(last: BoutState) -> Tracker {
         let flags = last.flags;
         let running = flags.main_timer_running || flags.extra_timer_running;
@@ -2280,7 +2299,8 @@ mod tests {
 
     #[test]
     fn a_power_on_board_does_not_touch_the_attempt() {
-        // 04-tul-2 131.023 to 137.453, then the same mode again.
+        // A power-on board after a cleared stage loses nothing: no reset, and the attempt stays. Not
+        // 04-tul-2 131.023, which came in the first tul's stage and is a reset (tests/no_restart.rs).
         let mut f = Feed::new();
         f.frame(tul_board(1, [100; 5], [100; 5]), 0);
         f.frame(

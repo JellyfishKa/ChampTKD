@@ -169,7 +169,7 @@ impl JudgingDevice for ManualDevice {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::engine::{Awaiting, Outcome, Phase, WinBy};
+    use crate::engine::{Awaiting, Outcome, Phase, Resume, WinBy};
     use crate::guesses::ROUND_END_CUE;
     use crate::input::{JudgeButton, OperatorInput, TkButton, TulButton};
     use crate::journal::{Journal, OperatorAction, RecordBody, UnixMillis};
@@ -1942,5 +1942,142 @@ mod tests {
     #[test]
     fn take_over_before_a_setup_is_none() {
         assert!(ManualDevice::take_over(&Journal::new()).is_none());
+    }
+
+    #[test]
+    fn take_over_from_a_running_snapshot_is_paused() {
+        let mut mid = BoutState::blank(Mode::Sparring);
+        mid.timer = ClockTime {
+            minutes: 1,
+            seconds: 10,
+        };
+        mid.blue.points[1] = 2;
+        mid.flags.main_timer_running = true;
+        let j = cut_on(BoutSetup::sparring(ROUND_PRESETS[0]), vec![mid.clone()]);
+        let m = ManualDevice::take_over(&j).unwrap().unwrap();
+        let state = m.engine().state();
+        assert!(!state.flags.main_timer_running);
+        assert_eq!((state.timer, state.blue.points[1]), (mid.timer, 2));
+        assert!(matches!(
+            m.engine().phase(),
+            Phase::Paused {
+                resume_to: Resume::Round,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn take_over_in_a_break_takes_the_time_left_of_it() {
+        let mut brk = BoutState::blank(Mode::Sparring);
+        brk.flags.in_break = true;
+        brk.flags.main_timer_running = true;
+        brk.red.points[0] = 3;
+        let j = cut_on(BoutSetup::sparring(ROUND_PRESETS[0]), vec![brk]);
+        let mut m = ManualDevice::take_over(&j).unwrap().unwrap();
+        assert!(matches!(
+            m.engine().phase(),
+            Phase::Paused {
+                resume_to: Resume::Break,
+                ..
+            }
+        ));
+        assert_eq!(m.engine().state().red.points[0], 3);
+        let left = ClockTime {
+            minutes: 0,
+            seconds: 20,
+        };
+        m.act(ManualAction::Edit(Edit::Timer(left)), Ticks(0))
+            .unwrap();
+        assert_eq!(m.engine().break_remaining(), 20);
+    }
+
+    #[test]
+    fn take_over_of_a_traditional_tie_by_time_decides_on_typed_cards() {
+        let setup = BoutSetup::sparring(ROUND_PRESETS[0]).with_mode(Mode::TraditionalSparring);
+        let mut tie = BoutState::blank(Mode::TraditionalSparring);
+        tie.timer.seconds = 75;
+        let mut m = ManualDevice::take_over(&cut_on(setup, vec![tie]))
+            .unwrap()
+            .unwrap();
+        assert_eq!(m.engine().phase(), Phase::Awaiting(Awaiting::AnotherTul));
+        for judge in 1..=3 {
+            edit(&mut m, cell(Side::Red, judge, 90)).unwrap();
+        }
+        assert_eq!(m.engine().outcome().map(|o| o.winner), Some(Side::Red));
+    }
+
+    #[test]
+    fn take_over_in_a_team_match_after_the_first_fight_keeps_the_tally() {
+        let setup = BoutSetup::sparring(TEAM_ROUND_PRESETS[0]).with_mode(Mode::TeamSparring);
+        let mut second = BoutState::blank(Mode::TeamSparring);
+        second.round = 2;
+        second.timer = ClockTime {
+            minutes: 0,
+            seconds: 50,
+        };
+        second.red.points[0] = 1;
+        second.team = Some(TeamTally {
+            red: 1,
+            blue: 0,
+            draws: 0,
+        });
+        second.show_team_tally();
+        let m = ManualDevice::take_over(&cut_on(setup, vec![second]))
+            .unwrap()
+            .unwrap();
+        let state = m.engine().state();
+        assert_eq!(state.round, 2);
+        assert_eq!(state.team.map(|t| (t.red, t.blue)), Some((1, 0)));
+        assert_eq!((state.red.points[0], state.red.points[4]), (1, 1));
+        assert!(matches!(m.engine().phase(), Phase::Paused { .. }));
+    }
+
+    #[test]
+    fn derived_is_right_after_a_cut_a_take_over_and_a_manual_finish() {
+        let setup = BoutSetup::sparring(ROUND_PRESETS[5]);
+        let mut mid = BoutState::blank(Mode::Sparring);
+        mid.timer = ClockTime {
+            minutes: 0,
+            seconds: 30,
+        };
+        mid.red.points = [2, 2, 2, 1, 0];
+        mid.blue.points = [1, 1, 1, 1, 0];
+        mid.votes = Votes {
+            red: 3,
+            draw: 1,
+            blue: 0,
+        };
+        let mut j = cut_on(setup.clone(), vec![mid]);
+        let mut m = ManualDevice::take_over(&j).unwrap().unwrap();
+        let set = ClockTime {
+            minutes: 0,
+            seconds: 2,
+        };
+        m.act(ManualAction::Edit(Edit::Timer(set)), Ticks(0))
+            .unwrap();
+        m.act(
+            ManualAction::Press(Input::Timekeeper(TkButton::Start)),
+            Ticks(0),
+        )
+        .unwrap();
+        m.advance(Ticks(5 * TICKS_PER_SECOND));
+        let mut at = 200;
+        while let Some(event) = m.poll() {
+            if let DeviceEvent::State(state) = event {
+                at += 1;
+                j.record_snapshot(UnixMillis(at), state);
+            }
+        }
+        assert_eq!(j.last_state().unwrap().timer, ClockTime::ZERO);
+        let d = j.derived().unwrap();
+        assert_eq!(
+            d.verdict,
+            Verdict::Winner(Outcome {
+                winner: Side::Red,
+                by: WinBy::Votes
+            })
+        );
+        assert_eq!(m.engine().outcome().map(|o| o.winner), Some(Side::Red));
     }
 }
