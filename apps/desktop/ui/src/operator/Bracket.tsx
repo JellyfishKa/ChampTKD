@@ -2,6 +2,7 @@ import type { TFunction } from "i18next";
 import { useEffect, useRef } from "react";
 import { useTranslation } from "react-i18next";
 import type { BracketCell, BracketView, EntrantLine, Place, Side, StageView } from "../lib/view";
+import { shortName } from "./names";
 
 /** A bout's key as a string, to compare keys and to key React's lists. */
 export function keyOf(cell: BracketCell): string {
@@ -54,17 +55,21 @@ export type Source = { from: "winner" | "loser"; number: number } | null;
 
 /**
  * One entrant's line: the side's stripe, the draw number, the name and the region. The winner's
- * name is bold, the loser's grey.
+ * name is bold, the loser's grey. The bracket shows the surname and initials; `full` shows the
+ * whole name, as the details do. A name too long for its cell takes two lines, never an ellipsis.
  */
 export function EntrantCard({
   side,
   person,
   winner,
+  full = false,
 }: {
   side: Side;
   person: EntrantLine;
   winner: Side | null;
+  full?: boolean;
 }) {
+  const name = full ? person.name : shortName(person.name, person.team);
   const state = winner === null ? "" : winner === side ? " op-won" : " op-lost";
   return (
     <span className={`op-entrant op-entrant-${side}${state}`} data-side={side}>
@@ -73,7 +78,7 @@ export function EntrantCard({
       </span>
       <span className="op-entrant-text">
         <span className="op-entrant-name" title={person.name}>
-          {person.name}
+          {name}
         </span>
         <span className="op-entrant-club" title={person.club}>
           {person.club}
@@ -197,6 +202,8 @@ export function Bracket({
     all.find((c) => c.state === "onBoard") ?? all.find((c) => c.state === "selected") ?? null;
   const currentKey = current ? keyOf(current) : null;
   const firstPairs = rounds[0]?.length ?? 1;
+  // Places carry no team flag: it is read from the same entrant in the bracket.
+  const teams = new Set(all.flatMap((c) => [c.red, c.blue]).filter((e) => e?.team).map((e) => e!.name));
 
   const from = (kind: "winner" | "loser", cell: BracketCell | undefined): Source =>
     cell?.number == null ? null : { from: kind, number: cell.number };
@@ -230,9 +237,13 @@ export function Bracket({
     if (!b || !target || typeof b.scrollTo !== "function") return;
     const at = target.getBoundingClientRect();
     const frame = b.getBoundingClientRect();
+    // Sideways only as far as needed: the first round stays in sight whenever it can.
+    const left = at.left - frame.left;
+    const right = left + at.width - b.clientWidth;
+    const sideways = left < 0 ? left : right > 0 ? right : 0;
     b.scrollTo({
       top: b.scrollTop + at.top - frame.top - (b.clientHeight - at.height) / 2,
-      left: b.scrollLeft + at.left - frame.left - (b.clientWidth - at.width) / 2,
+      left: b.scrollLeft + sideways,
     });
   }, [currentKey]);
 
@@ -272,7 +283,9 @@ export function Bracket({
                 <span className="op-place-mark">{placeMark(line.place, t)}</span>
                 <span className="op-entrant">
                   <span className="op-entrant-text">
-                    <span className="op-entrant-name">{line.entrant.name}</span>
+                    <span className="op-entrant-name" title={line.entrant.name}>
+                      {shortName(line.entrant.name, teams.has(line.entrant.name))}
+                    </span>
                     <span className="op-entrant-club">{line.entrant.club}</span>
                   </span>
                 </span>

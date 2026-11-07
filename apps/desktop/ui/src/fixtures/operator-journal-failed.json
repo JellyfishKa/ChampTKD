@@ -119,7 +119,8 @@
             "blue": {
               "club": "Южный край",
               "name": "Примеров Глеб",
-              "number": 2
+              "number": 2,
+              "team": false
             },
             "key": {
               "Main": {
@@ -138,7 +139,8 @@
             "red": {
               "club": "Горный край",
               "name": "Небывалов Илья",
-              "number": 4
+              "number": 4,
+              "team": false
             },
             "state": "onBoard",
             "winner": null
@@ -147,7 +149,8 @@
             "blue": {
               "club": "Озёрная обл.",
               "name": "Сочинёнов Тимур",
-              "number": 3
+              "number": 3,
+              "team": false
             },
             "key": {
               "Main": {
@@ -166,7 +169,8 @@
             "red": {
               "club": "Северная обл.",
               "name": "Выдумкин Арсений",
-              "number": 1
+              "number": 1,
+              "team": false
             },
             "state": "ready",
             "winner": null

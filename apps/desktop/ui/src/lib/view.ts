@@ -282,6 +282,8 @@ export type CellState = (typeof CELL_STATES)[number];
 export interface EntrantLine extends PersonLine {
   /** `null` before the draw. */
   number: number | null;
+  /** A team's name stays whole; a person's is shortened to the surname and initials. */
+  team: boolean;
 }
 
 export interface BracketCell {

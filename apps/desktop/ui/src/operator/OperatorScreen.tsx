@@ -206,8 +206,8 @@ export function OperatorPanels({ view, send }: { view: OperatorView; send: Send 
           ]}
         >
           <div className="op-details">
-            {details.red && <EntrantCard side="Red" person={details.red} winner={details.winner} />}
-            {details.blue && <EntrantCard side="Blue" person={details.blue} winner={details.winner} />}
+            {details.red && <EntrantCard side="Red" person={details.red} winner={details.winner} full />}
+            {details.blue && <EntrantCard side="Blue" person={details.blue} winner={details.winner} full />}
             {details.winner && (
               <div className="op-details-won">
                 {t("operator.details.won", {

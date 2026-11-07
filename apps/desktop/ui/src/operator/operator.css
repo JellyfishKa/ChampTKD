@@ -25,7 +25,7 @@
   --op-alert-ink: #8c1d18;
   /* The bracket's geometry: the narrowest round, the places column, a first-round pair's slot. */
   --op-round-min: 136px;
-  --op-places: 140px;
+  --op-places: 156px;
   --op-slot: 112px;
 
   position: fixed;
@@ -95,7 +95,7 @@
 /* ---- left: the mat's categories ---- */
 
 .op-divisions {
-  width: 240px;
+  width: 220px;
   flex: none;
   padding: 10px;
 }
@@ -309,11 +309,11 @@ button.op-pair {
 .op-entrant {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 4px;
   min-width: 0;
-  height: 40px;
+  min-height: 40px;
   box-sizing: border-box;
-  padding: 0 8px;
+  padding: 2px 6px;
   border-left: 5px solid transparent;
   border-radius: 6px;
   background: var(--op-cell);
@@ -322,7 +322,7 @@ button.op-pair {
 
 .op-entrant-number {
   flex: none;
-  min-width: 16px;
+  min-width: 14px;
   font-size: 12px;
   color: var(--op-muted);
   text-align: right;
@@ -343,11 +343,15 @@ button.op-pair {
   border-left-color: var(--op-blue);
 }
 
-.op-entrant-name,
 .op-entrant-club {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+/* A short name that still does not fit takes a second line; it is never cut. */
+.op-entrant-name {
+  overflow-wrap: anywhere;
 }
 
 .op-entrant-name {
@@ -411,7 +415,7 @@ button.op-pair {
 }
 
 .op-place-mark {
-  width: 34px;
+  width: 28px;
   flex: none;
   font-size: 17px;
   font-weight: 700;
@@ -611,7 +615,7 @@ button.op-pair {
 }
 
 .op-details .op-entrant {
-  height: 48px;
+  min-height: 48px;
 }
 
 .op-details .op-entrant-name {

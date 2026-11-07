@@ -71,6 +71,8 @@ pub struct EntrantLine {
     pub number: Option<u16>,
     pub name: String,
     pub club: String,
+    /// A team's name stays whole; a person's is shortened to the surname and initials.
+    pub team: bool,
 }
 
 /// One side of the board. `cells` has a place for each of the five judges: `None` for the fifth
@@ -1189,6 +1191,7 @@ fn entrant(roster: &Roster, id: DivisionEntryId) -> EntrantLine {
         number: roster.draw_number(id),
         name: p.name,
         club: p.club,
+        team: roster.is_team(id),
     }
 }
 

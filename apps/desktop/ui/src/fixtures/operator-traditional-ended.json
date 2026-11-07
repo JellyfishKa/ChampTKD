@@ -104,7 +104,8 @@
             "blue": {
               "club": "Северная обл.",
               "name": "Выдумкин Арсений",
-              "number": 1
+              "number": 1,
+              "team": false
             },
             "key": {
               "Main": {
@@ -123,7 +124,8 @@
             "red": {
               "club": "Южный край",
               "name": "Примеров Глеб",
-              "number": 2
+              "number": 2,
+              "team": false
             },
             "state": "onBoard",
             "winner": null
