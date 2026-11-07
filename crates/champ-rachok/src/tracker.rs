@@ -994,6 +994,17 @@ mod tests {
     }
 
     #[test]
+    fn cell_five_is_never_a_vote_in_sparring() {
+        let mut brk = fr(0, 0, 1);
+        brk.flags = 1;
+        brk.a.cells = [0, 0, 0, 0, 4];
+        brk.votes = [0, 4, 0];
+        let mut f = Feed::new();
+        f.frame(brk, 0);
+        assert_eq!(f.last().red.points[4], 0);
+    }
+
+    #[test]
     fn seven_new_points_in_one_frame_are_one_state() {
         // 03-sparring-3
         let mut next = fr(1, 48, 2);
