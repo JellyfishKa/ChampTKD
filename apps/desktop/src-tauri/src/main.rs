@@ -1,8 +1,41 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+use champtkd_desktop::board_window::{self, BOARD_LABEL};
 use champtkd_desktop::commands::{self, AppState};
+use champtkd_desktop::mat::MAIN_LABEL;
 use champtkd_desktop::{logging, paths, settings, startup};
-use tauri::{Manager, RunEvent};
+use tauri::{AppHandle, Manager, RunEvent, WindowEvent};
+
+/// Closing the main window ends the program. While a bout is on the board the operator is asked
+/// first, on a thread of its own, so the windows keep working while the question is open.
+fn close_main(app: AppHandle) {
+    if !app.state::<AppState>().begin_close() {
+        return;
+    }
+    let spawned = std::thread::Builder::new()
+        .name("close".into())
+        .spawn(move || {
+            let state = app.state::<AppState>();
+            if !state.bout_on_board() || ask_to_close(state.current().language) {
+                app.exit(0);
+            } else {
+                state.close_cancelled();
+            }
+        });
+    if let Err(e) = spawned {
+        tracing::error!("cannot ask before closing, the program stays open: {e}");
+    }
+}
+
+fn ask_to_close(language: settings::Language) -> bool {
+    let answer = rfd::MessageDialog::new()
+        .set_level(rfd::MessageLevel::Warning)
+        .set_title(startup::text(language, "close.boutTitle"))
+        .set_description(startup::text(language, "close.boutBody"))
+        .set_buttons(rfd::MessageButtons::YesNo)
+        .show();
+    answer == rfd::MessageDialogResult::Yes
+}
 
 /// The window never opened, and this is a GUI-subsystem binary with no
 /// console: record the failure on disk and tell the user in a message box.
@@ -76,22 +109,56 @@ fn main() {
 
     let loaded = settings::load(&config_dir);
     let language = loaded.language;
-    let state = AppState::new(config_dir.clone(), loaded);
+    let state = AppState::new(config_dir.clone(), local.join(&id), loaded);
 
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
-            if let Some(w) = app.get_webview_window("main") {
+            if let Some(w) = app.get_webview_window(MAIN_LABEL) {
                 let _ = w.unminimize();
                 let _ = w.show();
                 let _ = w.set_focus();
             }
         }))
         .manage(state)
+        .setup(|app| {
+            board_window::watch(app.handle().clone());
+            let handle = app.handle().clone();
+            std::thread::Builder::new()
+                .name("startup".into())
+                .spawn(move || handle.state::<AppState>().start(handle.clone()))?;
+            Ok(())
+        })
+        .on_window_event(|window, event| {
+            if let WindowEvent::CloseRequested { api, .. } = event {
+                match window.label() {
+                    BOARD_LABEL => {
+                        api.prevent_close();
+                        window.state::<AppState>().board().closed();
+                        let _ = window.hide();
+                    }
+                    MAIN_LABEL => {
+                        api.prevent_close();
+                        close_main(window.app_handle().clone());
+                    }
+                    _ => {}
+                }
+            }
+        })
         .invoke_handler(tauri::generate_handler![
             commands::get_settings,
             commands::set_language,
             commands::log_ui_error,
-            commands::app_version
+            commands::app_version,
+            commands::tournament_open,
+            commands::start_training_tournament,
+            commands::mat_command,
+            commands::get_operator_view,
+            commands::get_board_view,
+            commands::list_monitors,
+            commands::choose_board_monitor,
+            commands::show_board_preview,
+            commands::equipment_status,
+            commands::test_sound
         ])
         .build(context);
     let app = match app {
@@ -103,9 +170,11 @@ fn main() {
     };
 
     let mut guard = guard;
-    app.run(move |_, event| {
+    app.run(move |app, event| {
         if let RunEvent::Exit = event {
             tracing::info!("exiting");
+            // The mat goes first: its worker holds the box's port.
+            drop(app.state::<AppState>().take_mat());
             guard.take();
         }
     });

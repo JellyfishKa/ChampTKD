@@ -70,5 +70,18 @@
       "withdrawn": "WITHDRAWN",
       "reround": "RE-STRIKE"
     }
+  },
+  "close": {
+    "boutTitle": "A bout is on the board",
+    "boutBody": "A bout is on the board and its result is not confirmed yet. If you close the program, the bout goes on from the same place the next time it starts.\n\nClose the program?"
+  },
+  "start": {
+    "training": "Start a training tournament",
+    "failed": "The training tournament could not be started: {{reason}}"
+  },
+  "mat": {
+    "panic": "The mat stopped on a fault. It was opened again, and the bout goes on from its journal.",
+    "unavailable": "The mat cannot be opened, the program tries again: {{reason}}",
+    "dismiss": "OK"
   }
 }

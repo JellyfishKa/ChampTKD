@@ -610,6 +610,9 @@ name = "champtkd-desktop"
 version = "0.1.0"
 dependencies = [
  "champ-bout",
+ "champ-mat",
+ "champ-rachok",
+ "champ-store",
  "rfd",
  "rodio",
  "serde",

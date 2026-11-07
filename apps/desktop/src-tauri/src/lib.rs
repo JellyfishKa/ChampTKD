@@ -1,7 +1,9 @@
 #![forbid(unsafe_code)]
 
+pub mod board_window;
 pub mod commands;
 pub mod logging;
+pub mod mat;
 pub mod paths;
 pub mod settings;
 pub mod sound;

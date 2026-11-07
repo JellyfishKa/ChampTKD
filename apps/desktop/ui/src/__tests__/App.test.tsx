@@ -17,6 +17,12 @@ const initI18n = vi.mocked(i18nModule.initI18n);
 beforeEach(() => {
   vi.clearAllMocks();
   appVersion.mockResolvedValue("0.1.0");
+  vi.mocked(api.tournamentOpen).mockResolvedValue(true);
+  vi.mocked(api.onMatPanic).mockResolvedValue(() => {});
+  vi.mocked(api.onMatUnavailable).mockResolvedValue(() => {});
+  vi.mocked(api.onOperatorView).mockResolvedValue(() => {});
+  vi.mocked(api.onBoardView).mockResolvedValue(() => {});
+  vi.mocked(api.getBoardView).mockReturnValue(new Promise(() => {}));
 });
 
 test("if loading settings fails the app renders in Russian and logs the error", async () => {
@@ -31,7 +37,7 @@ test("if loading settings fails the app renders in Russian and logs the error", 
 
 test("if i18n initialisation fails the app still renders and logs the error", async () => {
   const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
-  getSettings.mockResolvedValue({ schema: 1, language: "ru" });
+  getSettings.mockResolvedValue({ schema: 1, language: "ru" } as api.Settings);
   // Initialise for real, then reject: the window must render regardless.
   const actualInit = (await vi.importActual<typeof import("../i18n")>("../i18n")).initI18n;
   initI18n.mockImplementationOnce(async (l) => {
