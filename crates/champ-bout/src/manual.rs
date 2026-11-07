@@ -129,6 +129,21 @@ impl JudgingDevice for ManualDevice {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::engine::{Awaiting, Outcome, Phase, WinBy};
+    use crate::guesses::ROUND_END_CUE;
+    use crate::input::{JudgeButton, OperatorInput, TkButton, TulButton};
+    use crate::journal::{Journal, OperatorAction, RecordBody, UnixMillis};
+    use crate::rule_timers::RuleTimerKind;
+    use crate::rules::{derive, DevicePointStorage, Verdict};
+    use crate::setup::{
+        RuleSet, EXTRA_ROUND_SECONDS, ROUND_PRESETS, RULE_NO_SHOW_SECONDS, TEAM_ROUND_PRESETS,
+    };
+    use crate::tul::TUL_START_TENTHS;
+    use crate::types::{
+        BoutState, ClockTime, JudgeId, Mode, RoundKind, SoundCue, TeamTally, Votes,
+        TICKS_PER_SECOND,
+    };
+    use crate::Side;
 
     /// Two tuls through a journal of a manual device: blue 94 in stage 1, red 98 in stage 2 is Red's on
     /// the sums, though stage 2 alone would be Blue's. The second meeting ties, and waits as the engine
@@ -137,7 +152,7 @@ mod tests {
     fn a_journal_of_two_tuls_derives_what_the_engine_decided() {
         let press = |judge: u8, performer: Side| {
             ManualAction::Press(Input::Judge {
-                judge: crate::types::JudgeId::new(judge).unwrap(),
+                judge: JudgeId::new(judge).unwrap(),
                 button: JudgeButton::Tul {
                     performer,
                     button: TulButton::B1,
@@ -147,7 +162,7 @@ mod tests {
         let tk = |button: TkButton| ManualAction::Press(Input::Timekeeper(button));
         let meeting = |blue_presses: usize| {
             let setup = BoutSetup::sparring(ROUND_PRESETS[0])
-                .with_mode(crate::types::Mode::Tul)
+                .with_mode(Mode::Tul)
                 .with_tuls(2);
             let mut device = ManualDevice::new(setup.clone()).unwrap();
             let mut journal = Journal::new();
@@ -192,21 +207,6 @@ mod tests {
         assert!(derived.another_tul_due);
         assert_eq!(derived.attempts.len(), 1);
     }
-    use crate::engine::{Awaiting, Outcome, Phase, WinBy};
-    use crate::guesses::ROUND_END_CUE;
-    use crate::input::{JudgeButton, OperatorInput, TkButton, TulButton};
-    use crate::journal::{Journal, OperatorAction, RecordBody, UnixMillis};
-    use crate::rule_timers::RuleTimerKind;
-    use crate::rules::{derive, DevicePointStorage, Verdict};
-    use crate::setup::{
-        RuleSet, EXTRA_ROUND_SECONDS, ROUND_PRESETS, RULE_NO_SHOW_SECONDS, TEAM_ROUND_PRESETS,
-    };
-    use crate::tul::TUL_START_TENTHS;
-    use crate::types::{
-        BoutState, ClockTime, JudgeId, Mode, RoundKind, SoundCue, TeamTally, Votes,
-        TICKS_PER_SECOND,
-    };
-    use crate::Side;
 
     fn sparring() -> ManualDevice {
         ManualDevice::new(BoutSetup::sparring(ROUND_PRESETS[0])).unwrap()

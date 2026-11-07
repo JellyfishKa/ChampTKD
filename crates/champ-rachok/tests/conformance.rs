@@ -537,10 +537,14 @@ fn all_judges(performer: Side, times: usize) -> Vec<Step> {
 fn assert_meeting_agrees(setup: BoutSetup, steps: Vec<Vec<Step>>) -> TulMeeting {
     let mut run = Conformance::new(setup.clone());
     run.run(&steps.into_iter().flatten().collect::<Vec<_>>());
+    meeting_agrees(&run, &setup)
+}
+
+fn meeting_agrees(run: &Conformance, setup: &BoutSetup) -> TulMeeting {
     let engine = run.emulator.engine();
     let mut from_engine = None;
     for states in [run.engine_states.clone(), run.tracker_states()] {
-        let meeting = derive_tul(&setup, &states);
+        let meeting = derive_tul(setup, &states);
         assert_eq!(meeting.winner, engine.outcome().map(|o| o.winner));
         assert_eq!(
             meeting.another_tul_due,
@@ -627,6 +631,61 @@ fn derived_tie_break_counts_alone() {
         vec![1, 3]
     );
     assert_eq!(m.attempts[1].sums, [[96; 5], [100; 5]]);
+}
+
+/// `Stop` in stage 1 with the votes tied concludes at round 1, and `Start` makes round 2, which the
+/// engine shows as stage 2 of a two-tul meeting, with no stage 1 before it. States are not compared
+/// here: `round_as_the_tracker_counts` reads round 2 as attempt 1 and the tracker rightly says 2, as
+/// that mapping holds only for an attempt that went through its two stages.
+#[test]
+fn derived_tie_break_after_an_early_stop_is_its_own_attempt() {
+    let setup = tul_of(Mode::Tul, 2);
+    let mut run = Conformance::new(setup.clone());
+    let mut steps = vec![tk(TkButton::Start), tk(TkButton::Stop), tk(TkButton::Start)];
+    steps.extend(all_judges(Side::Red, 1));
+    steps.push(tk(TkButton::Stop));
+    run.play(&steps);
+    assert_eq!(
+        run.emulator.engine().outcome().map(|o| o.winner),
+        Some(Side::Blue)
+    );
+    let m = meeting_agrees(&run, &setup);
+    assert_eq!(
+        m.attempts.iter().map(|a| a.number).collect::<Vec<_>>(),
+        vec![1, 2]
+    );
+    assert_eq!(m.attempts[1].sums, [[98; 5], [100; 5]]);
+    let tracker = derive_tul(&setup, &run.tracker_states());
+    assert_eq!(tracker.attempts, m.attempts);
+    assert_eq!(run.tracker.state().unwrap().round, 2);
+}
+
+/// The same, tied again: the next attempt is round 3, past the meeting's tuls, and a first stage.
+#[test]
+fn derived_second_tie_after_an_early_stop_goes_on() {
+    let setup = tul_of(Mode::Tul, 2);
+    let mut run = Conformance::new(setup.clone());
+    run.play(&[
+        tk(TkButton::Start),
+        tk(TkButton::Stop),
+        tk(TkButton::Start),
+        tk(TkButton::Stop),
+    ]);
+    assert_eq!(run.emulator.phase(), Phase::Awaiting(Awaiting::AnotherTul));
+    let m = meeting_agrees(&run, &setup);
+    assert!(m.another_tul_due);
+    assert_eq!(m.attempts.len(), 2);
+
+    let mut steps = vec![tk(TkButton::Start)];
+    steps.extend(all_judges(Side::Blue, 1));
+    steps.push(tk(TkButton::Stop));
+    run.play(&steps);
+    let m = meeting_agrees(&run, &setup);
+    assert_eq!(m.winner, Some(Side::Red));
+    assert_eq!(
+        m.attempts.iter().map(|a| a.number).collect::<Vec<_>>(),
+        vec![1, 2, 3]
+    );
 }
 
 #[test]

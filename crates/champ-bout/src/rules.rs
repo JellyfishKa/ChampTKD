@@ -652,8 +652,10 @@ struct StagedAttempt {
 
 /// Reads two numberings of `round`: the engine's counts performances, so stage 2 of an attempt reads
 /// one more and a tie after two tuls makes 3; the tracker's counts attempts, 1 and then 2. So stage 2
-/// and the result belong to the open attempt whatever the round, and only stage 1 opens one. A stage 2
-/// with no attempt open has no stage 1 to add to, and is passed over.
+/// and the result belong to the open attempt whatever the round, and stage 1 opens one. So does a stage
+/// 2 above a concluded attempt's round: `Stop` in stage 1 with the votes tied concludes at round 1, and
+/// the engine shows the next attempt, round 2, as stage 2 of a two-tul meeting. Any other stage 2 with no
+/// attempt open has no stage 1 to add to, and is passed over.
 fn staged_attempts<'a>(states: impl Iterator<Item = &'a BoutState>) -> Vec<StagedAttempt> {
     let mut attempts: Vec<StagedAttempt> = Vec::new();
     let mut previous_stage = 0;
@@ -692,7 +694,16 @@ fn staged_attempts<'a>(states: impl Iterator<Item = &'a BoutState>) -> Vec<Stage
                 attempt.round = state.round;
                 attempt.stages[1] = Some(cards_of(state));
             }
-            (_, None) => {}
+            (_, None) => {
+                if attempts.last().is_some_and(|a| state.round > a.round) {
+                    attempts.push(StagedAttempt {
+                        number: state.round,
+                        round: state.round,
+                        stages: [None, Some(cards_of(state))],
+                        device_total: None,
+                    });
+                }
+            }
         }
         previous_stage = stage;
     }
@@ -1933,7 +1944,40 @@ mod tests {
     }
 
     #[test]
-    fn only_stage_one_opens_an_attempt() {
+    fn stage_two_above_a_concluded_attempt_opens_the_next() {
+        // The engine's numbering after `Stop` in stage 1 with the votes tied: the next attempt is round
+        // 2, which a two-tul meeting shows as stage 2.
+        let tied = [100, 100, 100, 100, 0];
+        let states = [
+            board(1, 1, [100; 5], [100; 5]),
+            board(3, 1, tied, tied),
+            board(2, 2, [98; 5], [100; 5]),
+            board(3, 2, [98, 98, 98, 98, 0], tied),
+        ];
+        let m = derive_tul(&tul_setup(), &states);
+        let numbers: Vec<_> = m.attempts.iter().map(|a| a.number).collect();
+        assert_eq!(numbers, [1, 2]);
+        assert_eq!(m.attempts[1].sums, [[98; 5], [100; 5]]);
+        assert_eq!(m.winner, Some(Side::Blue));
+        assert!(!m.another_tul_due);
+        assert!(m.prompts.is_empty(), "{:?}", m.prompts);
+    }
+
+    #[test]
+    fn stage_two_not_above_a_concluded_attempt_opens_nothing() {
+        let tied = [100, 100, 100, 100, 0];
+        let states = [
+            board(1, 2, [100; 5], [100; 5]),
+            board(3, 2, tied, tied),
+            board(2, 2, [98; 5], [100; 5]),
+        ];
+        let m = derive_tul(&tul_setup(), &states);
+        assert_eq!(m.attempts.len(), 1);
+        assert!(m.another_tul_due);
+    }
+
+    #[test]
+    fn with_nothing_open_only_stage_one_opens_an_attempt() {
         // No stage 1 to add to: no attempt, and no winner read from half a meeting.
         let states = [
             board(2, 1, [100; 5], [90; 5]),
