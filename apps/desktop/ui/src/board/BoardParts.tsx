@@ -1,7 +1,7 @@
 import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import type { BoardHeader, BoardSide, Side } from "../lib/view";
-import { fitFont } from "./fitFont";
+import { fitLines } from "./fitFont";
 
 // Pieces shared by the boards. Sizes are in the design's pixels at 1280×720; `--u` in
 // board.css turns them into the screen's.
@@ -11,9 +11,26 @@ function unit(): number {
   return Math.min(window.innerWidth / 1280, window.innerHeight / 720);
 }
 
+let canvas: HTMLCanvasElement | null = null;
+
+/** The width of `text` in the element's font at `px`, from a canvas: no layout pass. */
+function measurer(el: HTMLElement): (text: string, px: number) => number {
+  canvas ??= document.createElement("canvas");
+  const ctx = canvas.getContext("2d");
+  const style = getComputedStyle(el);
+  const upper = style.textTransform === "uppercase";
+  return (text, px) => {
+    if (!ctx) return 0;
+    ctx.font = `${style.fontWeight} ${px}px ${style.fontFamily}`;
+    return ctx.measureText(upper ? text.toLocaleUpperCase() : text).width;
+  };
+}
+
 /**
- * One line of text, as large as `max` design pixels and shrunk to fit its box, down to `min`.
- * Without a layout (tests, a hidden window) it stays at `max`.
+ * Text as large as `max` design pixels, shrunk on one line down to `min`; still too wide at
+ * `min`, it takes two lines (as large as they fit), and past two lines the second ends in an
+ * ellipsis. Refitted whenever its box changes size. Without a layout (tests, a hidden window)
+ * it stays at `max`.
  */
 export function FitText({
   text,
@@ -30,20 +47,29 @@ export function FitText({
   const line = useRef<HTMLSpanElement>(null);
 
   useLayoutEffect(() => {
+    const b = box.current;
+    const l = line.current;
+    if (!b || !l) return;
     const fit = () => {
-      const b = box.current;
-      const l = line.current;
-      if (!b || !l || b.clientWidth === 0) return;
+      const width = b.clientWidth;
+      if (width === 0) {
+        l.style.fontSize = `calc(${max} * var(--u))`;
+        l.classList.remove("board-fit-wrap");
+        return;
+      }
       const u = unit();
-      const measure = (_: string, px: number) => {
-        l.style.fontSize = `${px}px`;
-        return l.getBoundingClientRect().width;
-      };
-      l.style.fontSize = `${fitFont(text, b.clientWidth, max * u, min * u, measure)}px`;
+      const { px, lines } = fitLines(text, width, max * u, min * u, measurer(l));
+      l.style.fontSize = `${px}px`;
+      l.classList.toggle("board-fit-wrap", lines === 2);
     };
     fit();
-    window.addEventListener("resize", fit);
-    return () => window.removeEventListener("resize", fit);
+    if (typeof ResizeObserver === "undefined") {
+      window.addEventListener("resize", fit);
+      return () => window.removeEventListener("resize", fit);
+    }
+    const watch = new ResizeObserver(fit);
+    watch.observe(b);
+    return () => watch.disconnect();
   }, [text, max, min]);
 
   return (
@@ -98,7 +124,7 @@ export function HeaderLine({
   return (
     <div className="board-header" data-testid="header">
       <div className="board-header-mat">{header.mat === null ? "" : t("board.mat", { mat: header.mat })}</div>
-      <FitText className="board-header-category" text={header.category} max={30} min={18} />
+      <FitText className="board-header-category" text={header.category} max={30} min={28} />
       <div>
         {p && (
           <>
@@ -183,8 +209,8 @@ export function DuelBoard(props: DuelProps) {
   );
   const person = (side: Side, s: BoardSide) => (
     <div key={`${side}${next}`} className={`board-person ${motion("next", animations, next)}`}>
-      <FitText className="board-name" text={s.name} max={44} min={16} />
-      <FitText className="board-club" text={s.club} max={32} min={18} />
+      <FitText className="board-name" text={s.name} max={44} min={28} />
+      <FitText className="board-club" text={s.club} max={32} min={28} />
     </div>
   );
   const champion = winner === "Red" ? red : winner === "Blue" ? blue : null;

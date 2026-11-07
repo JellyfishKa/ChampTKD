@@ -23,7 +23,7 @@
       "semifinal": "Semi-final",
       "quarterfinal": "Quarter-final",
       "fraction": "1/{{denominator}} final",
-      "thirdPlace": "Third place"
+      "thirdPlace": "Third place bout"
     },
     "position": "bout {{index}} of {{count}}",
     "meeting": "match {{index}} of {{count}}",
@@ -40,6 +40,35 @@
     "votes": "judges' votes {{winner}} : {{loser}}",
     "fights": "BOUTS",
     "next": "NEXT BOUT",
-    "noView": "The board gets no data from the mat. The bout on the mat goes on as usual; the board updates by itself when the link is back. If this stays, restart the program on the mat's laptop."
+    "noView": "The board is connecting…",
+    "win": "WINNER",
+    "votesCaption": "JUDGES' VOTES",
+    "tul": {
+      "ready": "GET READY",
+      "only": "TUL",
+      "first": "FIRST TUL",
+      "second": "SECOND TUL",
+      "result": "RESULT",
+      "sumOfTwo": "SUM OF TWO TULS",
+      "tieBreak": "TIE-BREAK TUL",
+      "tieBreakN": "TIE-BREAK TUL {{n}}",
+      "tieBreakResult": "TIE-BREAK RESULT"
+    },
+    "traditional": {
+      "ready": "GET READY",
+      "ended": "RESULT",
+      "tie": "TIE",
+      "again": "PERFORM AGAIN"
+    },
+    "leaders": {
+      "place": "PLACE",
+      "entrant": "ENTRANT",
+      "strikes": "STRIKES",
+      "total": "TOTAL",
+      "strikesOf": "{{done}} of {{total}}",
+      "eliminated": "OUT",
+      "withdrawn": "WITHDRAWN",
+      "reround": "RE-STRIKE"
+    }
   }
 }

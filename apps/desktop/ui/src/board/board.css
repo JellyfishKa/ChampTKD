@@ -1,7 +1,9 @@
 /* The hall's board. Sizes follow the approved design at 1280×720: `--u` is one of its pixels
    on this screen, so the board fills a 16:9 screen of any size and keeps its proportions. */
 
-.board {
+/* Shared by every board, the tul-like screens' `.sb-root` included. */
+.board,
+.sb-root {
   --u: min(calc(100vw / 1280), calc(100vh / 720));
   --mark: calc(84 * var(--u));
   --blue: #0000e6;
@@ -9,6 +11,9 @@
   --panel: #1e2026;
   --gap: calc(10 * var(--u));
   --radius: calc(14 * var(--u));
+}
+
+.board {
   position: fixed;
   inset: 0;
   box-sizing: border-box;
@@ -43,7 +48,18 @@
 
 .board-fit > span {
   display: inline-block;
+  max-width: 100%;
   line-height: 1.15;
+}
+
+/* Too long for one line at the smallest size: two lines, then an ellipsis. */
+.board-fit > span.board-fit-wrap {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  overflow: hidden;
 }
 
 /* ---- header: mat, category, stage and position ---- */
@@ -69,10 +85,11 @@
 
 .board-header-stage {
   font-size: calc(30 * var(--u));
+  line-height: 1.1;
 }
 
 .board-header-position {
-  font-size: calc(22 * var(--u));
+  font-size: calc(28 * var(--u));
   font-weight: 500;
   color: #c2c5cc;
 }
@@ -191,7 +208,7 @@
   flex-direction: column;
   gap: calc(6 * var(--u));
   text-align: center;
-  font-size: calc(24 * var(--u));
+  font-size: calc(28 * var(--u));
   color: #b4b7be;
 }
 
@@ -240,18 +257,18 @@
 }
 
 .board-lead-none {
-  color: #6c6f77;
+  color: #c2c5cc;
 }
 
 .board-fight-numbers {
   width: 100%;
-  font-size: calc(26 * var(--u));
+  font-size: calc(28 * var(--u));
   height: auto;
 }
 
 .board-fights-label {
   color: #b4b7be;
-  font-size: calc(20 * var(--u));
+  font-size: calc(28 * var(--u));
 }
 
 .board-fight {

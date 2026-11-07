@@ -1,0 +1,283 @@
+/* The tul, traditional and leaders screens. Sizes are the design's pixels on its 1280 by 720
+   frame, scaled to the window by --sb-u; spectators see blue on the left, red on the right. */
+
+.sb-root {
+  --sb-u: var(--u);
+  --sb-blue: #0000e6;
+  --sb-red: #e00000;
+  --sb-bar: #1e2026;
+  position: fixed;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: #000000;
+  color: #ffffff;
+  font-family: "Segoe UI", Arial, sans-serif;
+  font-weight: 700;
+  overflow: hidden;
+}
+
+.sb-frame {
+  width: calc(1280 * var(--sb-u));
+  height: calc(720 * var(--sb-u));
+  box-sizing: border-box;
+  padding: calc(12 * var(--sb-u));
+  display: flex;
+  flex-direction: column;
+  gap: calc(10 * var(--sb-u));
+}
+
+.sb-names,
+.sb-table {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: calc(10 * var(--sb-u));
+  text-align: center;
+}
+
+.sb-names-centre > div {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.sb-names {
+  flex: none;
+  height: calc(150 * var(--sb-u));
+  align-items: center;
+}
+
+.sb-person {
+  min-width: 0;
+}
+
+.sb-person-club {
+  margin-top: calc(10 * var(--sb-u));
+  color: #c2c5cc;
+}
+
+.sb-names-centre > .sb-stage {
+  /* A long stage line or an attempt number never hides: a second line if needed. */
+  white-space: normal;
+  line-height: 1.1;
+  font-size: calc(30 * var(--sb-u));
+  color: #32c864;
+}
+
+.sb-tul-name {
+  margin-top: calc(6 * var(--sb-u));
+  line-height: 1.15;
+  text-transform: uppercase;
+}
+
+.sb-time {
+  font-size: calc(92 * var(--sb-u));
+  line-height: 1.1;
+  font-variant-numeric: tabular-nums;
+}
+
+.sb-table {
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+.sb-column {
+  display: flex;
+  flex-direction: column;
+  gap: calc(10 * var(--sb-u));
+  min-height: 0;
+}
+
+.sb-cells {
+  border-radius: calc(14 * var(--sb-u));
+  overflow: hidden;
+}
+
+.sb-cell {
+  height: calc(52 * var(--sb-u));
+  line-height: calc(52 * var(--sb-u));
+  font-size: calc(46 * var(--sb-u));
+  font-variant-numeric: tabular-nums;
+}
+
+.sb-mark {
+  font-size: calc(34 * var(--sb-u));
+  color: #9a9da5;
+}
+
+.sb-total-box,
+.sb-centre-total {
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  border-radius: calc(14 * var(--sb-u));
+}
+
+.sb-blue .sb-cells,
+.sb-blue .sb-total-box {
+  background: var(--sb-blue);
+}
+
+.sb-red .sb-cells,
+.sb-red .sb-total-box {
+  background: var(--sb-red);
+}
+
+.sb-total {
+  font-size: calc(110 * var(--sb-u));
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+}
+
+.sb-column[data-winner] .sb-total-box {
+  box-shadow: inset 0 0 0 calc(6 * var(--sb-u)) #ffffff;
+}
+
+.sb-win {
+  font-size: calc(30 * var(--sb-u));
+  margin-bottom: calc(6 * var(--sb-u));
+}
+
+.sb-votes-caption {
+  font-size: calc(28 * var(--sb-u));
+  color: #b4b7be;
+}
+
+.sb-votes-line {
+  display: flex;
+  gap: calc(28 * var(--sb-u));
+  font-size: calc(72 * var(--sb-u));
+  font-variant-numeric: tabular-nums;
+}
+
+.sb-vote-blue {
+  color: #6b86ff;
+}
+
+.sb-vote-draw {
+  color: #9a9da5;
+}
+
+.sb-vote-red {
+  color: #ff5a4e;
+}
+
+.sb-tie-word {
+  font-size: calc(64 * var(--sb-u));
+}
+
+.sb-tie-again {
+  font-size: calc(28 * var(--sb-u));
+  color: #c2c5cc;
+}
+
+/* ---- leaders: at most eight rows a page, nothing that carries information under 28 px ---- */
+
+.sb-leaders {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.sb-leaders-row {
+  display: grid;
+  grid-template-columns:
+    calc(120 * var(--sb-u)) minmax(0, 1fr) calc(220 * var(--sb-u)) calc(170 * var(--sb-u))
+    calc(160 * var(--sb-u));
+  column-gap: calc(12 * var(--sb-u));
+  align-items: center;
+  height: calc(62 * var(--sb-u));
+  padding: 0 calc(24 * var(--sb-u));
+  border-radius: calc(10 * var(--sb-u));
+  font-size: calc(38 * var(--sb-u));
+}
+
+.sb-leaders-page > .sb-leaders-row:nth-child(odd) {
+  background: #15171c;
+}
+
+.sb-leaders-captions {
+  height: calc(44 * var(--sb-u));
+  font-size: calc(28 * var(--sb-u));
+  color: #9a9da5;
+}
+
+.sb-leaders-captions > div,
+.sb-leaders-rank,
+.sb-leaders-state,
+.sb-leaders-strikes,
+.sb-leaders-total {
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+
+.sb-leaders-captions > div:nth-child(2),
+.sb-leaders-who {
+  text-align: left;
+}
+
+.sb-leaders-who {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.sb-leaders-rank {
+  font-size: calc(40 * var(--sb-u));
+}
+
+.sb-leaders-club {
+  margin-left: calc(18 * var(--sb-u));
+  font-size: calc(28 * var(--sb-u));
+  font-weight: 500;
+  color: #c2c5cc;
+}
+
+.sb-leaders-state {
+  font-size: calc(28 * var(--sb-u));
+  color: #ff6b5e;
+}
+
+.sb-leaders-strikes {
+  font-size: calc(30 * var(--sb-u));
+  color: #c2c5cc;
+}
+
+.sb-leaders-total {
+  font-size: calc(46 * var(--sb-u));
+}
+
+.sb-leaders-out {
+  color: #9a9da5;
+}
+
+.sb-leaders-pages {
+  margin-top: auto;
+  text-align: right;
+  font-size: calc(28 * var(--sb-u));
+  color: #9a9da5;
+}
+
+/* The page change: opacity only, and only when animations are on. */
+@keyframes sb-page-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+.sb-page-fade {
+  animation: sb-page-in 0.6s ease-out;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sb-page-fade {
+    animation: none;
+  }
+}

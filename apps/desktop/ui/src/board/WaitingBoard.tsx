@@ -13,13 +13,13 @@ export default function WaitingBoard({ view, animations }: { view: Waiting; anim
   const person = (side: Side, p: PersonLine) => (
     <div className={`board-waiting-side board-${side}`}>
       <FitText className="board-waiting-name" text={p.name} max={64} min={28} />
-      <FitText className="board-waiting-club" text={p.club} max={36} min={20} />
+      <FitText className="board-waiting-club" text={p.club} max={36} min={28} />
     </div>
   );
 
   return (
     <div className={`board board-waiting${next ? "" : " board-waiting-empty"}`}>
-      <FitText className="board-tournament" text={view.tournament} max={next ? 48 : 72} min={24} />
+      <FitText className="board-tournament" text={view.tournament} max={next ? 48 : 72} min={28} />
       {next && (
         <div key={changes} className={`board-waiting-next ${motion("next", animations, changes)}`}>
           <div className="board-status">{t("board.next")}</div>

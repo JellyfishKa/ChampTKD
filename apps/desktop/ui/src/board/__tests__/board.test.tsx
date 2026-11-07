@@ -8,6 +8,11 @@ import winnerJson from "../../fixtures/board-sparring-winner.json";
 import teamJson from "../../fixtures/board-team-sparring.json";
 import waitingJson from "../../fixtures/board-waiting.json";
 import waitingEmptyJson from "../../fixtures/board-waiting-empty.json";
+import tulJson from "../../fixtures/board-tul.json";
+import tulResultJson from "../../fixtures/board-tul-result.json";
+import traditionalJson from "../../fixtures/board-traditional.json";
+import traditionalEndedJson from "../../fixtures/board-traditional-ended.json";
+import leadersJson from "../../fixtures/board-leaders.json";
 
 const sparring = sparringJson as unknown as BoardView;
 const paused = pausedJson as unknown as BoardView;
@@ -15,6 +20,11 @@ const winner = winnerJson as unknown as BoardView;
 const team = teamJson as unknown as BoardView;
 const waiting = waitingJson as unknown as BoardView;
 const waitingEmpty = waitingEmptyJson as unknown as BoardView;
+const tul = tulJson as unknown as BoardView;
+const tulResult = tulResultJson as unknown as BoardView;
+const traditional = traditionalJson as unknown as BoardView;
+const traditionalEnded = traditionalEndedJson as unknown as BoardView;
+const leaders = leadersJson as unknown as BoardView;
 
 beforeAll(async () => {
   await initI18n("ru");
@@ -149,4 +159,27 @@ test("animations_off_adds_no_motion_class", () => {
   on.rerender(<Board view={nextBout} />);
   expect(on.container.querySelector(".motion-next")).not.toBeNull();
   expect(on.container.querySelector(".motion-last")).not.toBeNull();
+});
+
+test("every screen is dispatched, none is blank", () => {
+  for (const v of [waiting, sparring, team, tul, traditional, leaders]) {
+    const { container, unmount } = render(<Board view={v} />);
+    expect(container.textContent).not.toBe("");
+    unmount();
+  }
+});
+
+test("tul and traditional mark the win with motion only when animations are on", () => {
+  for (const [before, after] of [[tul, tulResult], [traditional, traditionalEnded]]) {
+    expect((after as { winner: string | null }).winner).not.toBeNull();
+    const off = render(<Board view={before} animations={false} />);
+    off.rerender(<Board view={after} animations={false} />);
+    expect(motion(off.container)).toHaveLength(0);
+    off.unmount();
+    const on = render(<Board view={before} />);
+    expect(motion(on.container)).toHaveLength(0);
+    on.rerender(<Board view={after} />);
+    expect(on.container.querySelector(".motion-win")).not.toBeNull();
+    on.unmount();
+  }
 });

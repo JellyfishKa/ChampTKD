@@ -2,8 +2,11 @@ import type { ComponentType } from "react";
 import { useTranslation } from "react-i18next";
 import { useBoardView } from "../lib/useView";
 import type { BoardScreen, BoardView } from "../lib/view";
+import { LeadersBoard } from "./LeadersBoard";
 import SparringBoard from "./SparringBoard";
 import TeamBoard from "./TeamBoard";
+import { TraditionalBoard } from "./TraditionalBoard";
+import { TulBoard } from "./TulBoard";
 import WaitingBoard from "./WaitingBoard";
 import "./board.css";
 
@@ -14,23 +17,22 @@ export interface ScreenProps<V extends BoardView = BoardView> {
 }
 
 type Screens = {
-  [S in BoardScreen]: ComponentType<ScreenProps<Extract<BoardView, { screen: S }>>> | null;
+  [S in BoardScreen]: ComponentType<ScreenProps<Extract<BoardView, { screen: S }>>>;
 };
 
-/** A screen for each kind of board; `null` is a black board until the screen is written. */
+/** A screen for each kind of board; each gets the animations setting. */
 const SCREENS: Screens = {
   waiting: WaitingBoard,
   sparring: SparringBoard,
   teamSparring: TeamBoard,
-  tul: null,
-  traditional: null,
-  leaders: null,
+  tul: TulBoard,
+  traditional: TraditionalBoard,
+  leaders: LeadersBoard,
 };
 
 /** The hall's board for a view. */
 export default function Board({ view, animations = true }: { view: BoardView; animations?: boolean }) {
-  const Screen = SCREENS[view.screen] as ComponentType<ScreenProps> | null;
-  if (!Screen) return <div className="board" data-screen={view.screen} />;
+  const Screen = SCREENS[view.screen] as ComponentType<ScreenProps>;
   return <Screen view={view} animations={animations} />;
 }
 
