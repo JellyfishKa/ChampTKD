@@ -571,6 +571,7 @@ version = "0.1.0"
 dependencies = [
  "champ-bout",
  "champ-core",
+ "champ-rachok",
  "champ-store",
  "serde",
  "serde_json",

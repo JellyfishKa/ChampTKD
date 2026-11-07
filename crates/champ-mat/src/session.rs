@@ -88,6 +88,9 @@ pub enum MatCommand {
     /// Manual entry only, as `ManualEdit`.
     SetTime(ClockTime),
     DismissPrompt(PromptId),
+    /// The tournament file was changed from outside the mat (the secretary): the screens read it
+    /// again. The session's own writes refresh them by themselves.
+    Refresh,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -128,6 +131,14 @@ pub enum MatError {
     Bridge(#[from] BridgeError),
     #[error("bout journal: {0}")]
     Journal(#[from] std::io::Error),
+    /// The worker did not answer within `runtime::COMMAND_TIMEOUT_MS`, or it has stopped.
+    #[error("the mat did not answer in time: the command may not have been carried out")]
+    NoAnswer,
+    /// The worker is opening the mat again after a fault; nothing was done.
+    #[error("the mat is starting again after a fault: try again in a moment")]
+    Restarting,
+    #[error("a file is already at {0}: the training tournament is made in a new file")]
+    FileExists(PathBuf),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -622,6 +633,10 @@ impl MatSession {
             }
             MatCommand::SwitchDevice(choice) => self.switch_device(choice, now),
             MatCommand::TakeOverManually => self.take_over(now),
+            MatCommand::Refresh => {
+                self.refresh_views();
+                Ok(())
+            }
             MatCommand::DismissPrompt(id) => {
                 if let Some(at) = self.prompts.iter().position(|p| p.id == id) {
                     let shown = self.prompts.remove(at);
