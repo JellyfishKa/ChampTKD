@@ -1,6 +1,7 @@
 import { act, render, screen } from "@testing-library/react";
 import { initI18n } from "../../i18n";
-import { LeadersBoard, type LeadersView } from "../LeadersBoard";
+import { LeadersBoard, WHO_PX, layoutWho, type LeadersView } from "../LeadersBoard";
+import { twoLines } from "../fitFont";
 import leadersJson from "../../fixtures/board-leaders.json";
 
 const leaders = leadersJson as unknown as LeadersView;
@@ -127,4 +128,40 @@ describe("more rows than a page", () => {
     const { container } = render(<LeadersBoard view={leaders} />);
     expect(container.querySelector("[data-pages]")).toBeNull();
   });
+});
+
+// Widths as a bold and a regular face give them: 0.62 and 0.52 em a character.
+const bold = (t: string, px: number) => t.length * 0.62 * px;
+const regular = (t: string, px: number) => t.length * 0.52 * px;
+
+test("a long leader's name takes two lines in its column, nothing overflows, the club is dropped", () => {
+  const name = "Константинопольский Максимилиан";
+  // One line at 28 px would not fit: 31 characters are 538 px, the column is WHO_PX.
+  expect(bold(name, 28)).toBeGreaterThan(WHO_PX);
+  const who = layoutWho(name, "Южный край", bold, regular);
+  expect(who.name).toEqual({ px: 28, lines: 2 });
+  expect(who.club).toBe(false);
+  const lines = twoLines(name, who.name.px, WHO_PX, bold)!;
+  expect(lines.join(" ")).toBe(name);
+  for (const line of lines) expect(bold(line, who.name.px)).toBeLessThanOrEqual(WHO_PX);
+
+  const { container } = render(
+    <LeadersBoard
+      view={{ ...leaders, rows: [{ ...leaders.rows[0], name, eliminated: true }, ...leaders.rows.slice(1)] }}
+      measure={{ bold, regular }}
+    />,
+  );
+  const row = container.querySelector("[data-row]")!;
+  const shown = row.querySelector<HTMLElement>('[data-field="name"]')!;
+  expect(shown).toHaveClass("sb-leaders-name-wrap");
+  expect(shown.style.fontSize).toBe("calc(28 * var(--sb-u))");
+  expect(row.querySelector('[data-field="club"]')).toBeNull();
+  expect(row.querySelector('[data-field="state"]')).toHaveTextContent("ВЫБЫЛ");
+});
+
+test("a short name keeps its club beside it only when both fit", () => {
+  expect(layoutWho("Примеров Глеб", "Южный край", bold, regular)).toEqual({ name: { px: 38, lines: 1 }, club: true });
+  const who = layoutWho("Примеров Глеб", "Северо-Западный федеральный округ", bold, regular);
+  expect(who.name.lines).toBe(1);
+  expect(who.club).toBe(false);
 });

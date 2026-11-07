@@ -184,14 +184,10 @@
 }
 
 .sb-leaders-row {
+  /* Columns, gap and padding come from LeadersBoard.tsx, which fits the names to them. */
   display: grid;
-  grid-template-columns:
-    calc(120 * var(--sb-u)) minmax(0, 1fr) calc(220 * var(--sb-u)) calc(170 * var(--sb-u))
-    calc(160 * var(--sb-u));
-  column-gap: calc(12 * var(--sb-u));
   align-items: center;
   height: calc(62 * var(--sb-u));
-  padding: 0 calc(24 * var(--sb-u));
   border-radius: calc(10 * var(--sb-u));
   font-size: calc(38 * var(--sb-u));
 }
@@ -223,7 +219,13 @@
 .sb-leaders-who {
   white-space: nowrap;
   overflow: hidden;
-  text-overflow: ellipsis;
+}
+
+/* A name too long for one line at 28 px: two lines, which fit the row's height. */
+.sb-leaders-name-wrap {
+  display: block;
+  white-space: normal;
+  line-height: 1.1;
 }
 
 .sb-leaders-rank {

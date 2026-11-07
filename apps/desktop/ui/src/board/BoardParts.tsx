@@ -13,6 +13,23 @@ function unit(): number {
 
 let canvas: HTMLCanvasElement | null = null;
 
+/** The board's font, as in board.css: the canvas measures text in it. */
+const BOARD_FONT = '"Segoe UI", Arial, sans-serif';
+
+/**
+ * The width of `text` at `px` in the board's font and `weight`, for laying out before the
+ * browser does. Without a canvas, an estimate of 0.6 em a character.
+ */
+export function textMeasure(weight: number): (text: string, px: number) => number {
+  canvas ??= document.createElement("canvas");
+  const ctx = canvas.getContext("2d");
+  return (text, px) => {
+    if (!ctx) return text.length * 0.6 * px;
+    ctx.font = `${weight} ${px}px ${BOARD_FONT}`;
+    return ctx.measureText(text).width;
+  };
+}
+
 /** The width of `text` in the element's font at `px`, from a canvas: no layout pass. */
 function measurer(el: HTMLElement): (text: string, px: number) => number {
   canvas ??= document.createElement("canvas");

@@ -1,8 +1,8 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, type CSSProperties } from "react";
 import { useTranslation } from "react-i18next";
 import type { BoardView, LeaderRow } from "../lib/view";
-import { HeaderLine } from "./BoardParts";
-import { fitFont } from "./fitFont";
+import { HeaderLine, textMeasure } from "./BoardParts";
+import { fitLines, type Fit } from "./fitFont";
 import { ScoreFrame, u } from "./ScoreParts";
 
 export type LeadersView = Extract<BoardView, { screen: "leaders" }>;
@@ -11,19 +11,47 @@ export type LeadersView = Extract<BoardView, { screen: "leaders" }>;
 export const ROWS_PER_PAGE = 8;
 /** How long a page stays before the next one. */
 export const PAGE_MS = 8000;
-/** The name column's width and the club's size in design pixels. */
-const WHO_PX = 500;
+// A row in design pixels: the frame's 1256 inside its padding, the row's own padding and the
+// gaps, the fixed columns; the name column takes the rest. The grid is built from these, so
+// the width the names are fitted to is the width they get.
+const FRAME_PX = 1256;
+const ROW_PADDING_PX = 24;
+const GAP_PX = 12;
+const RANK_PX = 120;
+const STATE_PX = 220;
+const STRIKES_PX = 170;
+const TOTAL_PX = 160;
+export const WHO_PX =
+  FRAME_PX - 2 * ROW_PADDING_PX - 4 * GAP_PX - (RANK_PX + STATE_PX + STRIKES_PX + TOTAL_PX);
+
+const columns: CSSProperties = {
+  gridTemplateColumns: [RANK_PX, WHO_PX, STATE_PX, STRIKES_PX, TOTAL_PX].map(u).join(" "),
+  columnGap: u(GAP_PX),
+  padding: `0 ${u(ROW_PADDING_PX)}`,
+};
+
+const NAME_MAX_PX = 38;
+const NAME_MIN_PX = 28;
 const CLUB_PX = 28;
+const CLUB_GAP_PX = 18;
+
+export type Measure = (text: string, px: number) => number;
+
+export interface WhoLayout {
+  name: Fit;
+  club: boolean;
+}
 
 /**
- * A name's width estimated from its length: the rows are laid out at once, without a layout
- * pass, and the estimate decides whether the club still fits beside the name.
+ * The name, fitted to its column: one line shrunk to 28 px, then two lines at 28 px, which
+ * still fit the row. The club stays beside a one-line name only if both fit; the name is
+ * never cut for it.
  */
-const byLength = (text: string, px: number) => text.length * 0.61 * px;
-
-/** The name is never cut for the club: a club that would not fit beside it is dropped. */
-function clubFits(row: LeaderRow, namePx: number): boolean {
-  return byLength(row.name, namePx) + 18 + row.club.length * 0.52 * CLUB_PX <= WHO_PX;
+export function layoutWho(name: string, club: string, bold: Measure, regular: Measure): WhoLayout {
+  const fit = fitLines(name, WHO_PX, NAME_MAX_PX, NAME_MIN_PX, bold);
+  const px = fit.lines === 2 ? NAME_MIN_PX : fit.px;
+  const withClub = fit.lines === 1 && bold(name, px) + CLUB_GAP_PX + regular(club, CLUB_PX) <= WHO_PX;
+  return { name: { px, lines: fit.lines }, club: withClub };
 }
 
 function stateKey(row: LeaderRow): string | null {
@@ -38,8 +66,19 @@ function stateKey(row: LeaderRow): string | null {
  * order, updated as each strike is entered. More than a page of rows cycles slowly through
  * pages; the page change fades only when `animations` is on.
  */
-export function LeadersBoard({ view, animations = true }: { view: LeadersView; animations?: boolean }) {
+export function LeadersBoard({
+  view,
+  animations = true,
+  measure,
+}: {
+  view: LeadersView;
+  animations?: boolean;
+  /** Text widths in design pixels at a size; the board's font on a canvas by default. */
+  measure?: { bold: Measure; regular: Measure };
+}) {
   const { t } = useTranslation();
+  const [defaults] = useState(() => ({ bold: textMeasure(700), regular: textMeasure(500) }));
+  const { bold, regular } = measure ?? defaults;
   const pages = Math.max(1, Math.ceil(view.rows.length / ROWS_PER_PAGE));
   const [tick, setTick] = useState(0);
 
@@ -56,7 +95,7 @@ export function LeadersBoard({ view, animations = true }: { view: LeadersView; a
     <ScoreFrame screen="leaders">
       <HeaderLine header={view.header} />
       <div className="sb-leaders">
-        <div className="sb-leaders-row sb-leaders-captions">
+        <div className="sb-leaders-row sb-leaders-captions" style={columns}>
           <div>{t("board.leaders.place")}</div>
           <div>{t("board.leaders.entrant")}</div>
           <div />
@@ -66,22 +105,26 @@ export function LeadersBoard({ view, animations = true }: { view: LeadersView; a
         <div key={page} className={`sb-leaders-page${animations ? " sb-page-fade" : ""}`} data-page={page}>
           {rows.map((row, i) => {
             const state = stateKey(row);
-            const namePx = fitFont(row.name, WHO_PX, 38, 28, byLength);
-            const club = clubFits(row, namePx);
+            const who = layoutWho(row.name, row.club, bold, regular);
             return (
               <div
                 key={`${row.name}-${page * ROWS_PER_PAGE + i}`}
                 className={`sb-leaders-row${state ? " sb-leaders-out" : ""}`}
+                style={columns}
                 data-row
               >
                 <div className="sb-leaders-rank" data-field="rank">
                   {row.rank ?? ""}
                 </div>
                 <div className="sb-leaders-who">
-                  <span data-field="name" style={{ fontSize: u(namePx) }}>
+                  <span
+                    className={who.name.lines === 2 ? "sb-leaders-name-wrap" : undefined}
+                    data-field="name"
+                    style={{ fontSize: u(who.name.px) }}
+                  >
                     {row.name}
                   </span>
-                  {club && (
+                  {who.club && (
                     <span className="sb-leaders-club" data-field="club">
                       {row.club}
                     </span>
