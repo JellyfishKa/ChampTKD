@@ -1,6 +1,6 @@
 //! The journal's results as the bracket's attempts: what a finished bout writes into the bracket.
 
-use champ_bout::{Journal, Outcome, TulCards, Votes, WinBy};
+use champ_bout::{Journal, Outcome, RoundKind, Votes, WinBy};
 use champ_core::{
     Attempt, AttemptOutcome, AttemptScores, EntryId, JudgeTotal, JudgeTulScore, SideStats,
     SparringScores, TeamBout, TeamBoutResult, Tenths, TulName, TulPass, TulPassKind, TulScore,
@@ -46,14 +46,17 @@ fn tally_of(v: Votes) -> VoteTally {
     }
 }
 
-/// The cell a judge's total is shown in: a true score below zero shows as 0, while the tally keeps
-/// the vote the true score gave.
-fn shown(points: i16) -> u16 {
-    u16::try_from(points.max(0)).unwrap_or(0)
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum BridgeError {
+    #[error("fight {0} of the team match is not closed in the journal")]
+    FightNotClosed(u8),
 }
 
-/// A finished sparring bout. The judges' totals are the true points of the rules layer, penalties
-/// already taken off, so the stats are for display only. `winner` of `None` is a tie of the period.
+/// A finished sparring bout, stored as core documents it: the judges' totals are the raw points of
+/// the period with the penalties beside them in the stats, and the tally is the rules layer's votes
+/// on the true points. For a disqualification the tally is the four votes of the loss and does not
+/// follow the cards. A first-technical period compares raw cells, so its stats are left empty.
+/// `winner` of `None` is a tie of the period.
 pub fn sparring_attempt(
     seq: u8,
     j: &Journal,
@@ -62,24 +65,28 @@ pub fn sparring_attempt(
 ) -> Attempt {
     let scores = match j.derived() {
         Some(d) => {
-            let [red, blue] = d.true_points;
+            let [red, blue] = d.raw_points;
+            let first_technical = j
+                .last_state()
+                .is_some_and(|s| s.round_kind == RoundKind::FirstTechnical);
+            let stats = |side: usize| {
+                if first_technical {
+                    SideStats::default()
+                } else {
+                    SideStats {
+                        warnings: d.warnings[side],
+                        remarks: d.remarks[side],
+                    }
+                }
+            };
             AttemptScores::Sparring(SparringScores {
                 judges: red
                     .iter()
                     .zip(&blue)
-                    .map(|(&r, &b)| JudgeTotal {
-                        red: shown(r),
-                        blue: shown(b),
-                    })
+                    .map(|(&red, &blue)| JudgeTotal { red, blue })
                     .collect(),
-                red: SideStats {
-                    warnings: d.warnings[0],
-                    remarks: d.remarks[0],
-                },
-                blue: SideStats {
-                    warnings: d.warnings[1],
-                    remarks: d.remarks[1],
-                },
+                red: stats(0),
+                blue: stats(1),
                 tally: tally_of(d.votes),
             })
         }
@@ -102,24 +109,28 @@ pub fn sparring_attempt(
 
 /// One performance as a pass of the bracket: five cards in tenths, read from the cards and never
 /// from the device's result frame. A gross error is already 0 on the card. A performance of an
-/// attempt after the first is a tie-break tul, which counts alone; the performance is found in the
-/// journal by its cards, so identical cards of the first attempt and a later one read as the first.
+/// attempt after the first is a tie-break tul, which counts alone. The performance is named by its
+/// place in `derived_tul`; one that is not there gives a pass with no scores, which the bracket
+/// refuses.
 pub fn tul_pass(
     j: &Journal,
-    performance: &TulCards,
+    attempt_index: usize,
+    performance_index: usize,
     red_tul: Option<TulName>,
     blue_tul: Option<TulName>,
     selection: TulSelection,
 ) -> TulPass {
-    let tie_break = j.derived_tul().is_some_and(|m| {
+    let performance = j.derived_tul().and_then(|m| {
         m.attempts
-            .iter()
-            .position(|a| a.performances.contains(performance))
-            .is_some_and(|attempt| attempt > 0)
+            .get(attempt_index)?
+            .performances
+            .get(performance_index)
+            .cloned()
     });
     let card = |tenths: u8| TulScore::Single(Tenths::new(u16::from(tenths)));
-    let scores = (0u8..)
-        .zip(performance.red.iter().zip(&performance.blue))
+    let scores = performance
+        .iter()
+        .flat_map(|p| (0u8..).zip(p.red.iter().zip(&p.blue)))
         .map(|(seat, (&red, &blue))| JudgeTulScore {
             seat,
             red: card(red),
@@ -127,7 +138,7 @@ pub fn tul_pass(
         })
         .collect();
     TulPass {
-        kind: if tie_break {
+        kind: if attempt_index > 0 {
             TulPassKind::TieBreak
         } else {
             TulPassKind::Regular
@@ -141,25 +152,25 @@ pub fn tul_pass(
     }
 }
 
-/// Fight `seq` of a team match with the votes of the rules layer, counted from the cards, never
-/// from the judge-5 cell. The cards of a closed fight are not kept apart, so the judges' totals are
-/// empty, as in a hand entry. A fight not closed yet gives an empty tally, which the bracket
-/// refuses.
+/// Fight number `seq` of a team match with the votes of the rules layer, counted from the cards,
+/// never from the judge-5 cell. The fight is found by its number, which the board may skip or
+/// repeat; one not closed in the journal is an error. The cards of a closed fight are not kept
+/// apart, so the judges' totals are empty, as in a hand entry.
 pub fn team_bout(
     seq: u8,
     red_fighter: Option<EntryId>,
     blue_fighter: Option<EntryId>,
     j: &Journal,
-) -> TeamBout {
+) -> Result<TeamBout, BridgeError> {
     let votes = j
         .derived_team_match()
         .and_then(|m| {
-            usize::from(seq)
-                .checked_sub(1)
-                .and_then(|i| m.fight_votes.get(i).copied())
+            let at = m.fight_numbers.iter().rposition(|&n| n == seq)?;
+            m.fight_votes.get(at).copied()
         })
-        .map_or_else(VoteTally::default, tally_of);
-    TeamBout {
+        .map(tally_of)
+        .ok_or(BridgeError::FightNotClosed(seq))?;
+    Ok(TeamBout {
         seq,
         red_fighter,
         blue_fighter,
@@ -169,7 +180,7 @@ pub fn team_bout(
             blue: SideStats::default(),
             tally: votes,
         },
-    }
+    })
 }
 
 #[cfg(test)]
@@ -246,18 +257,35 @@ mod tests {
         assert_eq!(attempt.duration_seconds, Some(120));
     }
 
-    #[test]
-    fn penalties_are_in_the_scores() {
-        // Three each on every card, red has a warning: true points 2 : 3, all four for blue.
-        let j = sparring([3; 4], [3; 4], (0, 1));
-        let attempt = sparring_attempt(1, &j, None, None);
-        let AttemptScores::Sparring(scores) = &attempt.scores else {
+    /// Core recomputes the votes from the stored attempt: they must be the stored tally.
+    fn assert_recomputes(scores: &SparringScores) {
+        assert_eq!(
+            champ_core::sparring_tally(
+                &scores.judges,
+                scores.red,
+                scores.blue,
+                champ_core::SparringVariant::Standard,
+                champ_core::DEFAULT_FL_REMARK_DEDUCTION,
+            ),
+            scores.tally
+        );
+    }
+
+    fn scores_of(j: &Journal) -> SparringScores {
+        let AttemptScores::Sparring(scores) = sparring_attempt(1, j, None, None).scores else {
             panic!("sparring scores expected");
         };
+        scores
+    }
+
+    #[test]
+    fn penalties_are_beside_the_raw_scores() {
+        // Three each on every card, red has a warning: true points 2 : 3, all four for blue.
+        let scores = scores_of(&sparring([3; 4], [3; 4], (0, 1)));
         assert!(scores
             .judges
             .iter()
-            .all(|t| *t == JudgeTotal { red: 2, blue: 3 }));
+            .all(|t| *t == JudgeTotal { red: 3, blue: 3 }));
         assert_eq!(scores.red.warnings, 1);
         assert_eq!(
             scores.tally,
@@ -267,16 +295,32 @@ mod tests {
                 tie: 0
             }
         );
+        assert_recomputes(&scores);
+    }
+
+    #[test]
+    fn a_warning_that_changes_a_vote_is_not_taken_off_twice() {
+        // Raw 4 : 3, a warning on red: true 3 : 3, a tied vote at every judge.
+        let scores = scores_of(&sparring([4; 4], [3; 4], (0, 1)));
+        assert_eq!(scores.judges[0], JudgeTotal { red: 4, blue: 3 });
+        assert_eq!(
+            scores.tally,
+            VoteTally {
+                red: 0,
+                blue: 0,
+                tie: 4
+            }
+        );
+        assert_recomputes(&scores);
     }
 
     #[test]
     fn a_true_score_below_zero_keeps_its_vote() {
-        let j = sparring([0; 4], [0; 4], (0, 1));
-        let AttemptScores::Sparring(scores) = sparring_attempt(1, &j, None, None).scores else {
-            panic!("sparring scores expected");
-        };
+        // Raw 0 : 0, a warning on red: true -1 : 0.
+        let scores = scores_of(&sparring([0; 4], [0; 4], (0, 1)));
         assert_eq!(scores.judges[0], JudgeTotal { red: 0, blue: 0 });
         assert_eq!(scores.tally.blue, 4);
+        assert_recomputes(&scores);
     }
 
     #[test]
@@ -307,18 +351,8 @@ mod tests {
         journal(setup, states)
     }
 
-    fn performance(j: &Journal, attempt: usize) -> TulCards {
-        j.derived_tul().unwrap().attempts[attempt].performances[0].clone()
-    }
-
     fn pass_of(j: &Journal, attempt: usize) -> TulPass {
-        tul_pass(
-            j,
-            &performance(j, attempt),
-            None,
-            None,
-            TulSelection::Manual,
-        )
+        tul_pass(j, attempt, 0, None, None, TulSelection::Manual)
     }
 
     #[test]
@@ -401,7 +435,7 @@ mod tests {
         let setup = BoutSetup::sparring(TEAM_ROUND_PRESETS[0]).with_mode(Mode::TeamSparring);
         // Fight 1: red 3, blue 1 by the cards; the device's cell claims 15 : 0.
         let j = journal(setup, vec![fight(1, [1, 1, 1, 0], [0, 0, 0, 1], (15, 0))]);
-        let bout = team_bout(1, Some(EntryId(7)), None, &j);
+        let bout = team_bout(1, Some(EntryId(7)), None, &j).unwrap();
         assert_eq!(bout.red_fighter, Some(EntryId(7)));
         let TeamBoutResult::Voted { tally, judges, .. } = &bout.result else {
             panic!("a voted fight expected");
@@ -418,6 +452,184 @@ mod tests {
         let mut b = two_entrants();
         b.start_team_match(FINAL, None, None, 0, 0, 0).unwrap();
         b.record_team_bout(FINAL, bout).unwrap();
+    }
+
+    fn team_journal(fights: Vec<BoutState>) -> Journal {
+        let setup = BoutSetup::sparring(TEAM_ROUND_PRESETS[0]).with_mode(Mode::TeamSparring);
+        journal(setup, fights)
+    }
+
+    fn tally_of_bout(bout: &TeamBout) -> VoteTally {
+        let TeamBoutResult::Voted { tally, .. } = &bout.result else {
+            panic!("a voted fight expected");
+        };
+        *tally
+    }
+
+    #[test]
+    fn a_skipped_fight_number_is_not_the_next_fight() {
+        // Frames of fights 1 and 3 only: fight 2 was never closed, and fight 3 is not second.
+        let j = team_journal(vec![
+            fight(1, [1, 1, 1, 0], [0, 0, 0, 1], (0, 0)),
+            fight(3, [0, 0, 0, 1], [1, 1, 1, 0], (0, 0)),
+        ]);
+        assert_eq!(
+            team_bout(2, None, None, &j),
+            Err(BridgeError::FightNotClosed(2))
+        );
+        let third = team_bout(3, None, None, &j).unwrap();
+        assert_eq!(
+            tally_of_bout(&third),
+            VoteTally {
+                red: 1,
+                blue: 3,
+                tie: 0
+            }
+        );
+        let first = team_bout(1, None, None, &j).unwrap();
+        assert_eq!(tally_of_bout(&first).red, 3);
+    }
+
+    #[test]
+    fn a_number_taken_back_does_not_leave_an_older_fight_behind() {
+        // 1, 2, 3, 2, 3: the board went back, so only the redone fights 2 and 3 are the match.
+        let j = team_journal(vec![
+            fight(1, [1, 1, 1, 0], [0, 0, 0, 1], (0, 0)),
+            fight(2, [1, 1, 1, 0], [0, 0, 0, 1], (0, 0)),
+            fight(3, [1, 1, 1, 0], [0, 0, 0, 1], (0, 0)),
+            fight(2, [0, 0, 0, 1], [1, 1, 1, 0], (0, 0)),
+            fight(3, [0, 0, 0, 1], [1, 1, 1, 0], (0, 0)),
+        ]);
+        assert_eq!(
+            team_bout(1, None, None, &j),
+            Err(BridgeError::FightNotClosed(1))
+        );
+        let second = team_bout(2, None, None, &j).unwrap();
+        assert_eq!(tally_of_bout(&second).blue, 3);
+    }
+
+    /// An engine driven by inputs, its boards written to a journal as the app does.
+    struct Run {
+        engine: champ_bout::Engine,
+        journal: Journal,
+        at: i64,
+    }
+
+    impl Run {
+        fn new(mode: Mode, tuls: u8) -> Run {
+            let setup = BoutSetup::sparring(ROUND_PRESETS[0])
+                .with_mode(mode)
+                .with_tuls(tuls);
+            let engine = champ_bout::Engine::new(setup.clone()).unwrap();
+            let mut journal = Journal::new();
+            journal.record_setup(UnixMillis(0), setup);
+            journal.record_snapshot(UnixMillis(1), engine.state().clone());
+            Run {
+                engine,
+                journal,
+                at: 1,
+            }
+        }
+
+        fn apply(&mut self, input: champ_bout::Input) {
+            self.engine.apply(input);
+            self.at += 1;
+            self.journal
+                .record_snapshot(UnixMillis(self.at), self.engine.state().clone());
+        }
+
+        fn tk(&mut self, button: champ_bout::TkButton) {
+            self.apply(champ_bout::Input::Timekeeper(button));
+        }
+
+        /// Judge `judge` presses the first deduction button for blue.
+        fn blue_error(&mut self, judge: u8) {
+            self.apply(champ_bout::Input::Judge {
+                judge: champ_bout::JudgeId::new(judge).unwrap(),
+                button: champ_bout::JudgeButton::Tul {
+                    performer: champ_bout::Side::Blue,
+                    button: champ_bout::TulButton::B1,
+                },
+            });
+        }
+    }
+
+    #[test]
+    fn two_tuls_of_an_engine_meeting_decide_the_bout() {
+        use champ_bout::TkButton::{Start, Stop};
+        let mut run = Run::new(Mode::Tul, 2);
+        run.tk(Start);
+        run.tk(Start); // the second tul
+        run.blue_error(1);
+        run.blue_error(2);
+        run.tk(Stop);
+        let meeting = run.journal.derived_tul().unwrap();
+        assert_eq!(meeting.attempts.len(), 1);
+        assert_eq!(meeting.attempts[0].performances.len(), 2);
+
+        let mut b = two_entrants();
+        let first = tul_pass(&run.journal, 0, 0, None, None, TulSelection::Manual);
+        let second = tul_pass(&run.journal, 0, 1, None, None, TulSelection::Manual);
+        assert_eq!(
+            (first.kind, second.kind),
+            (TulPassKind::Regular, TulPassKind::Regular)
+        );
+        assert_eq!(second.scores[0].blue, TulScore::Single(Tenths::new(98)));
+        let status = b
+            .record_tul_pass(FINAL, 1, first, TulsPerMeeting::Two)
+            .unwrap();
+        assert!(matches!(
+            status,
+            champ_core::TulMeetingStatus::InProgress { .. }
+        ));
+        let status = b
+            .record_tul_pass(FINAL, 2, second, TulsPerMeeting::Two)
+            .unwrap();
+        assert!(matches!(
+            status,
+            champ_core::TulMeetingStatus::Decided {
+                side: champ_core::Side::Red,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn a_tie_break_with_the_same_cards_is_still_a_tie_break() {
+        use champ_bout::TkButton::{Start, Stop};
+        // Two untouched boards: both tuls are all 100, and the second is the tie-break.
+        let mut run = Run::new(Mode::Tul, 1);
+        run.tk(Start);
+        run.tk(Stop);
+        run.tk(Start);
+        run.tk(Stop);
+        let meeting = run.journal.derived_tul().unwrap();
+        assert_eq!(meeting.attempts.len(), 2);
+        assert_eq!(
+            meeting.attempts[0].performances,
+            meeting.attempts[1].performances
+        );
+
+        let mut b = two_entrants();
+        let first = tul_pass(&run.journal, 0, 0, None, None, TulSelection::Manual);
+        let second = tul_pass(&run.journal, 1, 0, None, None, TulSelection::Manual);
+        assert_eq!(second.kind, TulPassKind::TieBreak);
+        b.record_tul_pass(FINAL, 1, first, TulsPerMeeting::One)
+            .unwrap();
+        let status = b
+            .record_tul_pass(FINAL, 2, second, TulsPerMeeting::One)
+            .unwrap();
+        assert!(matches!(status, champ_core::TulMeetingStatus::Tied { .. }));
+    }
+
+    #[test]
+    fn a_performance_that_is_not_there_is_refused_by_the_bracket() {
+        let j = team_tul(vec![tul_board(1, 1, [100; 5], [100; 5])]);
+        let pass = tul_pass(&j, 0, 5, None, None, TulSelection::Manual);
+        assert!(pass.scores.is_empty());
+        assert!(two_entrants()
+            .record_tul_pass(FINAL, 1, pass, TulsPerMeeting::One)
+            .is_err());
     }
 
     #[test]
