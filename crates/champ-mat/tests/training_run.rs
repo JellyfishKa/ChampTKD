@@ -372,6 +372,12 @@ fn play_brackets(run: &mut Run, kill_after: &[usize], kill_in: Option<usize>) {
                     ([(0, 3), (0, 0), (2, 0), (0, 2), (0, 0)], None)
                 };
                 team_match(run, division, key, fights, extra);
+                if first_team_match {
+                    // One member short, yet all five fights are recorded, the fifth included.
+                    let (_, b, _) = run.s().store().load_division(division).unwrap();
+                    let team = b.unwrap().bout(key).unwrap().team.clone().unwrap();
+                    assert_eq!(team.bouts.len(), 5, "an incomplete team fights five bouts");
+                }
             }
             (Discipline::Tul, Mode::Individual) => tul(run, 2, side),
             (Discipline::Tul, _) => tul(run, 1, side),
