@@ -1,6 +1,7 @@
 //! One mat's work, without the desktop shell: roster and bout setup first.
 #![forbid(unsafe_code)]
 
+pub mod bridge;
 pub mod roster;
 pub mod setup;
 
