@@ -346,6 +346,11 @@ impl Reader {
         {
             let mut shared = lock(&self.shared);
             shared.tracker.on_frame(frame, now, &mut events);
+            // A power cut erased the names and the preset: the stored setup goes again once the
+            // device is quiet, on the same port too.
+            if events.contains(&DeviceEvent::Link(LinkEvent::Restarted)) {
+                shared.written_to = None;
+            }
             if !matches!(frame, Frame::Unknown(_)) {
                 self.watch.on_frame(now, &shared.tracker);
             }
