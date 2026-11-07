@@ -11,5 +11,9 @@
     "label": "Language",
     "ru": "Русский",
     "en": "English"
+  },
+  "route": {
+    "board": "Board",
+    "equipment": "Equipment check"
   }
 }

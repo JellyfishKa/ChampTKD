@@ -1,4 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
+import type { BoardView, MatCommand, OperatorView } from "./lib/view";
 
 export type Language = "ru" | "en";
 export interface Settings {
@@ -21,4 +23,28 @@ export function logUiError(message: string): void {
 
 export function appVersion(): Promise<string> {
   return invoke<string>("app_version");
+}
+
+// ---- the mat and the board (commands and events of the Tauri shell) ----
+
+export function sendCommand(cmd: MatCommand): Promise<void> {
+  return invoke<void>("mat_command", { cmd });
+}
+
+export function getOperatorView(): Promise<OperatorView> {
+  return invoke<OperatorView>("get_operator_view");
+}
+
+export function getBoardView(): Promise<BoardView> {
+  return invoke<BoardView>("get_board_view");
+}
+
+/** Resolves with the function that stops listening. */
+export function onOperatorView(handler: (view: OperatorView) => void): Promise<() => void> {
+  return listen<OperatorView>("mat-operator", (e) => handler(e.payload));
+}
+
+/** Resolves with the function that stops listening. */
+export function onBoardView(handler: (view: BoardView) => void): Promise<() => void> {
+  return listen<BoardView>("mat-board", (e) => handler(e.payload));
 }
