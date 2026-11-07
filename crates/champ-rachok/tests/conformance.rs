@@ -119,7 +119,7 @@ impl Conformance {
                     self.sent_sounds.push(cue);
                     self.send(&encode_sound_like_the_device(cue));
                 }
-                DeviceEvent::Link(_) => {}
+                DeviceEvent::Link(_) | DeviceEvent::Raw(_) => {}
             }
         }
     }

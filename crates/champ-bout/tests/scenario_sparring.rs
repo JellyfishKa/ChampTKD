@@ -128,7 +128,7 @@ fn full_sparring_bout_through_the_emulator() {
         match event {
             DeviceEvent::Sound(cue) => sounds.push(cue),
             DeviceEvent::State(_) => states += 1,
-            DeviceEvent::Link(_) => {}
+            DeviceEvent::Link(_) | DeviceEvent::Raw(_) => {}
         }
     }
     // 03-sparring-2, -4, -5: `Silence` at each round start and round end, `Stop` only where it is
