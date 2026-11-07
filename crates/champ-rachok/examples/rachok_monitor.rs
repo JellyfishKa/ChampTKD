@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
+use champ_bout::guesses::DEVICE_APPLIES_RESTORE;
 use champ_bout::{
     BoutSetup, BoutState, DeviceEvent, JudgingDevice, LinkEvent, Mode, ROUND_PRESETS,
 };
@@ -30,10 +31,11 @@ rachok_monitor - watch what the judging box sends
                      MODE: sparring, team, tul, team-tul or trad
   --send-restore N   send a restore frame once the box is talking,
                      with the first red score set to N (0 to 175)
+  --send-*           both write to the box and may change what the board shows
   --help             show this text
 
-Each line: time since start, time since the last byte from the box, what it said.
-Press Ctrl+C to stop.
+Each line: time since start, time since last byte from the box, what it said.
+Press Ctrl+C to stop. To save under legacy/original, run from the main checkout.
 ";
 
 const NO_BOX: &str = "\
@@ -119,23 +121,41 @@ fn shown(path: &Path) -> String {
 }
 
 /// A recording goes outside the repository, or under `legacy/original/`, which is never committed.
-/// Returns the path to write, with its folder resolved.
+/// The folder may not exist yet: the check runs on its nearest existing ancestor, and the rest is
+/// made by the caller. Returns the full path to write.
 fn check_save_path(path: &Path) -> Result<PathBuf, String> {
     let file = path.file_name().ok_or("--save needs a file name")?;
-    let folder = match path.parent() {
+    let wanted = match path.parent() {
         Some(p) if !p.as_os_str().is_empty() => p,
         _ => Path::new("."),
     };
-    let folder = folder
+    let mut existing = wanted;
+    let mut missing = Vec::new();
+    while !existing.exists() {
+        let (Some(name), Some(up)) = (existing.file_name(), existing.parent()) else {
+            return Err(format!("the folder {} cannot be used", wanted.display()));
+        };
+        missing.push(name);
+        existing = if up.as_os_str().is_empty() {
+            Path::new(".")
+        } else {
+            up
+        };
+    }
+    let mut folder = existing
         .canonicalize()
-        .map_err(|e| format!("the folder {} cannot be used: {e}", folder.display()))?;
+        .map_err(|e| format!("the folder {} cannot be used: {e}", existing.display()))?;
+    // `..` in the part that does not exist yet cannot be resolved, so it cannot be checked.
+    if missing.iter().any(|name| *name == "..") {
+        return Err(format!("{} must not contain \"..\"", wanted.display()));
+    }
+    folder.extend(missing.iter().rev());
     let root = folder.ancestors().find(|dir| dir.join(".git").exists());
     if let Some(root) = root {
         let allowed = root.join("legacy").join("original");
         if !folder.starts_with(&allowed) {
             return Err(format!(
-                "{} is inside the project. Recordings may contain real names, so save to a folder \
-                 outside the project, or under {}",
+                "{} is inside the project. Recordings may contain real names, so save to a folder outside the project, or under {}",
                 shown(&folder),
                 shown(&allowed)
             ));
@@ -229,10 +249,31 @@ struct TapPort {
 
 impl Port for TapPort {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        let waiting: Vec<Vec<u8>> = tap(&self.tap).outbox.drain(..).collect();
-        for bytes in waiting {
-            self.inner.write_all(&bytes)?;
-            tap(&self.tap).record(true, &bytes);
+        loop {
+            let Some(bytes) = tap(&self.tap).outbox.front().cloned() else {
+                break;
+            };
+            if bytes.first() == Some(&0xB2) {
+                let state = if DEVICE_APPLIES_RESTORE {
+                    "now true"
+                } else {
+                    "still false"
+                };
+                println!(
+                    "Sending B2 restore; DEVICE_APPLIES_RESTORE is {state}, this is the check"
+                );
+            }
+            // Taken off the list only once it is on the line.
+            if let Err(e) = self.inner.write_all(&bytes) {
+                println!(
+                    "Writing {} bytes to the box failed: {e}. They stay queued for the next connection.",
+                    bytes.len()
+                );
+                return Err(e);
+            }
+            let mut tap = tap(&self.tap);
+            tap.outbox.pop_front();
+            tap.record(true, &bytes);
             println!("Sent {} bytes to the box", bytes.len());
         }
         let n = self.inner.read(buf)?;
@@ -334,6 +375,10 @@ fn run(args: Args) -> Result<(), String> {
         None => None,
         Some(path) => {
             let path = check_save_path(path)?;
+            if let Some(folder) = path.parent() {
+                std::fs::create_dir_all(folder)
+                    .map_err(|e| format!("cannot create {}: {e}", shown(folder)))?;
+            }
             let mut file = OpenOptions::new()
                 .write(true)
                 .create_new(true)
@@ -382,12 +427,14 @@ fn run(args: Args) -> Result<(), String> {
             break;
         }
         while let Some(event) = device.poll() {
+            // Both times are taken now, as the event is read, not when it has been formatted.
+            let now = Instant::now();
             let since_byte = tap(&shared).last_byte.map_or("   -   ".to_string(), |t| {
-                format!("{:6.3}s", t.elapsed().as_secs_f64())
+                format!("{:6.3}s", now.saturating_duration_since(t).as_secs_f64())
             });
             println!(
                 "{:8.3}s +{since_byte}  {}",
-                began.elapsed().as_secs_f64(),
+                now.duration_since(began).as_secs_f64(),
                 describe(&event)
             );
             if matches!(event, DeviceEvent::Link(LinkEvent::Connected(_))) {
@@ -407,17 +454,23 @@ fn run(args: Args) -> Result<(), String> {
         }
         if last_latency.elapsed() >= Duration::from_secs(1) {
             last_latency = Instant::now();
-            let l = device.latency();
-            if l.samples > 0 {
-                println!(
-                    "latency from the read to the program, ms: median {} / 99% {} / worst {} ({} events)",
-                    l.p50_ms, l.p99_ms, l.max_ms, l.samples
-                );
-            }
+            print_latency(&device);
         }
         std::thread::sleep(Duration::from_millis(5));
     }
+    print_latency(&device);
     Ok(())
+}
+
+/// Read to poll, over everything since the start.
+fn print_latency(device: &RachokDevice) {
+    let l = device.latency();
+    if l.samples > 0 {
+        println!(
+            "latency, read to poll, since start, ms: median {} / 99% {} / worst {} ({} events).              Includes this tool's 5 ms poll and console output; excludes the FTDI timer.",
+            l.p50_ms, l.p99_ms, l.max_ms, l.samples
+        );
+    }
 }
 
 fn main() {
@@ -485,7 +538,15 @@ mod tests {
         let sibling = dir.path().join("legacy").join("original-copy");
         std::fs::create_dir_all(&sibling).unwrap();
         assert!(check_save_path(&sibling.join("a.bin")).is_err());
-        assert!(check_save_path(&dir.path().join("missing").join("a.bin")).is_err());
+        // A folder that does not exist yet is judged by where it would be.
+        let bringup = dir.path().join("legacy/original/captures/bringup");
+        let made = check_save_path(&bringup.join("a.bin")).unwrap();
+        assert!(made.ends_with(Path::new("bringup").join("a.bin")));
+        assert!(!bringup.exists(), "the check itself makes nothing");
+        assert!(check_save_path(&dir.path().join("new/a.bin")).is_err());
+        assert!(check_save_path(&dir.path().join("legacy/original/../x/a.bin")).is_err());
+        let loose = tempfile::tempdir().unwrap();
+        assert!(check_save_path(&loose.path().join("new/deep/a.bin")).is_ok());
     }
 
     #[test]
