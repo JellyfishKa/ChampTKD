@@ -15,5 +15,31 @@
   "route": {
     "board": "Board",
     "equipment": "Equipment check"
+  },
+  "board": {
+    "mat": "Do Jang {{mat}}",
+    "stage": {
+      "final": "Final",
+      "semifinal": "Semi-final",
+      "quarterfinal": "Quarter-final",
+      "fraction": "1/{{denominator}} final",
+      "thirdPlace": "Third place"
+    },
+    "position": "bout {{index}} of {{count}}",
+    "meeting": "match {{index}} of {{count}}",
+    "round": "ROUND {{index}}",
+    "extraRound": "EXTRA ROUND",
+    "firstTechnical": "FIRST TECHNICAL POINT",
+    "fight": "BOUT {{fight}}",
+    "extraFight": "EXTRA BOUT",
+    "pause": "PAUSE",
+    "break": "BREAK",
+    "remarks": "REMARKS",
+    "warnings": "WARNINGS",
+    "won": "WINNER",
+    "votes": "judges' votes {{winner}} : {{loser}}",
+    "fights": "BOUTS",
+    "next": "NEXT BOUT",
+    "noView": "The board gets no data from the mat. The bout on the mat goes on as usual; the board updates by itself when the link is back. If this stays, restart the program on the mat's laptop."
   }
 }
