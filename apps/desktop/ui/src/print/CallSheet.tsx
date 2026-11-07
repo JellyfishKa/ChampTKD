@@ -1,9 +1,10 @@
 import type { TFunction } from "i18next";
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { getCallSheet } from "../api";
 import type { BoutPositionView, CallPair, CallSheetView, CallSlot } from "../lib/view";
 import { shortName } from "../operator/names";
+import { useModalFocus } from "../operator/useModalFocus";
 import { Printout, useTimeOfDay } from "./Printout";
 import { useLoaded } from "./useLoaded";
 
@@ -22,7 +23,18 @@ function Slot({ slot, t }: { slot: CallSlot; t: TFunction }) {
     ? t(slot.source.from === "winner" ? "print.fromWinner" : "print.fromLoser", { number: slot.source.number })
     : null;
   if (!slot.entrant) {
-    return <span className="pr-source">{source ?? t("print.noPair")}</span>;
+    // The two who may come from the bout, as the design has it: "A or B".
+    const [a, b] = slot.candidates;
+    return (
+      <>
+        {a && b && (
+          <span data-testid="call-candidates">
+            {t("print.or", { a: shortName(a.name, a.team), b: shortName(b.name, b.team) })}
+          </span>
+        )}
+        <span className="pr-source">{source ?? t("print.noPair")}</span>
+      </>
+    );
   }
   const who = slot.entrant;
   return (
@@ -48,7 +60,11 @@ function Row({ pair, stage, t }: { pair: CallPair; stage: (s: BoutPositionView["
       <div className="pr-cell" data-testid="call-no">
         {pair.number ?? ""}
       </div>
-      <div className="pr-cell">{roundText(pair.position, stage, t)}</div>
+      <div className="pr-cell" data-on-mat={pair.onBoard ? "true" : undefined}>
+        {roundText(pair.position, stage, t)}
+        {/* The pair the judges should see on the mat now. */}
+        {pair.onBoard && <strong className="pr-onmat">{t("print.callSheet.onMat")}</strong>}
+      </div>
       <div className="pr-cell" data-testid="call-red">
         <Slot slot={pair.red} t={t} />
       </div>
@@ -125,18 +141,12 @@ function CallSheetDialog({ load, onClose }: { load: Load; onClose: () => void })
   const sheet = loaded?.sheet ?? null;
   const printedAt = loaded ? timeOfDay(loaded.at) : "";
 
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && !printing) onClose();
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [onClose, printing]);
+  const { box, first } = useModalFocus<HTMLDivElement, HTMLButtonElement>(onClose, !printing);
 
   const paper = sheet && <CallSheetPaper sheet={sheet} printedAt={printedAt} />;
   return (
     <div className="pr-overlay">
-      <div className="pr-panel" role="dialog" aria-modal="true" aria-label={t("print.callSheet.button")}>
+      <div ref={box} className="pr-panel" role="dialog" aria-modal="true" aria-label={t("print.callSheet.button")}>
         <div className="pr-bar">
           <div className="pr-bar-title">{t("print.callSheet.button")}</div>
           <label className="pr-field">
@@ -152,7 +162,7 @@ function CallSheetDialog({ load, onClose }: { load: Load; onClose: () => void })
           <button type="button" className="pr-button pr-button-main" disabled={!sheet} onClick={() => setPrinting(true)}>
             {t("print.print")}
           </button>
-          <button type="button" className="pr-button" onClick={onClose}>
+          <button ref={first} type="button" className="pr-button" onClick={onClose}>
             {t("print.close")}
           </button>
         </div>

@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { useState } from "react";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { getBoutProtocol } from "../../api";
 import { initI18n } from "../../i18n";
@@ -11,6 +12,8 @@ import { CallSheetButton, CallSheetPaper } from "../CallSheet";
 import { PrintBracketButton, PrintedBracket } from "../PrintBracket";
 import withBracketJson from "../../fixtures/operator-bracket.json";
 import sixteenJson from "../../fixtures/print/bracket-16.json";
+import sixteenJson32 from "../../fixtures/print/bracket-32.json";
+import sixteenJson64 from "../../fixtures/print/bracket-64.json";
 import sheetJson from "../../fixtures/print/call-sheet.json";
 import advancedJson from "../../fixtures/print/call-sheet-advanced.json";
 import protocolJson from "../../fixtures/print/protocol.json";
@@ -126,7 +129,7 @@ test("call_sheet_paper_lists_the_pairs_in_order_with_blank_columns_for_the_judge
   expect(screen.getAllByTestId("call-no").map((c) => c.textContent)).toEqual(["1", "2", "", "", "", ""]);
   // Pairs not yet complete say where their places come from.
   const reds = screen.getAllByTestId("call-red").map((c) => c.textContent);
-  expect(reds[2]).toBe("победитель боя 1");
+  expect(reds[2]).toBe("Небывалов И. или Выдумкин А.победитель боя 1");
   expect(screen.getAllByTestId("call-blue")[4]).toHaveTextContent("ждёт пары");
   // The first pair: red above blue in the row, the red entrant before the blue one.
   const red = screen.getAllByTestId("call-red")[0];
@@ -224,7 +227,7 @@ test("the_protocol_of_a_damaged_journal_says_so", async () => {
   renderJournal(damaged);
   const status = await screen.findByTestId("protocol-status");
   expect(status).toHaveTextContent("Журнал боя повреждён");
-  expect(status).toHaveTextContent("3 записей");
+  expect(status).toHaveTextContent("записей: 3");
   expect(screen.getByTestId("protocol-outcome")).toHaveTextContent("Результат не подтверждён.");
 });
 
@@ -289,4 +292,164 @@ test("the_operator_screen_offers_the_call_sheet_the_bracket_and_the_protocol_of_
   // Closing the protocol goes back to the details of the bout.
   fireEvent.click(screen.getByRole("button", { name: "Закрыть" }));
   expect(screen.getByRole("dialog")).toHaveTextContent("Победил");
+});
+
+// ---- large brackets: printed in parts ----
+
+const thirtyTwo = (sixteenJson32 as unknown as DivisionDetail).bracket as BracketView;
+const sixtyFour = (sixteenJson64 as unknown as DivisionDetail).bracket as BracketView;
+
+function entrantsOnSheets(): string[] {
+  return screen
+    .getAllByTestId("print-entrant")
+    .map((e) => e.querySelector(".pr-name")?.getAttribute("title"))
+    .filter((n): n is string => !!n);
+}
+
+test("a_bracket_of_thirty_two_is_printed_by_halves", () => {
+  render(<PrintedBracket title="Категория" bracket={thirtyTwo} printedAt="12:20" />);
+  const sheets = screen.getAllByTestId("printed-bracket");
+  // Two halves of eight first-round pairs, then the semifinals and the final with the places.
+  expect(sheets).toHaveLength(3);
+  const pairs = (s: HTMLElement) => within(s).getAllByTestId("print-pair").length;
+  expect(sheets.map(pairs)).toEqual([15, 15, 3]);
+  // Round titles are repeated on every sheet; the places only on the last.
+  for (const sheet of sheets) {
+    expect(within(sheet).getAllByTestId("print-round").length).toBeGreaterThan(1);
+    expect(within(sheet).getAllByText(/финал/i).length).toBeGreaterThan(0);
+  }
+  expect(within(sheets[0]).getAllByTestId("print-round")).toHaveLength(4);
+  expect(within(sheets[2]).getAllByTestId("print-round")).toHaveLength(2);
+  expect(screen.getAllByTestId("print-places")).toHaveLength(1);
+  expect(within(sheets[2]).getByTestId("print-places")).toBeInTheDocument();
+  expect(sheets[0]).toHaveTextContent("Лист 1 из 3");
+  // Every first-round pair is on exactly one sheet, red on top.
+  const first = thirtyTwo.rounds[0];
+  const seen = within(sheets[0]).getAllByTestId("print-round")[0].querySelectorAll("[data-testid=print-pair]");
+  expect(seen).toHaveLength(8);
+  expect(entrantsOnSheets().filter((n) => n === first[0].red!.name)).toHaveLength(1);
+  expect(entrantsOnSheets().filter((n) => n === first[15].blue!.name)).toHaveLength(1);
+  for (const pair of screen.getAllByTestId("print-pair")) {
+    const sides = within(pair).getAllByTestId("print-entrant").map((e) => e.getAttribute("data-side"));
+    expect(sides).toEqual(["Red", "Blue"]);
+  }
+});
+
+test("a_bracket_of_sixty_four_is_printed_by_quarters", () => {
+  render(<PrintedBracket title="Категория" bracket={sixtyFour} printedAt="12:20" />);
+  const sheets = screen.getAllByTestId("printed-bracket");
+  expect(sheets).toHaveLength(5);
+  const pairs = (s: HTMLElement) => within(s).getAllByTestId("print-pair").length;
+  expect(sheets.map(pairs)).toEqual([15, 15, 15, 15, 4 + 2 + 1]);
+  expect(screen.getAllByTestId("print-places")).toHaveLength(1);
+  // Each of the 32 first-round pairs is printed once.
+  const firstRound = sheets
+    .slice(0, 4)
+    .flatMap((s) => [...within(s).getAllByTestId("print-round")[0].querySelectorAll("[data-testid=print-pair]")]);
+  expect(firstRound).toHaveLength(32);
+  // The sheets of the parts carry no join line out of their last column.
+  const lastColumn = within(sheets[0]).getAllByTestId("print-round")[3];
+  expect(lastColumn.querySelectorAll("[data-half]")).toHaveLength(0);
+  const middle = within(sheets[0]).getAllByTestId("print-round")[1];
+  expect(middle.querySelectorAll("[data-half]")).toHaveLength(4);
+});
+
+// ---- the call sheet: possible names, the pair on the mat ----
+
+test("a_waiting_place_names_who_may_come_to_it", () => {
+  render(<CallSheetPaper sheet={sheet} printedAt="12:20" />);
+  const red = screen.getAllByTestId("call-red")[2];
+  expect(screen.getAllByTestId("call-candidates")).toHaveLength(2);
+  expect(red).toHaveTextContent("Небывалов И. или Выдумкин А.");
+  expect(red).toHaveTextContent("победитель боя 1");
+});
+
+test("the_pair_on_the_mat_is_marked_on_the_sheet", () => {
+  const onMat = structuredClone(sheet);
+  onMat.categories[0].pairs[0].onBoard = true;
+  render(<CallSheetPaper sheet={onMat} printedAt="12:20" />);
+  const marked = screen.getAllByText("сейчас на ковре");
+  expect(marked).toHaveLength(1);
+  expect(marked[0].closest("[data-on-mat]")).toHaveTextContent("Четвертьфинал, 1 из 2");
+});
+
+// ---- the dialogs keep the focus ----
+
+test("the_call_sheet_dialog_holds_the_focus_and_gives_it_back", async () => {
+  const load = vi.fn<(limit: number | null) => Promise<CallSheetView>>().mockResolvedValue(sheet);
+  render(<CallSheetButton load={load} />);
+  const opener = screen.getByRole("button", { name: "Лист вызова" });
+  opener.focus();
+  fireEvent.click(opener);
+  const dialog = screen.getByRole("dialog");
+  const button = (name: string) => within(dialog).getByRole("button", { name });
+  expect(button("Закрыть")).toHaveFocus();
+  await waitFor(() => expect(button("Печать")).toBeEnabled());
+  // A new load does not move the focus; Tab stays inside, Shift+Tab goes back round.
+  fireEvent.keyDown(window, { key: "Tab" });
+  expect(within(dialog).getByRole("combobox")).toHaveFocus();
+  fireEvent.keyDown(window, { key: "Tab", shiftKey: true });
+  expect(button("Закрыть")).toHaveFocus();
+  fireEvent.keyDown(window, { key: "Tab" });
+  fireEvent.keyDown(window, { key: "Tab" });
+  fireEvent.keyDown(window, { key: "Tab" });
+  expect(button("Закрыть")).toHaveFocus();
+  fireEvent.keyDown(window, { key: "Escape" });
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(opener).toHaveFocus();
+});
+
+test("the_journal_dialog_holds_the_focus_and_gives_it_back", async () => {
+  const load = vi.fn().mockResolvedValue(protocol);
+  function Host() {
+    const [open, setOpen] = useState(false);
+    return (
+      <>
+        <button type="button" onClick={() => setOpen(true)}>
+          открыть
+        </button>
+        {open && <BoutJournal division={protocol.division} boutKey={protocol.key} onClose={() => setOpen(false)} load={load} />}
+      </>
+    );
+  }
+  render(<Host />);
+  const opener = screen.getByRole("button", { name: "открыть" });
+  opener.focus();
+  fireEvent.click(opener);
+  const dialog = screen.getByRole("dialog");
+  expect(within(dialog).getByRole("button", { name: "Закрыть" })).toHaveFocus();
+  await screen.findAllByTestId("protocol-line");
+  fireEvent.keyDown(window, { key: "Tab" });
+  expect(within(dialog).getByRole("button", { name: "Печать" })).toHaveFocus();
+  fireEvent.keyDown(window, { key: "Tab" });
+  expect(within(dialog).getByRole("button", { name: "Закрыть" })).toHaveFocus();
+  fireEvent.keyDown(window, { key: "Escape" });
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(opener).toHaveFocus();
+});
+
+test("escape_does_not_close_a_dialog_while_the_print_dialog_is_open", async () => {
+  spyOnPrint();
+  renderJournal(protocol);
+  await screen.findAllByTestId("protocol-line");
+  fireEvent.click(screen.getByRole("button", { name: "Печать" }));
+  fireEvent.keyDown(window, { key: "Escape" });
+  expect(screen.getByRole("dialog")).toBeInTheDocument();
+});
+
+// ---- the protocol: a journal that cannot be read, the header, the meeting's tuls ----
+
+test("the_protocol_of_a_journal_that_cannot_be_read_says_so_and_is_not_a_missing_one", async () => {
+  renderJournal({ ...protocol, status: { state: "unreadable" }, lines: [], outcome: null });
+  const status = await screen.findByTestId("protocol-status");
+  expect(status).toHaveTextContent("не читается");
+  expect(status).not.toHaveTextContent("Журнала этого боя нет");
+  expect(screen.queryByRole("table")).toBeNull();
+});
+
+test("the_period_column_is_headed_round", async () => {
+  renderJournal(protocol);
+  await screen.findAllByTestId("protocol-line");
+  expect(screen.getByRole("columnheader", { name: "Раунд" })).toBeInTheDocument();
+  expect(screen.queryByRole("columnheader", { name: "Круг" })).toBeNull();
 });

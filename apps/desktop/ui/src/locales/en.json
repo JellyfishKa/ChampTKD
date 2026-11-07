@@ -142,7 +142,8 @@
       "button": "Print the bracket",
       "bout": "Bout {{number}}",
       "places": "Places",
-      "placesLater": "Places appear when the bouts are played"
+      "placesLater": "Places appear when the bouts are played",
+      "page": "Sheet {{index}} of {{count}}"
     },
     "callSheet": {
       "button": "Call sheet",
@@ -162,7 +163,8 @@
       "last": "These are all the pairs in the mat's queue.",
       "empty": "There are no pairs in the mat's queue.",
       "loading": "Preparing the sheet…",
-      "failed": "The sheet could not be made: the mat's queue could not be read."
+      "failed": "The sheet could not be made: the mat's queue could not be read.",
+      "onMat": "on the mat now"
     },
     "protocol": {
       "button": "Bout protocol",
@@ -176,7 +178,7 @@
       "score": "Score R : B",
       "noLines": "The journal holds no recorded points.",
       "whole": "The journal was read to its end.",
-      "damaged": "The bout's journal is damaged: what is shown is what was recorded before the damage ({{records}} records). The rest cannot be recovered.",
+      "damaged": "The bout's journal is damaged: what is shown is what was recorded before the damage (records: {{records}}). The rest cannot be recovered.",
       "missing": "There is no journal of this bout: it was not played on this mat, or the file was deleted.",
       "judge": "judge {{judge}}",
       "side": {
@@ -186,7 +188,7 @@
       "points": "points {{from}} → {{to}} ({{delta}})",
       "remarks": "remarks {{from}} → {{to}}",
       "warnings": "warnings {{from}} → {{to}}",
-        "roundKindChange": "{{from}} → {{to}}",
+      "roundKindChange": "{{from}} → {{to}}",
       "team": "match score {{from}} → {{to}}",
       "tally": "{{red}} : {{blue}}",
       "noTally": "—",
@@ -219,14 +221,16 @@
         "EquipmentNotReplaced": "the opponent did not replace the equipment",
         "CoachNotReplaced": "the opponent did not replace the coach",
         "MedicalTimeExceeded": "the opponent used up the doctor's time",
-        "CannotContinueOpponentAtFault": "the opponent cannot continue, through his own fault",
+        "CannotContinueOpponentAtFault": "the winner was injured through the opponent's fault",
         "CannotContinueOwnFault": "the opponent cannot continue",
         "BothInjuredOnPoints": "both injured, on points",
-        "RefusedOfficials": "the opponent refused the officials",
+        "RefusedOfficials": "the opponent refused the instructions of the doctor or the officials",
         "ProtestDecision": "the decision on a protest",
         "MatchScore": "on the match score",
         "Operator": "by the operator's decision"
-      }
-    }
+      },
+      "unreadable": "The journal of this bout cannot be read (the disk, a lock or the file's rights): the protocol cannot be shown now. The file is there and was not deleted."
+    },
+    "or": "{{a}} or {{b}}"
   }
 }

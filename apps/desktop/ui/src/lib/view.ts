@@ -518,6 +518,8 @@ export interface BoutSource {
 export interface CallSlot {
   entrant: EntrantLine | null;
   source: BoutSource | null;
+  /** With the entrant unknown: the two who fight the bout it comes from, when both are known. */
+  candidates: EntrantLine[];
 }
 
 export interface CallPair {
@@ -543,7 +545,11 @@ export interface CallSheetView {
   more: number;
 }
 
-export type ProtocolStatus = { state: "whole" } | { state: "damaged"; records: number } | { state: "missing" };
+export type ProtocolStatus =
+  | { state: "whole" }
+  | { state: "damaged"; records: number }
+  | { state: "missing" }
+  | { state: "unreadable" };
 
 /** Tul-like bouts count attempts by their place in the meeting: 1 the meeting, 2 the first tie-break. */
 export type ProtocolPeriod =

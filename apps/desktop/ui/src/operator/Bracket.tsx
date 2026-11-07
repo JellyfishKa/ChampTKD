@@ -53,6 +53,21 @@ export function placeMark(place: Place, t: (key: string) => string): string {
 /** Where an empty place of a pair is filled from: a bout's winner, or its loser for third place. */
 export type Source = { from: "winner" | "loser"; number: number } | null;
 
+const sourceOf = (kind: "winner" | "loser", cell: BracketCell | undefined): Source =>
+  cell?.number == null ? null : { from: kind, number: cell.number };
+
+/** Where the places of pair `p` of round `round` (from the first) come from: pairs `2p` and `2p + 1` of the round before. */
+export function sourcesOfPair(rounds: BracketCell[][], round: number, p: number): [Source, Source] {
+  const before = rounds[round - 1] ?? [];
+  return [sourceOf("winner", before[2 * p]), sourceOf("winner", before[2 * p + 1])];
+}
+
+/** The bout for third place is fed by the semifinals' losers. */
+export function sourcesOfThirdPlace(rounds: BracketCell[][]): [Source, Source] {
+  const semifinals = rounds.length >= 2 ? rounds[rounds.length - 2] : [];
+  return [sourceOf("loser", semifinals[0]), sourceOf("loser", semifinals[1])];
+}
+
 /**
  * One entrant's line: the side's stripe, the draw number, the name and the region. The winner's
  * name is bold, the loser's grey. The bracket shows the surname and initials; `full` shows the
@@ -205,16 +220,7 @@ export function Bracket({
   // Places carry no team flag: it is read from the same entrant in the bracket.
   const teams = new Set(all.flatMap((c) => [c.red, c.blue]).filter((e) => e?.team).map((e) => e!.name));
 
-  const from = (kind: "winner" | "loser", cell: BracketCell | undefined): Source =>
-    cell?.number == null ? null : { from: kind, number: cell.number };
-  // Pair `p` of a round is fed by pairs `2p` and `2p + 1` of the round before.
-  const sourcesOf = (round: number, p: number): [Source, Source] => {
-    const before = rounds[round - 1] ?? [];
-    return [from("winner", before[2 * p]), from("winner", before[2 * p + 1])];
-  };
-  // The bout for third place is fed by the semifinals' losers.
-  const semifinals = rounds.length >= 2 ? rounds[rounds.length - 2] : [];
-  const thirdSources: [Source, Source] = [from("loser", semifinals[0]), from("loser", semifinals[1])];
+  const thirdSources = sourcesOfThirdPlace(rounds);
   const pair = (cell: BracketCell, sources: [Source, Source]) => (
     <Pair
       key={keyOf(cell)}
@@ -262,7 +268,7 @@ export function Bracket({
             <div className="op-round-pairs">
               {round.map((cell, p) => (
                 <div key={keyOf(cell)} className="op-slot">
-                  {pair(cell, sourcesOf(r, p))}
+                  {pair(cell, sourcesOfPair(rounds, r, p))}
                 </div>
               ))}
             </div>

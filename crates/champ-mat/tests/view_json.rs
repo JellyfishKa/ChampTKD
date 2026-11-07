@@ -1415,11 +1415,14 @@ fn fixtures() -> Vec<(&'static str, Value)> {
         "print/call-sheet-advanced",
         serde_json::to_value(mat.session.call_sheet()).unwrap(),
     ));
-    let mat = Mat::open(sixteen_store());
-    out.push((
-        "print/bracket-16",
-        mat.operator_json()["selectedDivision"].clone(),
-    ));
+    for (name, n) in [
+        ("print/bracket-16", 16),
+        ("print/bracket-32", 32),
+        ("print/bracket-64", 64),
+    ] {
+        let mat = Mat::open(sized_store(n));
+        out.push((name, mat.operator_json()["selectedDivision"].clone()));
+    }
     let (mat, key) = protocol_bout();
     let protocol = |mat: &Mat| {
         serde_json::to_value(mat.session.bout_protocol(DivisionId(2), key).unwrap()).unwrap()
@@ -1454,20 +1457,24 @@ const NAMES16: [&str; 16] = [
     "Воображаев Семён-Иван",
     "Гипотетичная Ирина",
 ];
-/// One division of sixteen, none played: a whole bracket of four rounds.
-fn sixteen_store() -> Store {
+/// One division of `n` entrants, none played: a whole bracket. The first sixteen have the names
+/// above, the rest invented ones.
+fn sized_store(n: usize) -> Store {
     let mut store = base_store();
     let mut entries = Vec::new();
-    for (i, name) in NAMES16.iter().enumerate() {
+    for i in 0..n {
+        let name = NAMES16
+            .get(i)
+            .map_or_else(|| format!("Условников{} Артём", i + 1), |n| (*n).to_owned());
         let id = 1_000 + i64::try_from(i).unwrap() + 1;
         entries.push(entry(
             id,
-            name,
+            &name,
             1 + i64::try_from(i % REGIONS.len()).unwrap(),
         ));
     }
     store.save_entries(&entries).unwrap();
-    let entrants = ids(1_000, 16);
+    let entrants = ids(1_000, i64::try_from(n).unwrap());
     store
         .save_division(
             &division(
@@ -1586,6 +1593,23 @@ fn call_sheet_lists_next_pairs_in_order() {
         Some((SourceKind::Winner, 1))
     );
     assert!(pairs[2].blue.entrant.is_some() && pairs[2].blue.source.is_none());
+    // The names that may come from bout 1 are its two fighters, red first; none where the feeder
+    // is not a complete pair yet.
+    let names = |slot: &champ_mat::views::CallSlot| -> Vec<String> {
+        slot.candidates.iter().map(|c| c.name.clone()).collect()
+    };
+    assert_eq!(
+        names(&pairs[2].red),
+        [
+            pairs[0].red.entrant.clone().unwrap().name,
+            pairs[0].blue.entrant.clone().unwrap().name
+        ]
+    );
+    assert!(names(&pairs[0].red).is_empty() && names(&pairs[2].blue).is_empty());
+    assert!(
+        names(&pairs[4].red).is_empty(),
+        "the third place waits for semifinals not yet pairs"
+    );
 }
 
 #[test]
@@ -1727,15 +1751,19 @@ fn protocol_shows_who_when_how_much() {
     assert_eq!(protocol.rules_winner, Some(Side::Red));
 }
 
-/// A flipped byte inside the fourth record of the bout's journal in division 2, with more records
-/// after it.
-fn damage_journal(mat: &Mat) {
-    let dir = mat.dir.path().join("2");
-    let file = std::fs::read_dir(&dir)
+/// The only journal file of division 2.
+fn journal_file(mat: &Mat) -> PathBuf {
+    std::fs::read_dir(mat.dir.path().join("2"))
         .unwrap()
         .map(|e| e.unwrap().path())
         .find(|p| p.extension().is_some_and(|e| e == "jnl"))
-        .unwrap();
+        .unwrap()
+}
+
+/// A flipped byte inside the fourth record of the bout's journal in division 2, with more records
+/// after it.
+fn damage_journal(mat: &Mat) {
+    let file = journal_file(mat);
     let mut bytes = std::fs::read(&file).unwrap();
     let mut at = 8;
     for _ in 0..3 {
@@ -1761,6 +1789,22 @@ fn protocol_of_a_damaged_journal_says_so() {
         .unwrap();
     assert!(protocol.lines.len() < whole.lines.len());
     assert_eq!(protocol.lines, whole.lines[..protocol.lines.len()]);
+}
+
+#[test]
+fn protocol_of_a_journal_that_cannot_be_read_is_not_a_missing_one() {
+    let (mat, key) = protocol_bout();
+    // A folder where the file was: it is there, and reading it fails.
+    let file = journal_file(&mat);
+    std::fs::remove_file(&file).unwrap();
+    std::fs::create_dir(&file).unwrap();
+    let protocol = mat.session.bout_protocol(DivisionId(2), key).unwrap();
+    assert_eq!(protocol.status, ProtocolStatus::Unreadable);
+    assert!(protocol.lines.is_empty());
+    // A file that is gone is another thing.
+    std::fs::remove_dir(&file).unwrap();
+    let protocol = mat.session.bout_protocol(DivisionId(2), key).unwrap();
+    assert_eq!(protocol.status, ProtocolStatus::Missing);
 }
 
 #[test]

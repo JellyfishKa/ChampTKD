@@ -340,6 +340,17 @@
   font-style: italic;
 }
 
+.pr-onmat {
+  display: block;
+  margin-top: 2px;
+}
+
+.pr-cell[data-on-mat] {
+  background: #f0f0ec;
+  outline: 2px solid #000000;
+  outline-offset: -2px;
+}
+
 .pr-clubline {
   display: block;
   font-size: 11px;
@@ -438,4 +449,15 @@
   display: flex;
   justify-content: flex-end;
   gap: 8px;
+}
+
+/* A bracket in parts: each sheet starts a page. */
+@media print {
+  .pr-leaf {
+    break-after: page;
+  }
+
+  .pr-leaf:last-child {
+    break-after: auto;
+  }
 }

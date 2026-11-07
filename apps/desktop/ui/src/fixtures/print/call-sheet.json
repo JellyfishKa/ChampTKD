@@ -6,6 +6,7 @@
       "pairs": [
         {
           "blue": {
+            "candidates": [],
             "entrant": {
               "club": "Северная обл.",
               "name": "Выдумкин Арсений",
@@ -30,6 +31,7 @@
             }
           },
           "red": {
+            "candidates": [],
             "entrant": {
               "club": "Горный край",
               "name": "Небывалов Илья",
@@ -41,6 +43,7 @@
         },
         {
           "blue": {
+            "candidates": [],
             "entrant": {
               "club": "Южный край",
               "name": "Примеров Глеб",
@@ -65,6 +68,7 @@
             }
           },
           "red": {
+            "candidates": [],
             "entrant": {
               "club": "Северная обл.",
               "name": "Задумкина Вера",
@@ -76,6 +80,7 @@
         },
         {
           "blue": {
+            "candidates": [],
             "entrant": {
               "club": "Южный край",
               "name": "Образцова Нина",
@@ -100,6 +105,20 @@
             }
           },
           "red": {
+            "candidates": [
+              {
+                "club": "Горный край",
+                "name": "Небывалов Илья",
+                "number": 4,
+                "team": false
+              },
+              {
+                "club": "Северная обл.",
+                "name": "Выдумкин Арсений",
+                "number": 1,
+                "team": false
+              }
+            ],
             "entrant": null,
             "source": {
               "from": "winner",
@@ -109,6 +128,7 @@
         },
         {
           "blue": {
+            "candidates": [],
             "entrant": {
               "club": "Озёрная обл.",
               "name": "Сочинёнов Тимур",
@@ -133,6 +153,20 @@
             }
           },
           "red": {
+            "candidates": [
+              {
+                "club": "Северная обл.",
+                "name": "Задумкина Вера",
+                "number": 5,
+                "team": false
+              },
+              {
+                "club": "Южный край",
+                "name": "Примеров Глеб",
+                "number": 2,
+                "team": false
+              }
+            ],
             "entrant": null,
             "source": {
               "from": "winner",
@@ -142,6 +176,7 @@
         },
         {
           "blue": {
+            "candidates": [],
             "entrant": null,
             "source": null
           },
@@ -156,12 +191,14 @@
             }
           },
           "red": {
+            "candidates": [],
             "entrant": null,
             "source": null
           }
         },
         {
           "blue": {
+            "candidates": [],
             "entrant": null,
             "source": null
           },
@@ -181,6 +218,7 @@
             }
           },
           "red": {
+            "candidates": [],
             "entrant": null,
             "source": null
           }

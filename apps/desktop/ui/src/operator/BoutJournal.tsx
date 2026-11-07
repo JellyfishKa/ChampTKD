@@ -1,5 +1,5 @@
 import type { TFunction } from "i18next";
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { getBoutProtocol } from "../api";
 import type {
@@ -14,6 +14,7 @@ import type {
 } from "../lib/view";
 import { Printout, useTimeOfDay } from "../print/Printout";
 import { useLoaded } from "../print/useLoaded";
+import { useModalFocus } from "./useModalFocus";
 import "../print/print.css";
 
 type Load = (division: DivisionId, key: BoutKey) => Promise<ProtocolView>;
@@ -95,6 +96,8 @@ export function ProtocolPaper({ protocol }: { protocol: ProtocolView }) {
   const timeOfDay = useTimeOfDay();
   const tenths = isTenths(protocol.mode);
   const status = protocol.status;
+  // Neither a missing journal nor one that cannot be read has a table to show.
+  const noJournal = status.state === "missing" || status.state === "unreadable";
   const outcome = protocol.outcome;
   const rules = protocol.rulesWinner;
   const row = (line: ProtocolLine, i: number) => (
@@ -129,7 +132,12 @@ export function ProtocolPaper({ protocol }: { protocol: ProtocolView }) {
           {t("print.protocol.missing")}
         </div>
       )}
-      {status.state !== "missing" && (
+      {status.state === "unreadable" && (
+        <div className="pr-status pr-status-bad" role="alert" data-testid="protocol-status">
+          {t("print.protocol.unreadable")}
+        </div>
+      )}
+      {!noJournal && (
         <>
           <table className="pr-log">
             <thead>
@@ -149,7 +157,7 @@ export function ProtocolPaper({ protocol }: { protocol: ProtocolView }) {
           ? t("print.protocol.outcome", { name: outcome.name, by: t(`print.protocol.by.${outcome.by}`) })
           : t("print.protocol.noOutcome")}
       </div>
-      {status.state !== "missing" && (
+      {!noJournal && (
         <div className="pr-status">
           {rules
             ? t("print.protocol.rules", { side: t(`print.protocol.side.${rules}`) })
@@ -179,17 +187,11 @@ export function BoutJournal({
   const [printing, setPrinting] = useState(false);
   const { data: protocol, failed } = useLoaded(() => load(division, boutKey), `${division}-${JSON.stringify(boutKey)}`);
 
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && !printing) onClose();
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [onClose, printing]);
+  const { box, first } = useModalFocus<HTMLDivElement, HTMLButtonElement>(onClose, !printing);
 
   return (
     <div className="pr-overlay">
-      <div className="pr-panel pr-panel-narrow" role="dialog" aria-modal="true" aria-label={t("print.protocol.button")}>
+      <div ref={box} className="pr-panel pr-panel-narrow" role="dialog" aria-modal="true" aria-label={t("print.protocol.button")}>
         <div className="pr-bar">
           <div className="pr-bar-title">
             {protocol ? t("print.protocol.title", { number: protocol.number }) : t("print.protocol.button")}
@@ -202,7 +204,7 @@ export function BoutJournal({
           >
             {t("print.print")}
           </button>
-          <button type="button" className="pr-button" onClick={onClose}>
+          <button ref={first} type="button" className="pr-button" onClick={onClose}>
             {t("print.close")}
           </button>
         </div>

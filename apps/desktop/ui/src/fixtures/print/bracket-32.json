@@ -1,0 +1,825 @@
+{
+  "bracket": {
+    "places": [],
+    "rounds": [
+      [
+        {
+          "blue": {
+            "club": "Озёрная обл.",
+            "name": "Условный Савва",
+            "number": 11,
+            "team": false
+          },
+          "key": {
+            "Main": {
+              "pair": 0,
+              "round": 5
+            }
+          },
+          "number": 1,
+          "position": {
+            "count": 16,
+            "index": 1,
+            "stage": {
+              "denominator": 16,
+              "kind": "fraction"
+            }
+          },
+          "red": {
+            "club": "Горный край",
+            "name": "Условников28 Артём",
+            "number": 28,
+            "team": false
+          },
+          "state": "selected",
+          "winner": null
+        },
+        {
+          "blue": {
+            "club": "Южный край",
+            "name": "Образцова Нина",
+            "number": 6,
+            "team": false
+          },
+          "key": {
+            "Main": {
+              "pair": 1,
+              "round": 5
+            }
+          },
+          "number": 2,
+          "position": {
+            "count": 16,
+            "index": 2,
+            "stage": {
+              "denominator": 16,
+              "kind": "fraction"
+            }
+          },
+          "red": {
+            "club": "Озёрная обл.",
+            "name": "Условников27 Артём",
+            "number": 27,
+            "team": false
+          },
+          "state": "ready",
+          "winner": null
+        },
+        {
+          "blue": {
+            "club": "Северная обл.",
+            "name": "Условников29 Артём",
+            "number": 29,
+            "team": false
+          },
+          "key": {
+            "Main": {
+              "pair": 2,
+              "round": 5
+            }
+          },
+          "number": 3,
+          "position": {
+            "count": 16,
+            "index": 3,
+            "stage": {
+              "denominator": 16,
+              "kind": "fraction"
+            }
+          },
+          "red": {
+            "club": "Горный край",
+            "name": "Тестова Ада",
+            "number": 8,
+            "team": false
+          },
+          "state": "ready",
+          "winner": null
+        },
+        {
+          "blue": {
+            "club": "Северная обл.",
+            "name": "Условников17 Артём",
+            "number": 17,
+            "team": false
+          },
+          "key": {
+            "Main": {
+              "pair": 3,
+              "round": 5
+            }
+          },
+          "number": 4,
+          "position": {
+            "count": 16,
+            "index": 4,
+            "stage": {
+              "denominator": 16,
+              "kind": "fraction"
+            }
+          },
+          "red": {
+            "club": "Озёрная обл.",
+            "name": "Воображаев Семён-Иван",
+            "number": 15,
+            "team": false
+          },
+          "state": "ready",
+          "winner": null
+        },
+        {
+          "blue": {
+            "club": "Северная обл.",
+            "name": "Допустимова Алла",
+            "number": 13,
+            "team": false
+          },
+          "key": {
+            "Main": {
+              "pair": 4,
+              "round": 5
+            }
+          },
+          "number": 5,
+          "position": {
+            "count": 16,
+            "index": 5,
+            "stage": {
+              "denominator": 16,
+              "kind": "fraction"
+            }
+          },
+          "red": {
+            "club": "Южный край",
+            "name": "Условников26 Артём",
+            "number": 26,
+            "team": false
+          },
+          "state": "ready",
+          "winner": null
+        },
+        {
+          "blue": {
+            "club": "Северная обл.",
+            "name": "Задумкина Вера",
+            "number": 5,
+            "team": false
+          },
+          "key": {
+            "Main": {
+              "pair": 5,
+              "round": 5
+            }
+          },
+          "number": 6,
+          "position": {
+            "count": 16,
+            "index": 6,
+            "stage": {
+              "denominator": 16,
+              "kind": "fraction"
+            }
+          },
+          "red": {
+            "club": "Южный край",
+            "name": "Условников30 Артём",
+            "number": 30,
+            "team": false
+          },
+          "state": "ready",
+          "winner": null
+        },
+        {
+          "blue": {
+            "club": "Озёрная обл.",
+            "name": "Условников23 Артём",
+            "number": 23,
+            "team": false
+          },
+          "key": {
+            "Main": {
+              "pair": 6,
+              "round": 5
+            }
+          },
+          "number": 7,
+          "position": {
+            "count": 16,
+            "index": 7,
+            "stage": {
+              "denominator": 16,
+              "kind": "fraction"
+            }
+          },
+          "red": {
+            "club": "Горный край",
+            "name": "Условников32 Артём",
+            "number": 32,
+            "team": false
+          },
+          "state": "ready",
+          "winner": null
+        },
+        {
+          "blue": {
+            "club": "Южный край",
+            "name": "Предположенко Яна",
+            "number": 14,
+            "team": false
+          },
+          "key": {
+            "Main": {
+              "pair": 7,
+              "round": 5
+            }
+          },
+          "number": 8,
+          "position": {
+            "count": 16,
+            "index": 8,
+            "stage": {
+              "denominator": 16,
+              "kind": "fraction"
+            }
+          },
+          "red": {
+            "club": "Южный край",
+            "name": "Условников22 Артём",
+            "number": 22,
+            "team": false
+          },
+          "state": "ready",
+          "winner": null
+        },
+        {
+          "blue": {
+            "club": "Северная обл.",
+            "name": "Условников21 Артём",
+            "number": 21,
+            "team": false
+          },
+          "key": {
+            "Main": {
+              "pair": 8,
+              "round": 5
+            }
+          },
+          "number": 9,
+          "position": {
+            "count": 16,
+            "index": 9,
+            "stage": {
+              "denominator": 16,
+              "kind": "fraction"
+            }
+          },
+          "red": {
+            "club": "Северная обл.",
+            "name": "Мнимов Родион",
+            "number": 9,
+            "team": false
+          },
+          "state": "ready",
+          "winner": null
+        },
+        {
+          "blue": {
+            "club": "Северная обл.",
+            "name": "Условников25 Артём",
+            "number": 25,
+            "team": false
+          },
+          "key": {
+            "Main": {
+              "pair": 9,
+              "round": 5
+            }
+          },
+          "number": 10,
+          "position": {
+            "count": 16,
+            "index": 10,
+            "stage": {
+              "denominator": 16,
+              "kind": "fraction"
+            }
+          },
+          "red": {
+            "club": "Южный край",
+            "name": "Примеров Глеб",
+            "number": 2,
+            "team": false
+          },
+          "state": "ready",
+          "winner": null
+        },
+        {
+          "blue": {
+            "club": "Горный край",
+            "name": "Условников20 Артём",
+            "number": 20,
+            "team": false
+          },
+          "key": {
+            "Main": {
+              "pair": 10,
+              "round": 5
+            }
+          },
+          "number": 11,
+          "position": {
+            "count": 16,
+            "index": 11,
+            "stage": {
+              "denominator": 16,
+              "kind": "fraction"
+            }
+          },
+          "red": {
+            "club": "Горный край",
+            "name": "Условников24 Артём",
+            "number": 24,
+            "team": false
+          },
+          "state": "ready",
+          "winner": null
+        },
+        {
+          "blue": {
+            "club": "Озёрная обл.",
+            "name": "Придумова Лада",
+            "number": 7,
+            "team": false
+          },
+          "key": {
+            "Main": {
+              "pair": 11,
+              "round": 5
+            }
+          },
+          "number": 12,
+          "position": {
+            "count": 16,
+            "index": 12,
+            "stage": {
+              "denominator": 16,
+              "kind": "fraction"
+            }
+          },
+          "red": {
+            "club": "Южный край",
+            "name": "Кажущийся Пётр",
+            "number": 10,
+            "team": false
+          },
+          "state": "ready",
+          "winner": null
+        },
+        {
+          "blue": {
+            "club": "Северная обл.",
+            "name": "Выдумкин Арсений",
+            "number": 1,
+            "team": false
+          },
+          "key": {
+            "Main": {
+              "pair": 12,
+              "round": 5
+            }
+          },
+          "number": 13,
+          "position": {
+            "count": 16,
+            "index": 13,
+            "stage": {
+              "denominator": 16,
+              "kind": "fraction"
+            }
+          },
+          "red": {
+            "club": "Озёрная обл.",
+            "name": "Сочинёнов Тимур",
+            "number": 3,
+            "team": false
+          },
+          "state": "ready",
+          "winner": null
+        },
+        {
+          "blue": {
+            "club": "Горный край",
+            "name": "Гипотетичная Ирина",
+            "number": 16,
+            "team": false
+          },
+          "key": {
+            "Main": {
+              "pair": 13,
+              "round": 5
+            }
+          },
+          "number": 14,
+          "position": {
+            "count": 16,
+            "index": 14,
+            "stage": {
+              "denominator": 16,
+              "kind": "fraction"
+            }
+          },
+          "red": {
+            "club": "Южный край",
+            "name": "Условников18 Артём",
+            "number": 18,
+            "team": false
+          },
+          "state": "ready",
+          "winner": null
+        },
+        {
+          "blue": {
+            "club": "Озёрная обл.",
+            "name": "Условников31 Артём",
+            "number": 31,
+            "team": false
+          },
+          "key": {
+            "Main": {
+              "pair": 14,
+              "round": 5
+            }
+          },
+          "number": 15,
+          "position": {
+            "count": 16,
+            "index": 15,
+            "stage": {
+              "denominator": 16,
+              "kind": "fraction"
+            }
+          },
+          "red": {
+            "club": "Озёрная обл.",
+            "name": "Условников19 Артём",
+            "number": 19,
+            "team": false
+          },
+          "state": "ready",
+          "winner": null
+        },
+        {
+          "blue": {
+            "club": "Горный край",
+            "name": "Гипотезов Лев",
+            "number": 12,
+            "team": false
+          },
+          "key": {
+            "Main": {
+              "pair": 15,
+              "round": 5
+            }
+          },
+          "number": 16,
+          "position": {
+            "count": 16,
+            "index": 16,
+            "stage": {
+              "denominator": 16,
+              "kind": "fraction"
+            }
+          },
+          "red": {
+            "club": "Горный край",
+            "name": "Небывалов Илья",
+            "number": 4,
+            "team": false
+          },
+          "state": "ready",
+          "winner": null
+        }
+      ],
+      [
+        {
+          "blue": null,
+          "key": {
+            "Main": {
+              "pair": 0,
+              "round": 4
+            }
+          },
+          "number": null,
+          "position": {
+            "count": 8,
+            "index": 1,
+            "stage": {
+              "denominator": 8,
+              "kind": "fraction"
+            }
+          },
+          "red": null,
+          "state": "waiting",
+          "winner": null
+        },
+        {
+          "blue": null,
+          "key": {
+            "Main": {
+              "pair": 1,
+              "round": 4
+            }
+          },
+          "number": null,
+          "position": {
+            "count": 8,
+            "index": 2,
+            "stage": {
+              "denominator": 8,
+              "kind": "fraction"
+            }
+          },
+          "red": null,
+          "state": "waiting",
+          "winner": null
+        },
+        {
+          "blue": null,
+          "key": {
+            "Main": {
+              "pair": 2,
+              "round": 4
+            }
+          },
+          "number": null,
+          "position": {
+            "count": 8,
+            "index": 3,
+            "stage": {
+              "denominator": 8,
+              "kind": "fraction"
+            }
+          },
+          "red": null,
+          "state": "waiting",
+          "winner": null
+        },
+        {
+          "blue": null,
+          "key": {
+            "Main": {
+              "pair": 3,
+              "round": 4
+            }
+          },
+          "number": null,
+          "position": {
+            "count": 8,
+            "index": 4,
+            "stage": {
+              "denominator": 8,
+              "kind": "fraction"
+            }
+          },
+          "red": null,
+          "state": "waiting",
+          "winner": null
+        },
+        {
+          "blue": null,
+          "key": {
+            "Main": {
+              "pair": 4,
+              "round": 4
+            }
+          },
+          "number": null,
+          "position": {
+            "count": 8,
+            "index": 5,
+            "stage": {
+              "denominator": 8,
+              "kind": "fraction"
+            }
+          },
+          "red": null,
+          "state": "waiting",
+          "winner": null
+        },
+        {
+          "blue": null,
+          "key": {
+            "Main": {
+              "pair": 5,
+              "round": 4
+            }
+          },
+          "number": null,
+          "position": {
+            "count": 8,
+            "index": 6,
+            "stage": {
+              "denominator": 8,
+              "kind": "fraction"
+            }
+          },
+          "red": null,
+          "state": "waiting",
+          "winner": null
+        },
+        {
+          "blue": null,
+          "key": {
+            "Main": {
+              "pair": 6,
+              "round": 4
+            }
+          },
+          "number": null,
+          "position": {
+            "count": 8,
+            "index": 7,
+            "stage": {
+              "denominator": 8,
+              "kind": "fraction"
+            }
+          },
+          "red": null,
+          "state": "waiting",
+          "winner": null
+        },
+        {
+          "blue": null,
+          "key": {
+            "Main": {
+              "pair": 7,
+              "round": 4
+            }
+          },
+          "number": null,
+          "position": {
+            "count": 8,
+            "index": 8,
+            "stage": {
+              "denominator": 8,
+              "kind": "fraction"
+            }
+          },
+          "red": null,
+          "state": "waiting",
+          "winner": null
+        }
+      ],
+      [
+        {
+          "blue": null,
+          "key": {
+            "Main": {
+              "pair": 0,
+              "round": 3
+            }
+          },
+          "number": null,
+          "position": {
+            "count": 4,
+            "index": 1,
+            "stage": {
+              "kind": "quarterfinal"
+            }
+          },
+          "red": null,
+          "state": "waiting",
+          "winner": null
+        },
+        {
+          "blue": null,
+          "key": {
+            "Main": {
+              "pair": 1,
+              "round": 3
+            }
+          },
+          "number": null,
+          "position": {
+            "count": 4,
+            "index": 2,
+            "stage": {
+              "kind": "quarterfinal"
+            }
+          },
+          "red": null,
+          "state": "waiting",
+          "winner": null
+        },
+        {
+          "blue": null,
+          "key": {
+            "Main": {
+              "pair": 2,
+              "round": 3
+            }
+          },
+          "number": null,
+          "position": {
+            "count": 4,
+            "index": 3,
+            "stage": {
+              "kind": "quarterfinal"
+            }
+          },
+          "red": null,
+          "state": "waiting",
+          "winner": null
+        },
+        {
+          "blue": null,
+          "key": {
+            "Main": {
+              "pair": 3,
+              "round": 3
+            }
+          },
+          "number": null,
+          "position": {
+            "count": 4,
+            "index": 4,
+            "stage": {
+              "kind": "quarterfinal"
+            }
+          },
+          "red": null,
+          "state": "waiting",
+          "winner": null
+        }
+      ],
+      [
+        {
+          "blue": null,
+          "key": {
+            "Main": {
+              "pair": 0,
+              "round": 2
+            }
+          },
+          "number": null,
+          "position": {
+            "count": 2,
+            "index": 1,
+            "stage": {
+              "kind": "semifinal"
+            }
+          },
+          "red": null,
+          "state": "waiting",
+          "winner": null
+        },
+        {
+          "blue": null,
+          "key": {
+            "Main": {
+              "pair": 1,
+              "round": 2
+            }
+          },
+          "number": null,
+          "position": {
+            "count": 2,
+            "index": 2,
+            "stage": {
+              "kind": "semifinal"
+            }
+          },
+          "red": null,
+          "state": "waiting",
+          "winner": null
+        }
+      ],
+      [
+        {
+          "blue": null,
+          "key": {
+            "Main": {
+              "pair": 0,
+              "round": 1
+            }
+          },
+          "number": null,
+          "position": {
+            "count": 1,
+            "index": 1,
+            "stage": {
+              "kind": "final"
+            }
+          },
+          "red": null,
+          "state": "waiting",
+          "winner": null
+        }
+      ]
+    ],
+    "thirdPlace": null
+  },
+  "id": 10,
+  "label": "Мужчины, 14-15 лет, Спарринг",
+  "scored": null
+}

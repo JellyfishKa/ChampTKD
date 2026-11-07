@@ -1340,6 +1340,9 @@ pub struct BoutSource {
 pub struct CallSlot {
     pub entrant: Option<EntrantLine>,
     pub source: Option<BoutSource>,
+    /// With the entrant unknown: the two who fight the bout it comes from, when both are known
+    /// («Петров М. или Иванов К.»); empty otherwise.
+    pub candidates: Vec<EntrantLine>,
 }
 
 /// A bout still to be fought. The sheet's columns for the colour and kit, who is there, the
@@ -1394,6 +1397,8 @@ pub enum ProtocolStatus {
     },
     /// No journal of the bout: it was not played here, or its file is gone.
     Missing,
+    /// The file is there and could not be read (the disk, a lock, rights): not the same as none.
+    Unreadable,
 }
 
 /// Where in the bout a change was made. Tul-like bouts count attempts by their place in the
@@ -1599,8 +1604,15 @@ impl MatSession {
 /// The journal in a file as far as it reads: before its first damage, and cut back to the
 /// records that replay. A torn tail is no damage: the box's power went.
 fn read_for_protocol(path: &std::path::Path) -> (Option<Journal>, ProtocolStatus) {
-    let Ok((records, damage)) = champ_store::bout_journal::read_until_damage(path) else {
-        return (None, ProtocolStatus::Missing);
+    let (records, damage) = match champ_store::bout_journal::read_until_damage(path) {
+        Ok(read) => read,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return (None, ProtocolStatus::Missing)
+        }
+        Err(e) => {
+            eprintln!("the journal {} could not be read: {e}", path.display());
+            return (None, ProtocolStatus::Unreadable);
+        }
     };
     let read = records.len();
     let journal = crate::recovery::valid_prefix(records);
@@ -1716,9 +1728,19 @@ fn call_pairs(b: &Bracket, roster: &Roster, on_board: impl Fn(BoutKey) -> bool) 
         .map(|key| {
             let (red, blue) = b.bout_entrants(key).unwrap_or((None, None));
             let [from_red, from_blue] = feeders(b, key);
-            let slot = |who: Option<DivisionEntryId>, source: Option<BoutSource>| CallSlot {
-                entrant: who.map(|id| entrant(roster, id)),
-                source,
+            let slot = |who: Option<DivisionEntryId>, from: Option<(BoutKey, BoutSource)>| {
+                let candidates = match (who, from) {
+                    (None, Some((feeder, _))) => match b.bout_entrants(feeder) {
+                        Ok((Some(a), Some(c))) => vec![entrant(roster, a), entrant(roster, c)],
+                        _ => Vec::new(),
+                    },
+                    _ => Vec::new(),
+                };
+                CallSlot {
+                    entrant: who.map(|id| entrant(roster, id)),
+                    source: from.map(|(_, source)| source),
+                    candidates,
+                }
             };
             CallPair {
                 key,
@@ -1738,7 +1760,7 @@ fn call_pairs(b: &Bracket, roster: &Roster, on_board: impl Fn(BoutKey) -> bool) 
 /// The bouts that send an entrant to each place of a pair: the winners of the two pairs before
 /// it, the losers of the semifinals for the third place. `None` for the first round, for a feeder
 /// that is a bye, and for a feeder not numbered yet.
-fn feeders(b: &Bracket, key: BoutKey) -> [Option<BoutSource>; 2] {
+fn feeders(b: &Bracket, key: BoutKey) -> [Option<(BoutKey, BoutSource)>; 2] {
     let (round, pairs, from) = match key {
         BoutKey::Main { round, pair } if round < b.depth => {
             (round + 1, [2 * pair, 2 * pair + 1], SourceKind::Winner)
@@ -1748,9 +1770,14 @@ fn feeders(b: &Bracket, key: BoutKey) -> [Option<BoutSource>; 2] {
     };
     pairs.map(|pair| {
         let feeder = BoutKey::Main { round, pair };
-        b.bouts.get(&feeder).map(|bout| BoutSource {
-            from,
-            number: bout.number,
+        b.bouts.get(&feeder).map(|bout| {
+            (
+                feeder,
+                BoutSource {
+                    from,
+                    number: bout.number,
+                },
+            )
         })
     })
 }
@@ -1815,6 +1842,32 @@ mod tests {
         let attempts = attempts_of(&states);
         assert_eq!(attempts.first(), Some(&1));
         assert_eq!(attempts.last(), Some(&2));
+    }
+
+    #[test]
+    fn the_meetings_second_tul_stays_attempt_one() {
+        let mut journal = Journal::new();
+        journal.record_setup(UnixMillis(1), tul_setup());
+        let states = [
+            board(1, 1, [100; 5], [100; 5]),
+            board(1, 1, [98; 5], [100; 5]),
+            board(2, 2, [98; 5], [100; 5]),
+            board(2, 2, [96; 5], [99; 5]),
+            board(3, 2, [194, 194, 194, 194, 0], [199, 199, 199, 199, 0]),
+        ];
+        for (i, s) in states.iter().enumerate() {
+            journal.record_snapshot(UnixMillis(2 + i as i64), s.clone());
+        }
+        let lines = protocol_lines(&journal, &journal.protocol());
+        let periods: Vec<_> = lines.iter().map(|l| l.period).collect();
+        assert!(!periods.is_empty());
+        assert!(periods
+            .iter()
+            .all(|p| matches!(p, ProtocolPeriod::Attempt { attempt: 1, .. })));
+        // Its tul is told apart by the stage, not by an attempt.
+        assert!(periods
+            .iter()
+            .any(|p| matches!(p, ProtocolPeriod::Attempt { stage: Some(2), .. })));
     }
 
     #[test]
