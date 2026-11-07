@@ -3,8 +3,9 @@
 use champ_bout::guesses::{EXTRA_ROUND_DISPLAY_NUMBER, EXTRA_WAIT_DISPLAY_NUMBER, SIDE_A_IS_RED};
 use champ_bout::setup::EXTRA_ROUND_SECONDS;
 use champ_bout::{
-    tul_attempt_result, tul_stage, BoutState, ClockTime, DeviceEvent, DeviceRaw, Flags, Mode,
-    RoundKind, SideState, SoundCue, TeamTally, TulCards, Votes, TUL_RESULT_STAGE,
+    decide, tul_attempt_result, tul_stage, BoutState, ClockTime, DeviceEvent, DeviceRaw, Flags,
+    LinkEvent, Mode, RoundKind, SideState, SoundCue, TeamTally, TulCards, TulMeeting, Votes,
+    TUL_RESULT_STAGE,
 };
 
 use crate::frame::{SideCells, StateFrame};
@@ -206,6 +207,23 @@ impl AttemptMemory {
         stage
     }
 
+    /// The stages of the attempt the journal's last state belongs to: without them a result right
+    /// after a program restart would compare nothing and keep the number of a tied attempt.
+    fn seed_from(&mut self, meeting: &TulMeeting) {
+        let Some(attempt) = meeting.attempts.last().filter(|a| a.number == self.attempt) else {
+            return;
+        };
+        if !matches!(self.stage, 1 | 2 | TUL_RESULT_STAGE) {
+            return;
+        }
+        for (stage, cards) in self.stages.iter_mut().zip(&attempt.performances) {
+            *stage = Some(cards.clone());
+        }
+        if self.stage == TUL_RESULT_STAGE {
+            self.next_attempt = self.after_result();
+        }
+    }
+
     fn change_stage(&mut self, stage: u8) {
         if self.stage == TUL_RESULT_STAGE {
             self.attempt = self.next_attempt;
@@ -215,17 +233,22 @@ impl AttemptMemory {
             self.stages = [None, None];
         }
         if stage == TUL_RESULT_STAGE {
-            let performances: Vec<TulCards> = self.stages.iter().flatten().cloned().collect();
-            self.next_attempt = if performances.is_empty() {
-                self.attempt
-            } else if tul_attempt_result(&performances).is_some() {
-                1
-            } else {
-                self.attempt.saturating_add(1)
-            };
+            self.next_attempt = self.after_result();
         }
         self.stage = stage;
         self.stage_end_heard = false;
+    }
+
+    /// The attempt after a result on the stages kept: a tie makes the next one, a winner makes 1.
+    fn after_result(&self) -> u8 {
+        let performances: Vec<TulCards> = self.stages.iter().flatten().cloned().collect();
+        if performances.is_empty() {
+            self.attempt
+        } else if tul_attempt_result(&performances).is_some() {
+            1
+        } else {
+            self.attempt.saturating_add(1)
+        }
     }
 
     /// A fresh board ends the attempt: a tie makes the next one, anything else on the board before it
@@ -321,6 +344,25 @@ fn board_at_rest(mode: Mode, timer: ClockTime, a: &SideState, b: &SideState) -> 
     no_penalties && cells_fit && timer_fits
 }
 
+/// The power-on board as a state: 2:00, round 2, nothing on it. A cut on it loses nothing.
+fn shows_power_on(state: &BoutState) -> bool {
+    let empty = |s: &SideState| s.points == [0; 5] && s.remarks == 0 && s.warnings == 0;
+    state.timer
+        == (ClockTime {
+            minutes: 2,
+            seconds: 0,
+        })
+        && state.round == 2
+        && empty(&state.red)
+        && empty(&state.blue)
+        && state.votes
+            == (Votes {
+                red: 0,
+                draw: 0,
+                blue: 0,
+            })
+}
+
 /// Whether a frame, the first after a restart, shows another timer or round than the journal's last state.
 fn moved_since_journal(last: &BoutState, f: &StateFrame) -> bool {
     let step = clock(f)
@@ -354,6 +396,8 @@ pub struct Tracker {
     /// A round began (`B6 00` or a running timer) and the board has not been cleared since. Holds
     /// a pause on an empty board apart from idle, which reads the same.
     round_open: bool,
+    /// `D4` since the round began: what follows is a normal clear, never a power cut.
+    stop_heard: bool,
     idle: bool,
     round_phase: RoundPhase,
     /// Since when the round field has stood at 0.
@@ -375,6 +419,39 @@ impl Tracker {
 
     /// After a program restart: continue from the journal's last state (spec 4.4).
     pub fn resume(last: BoutState) -> Tracker {
+        Tracker::resume_with(last, None)
+    }
+
+    /// `resume` with the journal's tul-like meeting (`Journal::derived_tul`): the stages of the
+    /// attempt on the board, which the last state alone does not hold.
+    pub fn resume_with(last: BoutState, meeting: Option<&TulMeeting>) -> Tracker {
+        let mut tracker = Tracker::resumed(last);
+        if let Some(meeting) = meeting {
+            tracker.attempts.seed_from(meeting);
+        }
+        tracker
+    }
+
+    /// The journal holds a `D4` after the last round start (`Journal`'s sounds): the clear that
+    /// follows is a normal one, not a power cut, though this tracker did not hear it.
+    pub fn stop_was_heard(&mut self) {
+        self.stop_heard = true;
+    }
+
+    /// After a panic in the reader: resumed from the last state, as a restart of the program would
+    /// resume it, keeping the selected bout's mode, a heard `D4` and the meeting's attempts. The
+    /// frame-by-frame memory (blinks, the previous frame) is dropped.
+    pub(crate) fn resume_after_reader_panic(&mut self) {
+        let resumed = self.last.clone().map_or_else(Tracker::new, Tracker::resume);
+        *self = Tracker {
+            attempts: std::mem::take(&mut self.attempts),
+            expected: self.expected,
+            stop_heard: self.stop_heard,
+            ..resumed
+        };
+    }
+
+    fn resumed(last: BoutState) -> Tracker {
         let flags = last.flags;
         let running = flags.main_timer_running || flags.extra_timer_running;
         // Idle always goes out 0-0-0, so votes mean a round was open: a pause on an empty board.
@@ -420,6 +497,11 @@ impl Tracker {
                 if cue == SoundCue::Silence {
                     self.silence_at = Some(at_ms);
                     self.round_open = true;
+                    self.stop_heard = false;
+                }
+                // At a bout's end `B6 00` comes first and `D4` after it (10-rachok-capture).
+                if cue == SoundCue::Stop {
+                    self.stop_heard = true;
                 }
                 if cue == SoundCue::TulC {
                     self.attempts.stage_end_heard = true;
@@ -545,14 +627,57 @@ impl Tracker {
         }
     }
 
+    /// A power cut erases the box: frames go to the power-on board with no handshake. The same bytes
+    /// are an ordinary clear when nothing was in progress, when `D4` ended the round, or when a final
+    /// round stood decided at 0:00; stale votes make no power-on frame at all. The frame does not
+    /// depend on the preset, so only what stood before tells (hardware item H13).
+    fn is_reset(&self, f: &StateFrame) -> bool {
+        let Some(last) = self.last.as_ref() else {
+            return false;
+        };
+        if !f.is_power_on() || self.idle || self.stop_heard || shows_power_on(last) {
+            return false;
+        }
+        let flags = last.flags;
+        if flags.main_timer_running || flags.extra_timer_running || flags.in_break {
+            return true;
+        }
+        if has_stages(last.mode) {
+            return matches!(tul_stage(last.timer), 1 | 2);
+        }
+        // Stopped with time left, or at 0:00 with nothing decided: a tied wait, the wait for the first
+        // technical, or the first technical before its two votes (03-sparring-5 opens on 0-2-2).
+        last.timer != ClockTime::ZERO || decide(last.votes).is_none()
+    }
+
+    /// What the cut took is the journal's now; the power-on board starts from nothing known but the
+    /// selected bout's mode. A meeting's attempts go too: stage 3 finishes it by hand.
+    fn forget_for_reset(&mut self) {
+        *self = Tracker {
+            last: self.last.take(),
+            expected: self.expected,
+            unknown_sent: self.unknown_sent,
+            unknown_dropped: self.unknown_dropped,
+            ..Tracker::default()
+        };
+    }
+
     fn on_state(&mut self, f: &StateFrame, at_ms: u64, out: &mut Vec<DeviceEvent>) {
-        let moved = self.follow_blinks(f, at_ms)
+        let reset = self.is_reset(f);
+        if reset {
+            out.push(DeviceEvent::Link(LinkEvent::Restarted));
+            self.forget_for_reset();
+        }
+        let moved = reset
+            || self.follow_blinks(f, at_ms)
             || match self.previous {
                 Some((p, _)) => p.round != f.round,
+                // A box running on an empty board jumps from the journal as a clear does; its live
+                // votes tell them apart.
                 None => self
                     .last
                     .as_ref()
-                    .is_some_and(|l| moved_since_journal(l, f)),
+                    .is_some_and(|l| moved_since_journal(l, f) && f.votes == [0; 3]),
             };
         let proven = proven_mode(f.round);
         let stage = proven
@@ -705,8 +830,12 @@ impl Tracker {
         let Some((p, p_at)) = self.previous else {
             return false;
         };
-        let step = clock(f).total_seconds().abs_diff(clock(&p).total_seconds());
-        if step > 1 {
+        let (now, before) = (clock(f).total_seconds(), clock(&p).total_seconds());
+        let step = now.abs_diff(before);
+        // Sparring timers count down: one second up is no tick but a clear, as from
+        // 1:59 to the 2:00 power-on board. Traditional counts up, and a tul's stages step up by one.
+        let counts_down = !proven_mode(f.round).is_some_and(Mode::is_tul_like);
+        if step > 1 || (counts_down && now > before) {
             self.main_changed_at = None;
             self.extra_changed_at = None;
             return true;
@@ -745,14 +874,19 @@ impl Tracker {
         let ends_the_round = match kind {
             Mode::Tul | Mode::TeamTul => shape,
             Mode::TraditionalSparring => shape && f.a.cells == [TRADITIONAL_START; 5],
-            _ => shape && moved && !Self::recent(self.silence_at, at_ms),
+            // After `D4` a clear may show the timer and round the empty board already showed.
+            _ => shape && (moved || self.stop_heard) && !Self::recent(self.silence_at, at_ms),
         };
         if flags.main_timer_running || flags.extra_timer_running {
             self.round_open = true;
         } else if ends_the_round {
             self.round_open = false;
         }
-        shape && !self.round_open
+        let idle = shape && !self.round_open;
+        if idle {
+            self.stop_heard = false;
+        }
+        idle
     }
 
     /// A frame's proof first; between `Sparring` and `TeamSparring` frames prove nothing (06-team
@@ -2165,7 +2299,8 @@ mod tests {
 
     #[test]
     fn a_power_on_board_does_not_touch_the_attempt() {
-        // 04-tul-2 131.023 to 137.453, then the same mode again.
+        // A power-on board after a cleared stage loses nothing: no reset, and the attempt stays. Not
+        // 04-tul-2 131.023, which came in the first tul's stage and is a reset (tests/no_restart.rs).
         let mut f = Feed::new();
         f.frame(tul_board(1, [100; 5], [100; 5]), 0);
         f.frame(
@@ -2517,6 +2652,283 @@ mod tests {
         f.frame(fr(0, 0, 0x37), 100);
         assert_eq!(f.last().round, 1, "the new bout's first attempt");
         assert!(!f.t.bout_in_progress());
+    }
+
+    fn restarted(f: &Feed) -> bool {
+        f.out.contains(&DeviceEvent::Link(LinkEvent::Restarted))
+    }
+
+    #[test]
+    fn reset_is_told_from_a_clear() {
+        // Mid-round, no end: a reset.
+        let mut f = Feed::new();
+        let mut mid = fr(1, 20, 1);
+        mid.a.cells[0] = 3;
+        mid.votes = [1, 3, 0];
+        f.frame(mid, 0).frame(fr(2, 0, 2), 1000);
+        assert!(restarted(&f));
+        assert_eq!(f.last().timer.minutes, 2);
+
+        // The same frame after D4: a clear (03-sparring-5).
+        let mut f = Feed::new();
+        f.frame(mid, 0).sound(0xD4, 500).frame(fr(2, 0, 2), 1000);
+        assert!(!restarted(&f));
+
+        // At program start, and from idle.
+        let mut f = Feed::new();
+        f.frame(fr(2, 0, 2), 0);
+        assert!(!restarted(&f));
+        let mut f = Feed::new();
+        f.frame(fr(1, 0, 2), 0).frame(fr(2, 0, 2), 1000);
+        assert!(!restarted(&f));
+
+        // F2 leaves stale votes: not a power-on frame (02-modes).
+        let mut stale = fr(2, 0, 2);
+        stale.votes = [0, 5, 0];
+        let mut f = Feed::new();
+        f.frame(mid, 0).frame(stale, 1000);
+        assert!(!restarted(&f));
+    }
+
+    #[test]
+    fn reset_in_a_break_a_tied_wait_and_a_tul_stage() {
+        let mut brk = fr(0, 0, 1);
+        brk.flags = 1;
+        brk.a.cells[0] = 2;
+        let mut f = Feed::new();
+        f.frame(brk, 0).frame(fr(2, 0, 2), 500);
+        assert!(restarted(&f));
+
+        let mut f = tied_final();
+        f.frame(fr(2, 0, 2), 500);
+        assert!(restarted(&f));
+
+        let mut stage = fr(0, 2, 0x37);
+        stage.a.cells = [100; 5];
+        stage.b.cells = [100; 5];
+        let mut f = Feed::new();
+        f.frame(stage, 0).frame(fr(2, 0, 2), 500);
+        assert!(restarted(&f));
+        assert_eq!(f.last().mode, Mode::Sparring);
+    }
+
+    #[test]
+    fn decided_final_round_then_a_clear_is_no_reset() {
+        let mut won = fr(0, 0, 1);
+        won.a.cells = [5, 5, 5, 5, 0];
+        won.votes = [4, 0, 0];
+        let mut f = Feed::new();
+        f.frame(won, 0).frame(fr(2, 0, 2), 3000);
+        assert!(!restarted(&f));
+    }
+
+    #[test]
+    fn resume_from_the_journal_sees_a_reset_at_the_first_frame() {
+        let mut last = BoutState::blank(Mode::Sparring);
+        last.timer = ClockTime {
+            minutes: 1,
+            seconds: 2,
+        };
+        last.round = 1;
+        last.red.points[0] = 4;
+        let (mut t, mut out) = (Tracker::resume(last), vec![]);
+        t.on_frame(&Frame::State(fr(2, 0, 2)), 0, &mut out);
+        assert_eq!(out[0], DeviceEvent::Link(LinkEvent::Restarted));
+    }
+
+    #[test]
+    fn a_reset_leaves_an_idle_board_and_goes_out_once() {
+        let mut f = Feed::new();
+        let mut mid = running(fr(1, 20, 1), 2);
+        mid.a.cells[0] = 3;
+        f.frame(fr(1, 21, 1), 0).frame(mid, 500);
+        assert!(f.t.bout_in_progress());
+        f.frame(fr(2, 0, 2), 300).frame(fr(2, 0, 2), 20);
+        let resets = f
+            .out
+            .iter()
+            .filter(|e| matches!(e, DeviceEvent::Link(LinkEvent::Restarted)));
+        assert_eq!(resets.count(), 1, "twice the same frame, one reset");
+        let s = f.last();
+        assert!(
+            !s.flags.main_timer_running,
+            "the blink of the cut round is gone"
+        );
+        assert_eq!(s.votes, NO_VOTES);
+        assert!(!f.t.bout_in_progress());
+        assert!(
+            !f.t.expects_traffic(),
+            "silence after a reset is no lost link"
+        );
+    }
+
+    #[test]
+    fn a_reset_in_a_team_bout_falls_back_to_sparring_unless_the_setup_says_team() {
+        let mut fight = fr(0, 40, 4);
+        fight.a.cells[0] = 2;
+        let mut f = Feed::new();
+        f.frame(fight, 0).frame(fr(2, 0, 2), 500);
+        assert!(restarted(&f));
+        assert_eq!(f.last().mode, Mode::Sparring);
+
+        let mut f = Feed::new();
+        f.t.expect_mode(Mode::TeamSparring);
+        f.frame(fight, 0).frame(fr(2, 0, 2), 500);
+        assert!(restarted(&f));
+        assert_eq!(f.last().mode, Mode::TeamSparring);
+    }
+
+    #[test]
+    fn a_meeting_cut_by_a_reset_no_longer_holds_a_setup_back() {
+        let mut f = tul_tied_and_cleared();
+        f.frame(tul_board(1, [100; 5], [100; 5]), 100);
+        f.frame(fr(2, 0, 2), 500);
+        assert!(restarted(&f));
+        assert!(!f.t.bout_in_progress());
+    }
+
+    #[test]
+    fn a_one_second_step_up_is_a_clear_not_a_tick() {
+        // Carried case: 1:59 to the power-on 2:00 read as a tick, so the clear read as running.
+        let mut paused = fr(1, 59, 1);
+        paused.votes = [0, 4, 0];
+        let on_the_round = |f: &mut Feed| {
+            f.frame(running(paused, 2), 0).frame(paused, 300);
+        };
+        let mut f = Feed::new();
+        on_the_round(&mut f);
+        f.sound(0xD4, 100).frame(fr(2, 0, 2), 100);
+        assert!(!restarted(&f));
+        assert!(!f.last().flags.main_timer_running);
+        assert!(!f.t.bout_in_progress());
+
+        // Without D4 the same step is a reset, and the board after it is idle all the same.
+        let mut f = Feed::new();
+        on_the_round(&mut f);
+        f.frame(fr(2, 0, 2), 200);
+        assert!(restarted(&f));
+        assert!(!f.last().flags.main_timer_running);
+    }
+
+    #[test]
+    fn a_clear_after_d4_on_the_same_timer_and_round_is_idle() {
+        // Carried case: a pause on an empty board at 2:00 of round 2, then D4 and the clear, which
+        // shows the same timer and round: no jump, and the round stayed open.
+        let mut brk = fr(0, 0, 1);
+        brk.flags = 1;
+        let mut paused = fr(2, 0, 2);
+        paused.votes = [0, 4, 0];
+        let started_and_paused = |f: &mut Feed| {
+            f.frame(brk, 0).sound(0, 500).frame(paused, 30);
+            f.tick(3000);
+            assert!(f.t.bout_in_progress());
+        };
+        let mut f = Feed::new();
+        started_and_paused(&mut f);
+        f.sound(0xD4, 500).frame(fr(2, 0, 2), 500);
+        assert!(!restarted(&f));
+        assert!(!f.t.bout_in_progress());
+        assert_eq!(f.last().votes, NO_VOTES);
+
+        // The same without D4 is the brief's table: stopped with time left, a reset.
+        let mut f = Feed::new();
+        started_and_paused(&mut f);
+        f.frame(fr(2, 0, 2), 500);
+        assert!(restarted(&f));
+        assert!(!f.t.bout_in_progress());
+    }
+
+    #[test]
+    fn a_box_running_while_the_program_was_down_keeps_its_team_and_extra_round() {
+        // Carried cases: the device ran on an empty board while the program was down; the first frame
+        // jumps more than a second from the journal. Its live votes say it is no clear.
+        let mut last = journal_state(Mode::TeamSparring, 1, 0, 2);
+        last.votes.draw = 4;
+        last.flags.main_timer_running = true;
+        let mut f = Feed::new();
+        f.t = Tracker::resume(last);
+        let mut on = fr(0, 40, 2);
+        on.votes = [0, 4, 0];
+        f.frame(on, 0);
+        assert!(!restarted(&f));
+        assert_eq!(f.last().mode, Mode::TeamSparring, "the team latch holds");
+        assert!(f.t.bout_in_progress());
+
+        let mut last = journal_state(Mode::Sparring, 1, 0, 2);
+        last.round_kind = RoundKind::Extra;
+        last.votes.draw = 4;
+        last.flags.main_timer_running = true;
+        let mut f = Feed::new();
+        f.t = Tracker::resume(last);
+        f.frame(on, 0).frame(running(fr(0, 39, 2), 2), 500);
+        assert_eq!(f.last().round_kind, RoundKind::Extra);
+        assert!(f.last().flags.main_timer_running);
+
+        // A power cut there all the same.
+        f.frame(fr(2, 0, 2), 300);
+        assert!(restarted(&f));
+        assert_eq!(f.last().round_kind, RoundKind::Regular);
+    }
+
+    #[test]
+    fn a_resumed_result_on_a_tie_makes_the_next_attempt() {
+        // Carried case: resumed on 0:03 the tracker had no stages and kept the tied attempt's number.
+        let setup =
+            champ_bout::BoutSetup::sparring(champ_bout::ROUND_PRESETS[0]).with_mode(Mode::Tul);
+        let board = |seconds: u8, red: [u8; 5], blue: [u8; 5]| BoutState {
+            timer: ClockTime {
+                minutes: 0,
+                seconds,
+            },
+            red: SideState {
+                points: red,
+                remarks: 0,
+                warnings: 0,
+            },
+            blue: SideState {
+                points: blue,
+                remarks: 0,
+                warnings: 0,
+            },
+            ..BoutState::blank(Mode::Tul)
+        };
+        let states = [
+            board(1, [100; 5], [100; 5]),
+            board(3, [100, 100, 100, 100, 0], [100, 100, 100, 100, 0]),
+        ];
+        let meeting = champ_bout::derive_tul(&setup, &states);
+
+        let mut f = Feed::new();
+        f.t = Tracker::resume(states[1].clone());
+        f.frame(fr(0, 0, 0x37), 0);
+        assert_eq!(f.last().round, 1, "without the meeting: the old number");
+
+        let mut f = Feed::new();
+        f.t = Tracker::resume_with(states[1].clone(), Some(&meeting));
+        f.frame(fr(0, 0, 0x37), 0);
+        assert_eq!(f.last().round, 2, "a tie makes the next attempt");
+        assert!(f.t.bout_in_progress());
+
+        // Resumed in stage 2, the first stage's cards still count in the result: Red wins on them,
+        // where the second stage alone is a tie.
+        let stages = [
+            board(1, [100, 100, 100, 100, 90], [100, 100, 100, 90, 80]),
+            board(2, [100; 5], [100; 5]),
+        ];
+        let meeting = champ_bout::derive_tul(&setup, &stages);
+        let after_resume = |meeting: Option<&TulMeeting>| {
+            let mut f = Feed::new();
+            f.t = Tracker::resume_with(stages[1].clone(), meeting);
+            f.frame(tul_board(2, [100; 5], [100; 5]), 0);
+            f.frame(
+                tul_board(3, [200, 200, 200, 200, 0], [200, 200, 200, 190, 0]),
+                100,
+            );
+            f.frame(fr(0, 0, 0x37), 100);
+            f.last().round
+        };
+        assert_eq!(after_resume(None), 2, "the second stage alone");
+        assert_eq!(after_resume(Some(&meeting)), 1, "Red won on the stages");
     }
 
     #[test]

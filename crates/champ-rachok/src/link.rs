@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 
 use champ_bout::{BoutSetup, DeviceEvent, DeviceInfo, DeviceKind, DeviceRaw, LinkEvent};
 
+use crate::frame::StateFrame;
 use crate::outgoing::setup_frame;
 use crate::parser::{Frame, Parser};
 use crate::queue::EventQueue;
@@ -90,6 +91,40 @@ pub(crate) struct Shared {
     pub(crate) setup: Option<BoutSetup>,
     /// The port the stored setup went to.
     pub(crate) written_to: Option<String>,
+    /// A `B2` accepted by `command`, only while `DEVICE_APPLIES_RESTORE` holds.
+    pub(crate) restore: Option<PendingRestore>,
+}
+
+/// How many state frames after a written `B2` may still show the board before it, in flight.
+pub const RESTORE_CHECK_FRAMES: u8 = 2;
+
+/// A restore frame on its way: written once while nothing runs, then checked against the next frames.
+#[derive(Debug, Clone)]
+pub(crate) struct PendingRestore {
+    bytes: [u8; 21],
+    /// The board `bytes` asks for.
+    sent: StateFrame,
+    written: bool,
+    /// State frames seen since the write that did not show `sent`.
+    missed: u8,
+}
+
+impl PendingRestore {
+    pub(crate) fn new(bytes: [u8; 21], sent: StateFrame) -> PendingRestore {
+        PendingRestore {
+            bytes,
+            sent,
+            written: false,
+            missed: 0,
+        }
+    }
+
+    /// What `B2` carries and the device shows back: time, cells, penalties, round.
+    fn shown_by(&self, f: &StateFrame) -> bool {
+        let sent = &self.sent;
+        (f.minutes, f.seconds, f.a, f.b, f.round)
+            == (sent.minutes, sent.seconds, sent.a, sent.b, sent.round)
+    }
 }
 
 pub(crate) fn lock(shared: &Mutex<Shared>) -> MutexGuard<'_, Shared> {
@@ -150,10 +185,12 @@ impl Reader {
         }
     }
 
-    pub(crate) fn run(mut self) {
+    /// Borrows the reader, so that it outlives a panic in here (`RachokDevice`, `after_panic`).
+    pub(crate) fn run(&mut self) {
         while !self.stop.load(Ordering::Relaxed) {
             self.open_when_due();
             self.write_setup();
+            self.write_restore();
             if self.open.is_empty() {
                 std::thread::sleep(Duration::from_millis(READ_TIMEOUT_MS));
                 self.tick();
@@ -237,6 +274,62 @@ impl Reader {
         if open.port.write_all(&frame).is_err() {
             lock(&self.shared).written_to = None;
             self.port_failed(0);
+        }
+    }
+
+    /// After a caught panic: every port closed and looked for again after `backoff_ms`, the silence
+    /// watch started over. `Lost` has gone out from the caller.
+    pub(crate) fn after_panic(&mut self, backoff_ms: u64) {
+        self.open.clear();
+        self.won = false;
+        self.tries = 1;
+        self.lost_reported = true;
+        let now = self.now_ms();
+        self.next_try_ms = now + backoff_ms;
+        self.watch = SilenceWatch::new(now, &lock(&self.shared).tracker);
+        self.update_status();
+    }
+
+    /// `B2` once, to the won port only, and never while a bout runs on the device.
+    fn write_restore(&mut self) {
+        if !self.won {
+            return;
+        }
+        let bytes = {
+            let mut shared = lock(&self.shared);
+            let in_progress = shared.tracker.bout_in_progress();
+            let Some(pending) = shared.restore.as_mut().filter(|p| !p.written) else {
+                return;
+            };
+            if in_progress {
+                return;
+            }
+            pending.written = true;
+            pending.bytes
+        };
+        if self.open[0].port.write_all(&bytes).is_err() {
+            lock(&self.shared).restore = None;
+            self.port_failed(0);
+        }
+    }
+
+    /// A written `B2` the device does not show keeps the fallback: the operator gets the power-cut
+    /// prompt again and continues by hand.
+    fn check_restore(shared: &mut Shared, frame: &Frame, events: &mut Vec<DeviceEvent>) {
+        let Frame::State(f) = frame else {
+            return;
+        };
+        let Some(pending) = shared.restore.as_mut().filter(|p| p.written) else {
+            return;
+        };
+        if pending.shown_by(f) {
+            shared.restore = None;
+            return;
+        }
+        pending.missed += 1;
+        if pending.missed >= RESTORE_CHECK_FRAMES {
+            shared.restore = None;
+            events.push(DeviceEvent::Link(LinkEvent::Restarted));
         }
     }
 
@@ -351,6 +444,12 @@ impl Reader {
         {
             let mut shared = lock(&self.shared);
             shared.tracker.on_frame(frame, now, &mut events);
+            Self::check_restore(&mut shared, frame, &mut events);
+            // A power cut erased the names and the preset: the stored setup goes again once the
+            // device is quiet, on the same port too.
+            if events.contains(&DeviceEvent::Link(LinkEvent::Restarted)) {
+                shared.written_to = None;
+            }
             if !matches!(frame, Frame::Unknown(_)) {
                 self.watch.on_frame(now, &shared.tracker);
             }

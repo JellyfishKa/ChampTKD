@@ -122,6 +122,22 @@ impl Journal {
         })
     }
 
+    /// The last snapshot before the last `Link(Restarted)`: after a reset `last_state` is the blank
+    /// board. `last_state` when there was no restart.
+    pub fn state_before_restart(&self) -> Option<&BoutState> {
+        let restart = self
+            .records
+            .iter()
+            .rposition(|r| matches!(r.body, RecordBody::Link(LinkEvent::Restarted)));
+        self.records[..restart.unwrap_or(self.records.len())]
+            .iter()
+            .rev()
+            .find_map(|r| match &r.body {
+                RecordBody::Snapshot { state, .. } => Some(state),
+                _ => None,
+            })
+    }
+
     /// In `seq` order.
     pub fn snapshots(&self) -> Vec<BoutState> {
         self.records
@@ -149,7 +165,8 @@ impl Journal {
         ))
     }
 
-    /// The tul-like meeting by its stages; None before a setup and outside the tul-like modes.
+    /// The tul-like meeting by its stages; None before a setup and outside the tul-like modes. The
+    /// last attempt holds the cards of the attempt in progress.
     pub fn derived_tul(&self) -> Option<TulMeeting> {
         let setup = self.setup().filter(|s| s.mode.is_tul_like())?;
         Some(derive_tul(setup, &self.snapshots()))
@@ -482,6 +499,31 @@ mod tests {
                 ..
             }
         )));
+    }
+
+    #[test]
+    fn state_before_restart_is_the_bout_not_the_blank() {
+        let mut j = Journal::new();
+        j.record_setup(UnixMillis(0), BoutSetup::sparring(ROUND_PRESETS[0]));
+        let mut mid = BoutState::blank(Mode::Sparring);
+        mid.red.points[0] = 4;
+        mid.round = 1;
+        j.record_snapshot(UnixMillis(1), mid.clone());
+        j.record_link(UnixMillis(2), LinkEvent::Restarted);
+        j.record_snapshot(UnixMillis(2), BoutState::blank(Mode::Sparring));
+        assert_eq!(j.state_before_restart(), Some(&mid));
+        assert_ne!(j.last_state(), Some(&mid));
+    }
+
+    #[test]
+    fn state_before_restart_is_the_last_state_with_no_restart() {
+        let mut j = Journal::new();
+        assert_eq!(j.state_before_restart(), None);
+        j.record_setup(UnixMillis(0), setup());
+        j.record_snapshot(UnixMillis(1), s(1, 100));
+        j.record_link(UnixMillis(2), LinkEvent::Lost);
+        j.record_snapshot(UnixMillis(3), s(2, 99));
+        assert_eq!(j.state_before_restart(), Some(&s(2, 99)));
     }
 
     #[test]

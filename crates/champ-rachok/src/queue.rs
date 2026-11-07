@@ -4,7 +4,7 @@ use std::collections::VecDeque;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Instant;
 
-use champ_bout::{DeviceEvent, DeviceRaw};
+use champ_bout::{DeviceEvent, DeviceRaw, LinkEvent};
 
 pub const QUEUE_CAPACITY: usize = 4096;
 /// The latency histogram has one bin per millisecond up to this; slower ones count in the last.
@@ -99,8 +99,10 @@ impl EventQueue {
     }
 
     /// Never blocks. When full: drops the oldest `State`; failing that the oldest `Raw`; `Link` and
-    /// `Sound` stay, even past the capacity. Frames are totals, so a later state holds what an earlier
-    /// one said. The next push after a drop adds `Raw(EventsDropped { count })`.
+    /// `Sound` stay, even past the capacity, and so does a `State` when no other is left to drop: the
+    /// newest board is never lost, and it is the one the next state replaces. Frames are totals, so a
+    /// later state holds what an earlier one said. The next push after a drop adds
+    /// `Raw(EventsDropped { count })`.
     pub fn push(&self, event: DeviceEvent) {
         self.push_read_at(event, Instant::now());
     }
@@ -109,7 +111,10 @@ impl EventQueue {
     pub fn push_read_at(&self, event: DeviceEvent, read_at: Instant) {
         let mut inner = self.lock();
         inner.report_dropped(self.capacity);
-        let keeps_its_place = matches!(event, DeviceEvent::Link(_) | DeviceEvent::Sound(_));
+        let keeps_its_place = matches!(
+            event,
+            DeviceEvent::Link(_) | DeviceEvent::Sound(_) | DeviceEvent::State(_)
+        );
         if inner.make_room(self.capacity) || keeps_its_place {
             inner.events.push_back((Some(read_at), event));
         } else {
@@ -144,10 +149,8 @@ impl Inner {
         if self.events.len() < capacity {
             return true;
         }
-        let oldest = self
-            .events
-            .iter()
-            .position(|(_, e)| matches!(e, DeviceEvent::State(_)))
+        let oldest = (0..self.events.len())
+            .find(|at| self.is_droppable_state(*at))
             .or_else(|| self.events.iter().position(|(_, e)| is_droppable_raw(e)));
         let Some(at) = oldest else {
             return false;
@@ -155,6 +158,21 @@ impl Inner {
         self.events.remove(at);
         self.dropped = self.dropped.saturating_add(1);
         true
+    }
+
+    /// A `State`, unless it is the last board before a `Restarted`: that one is what the journal's
+    /// `state_before_restart` takes over from, and no later state holds it.
+    fn is_droppable_state(&self, at: usize) -> bool {
+        if !matches!(self.events[at].1, DeviceEvent::State(_)) {
+            return false;
+        }
+        let next = self.events.iter().skip(at + 1).map(|(_, e)| e).find(|e| {
+            matches!(
+                e,
+                DeviceEvent::State(_) | DeviceEvent::Link(LinkEvent::Restarted)
+            )
+        });
+        !matches!(next, Some(DeviceEvent::Link(LinkEvent::Restarted)))
     }
 
     /// Adds to a notice still in the queue, so that notices never crowd out events or each other.
@@ -286,7 +304,44 @@ mod tests {
         let count = |wanted: &DeviceEvent| all.iter().filter(|e| *e == wanted).count();
         assert_eq!(count(&DeviceEvent::Link(LinkEvent::Lost)), 10);
         assert_eq!(count(&DeviceEvent::Sound(SoundCue::Stop)), 10);
-        assert_eq!(dropped_count(&all), 10, "every state, counted");
+        assert_eq!(count(&state(1)), 1, "the newest state stays");
+        assert_eq!(dropped_count(&all), 9, "every other state, counted");
+    }
+
+    #[test]
+    fn the_last_board_before_a_restart_is_never_dropped() {
+        let q = EventQueue::new(4);
+        q.push(state(40));
+        q.push(state(41));
+        q.push(DeviceEvent::Link(LinkEvent::Restarted));
+        for second in 0..10 {
+            q.push(state(second));
+        }
+        let all = drain(&q);
+        let restart = all
+            .iter()
+            .position(|e| *e == DeviceEvent::Link(LinkEvent::Restarted))
+            .unwrap();
+        assert_eq!(all[restart - 1], state(41), "{all:?}");
+        assert!(!all.contains(&state(40)));
+        assert!(all.contains(&state(9)), "the newest stays too");
+    }
+
+    #[test]
+    fn a_queue_full_of_links_and_sounds_keeps_the_newest_state() {
+        let q = EventQueue::new(2);
+        q.push(DeviceEvent::Link(LinkEvent::Lost));
+        q.push(DeviceEvent::Sound(SoundCue::Stop));
+        for second in 0..5 {
+            q.push(state(second));
+        }
+        let all = drain(&q);
+        let states: Vec<_> = all
+            .iter()
+            .filter(|e| matches!(e, DeviceEvent::State(_)))
+            .collect();
+        assert_eq!(states, vec![&state(4)], "{all:?}");
+        assert_eq!(dropped_count(&all), 4);
     }
 
     #[test]
