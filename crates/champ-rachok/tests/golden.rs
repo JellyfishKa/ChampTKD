@@ -8,9 +8,11 @@ use champ_bout::{
     JournalRecord, LinkEvent, Mode, Outcome, Prompt, RoundKind, Side, SoundCue, UnixMillis,
     Verdict, Votes, WinBy, ROUND_PRESETS, TEAM_ROUND_PRESETS,
 };
-use champ_rachok::{Parser, Tracker};
+use champ_rachok::{
+    Frame, Parser, SilenceWatch, Tracker, LINE_QUIET_MS, READ_TIMEOUT_MS, SILENCE_LOST_MS,
+};
 use champ_store::bout_journal::{read, JournalWriter};
-use common::{load, replay};
+use common::{device_frames, load, replay};
 
 const WHOLE: (u32, u32) = (0, u32::MAX);
 
@@ -348,6 +350,98 @@ fn events(name: &str, tracker: &mut Tracker) -> Vec<(u32, DeviceEvent)> {
         }
     }
     out
+}
+
+const RECORDINGS: [&str; 11] = [
+    "01-start",
+    "02-modes",
+    "03-sparring-1",
+    "03-sparring-2",
+    "03-sparring-3",
+    "03-sparring-4",
+    "03-sparring-5",
+    "04-tul-1",
+    "04-tul-2",
+    "05-trad",
+    "06-team",
+];
+
+/// Where the link rules say `Lost`, reading every recording as the reader thread does.
+fn silences(name: &str) -> Vec<u64> {
+    let mut parser = Parser::new();
+    let mut tracker = Tracker::new();
+    let mut watch = SilenceWatch::new(0, &tracker);
+    let (mut events, mut frames, mut found) = (Vec::new(), Vec::new(), Vec::new());
+    let mut reported = false;
+    let mut now = 0;
+    for chunk in load(name).iter().filter(|c| !c.to_device) {
+        let at = u64::from(chunk.at_ms);
+        while now + READ_TIMEOUT_MS < at {
+            now += READ_TIMEOUT_MS;
+            tracker.tick(now, &mut events);
+            if watch.is_silent(now) && !reported {
+                reported = true;
+                found.push(now);
+            }
+        }
+        now = at;
+        parser.feed(&chunk.bytes, &mut frames);
+        for frame in frames.drain(..) {
+            tracker.on_frame(&frame, at, &mut events);
+            if !matches!(frame, Frame::Unknown(_)) {
+                watch.on_frame(at, &tracker);
+                reported = false;
+            }
+        }
+    }
+    found
+}
+
+#[test]
+fn the_only_lost_link_in_the_recordings_is_the_power_cycle() {
+    // The journal of 04-tul-2: the owner switched the box off in the middle of a performance. Frames
+    // stop at 122.754 and two power-on frames come at 131.023.
+    for name in RECORDINGS {
+        let found = silences(name);
+        if name == "04-tul-2" {
+            assert_eq!(found.len(), 1, "{found:?}");
+            assert!(
+                (122_754 + SILENCE_LOST_MS..122_754 + SILENCE_LOST_MS + 50).contains(&found[0]),
+                "{found:?}"
+            );
+        } else {
+            assert_eq!(found, Vec::<u64>::new(), "{name}");
+        }
+    }
+}
+
+fn merged(frames: Vec<Frame>) -> Vec<Frame> {
+    let mut out: Vec<Frame> = Vec::new();
+    for frame in frames {
+        match (out.last_mut(), frame) {
+            (Some(Frame::Unknown(run)), Frame::Unknown(more)) => run.extend(more),
+            (_, frame) => out.push(frame),
+        }
+    }
+    out
+}
+
+#[test]
+fn a_line_pause_never_falls_inside_a_real_send() {
+    for name in RECORDINGS {
+        let mut parser = Parser::new();
+        let mut frames = Vec::new();
+        let mut last = None;
+        for chunk in load(name).iter().filter(|c| !c.to_device) {
+            let at = u64::from(chunk.at_ms);
+            if last.is_some_and(|t| at - t >= LINE_QUIET_MS) {
+                parser.line_quiet(&mut frames);
+            }
+            last = Some(at);
+            parser.feed(&chunk.bytes, &mut frames);
+        }
+        assert_eq!(merged(frames), merged(device_frames(name)), "{name}");
+    }
 }
 
 #[test]

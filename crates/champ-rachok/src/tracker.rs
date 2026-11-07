@@ -464,6 +464,12 @@ impl Tracker {
         self.unknown_dropped
     }
 
+    /// A port was opened: the cap on unknown bytes is per connection. All else carries on.
+    pub fn new_connection(&mut self) {
+        self.unknown_sent = 0;
+        self.unknown_dropped = 0;
+    }
+
     /// Called when nothing arrived: frames stop in a break and once the first technical runs, so what
     /// time alone decides must be seen without one.
     pub fn tick(&mut self, at_ms: u64, out: &mut Vec<DeviceEvent>) {
@@ -2039,6 +2045,23 @@ mod tests {
             f.out.last(),
             Some(&DeviceEvent::Raw(DeviceRaw::EventsDropped { count: 1 }))
         );
+    }
+
+    #[test]
+    fn the_unknown_cap_is_per_connection() {
+        let mut f = Feed::new();
+        for _ in 0..(UNKNOWN_CAP_BYTES / 1024 + 3) {
+            f.t.on_frame(&Frame::Unknown(vec![0x55; 1024]), 0, &mut f.out);
+        }
+        assert_eq!(f.t.unknown_dropped(), 3);
+        f.t.new_connection();
+        assert_eq!(f.t.unknown_dropped(), 0);
+        f.out.clear();
+        f.t.on_frame(&Frame::Unknown(vec![0x55; 1024]), 0, &mut f.out);
+        assert!(matches!(
+            f.out.as_slice(),
+            [DeviceEvent::Raw(DeviceRaw::Unknown { .. })]
+        ));
     }
 
     #[test]
