@@ -1998,3 +1998,155 @@ fn a_file_found_otherwise_is_kept_and_shown() {
         mat.session.journal().unwrap().records()
     );
 }
+
+/// `crashable_mid_bout`, then the box's power went and nobody took over before the crash.
+fn crashable_after_a_cut() -> (Crashable, BoutState) {
+    let (crash, mut session) = crashable_mid_bout();
+    let mid = session.journal().unwrap().last_state().unwrap().clone();
+    crash
+        .fake
+        .push_event(DeviceEvent::Link(LinkEvent::Restarted));
+    crash.pump(&mut session, idle(), 40);
+    drop(session);
+    (crash, mid)
+}
+
+#[test]
+fn manual_entry_resumed_after_a_cut_goes_on_from_the_board_before_it() {
+    let (crash, mid) = crashable_after_a_cut();
+    let manual = champ_bout::ManualDevice::new(BoutSetup::sparring(ROUND_PRESETS[0])).unwrap();
+    let mut session = crash.reopen_with(DeviceSlot::Manual(manual), at(1_000));
+    session.pump(at(1_100));
+    let last = session.journal().unwrap().last_state().unwrap().clone();
+    assert_eq!(last.red.points, mid.red.points);
+    assert!(session
+        .hints()
+        .contains(&Hint::SetTheTime { from: mid.timer }));
+    // Taken over: no offer stands.
+    assert_eq!(session.banner(), Some(Banner::Resumed { damaged: None }));
+}
+
+#[test]
+fn the_emulator_resumed_after_a_cut_goes_on_from_the_board_before_it() {
+    let (crash, mid) = crashable_after_a_cut();
+    let mut emulator = Emulator::new(BoutSetup::sparring(ROUND_PRESETS[0])).unwrap();
+    emulator.power_on(champ_bout::Ticks(0));
+    let mut session = crash.reopen_with(DeviceSlot::Emulator(emulator), at(1_000));
+    session.pump(at(1_100));
+    let last = session.journal().unwrap().last_state().unwrap().clone();
+    assert_eq!(last.red.points, mid.red.points);
+    // Restored, as a box that takes a restore is: no offer.
+    assert_eq!(session.banner(), Some(Banner::Resumed { damaged: None }));
+}
+
+#[test]
+fn a_damaged_journal_ending_in_a_cancellation_is_not_put_back() {
+    let (crash, mut session) = crashable_mid_bout();
+    let (division, key) = session.on_board().unwrap();
+    let path = session.journal_path().unwrap().to_path_buf();
+    session
+        .handle(MatCommand::UndoResult { confirmed: true }, at(40))
+        .unwrap();
+    drop(session);
+    // The crash came before the mat state was cleared, and the journal was damaged after the
+    // cancellation: two more records, the first of them bad.
+    let mut journal = replayed(&path);
+    let extra = [
+        journal.record_link(at(50), LinkEvent::Lost).clone(),
+        journal.record_link(at(60), LinkEvent::Lost).clone(),
+    ];
+    let mut writer = bout_journal::JournalWriter::open_append(&path).unwrap();
+    for record in &extra {
+        writer.append(record).unwrap();
+    }
+    drop(writer);
+    let mut bytes = std::fs::read(&path).unwrap();
+    let starts = record_starts(&bytes);
+    let bad = starts[starts.len() - 2];
+    bytes[bad + 8 + 2] ^= 0x20;
+    std::fs::write(&path, &bytes).unwrap();
+    crash
+        .store()
+        .save_mat_state(Some(&MatState {
+            division,
+            bout: key,
+            journal_path: path,
+            on_board: true,
+        }))
+        .unwrap();
+
+    let session = crash.reopen(at(1_000));
+    assert_eq!(session.on_board(), None);
+    assert_eq!(session.selected(), Some((division, Some(key))));
+    assert_eq!(session.store().load_mat_state().unwrap(), None);
+}
+
+/// The journal file without its last record, as a crash before that record leaves it.
+fn drop_last_record(path: &Path) {
+    let mut kept = bout_journal::read(path).unwrap().records;
+    kept.pop();
+    std::fs::remove_file(path).unwrap();
+    let mut writer = bout_journal::JournalWriter::create(path).unwrap();
+    for record in &kept {
+        writer.append(record).unwrap();
+    }
+}
+
+fn ends_confirmed(path: &Path) -> bool {
+    matches!(
+        records(path).last(),
+        Some(RecordBody::Operator(OperatorAction::WinnerConfirmed { .. }))
+    )
+}
+
+/// Two semifinals confirmed; the paths of their journals.
+fn two_results() -> (Crashable, [PathBuf; 2]) {
+    let (crash, mut session) = Crashable::new();
+    let mut paths = Vec::new();
+    for start in [10, 1_000] {
+        session.handle(MatCommand::ShowOnBoard, at(start)).unwrap();
+        crash.pump(&mut session, idle(), start + 10);
+        crash.pump(
+            &mut session,
+            board([1, 1, 1, 0], [0, 0, 0, 1], false),
+            start + 20,
+        );
+        paths.push(session.journal_path().unwrap().to_path_buf());
+        session
+            .handle(confirm(Side::Red, WinBy::Votes), at(start + 30))
+            .unwrap();
+    }
+    drop(session);
+    (crash, [paths[0].clone(), paths[1].clone()])
+}
+
+#[test]
+fn every_standing_result_gets_its_confirmation_after_a_crash() {
+    let (crash, [older, newer]) = two_results();
+    // The older journal was left behind and never caught up before the crash.
+    drop_last_record(&older);
+    assert!(!ends_confirmed(&older));
+    let _session = crash.reopen(at(5_000));
+    assert!(ends_confirmed(&older));
+    assert!(ends_confirmed(&newer));
+}
+
+#[test]
+fn a_journal_that_cannot_be_completed_stays_behind_and_the_mat_opens() {
+    let (crash, [older, _]) = two_results();
+    drop_last_record(&older);
+    let set_readonly = |readonly: bool| {
+        let mut permissions = std::fs::metadata(&older).unwrap().permissions();
+        permissions.set_readonly(readonly);
+        std::fs::set_permissions(&older, permissions).unwrap();
+    };
+    set_readonly(true);
+
+    let mut session = crash.reopen(at(5_000));
+    assert_eq!(session.banner(), Some(Banner::JournalFailed));
+    assert!(!ends_confirmed(&older));
+    set_readonly(false);
+    session.pump(at(6_100));
+    assert_eq!(session.banner(), None);
+    assert!(ends_confirmed(&older));
+}

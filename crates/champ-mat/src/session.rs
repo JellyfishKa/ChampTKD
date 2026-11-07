@@ -332,7 +332,8 @@ impl MatSession {
             restarted: None,
             behind: Vec::new(),
         };
-        session.last_confirmed = session.recover_last_confirmed(now)?;
+        session.complete_journals(now)?;
+        session.last_confirmed = session.recover_last_confirmed()?;
         match session.store.load_mat_state()? {
             Some(state) if state.on_board => session.resume(state, now)?,
             _ => session.select_next()?,
@@ -819,22 +820,58 @@ impl MatSession {
 
     // ---- after a restart of the program ----
 
-    /// The newest result of the outbox that still stands, with its journal. A journal the
-    /// confirmation never reached (a crash inside the confirmation, or one left behind by a failed
-    /// write) is completed from the row.
-    fn recover_last_confirmed(&self, now: UnixMillis) -> Result<Option<Confirmed>, MatError> {
+    fn journal_path_of(&self, row: &OutboxItem) -> PathBuf {
+        self.journals
+            .join(row.division.0.to_string())
+            .join(&row.journal)
+    }
+
+    /// Every standing result whose journal the confirmation never reached (a crash inside the
+    /// confirmation, or a journal left behind by a failed write) gets it from its row. A journal
+    /// that cannot be written now stays behind, retried by `pump`, and the mat opens all the same.
+    fn complete_journals(&mut self, now: UnixMillis) -> Result<(), MatError> {
+        let outbox = self.store.load_outbox()?;
+        for row in recovery::standing_results(&outbox) {
+            let Some(outcome) = recovery::confirmation_of(&row.payload_json) else {
+                continue;
+            };
+            let path = self.journal_path_of(row);
+            let Err((journal, e)) = recovery::complete_confirmation(&path, outcome, now) else {
+                continue;
+            };
+            eprintln!(
+                "the journal {} lacks its confirmation and cannot be written now: {e}",
+                path.display()
+            );
+            let Some(setup) = journal.setup().cloned() else {
+                continue;
+            };
+            self.behind.push(OnBoard {
+                division: row.division,
+                key: row.bout,
+                setup,
+                path,
+                journal,
+                writer: None,
+                failed_at: Some(now),
+                gate_open: true,
+                extra_fighters: None,
+                resumed: false,
+                damaged: None,
+            });
+        }
+        Ok(())
+    }
+
+    /// The newest result of the outbox that still stands, with its journal; the winner and ground
+    /// from the journal, or from the row when the journal lacks them.
+    fn recover_last_confirmed(&self) -> Result<Option<Confirmed>, MatError> {
         let outbox = self.store.load_outbox()?;
         let Some(row) = recovery::last_result(&outbox) else {
             return Ok(None);
         };
-        let path = self
-            .journals
-            .join(row.division.0.to_string())
-            .join(&row.journal);
+        let path = self.journal_path_of(row);
         let carried = recovery::confirmation_of(&row.payload_json);
-        if let Some(outcome) = carried {
-            recovery::complete_confirmation(&path, outcome, now)?;
-        }
         Ok(Some(Confirmed {
             division: row.division,
             key: row.bout,
@@ -860,23 +897,29 @@ impl MatSession {
             .iter()
             .any(|i| i.division == division && i.bout == key && i.journal == name);
         if saved {
-            // Its result is the newest: `recover_last_confirmed`, run first by `open`, has given
-            // the journal its confirmation from the row.
+            // `complete_journals`, run first by `open`, has given the journal its confirmation.
             self.store.save_mat_state(None)?;
             return self.select_next();
         }
-        let (journal, writer) = match recovery::find_journal(&state.journal_path) {
+        let found = recovery::find_journal(&state.journal_path);
+        let cancelled = match &found {
+            Found::Read { journal, .. } | Found::Damaged { journal, .. } => {
+                recovery::last_word(journal) == Some(None)
+            }
+            Found::Missing => false,
+        };
+        if cancelled {
+            self.store.save_mat_state(None)?;
+            self.set_selected(division, Some(key));
+            return Ok(());
+        }
+        let (journal, writer) = match found {
             Found::Read { journal, writer } => (journal, writer),
             Found::Damaged { journal, damaged } => {
                 return self.resume_anew(division, key, journal, Some(damaged), now)
             }
             Found::Missing => return self.resume_anew(division, key, Journal::new(), None, now),
         };
-        if recovery::last_word(&journal) == Some(None) {
-            self.store.save_mat_state(None)?;
-            self.set_selected(division, Some(key));
-            return Ok(());
-        }
         let Some(setup) = journal.setup().cloned() else {
             return self.resume_anew(division, key, Journal::new(), None, now);
         };
@@ -937,20 +980,28 @@ impl MatSession {
         self.set_selected(board.division, Some(board.key));
         self.chosen_tuls = tuls;
         self.board = Some(board);
+        // After a cut not taken over, the journal's last board is the blank power-on board: the
+        // board to go on from is the one before the cut.
+        let last = match &pending {
+            Some((state, _)) => Some(state.clone()),
+            None => self.journal().and_then(Journal::last_state).cloned(),
+        };
+        self.restarted = pending;
         match self.slot.kind() {
-            DeviceKind::Hardware => {
-                self.open_hardware(&setup)?;
-                self.restarted = pending;
-            }
+            // The offer stands as it did before the program stopped.
+            DeviceKind::Hardware => self.open_hardware(&setup)?,
+            // Taken over from the board before the cut, which answers the offer.
             DeviceKind::Manual => self.take_over(now)?,
+            // The emulator takes a restore, as `on_restart` sends a box that takes one: no offer.
             DeviceKind::Emulator => {
                 let mut emulator = Emulator::new(setup).map_err(setup_error)?;
                 emulator.power_on(self.ticks(now));
                 drain(&mut emulator);
-                if let Some(last) = self.journal().and_then(Journal::last_state).cloned() {
+                if let Some(last) = last {
                     emulator.command(DeviceCommand::RestoreState(last))?;
                 }
                 self.slot = DeviceSlot::Emulator(emulator);
+                self.restarted = None;
                 self.settle_device(now);
             }
         }
@@ -1461,15 +1512,20 @@ fn chosen_tuls(journal: &Journal) -> Vec<ChosenTul> {
             chosen.push(ChosenTul {
                 pass_no: *number,
                 tul: TulName(name.clone()),
-                selection: match *selection {
-                    TulChoice::Assigned => TulSelection::Assigned,
-                    TulChoice::Drawn { seed } => TulSelection::Drawn { seed },
-                    TulChoice::Manual => TulSelection::Manual,
-                },
+                selection: tul_selection(*selection),
             });
         }
     }
     chosen
+}
+
+/// The journal's tul choice as the bracket's selection; `tul_choice` is the way back.
+fn tul_selection(choice: TulChoice) -> TulSelection {
+    match choice {
+        TulChoice::Assigned => TulSelection::Assigned,
+        TulChoice::Drawn { seed } => TulSelection::Drawn { seed },
+        TulChoice::Manual => TulSelection::Manual,
+    }
 }
 
 fn tul_choice(selection: TulSelection) -> TulChoice {
@@ -1675,6 +1731,24 @@ mod tests {
 
     fn file_of(path: &Path) -> Journal {
         Journal::replay(bout_journal::read(path).unwrap().records).unwrap()
+    }
+
+    #[test]
+    fn every_tul_selection_round_trips_through_the_journal() {
+        for selection in [
+            TulSelection::Assigned,
+            TulSelection::Drawn { seed: 7 },
+            TulSelection::Manual,
+        ] {
+            assert_eq!(tul_selection(tul_choice(selection)), selection);
+        }
+        for choice in [
+            TulChoice::Assigned,
+            TulChoice::Drawn { seed: 7 },
+            TulChoice::Manual,
+        ] {
+            assert_eq!(tul_choice(tul_selection(choice)), choice);
+        }
     }
 
     #[test]

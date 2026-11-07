@@ -177,12 +177,13 @@ pub(crate) fn confirmed_in(path: &Path) -> Option<(Side, WinBy)> {
 
 /// A closed journal whose result was saved and whose confirmation never reached it (a crash or a
 /// failed write between the two) gets its `WinnerConfirmed` now. A journal that has its last word
-/// already, or that cannot be read, is left as it is.
+/// already, or that cannot be read, is left as it is. When the write fails, the journal with its
+/// confirmation in memory comes back with the error, for a later try.
 pub(crate) fn complete_confirmation(
     path: &Path,
     (winner, by): (Side, WinBy),
     now: UnixMillis,
-) -> io::Result<()> {
+) -> Result<(), (Journal, io::Error)> {
     let Some(mut journal) = read_journal(path) else {
         return Ok(());
     };
@@ -192,7 +193,30 @@ pub(crate) fn complete_confirmation(
     let record = journal
         .record_operator(now, OperatorAction::WinnerConfirmed { winner, by })
         .clone();
-    JournalWriter::open_append(path)?.append(&record)
+    JournalWriter::open_append(path)
+        .and_then(|mut writer| writer.append(&record))
+        .map_err(|e| (journal, e))
+}
+
+/// Every result row of the outbox that still stands, one per journal: the results whose journals
+/// must hold their confirmation.
+pub(crate) fn standing_results(outbox: &[OutboxItem]) -> Vec<&OutboxItem> {
+    let cancelled: Vec<String> = outbox
+        .iter()
+        .filter_map(|i| cancelled_ids(&i.payload_json))
+        .flatten()
+        .collect();
+    let mut rows: Vec<&OutboxItem> = Vec::new();
+    for item in outbox {
+        let standing = cancelled_ids(&item.payload_json).is_none() && !cancelled.contains(&item.id);
+        let seen = rows
+            .iter()
+            .any(|r| r.division == item.division && r.journal == item.journal);
+        if standing && !seen {
+            rows.push(item);
+        }
+    }
+    rows
 }
 
 #[derive(Serialize, Deserialize)]
