@@ -6,8 +6,8 @@ use serde::{Deserialize, Serialize};
 use crate::decision::{decide, votes_by, VOTING_JUDGES};
 use crate::engine::{Outcome, WinBy};
 use crate::guesses::{
-    PENALTIES_CARRY_INTO_EXTRA_TIME, TEAM_EXTRA_BOUT_VOTES_ADDED, TEAM_TUL_RESULT_CELLS_COMPARABLE,
-    TRADITIONAL_PAUSE_KEEPS_CLOCK, TRADITIONAL_STOP_CLEARS_CLOCK,
+    TraditionalStopShape, PENALTIES_CARRY_INTO_EXTRA_TIME, TEAM_EXTRA_BOUT_VOTES_ADDED,
+    TEAM_TUL_RESULT_CELLS_COMPARABLE, TRADITIONAL_STOP_SHAPE,
     TRADITIONAL_UNMARKED_CLEAR_HOLDS_WINNER,
 };
 use crate::penalties::{
@@ -134,6 +134,9 @@ pub struct TulMeeting {
     pub winner: Option<Side>,
     pub another_tul_due: bool,
     pub prompts: Vec<Prompt>,
+    /// Traditional: the runs of the last attempt that went the distance and ended, so a bout whose
+    /// board reads idle between the runs is still in progress. 0 in the other modes.
+    pub runs_ended: u8,
 }
 
 const NO_VOTES: Votes = Votes {
@@ -756,6 +759,8 @@ fn total_prompts(attempt: &TulAttempt, device: &TulCards, prompts: &mut Vec<Prom
 struct TraditionalRun {
     /// The highest clock it showed.
     clock: u16,
+    /// It stopped on a run's end (`ends_a_run`) and its clock has not moved since.
+    ended: bool,
     /// Red's cards had gone below 100 when it started: a clear before it could be seen.
     red_marked_before: bool,
 }
@@ -769,6 +774,8 @@ struct TraditionalRuns {
     red_marked: bool,
     /// A running frame below the last run's clock starts the next run.
     runs: Vec<TraditionalRun>,
+    /// The last frame read ran the clock.
+    was_running: bool,
     /// Concluded on the votes of two runs, not on a side out of time.
     by_votes: bool,
     /// A fresh board at 0:00 was passed over since the attempt concluded.
@@ -776,29 +783,55 @@ struct TraditionalRuns {
 }
 
 impl TraditionalRuns {
+    /// A running frame: the run goes on, or the next one starts and a run that never ended (an abort,
+    /// a pause and `Stop`) is forgotten, as the team runs again.
     fn follow_clock(&mut self, seconds: u16) {
         match self.runs.last_mut() {
-            Some(run) if seconds >= run.clock => run.clock = seconds,
-            _ => self.runs.push(TraditionalRun {
-                clock: seconds,
-                red_marked_before: self.red_marked,
-            }),
+            Some(run) if seconds >= run.clock => {
+                run.clock = seconds;
+                run.ended = false;
+            }
+            last => {
+                if last.is_some_and(|run| !run.ended) {
+                    self.runs.pop();
+                }
+                self.runs.push(TraditionalRun {
+                    clock: seconds,
+                    ended: false,
+                    red_marked_before: self.red_marked,
+                });
+            }
         }
     }
 
-    /// The runs that went the distance; a run cut short by an abort or a pause before 1:00 is not one.
+    /// The runs that went the distance and ended.
     fn valid(&self) -> impl Iterator<Item = &TraditionalRun> {
-        self.runs.iter().filter(|run| time_is_valid(run.clock))
+        self.runs
+            .iter()
+            .filter(|run| run.ended && time_is_valid(run.clock))
     }
 }
 
-/// A run's end on a stopped frame: the device's stop shape or the autostop, never a standing clock.
-fn ends_a_run(state: &BoutState) -> bool {
+/// A run's end: a stopped frame straight from the running clock, in the stop shape or at the autostop.
+/// A clock that stood first, and the other shape, are a pause or an abort.
+fn ends_a_run(shape: TraditionalStopShape, was_running: bool, state: &BoutState) -> bool {
     let seconds = state.timer.total_seconds();
-    !state.flags.main_timer_running
-        && ((TRADITIONAL_STOP_CLEARS_CLOCK && seconds == 0)
-            || seconds == TRADITIONAL_MAX_SECONDS
-            || (!TRADITIONAL_PAUSE_KEEPS_CLOCK && time_is_valid(seconds)))
+    let in_shape = match shape {
+        TraditionalStopShape::ClockToZero => seconds == 0,
+        TraditionalStopShape::KeepsSeconds => time_is_valid(seconds),
+    };
+    was_running
+        && !state.flags.main_timer_running
+        && (in_shape || seconds == TRADITIONAL_MAX_SECONDS)
+}
+
+/// What the traditional frames came to.
+struct TraditionalReading {
+    attempts: Vec<TulAttempt>,
+    /// The last attempt's winner is held (`TRADITIONAL_UNMARKED_CLEAR_HOLDS_WINNER`).
+    held: bool,
+    /// Runs of the last attempt that went the distance and ended.
+    runs_ended: u8,
 }
 
 /// A traditional attempt is one board, read as it stands. All zero at 0:00 is no result: the device passes
@@ -808,14 +841,14 @@ fn ends_a_run(state: &BoutState) -> bool {
 ///
 /// Two runs whose clocks reached a valid time conclude on the votes once the second has ended: Red, then
 /// Blue, then the five judges (`traditional::stop_stopwatch`). Only the frames count, so either numbering
-/// of `round` reads alike. A run ends on the stop shape of `TRADITIONAL_STOP_CLEARS_CLOCK` or at the
-/// autostop; a clock standing elsewhere is a pause (`TRADITIONAL_PAUSE_KEEPS_CLOCK`). A clear brings Red's
-/// cards back to 100 at 0:00 and starts the runs over; one that cannot be seen holds the winner
-/// (`TRADITIONAL_UNMARKED_CLEAR_HOLDS_WINNER`). Returns the attempts and whether the last one's winner is
-/// held.
+/// of `round` reads alike. A run ends as `TRADITIONAL_STOP_SHAPE` says (`ends_a_run`); a run cut short in
+/// `TRADITIONAL_ABORT_SHAPE` is forgotten when the next run starts. A clear brings Red's cards back to 100
+/// at 0:00 and starts the runs over; one that cannot be seen holds the winner
+/// (`TRADITIONAL_UNMARKED_CLEAR_HOLDS_WINNER`).
 fn traditional_attempts<'a>(
     states: impl Iterator<Item = &'a BoutState>,
-) -> (Vec<TulAttempt>, bool) {
+    shape: TraditionalStopShape,
+) -> TraditionalReading {
     let empty = |cells: &[u8; JUDGE_COUNT]| *cells == [0; JUDGE_COUNT];
     let fresh = |cells: &[u8; JUDGE_COUNT]| *cells == [TUL_START_TENTHS; JUDGE_COUNT];
     let mut attempts: Vec<TulAttempt> = Vec::new();
@@ -845,13 +878,19 @@ fn traditional_attempts<'a>(
         }
         if running {
             runs.follow_clock(state.timer.total_seconds());
+        } else if ends_a_run(shape, runs.was_running, state) {
+            if let Some(run) = runs.runs.last_mut() {
+                run.ended = true;
+            }
         }
+        runs.was_running = running;
         runs.red_marked |= cards.red.iter().any(|&cell| cell < TUL_START_TENTHS);
         runs.seen[0] |= !empty(&cards.red);
         runs.seen[1] |= !empty(&cards.blue);
         let out_of_time =
             (runs.seen[0] && empty(&cards.red)) || (runs.seen[1] && empty(&cards.blue));
-        runs.by_votes = !out_of_time && ends_a_run(state) && runs.valid().count() >= 2;
+        let last_ended = runs.runs.last().is_some_and(|run| run.ended);
+        runs.by_votes = !out_of_time && !running && last_ended && runs.valid().count() >= 2;
         runs.held = false;
         if let Some(attempt) = attempts.last_mut() {
             *attempt = tul_attempt(state.round, vec![cards], out_of_time || runs.by_votes);
@@ -861,8 +900,11 @@ fn traditional_attempts<'a>(
         .valid()
         .last()
         .is_some_and(|run| !run.red_marked_before);
-    let held = runs.by_votes && unmarked && TRADITIONAL_UNMARKED_CLEAR_HOLDS_WINNER;
-    (attempts, held)
+    TraditionalReading {
+        attempts,
+        held: runs.by_votes && unmarked && TRADITIONAL_UNMARKED_CLEAR_HOLDS_WINNER,
+        runs_ended: u8::try_from(runs.valid().count()).unwrap_or(u8::MAX),
+    }
 }
 
 /// A tul-like meeting from its snapshots; stage 2a's `derive` keeps returning `Undecided` for these modes.
@@ -874,6 +916,7 @@ pub fn derive_tul(setup: &BoutSetup, states: &[BoutState]) -> TulMeeting {
     let on_board = states.iter().filter(|state| state.mode == setup.mode);
     let mut prompts = Vec::new();
     let mut winner_held = false;
+    let mut runs_ended = 0;
     let attempts: Vec<TulAttempt> = match setup.mode {
         Mode::Tul | Mode::TeamTul => staged_attempts(on_board)
             .into_iter()
@@ -889,9 +932,10 @@ pub fn derive_tul(setup: &BoutSetup, states: &[BoutState]) -> TulMeeting {
             })
             .collect(),
         Mode::TraditionalSparring => {
-            let (attempts, held) = traditional_attempts(on_board);
-            winner_held = held;
-            attempts
+            let reading = traditional_attempts(on_board, TRADITIONAL_STOP_SHAPE);
+            winner_held = reading.held;
+            runs_ended = reading.runs_ended;
+            reading.attempts
         }
         _ => Vec::new(),
     };
@@ -907,6 +951,7 @@ pub fn derive_tul(setup: &BoutSetup, states: &[BoutState]) -> TulMeeting {
         winner,
         another_tul_due,
         prompts,
+        runs_ended,
     }
 }
 
@@ -918,6 +963,7 @@ mod tests {
     use crate::setup::{BoutSetup, RuleSet, ROUND_PRESETS, TEAM_ROUND_PRESETS};
     use crate::team::TEAM_EXTRA_BOUT_ROUND;
     use crate::test_support::{pt, rk, wn};
+    use crate::traditional;
     use crate::types::*;
 
     fn v(red: u8, draw: u8, blue: u8) -> Votes {
@@ -2612,7 +2658,7 @@ mod tests {
     }
 
     /// The same run ended by `Stop`: the clock back to 0:00 through an all-zero board, the cards
-    /// standing (196.011, 250.602). The board of a stop in time is `TRADITIONAL_STOP_CLEARS_CLOCK`'s
+    /// standing (196.011, 250.602). The board of a stop in time is `TRADITIONAL_STOP_SHAPE`'s
     /// open question: 05-trad has only stops out of time.
     fn tracker_run(attempt: u8, cards: ([u8; 5], [u8; 5])) -> Vec<BoutState> {
         let mut frames = tracker_running(attempt, cards);
@@ -2688,6 +2734,80 @@ mod tests {
         assert_eq!(
             m.prompts,
             vec![Prompt::TraditionalWinnerHeld { winner: Side::Red }]
+        );
+    }
+
+    #[test]
+    fn an_abort_in_blues_run_after_a_minute_is_not_its_end() {
+        let mut j = Journal::new(trad_setup());
+        j.perform(65, &[4], Side::Red);
+        j.press(TkButton::Start);
+        (1..=3).for_each(|judge| j.deduct(judge, Side::Blue));
+        j.run_for(62);
+        j.press(TkButton::RoundAbort);
+        assert_eq!(j.engine.phase(), Phase::Ready);
+        let m = j.assert_meeting_agrees();
+        assert_eq!(m.winner, None);
+        assert!(!m.attempts[0].concluded);
+        assert_eq!(m.runs_ended, 1);
+        // Blue runs again and its stop decides.
+        j.perform(65, &[], Side::Blue);
+        assert_eq!(j.engine.phase(), Phase::Finished);
+        let m = j.assert_meeting_agrees();
+        assert_eq!(m.winner, Some(Side::Red));
+        assert_eq!(m.runs_ended, 2);
+    }
+
+    #[test]
+    fn an_abort_in_reds_run_after_a_minute_forgets_that_run() {
+        let mut j = Journal::new(trad_setup());
+        j.press(TkButton::Start);
+        j.deduct(4, Side::Red);
+        j.run_for(62);
+        j.press(TkButton::RoundAbort);
+        let m = j.assert_meeting_agrees();
+        assert_eq!(m.runs_ended, 0);
+        // Red again: one run, Blue has not run.
+        j.perform(65, &[], Side::Red);
+        let m = j.assert_meeting_agrees();
+        assert_eq!(m.winner, None, "Red's repeat is not Blue's run");
+        assert_eq!(m.runs_ended, 1);
+        j.perform(65, &[1, 2, 3], Side::Blue);
+        let m = j.assert_meeting_agrees();
+        assert_eq!(m.winner, Some(Side::Red));
+    }
+
+    /// Red's run, then Blue's, each stopped in `shape`, with Red down on judges 1 to 3.
+    fn two_runs_in(shape: TraditionalStopShape) -> Vec<BoutState> {
+        let red_down = [98, 98, 98, 100, 100];
+        let stopped = traditional::stopped_clock(shape, ClockTime::from_seconds(65));
+        let mut states = vec![trad_cleared(1)];
+        for _ in 0..2 {
+            states.extend(tracker_running(1, (red_down, [100; 5])));
+            let mut stop = trad_frame(0, 1, false, red_down, [100; 5]);
+            stop.timer = stopped;
+            states.push(stop);
+        }
+        states
+    }
+
+    #[test]
+    fn each_stop_shape_is_read_as_its_own_end_and_never_as_the_other() {
+        use crate::guesses::TraditionalStopShape::{ClockToZero, KeepsSeconds};
+        for shape in [ClockToZero, KeepsSeconds] {
+            let own = traditional_attempts(two_runs_in(shape).iter(), shape);
+            assert!(own.attempts[0].concluded, "{shape:?}");
+            assert_eq!(own.runs_ended, 2);
+            assert!(!own.held);
+            let other = traditional_attempts(two_runs_in(shape.other()).iter(), shape);
+            assert!(
+                !other.attempts[0].concluded,
+                "{shape:?} reads no end in the other"
+            );
+        }
+        assert_eq!(
+            derive_tul(&trad_setup(), &two_runs_in(TRADITIONAL_STOP_SHAPE)).winner,
+            Some(Side::Blue)
         );
     }
 }

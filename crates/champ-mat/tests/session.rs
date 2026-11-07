@@ -776,6 +776,11 @@ fn traditional_on_the_board() -> (MatSession, TempDir) {
     let mut d = division(6, 1, Discipline::Traditional, &entrants);
     d.mode = champ_core::Mode::Pair;
     save(&mut store, &d, &drawn(&entrants));
+    // A second division to go to.
+    let others = ids(800, 2);
+    let mut other = division(8, 2, Discipline::Traditional, &others);
+    other.mode = champ_core::Mode::Pair;
+    save(&mut store, &other, &drawn(&others));
     let setup =
         BoutSetup::sparring(ROUND_PRESETS[0]).with_mode(champ_bout::Mode::TraditionalSparring);
     let (mut session, dir) = open_emulator(store, setup);
@@ -850,6 +855,69 @@ fn a_pause_in_blues_run_after_a_minute_offers_no_winner() {
     assert!(!journal.last_state().unwrap().flags.main_timer_running);
     assert_eq!(journal.derived_tul().unwrap().winner, None);
     assert!(!offers_a_winner(&session));
+}
+
+#[test]
+fn an_abort_in_blues_run_after_a_minute_offers_no_winner() {
+    let (mut session, _dir) = traditional_on_the_board();
+    red_run_then_blue_start(&mut session, 1_000);
+    session.pump(at(132_000));
+    tk(&mut session, TkButton::RoundAbort, 132_000);
+    session.pump(at(140_000));
+    assert_eq!(
+        session.journal().unwrap().derived_tul().unwrap().winner,
+        None
+    );
+    assert!(!offers_a_winner(&session));
+    // Blue runs again, and its stop decides.
+    tk(&mut session, TkButton::Start, 141_000);
+    session.pump(at(206_000));
+    tk(&mut session, TkButton::Stop, 206_000);
+    assert!(offers_a_winner(&session));
+}
+
+#[test]
+fn an_abort_in_reds_run_after_a_minute_and_reds_repeat_offer_no_winner() {
+    let (mut session, _dir) = traditional_on_the_board();
+    tk(&mut session, TkButton::Start, 1_000);
+    tul_press(&mut session, 4, Side::Red, 2_000);
+    session.pump(at(63_000));
+    tk(&mut session, TkButton::RoundAbort, 63_000);
+    // Red again, with the deduction standing.
+    tk(&mut session, TkButton::Start, 66_000);
+    session.pump(at(131_000));
+    tk(&mut session, TkButton::Stop, 131_000);
+    assert_eq!(
+        session.journal().unwrap().derived_tul().unwrap().winner,
+        None
+    );
+    assert!(!offers_a_winner(&session), "Blue has not run");
+    tk(&mut session, TkButton::Start, 135_000);
+    for judge in 1..=3 {
+        tul_press(&mut session, judge, Side::Blue, 136_000 + i64::from(judge));
+    }
+    session.pump(at(200_000));
+    tk(&mut session, TkButton::Stop, 200_000);
+    assert!(offers_a_winner(&session));
+}
+
+#[test]
+fn reds_run_on_an_untouched_board_keeps_the_bout_on_the_board() {
+    let (mut session, _dir) = traditional_on_the_board();
+    tk(&mut session, TkButton::Start, 1_000);
+    session.pump(at(66_000));
+    tk(&mut session, TkButton::Stop, 66_000);
+    session.pump(at(70_000));
+    let state = session.journal().unwrap().last_state().unwrap().clone();
+    assert_eq!(
+        (state.timer, state.red.points, state.blue.points),
+        (champ_bout::ClockTime::ZERO, [100; 5], [100; 5]),
+        "the board reads idle"
+    );
+    assert!(matches!(
+        session.handle(MatCommand::SelectDivision(DivisionId(8)), at(71_000)),
+        Err(MatError::BoutRunning)
+    ));
 }
 
 #[test]

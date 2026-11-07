@@ -5,7 +5,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::engine::{Awaiting, Edit, Engine, Phase, WinBy};
 use crate::guesses::{
-    TRADITIONAL_AUTOSTOP_CUE, TRADITIONAL_START_STOPS_RUN, TRADITIONAL_STOP_CLEARS_CLOCK,
+    TraditionalStopShape, TRADITIONAL_ABORT_SHAPE, TRADITIONAL_AUTOSTOP_CUE,
+    TRADITIONAL_START_STOPS_RUN, TRADITIONAL_STOP_SHAPE,
 };
 use crate::input::{IgnoreReason, Output};
 use crate::tul::{self, TulPerformance};
@@ -161,6 +162,22 @@ fn start_run(e: &mut Engine, side: Side, out: &mut Vec<Output>) {
     }
 }
 
+/// The clock a stopped run shows in `shape`, from the clock it ran to.
+pub fn stopped_clock(shape: TraditionalStopShape, ran_to: ClockTime) -> ClockTime {
+    match shape {
+        TraditionalStopShape::ClockToZero => ClockTime::ZERO,
+        TraditionalStopShape::KeepsSeconds => ran_to,
+    }
+}
+
+/// A round abort in a run: the team runs again, and the board takes `TRADITIONAL_ABORT_SHAPE`, which
+/// the rules never read as the run's end. The cards stay.
+pub(crate) fn abort(e: &mut Engine) {
+    e.state.timer = stopped_clock(TRADITIONAL_ABORT_SHAPE, e.state.timer);
+    e.state.flags.main_timer_running = false;
+    e.phase = Phase::Ready;
+}
+
 /// The stopwatch stops, by a press or by itself at the limit. A team out of time gets 0 at once, and
 /// both out of time tie and perform again (05-trad 7.1, 338.5). After Blue's stop the five judges
 /// vote on the sums, with no cue of their own.
@@ -177,8 +194,8 @@ fn stop_stopwatch(e: &mut Engine, autostop: bool, out: &mut Vec<Output>) {
     run.current.stopwatch[side.index()] = seconds;
     run.current.time_zeroed[side.index()] = autostop || !time_is_valid(seconds);
     run.traditional = Some(next);
-    if !autostop && TRADITIONAL_STOP_CLEARS_CLOCK {
-        e.state.timer = ClockTime::ZERO;
+    if !autostop {
+        e.state.timer = stopped_clock(TRADITIONAL_STOP_SHAPE, e.state.timer);
     }
     e.state.flags.main_timer_running = false;
     e.phase = Phase::Ready;
@@ -512,11 +529,7 @@ mod tests {
         assert_eq!(e.phase(), Phase::Ready);
         assert_eq!(stage(&e), TraditionalStage::BlueReady);
         assert!(!e.state().flags.main_timer_running);
-        assert_eq!(
-            e.state().timer,
-            ClockTime::ZERO,
-            "TRADITIONAL_STOP_CLEARS_CLOCK"
-        );
+        assert_eq!(e.state().timer, ClockTime::ZERO, "TRADITIONAL_STOP_SHAPE");
         assert_eq!(e.tul().unwrap().current.stopwatch, [10, 0]);
         run_for(&mut e, 10);
         assert_eq!(e.state().timer, ClockTime::ZERO);
@@ -608,10 +621,27 @@ mod tests {
         run_for(&mut e, 20);
         tk(&mut e, TkButton::RoundAbort);
         assert_eq!(e.phase(), Phase::Ready);
-        assert_eq!(e.state().timer, ClockTime::ZERO);
+        assert!(!e.state().flags.main_timer_running);
+        // `TRADITIONAL_ABORT_SHAPE`: the seconds stand, which no rule reads as the run's end.
+        assert_eq!(e.state().timer, time(0, 20));
         perform(&mut e, 60);
         assert_eq!(stage(&e), TraditionalStage::BlueReady);
         assert_eq!(e.state().red.points, [100; 5]);
+    }
+
+    #[test]
+    fn a_stop_and_an_abort_take_the_two_shapes() {
+        use crate::guesses::TraditionalStopShape::{ClockToZero, KeepsSeconds};
+        let ran_to = time(0, 65);
+        assert_eq!(stopped_clock(ClockToZero, ran_to), ClockTime::ZERO);
+        assert_eq!(stopped_clock(KeepsSeconds, ran_to), ran_to);
+        for shape in [ClockToZero, KeepsSeconds] {
+            assert_ne!(
+                stopped_clock(shape, ran_to),
+                stopped_clock(shape.other(), ran_to)
+            );
+        }
+        assert_eq!(TRADITIONAL_ABORT_SHAPE, TRADITIONAL_STOP_SHAPE.other());
     }
 
     #[test]

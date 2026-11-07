@@ -223,7 +223,8 @@ impl OnBoard {
         self.write(record);
     }
 
-    /// Timer running, anything on the cards, or a tul tie not yet resolved.
+    /// Timer running, anything on the cards, a tul tie not yet resolved, or a traditional run ended
+    /// on a board that reads idle (nothing taken from anyone).
     fn played(&self) -> bool {
         let Some(state) = self.journal.last_state() else {
             return false;
@@ -232,7 +233,7 @@ impl OnBoard {
             || self
                 .journal
                 .derived_tul()
-                .is_some_and(|m| m.another_tul_due)
+                .is_some_and(|m| m.another_tul_due || m.runs_ended > 0)
     }
 }
 

@@ -760,6 +760,10 @@ impl Engine {
 
     fn on_round_abort(&mut self) -> Result<(), IgnoreReason> {
         match self.phase {
+            Phase::Running if self.state.mode == Mode::TraditionalSparring => {
+                traditional::abort(self);
+                Ok(())
+            }
             Phase::Running => {
                 timer::to_ready(self);
                 Ok(())

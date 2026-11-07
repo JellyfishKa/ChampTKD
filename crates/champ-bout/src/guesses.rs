@@ -141,17 +141,41 @@ pub const INDIVIDUAL_TUL_LEVELS_CHANGE_SCORING: bool = false;
 /// Open question: `05-trad` records only `Stop` ending a run; `false` would refuse `Start` there.
 pub const TRADITIONAL_START_STOPS_RUN: bool = true;
 
-/// A stop of a traditional run by a press takes the clock back to 0:00 and the cards stand
-/// (`05-trad` 195.9 and 250.5); the stopwatch's seconds stay in the engine. The rules layer reads a
-/// run's end by this shape, or the 0:75 autostop (`rules::traditional_attempts`).
-/// Open question: both recorded stops were out of time. That a stop in time shows the same, with both
-/// sides' cards and the live votes, is not recorded.
-pub const TRADITIONAL_STOP_CLEARS_CLOCK: bool = true;
+/// The board a traditional run leaves when it stops by a press, with the cards standing. A run ends on a
+/// stopped frame straight from the running clock: at 0:00 for `ClockToZero`, at a valid time for
+/// `KeepsSeconds`, and at the 0:75 autostop for both. The engine, the rules layer
+/// (`rules::traditional_attempts`) and the tracker all read this one value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum TraditionalStopShape {
+    /// The clock goes back to 0:00; the stopwatch's seconds stay in the engine. A clock standing at its
+    /// seconds is a pause or an abort, never an end.
+    ClockToZero,
+    /// The clock stands at the stopwatch's seconds, as at the autostop. A pause at a valid time then
+    /// reads as an end until the clock moves again.
+    KeepsSeconds,
+}
 
-/// A pause of a traditional run leaves the clock standing at its seconds, so a clock standing anywhere
-/// but 0:00 and 0:75 is never a run's end, whatever its time.
-/// Open question: no pause was recorded in `05-trad`.
-pub const TRADITIONAL_PAUSE_KEEPS_CLOCK: bool = true;
+impl TraditionalStopShape {
+    /// The other shape: the one the rules never read as an end.
+    pub const fn other(self) -> TraditionalStopShape {
+        match self {
+            TraditionalStopShape::ClockToZero => TraditionalStopShape::KeepsSeconds,
+            TraditionalStopShape::KeepsSeconds => TraditionalStopShape::ClockToZero,
+        }
+    }
+}
+
+/// `05-trad` 195.9 and 250.5: a `Stop` takes the clock to 0:00.
+/// Open question: both recorded stops were out of time. That a stop in time shows the same, with both
+/// sides' cards and the live votes, is not recorded; no pause was recorded either.
+pub const TRADITIONAL_STOP_SHAPE: TraditionalStopShape = TraditionalStopShape::ClockToZero;
+
+/// The board a round abort leaves in a traditional run: the other shape than a stop's, so the rules
+/// never read it as the run's end, and the cut-short run is forgotten when the team starts again. The
+/// engine keeps the seconds under `ClockToZero`.
+/// Open question: no abort was recorded in `05-trad`. A `Stop` during a pause leaves the frames of an
+/// abort and the next `Start`, and is read as one: the run goes again.
+pub const TRADITIONAL_ABORT_SHAPE: TraditionalStopShape = TRADITIONAL_STOP_SHAPE.other();
 
 /// A clear by `Stop` with no run on (`05-trad` 198.1) brings Red's cards back to 100 at 0:00, and the
 /// rules layer starts the runs over when Red's cards had gone below. After a Red run with nothing taken
