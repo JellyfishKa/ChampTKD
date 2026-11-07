@@ -15,5 +15,45 @@
   "route": {
     "board": "Табло",
     "equipment": "Проверка оборудования"
+  },
+  "board": {
+    "mat": "До Янг № {{mat}}",
+    "stage": {
+      "final": "Финал",
+      "semifinal": "Полуфинал",
+      "quarterfinal": "Четвертьфинал",
+      "fraction": "1/{{denominator}} финала",
+      "thirdPlace": "Бой за 3-е место"
+    },
+    "boutOf": "бой {{index}} из {{count}}",
+    "win": "ПОБЕДА",
+    "votes": "ГОЛОСА СУДЕЙ",
+    "tul": {
+      "ready": "ПОДГОТОВКА",
+      "only": "ТУЛЬ",
+      "first": "1-Й ТУЛЬ",
+      "second": "2-Й ТУЛЬ",
+      "result": "ИТОГ",
+      "sumOfTwo": "СУММА ДВУХ ТУЛЕЙ",
+      "tieBreak": "ДОПОЛНИТЕЛЬНЫЙ ТУЛЬ",
+      "tieBreakN": "ДОПОЛНИТЕЛЬНЫЙ ТУЛЬ {{n}}",
+      "tieBreakResult": "ИТОГ ДОПОЛНИТЕЛЬНОГО ТУЛЯ"
+    },
+    "traditional": {
+      "ready": "ПОДГОТОВКА",
+      "ended": "ИТОГ",
+      "tie": "НИЧЬЯ",
+      "again": "ВЫСТУПАЮТ ЗАНОВО"
+    },
+    "leaders": {
+      "place": "МЕСТО",
+      "entrant": "УЧАСТНИК",
+      "strikes": "УДАРЫ",
+      "total": "СУММА",
+      "strikesOf": "{{done}} из {{total}}",
+      "eliminated": "ВЫБЫЛ",
+      "withdrawn": "СНЯТ",
+      "reround": "ПЕРЕБИВКА"
+    }
   }
 }

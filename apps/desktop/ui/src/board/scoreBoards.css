@@ -1,0 +1,273 @@
+/* The tul, traditional and leaders screens. Sizes are the design's pixels on its 1280 by 720
+   frame, scaled to the window by --sb-u; spectators see blue on the left, red on the right. */
+
+.sb-root {
+  --sb-u: min(calc(100vw / 1280), calc(100vh / 720));
+  --sb-blue: #0000e6;
+  --sb-red: #e00000;
+  --sb-bar: #1e2026;
+  position: fixed;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: #000000;
+  color: #ffffff;
+  font-family: Arial, "Segoe UI", sans-serif;
+  font-weight: 700;
+  overflow: hidden;
+}
+
+.sb-frame {
+  width: calc(1280 * var(--sb-u));
+  height: calc(720 * var(--sb-u));
+  box-sizing: border-box;
+  padding: calc(12 * var(--sb-u));
+  display: flex;
+  flex-direction: column;
+  gap: calc(10 * var(--sb-u));
+}
+
+.sb-header,
+.sb-names,
+.sb-table {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: calc(10 * var(--sb-u));
+  text-align: center;
+}
+
+.sb-header {
+  flex: none;
+  height: calc(84 * var(--sb-u));
+  align-items: center;
+  background: var(--sb-bar);
+  border-radius: calc(14 * var(--sb-u));
+  font-size: calc(30 * var(--sb-u));
+}
+
+.sb-header > div,
+.sb-person-club,
+.sb-names-centre > div {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.sb-header-mat {
+  color: #e4e5e8;
+}
+
+.sb-header-sub {
+  font-size: calc(22 * var(--sb-u));
+  font-weight: 500;
+  color: #c2c5cc;
+}
+
+.sb-names {
+  flex: none;
+  height: calc(150 * var(--sb-u));
+  align-items: center;
+}
+
+.sb-person-name {
+  /* A long name, already shrunk, may take a second line. */
+  line-height: 1.1;
+  max-height: 2.2em;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+
+.sb-person-club {
+  margin-top: calc(10 * var(--sb-u));
+  color: #c2c5cc;
+}
+
+.sb-stage {
+  font-size: calc(30 * var(--sb-u));
+  color: #32c864;
+}
+
+.sb-tul-name {
+  margin-top: calc(6 * var(--sb-u));
+  line-height: 1.15;
+  text-transform: uppercase;
+}
+
+.sb-time {
+  font-size: calc(92 * var(--sb-u));
+  line-height: 1.1;
+  font-variant-numeric: tabular-nums;
+}
+
+.sb-table {
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+.sb-column {
+  display: flex;
+  flex-direction: column;
+  gap: calc(10 * var(--sb-u));
+  min-height: 0;
+}
+
+.sb-cells {
+  border-radius: calc(14 * var(--sb-u));
+  overflow: hidden;
+}
+
+.sb-cell {
+  height: calc(52 * var(--sb-u));
+  line-height: calc(52 * var(--sb-u));
+  font-size: calc(46 * var(--sb-u));
+  font-variant-numeric: tabular-nums;
+}
+
+.sb-mark {
+  font-size: calc(34 * var(--sb-u));
+  color: #9a9da5;
+}
+
+.sb-total-box,
+.sb-centre-total {
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  border-radius: calc(14 * var(--sb-u));
+}
+
+.sb-blue .sb-cells,
+.sb-blue .sb-total-box {
+  background: var(--sb-blue);
+}
+
+.sb-red .sb-cells,
+.sb-red .sb-total-box {
+  background: var(--sb-red);
+}
+
+.sb-total {
+  font-size: calc(110 * var(--sb-u));
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+}
+
+.sb-column[data-winner] .sb-total-box {
+  box-shadow: inset 0 0 0 calc(6 * var(--sb-u)) #ffffff;
+}
+
+.sb-win {
+  font-size: calc(30 * var(--sb-u));
+  margin-bottom: calc(6 * var(--sb-u));
+}
+
+.sb-votes-caption {
+  font-size: calc(22 * var(--sb-u));
+  color: #b4b7be;
+}
+
+.sb-votes-line {
+  display: flex;
+  gap: calc(28 * var(--sb-u));
+  font-size: calc(72 * var(--sb-u));
+  font-variant-numeric: tabular-nums;
+}
+
+.sb-vote-blue {
+  color: #6b86ff;
+}
+
+.sb-vote-draw {
+  color: #9a9da5;
+}
+
+.sb-vote-red {
+  color: #ff5a4e;
+}
+
+.sb-tie-word {
+  font-size: calc(64 * var(--sb-u));
+}
+
+.sb-tie-again {
+  font-size: calc(26 * var(--sb-u));
+  color: #c2c5cc;
+}
+
+/* ---- leaders ---- */
+
+.sb-leaders {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.sb-leaders-row {
+  display: grid;
+  grid-template-columns: calc(120 * var(--sb-u)) minmax(0, 1fr) calc(200 * var(--sb-u)) calc(200 * var(--sb-u));
+  align-items: center;
+  padding: 0 calc(24 * var(--sb-u));
+  border-radius: calc(10 * var(--sb-u));
+}
+
+.sb-leaders-row:nth-child(even) {
+  background: #15171c;
+}
+
+.sb-leaders-captions {
+  height: calc(40 * var(--sb-u));
+  font-size: calc(20 * var(--sb-u));
+  color: #9a9da5;
+}
+
+.sb-leaders-rank,
+.sb-leaders-strikes,
+.sb-leaders-total {
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+
+.sb-leaders-captions > div {
+  text-align: center;
+}
+
+.sb-leaders-captions > div:nth-child(2),
+.sb-leaders-who {
+  text-align: left;
+}
+
+.sb-leaders-who {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.sb-leaders-club {
+  margin-left: calc(18 * var(--sb-u));
+  font-size: 0.6em;
+  font-weight: 500;
+  color: #c2c5cc;
+}
+
+.sb-leaders-state {
+  margin-left: calc(18 * var(--sb-u));
+  font-size: 0.6em;
+  color: #ff6b5e;
+}
+
+.sb-leaders-strikes {
+  font-size: 0.8em;
+  color: #c2c5cc;
+}
+
+.sb-leaders-total {
+  font-size: 1.2em;
+}
+
+.sb-leaders-out {
+  color: #9a9da5;
+}

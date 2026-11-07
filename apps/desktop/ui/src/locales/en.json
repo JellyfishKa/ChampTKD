@@ -15,5 +15,45 @@
   "route": {
     "board": "Board",
     "equipment": "Equipment check"
+  },
+  "board": {
+    "mat": "Do Jang No. {{mat}}",
+    "stage": {
+      "final": "Final",
+      "semifinal": "Semifinal",
+      "quarterfinal": "Quarterfinal",
+      "fraction": "Round of {{denominator}}",
+      "thirdPlace": "Third place bout"
+    },
+    "boutOf": "bout {{index}} of {{count}}",
+    "win": "WINNER",
+    "votes": "JUDGES' VOTES",
+    "tul": {
+      "ready": "GET READY",
+      "only": "TUL",
+      "first": "FIRST TUL",
+      "second": "SECOND TUL",
+      "result": "RESULT",
+      "sumOfTwo": "SUM OF TWO TULS",
+      "tieBreak": "TIE-BREAK TUL",
+      "tieBreakN": "TIE-BREAK TUL {{n}}",
+      "tieBreakResult": "TIE-BREAK RESULT"
+    },
+    "traditional": {
+      "ready": "GET READY",
+      "ended": "RESULT",
+      "tie": "TIE",
+      "again": "PERFORM AGAIN"
+    },
+    "leaders": {
+      "place": "PLACE",
+      "entrant": "ENTRANT",
+      "strikes": "STRIKES",
+      "total": "TOTAL",
+      "strikesOf": "{{done}} of {{total}}",
+      "eliminated": "OUT",
+      "withdrawn": "WITHDRAWN",
+      "reround": "RE-STRIKE"
+    }
   }
 }
