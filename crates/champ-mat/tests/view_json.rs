@@ -1265,7 +1265,10 @@ fn fixtures() -> Vec<(&'static str, Value)> {
     // ---- primary actions and divisions ----
 
     let mut mat = Mat::open(two_divisions());
-    mat.cmd(MatCommand::SelectDivision(DivisionId(1)));
+    mat.cmd(MatCommand::SelectDivision {
+        division: DivisionId(1),
+        confirmed: false,
+    });
     out.push(("operator-next-bout", mat.operator_json()));
 
     let mat = Mat::open(finished_only());
@@ -1305,7 +1308,10 @@ fn fixtures() -> Vec<(&'static str, Value)> {
     let mat = Mat::open(bracket_store(2));
     out.push(("operator-bracket", mat.operator_json()));
     let mut mat = Mat::open(bracket_store(usize::MAX));
-    mat.cmd(MatCommand::SelectDivision(DivisionId(9)));
+    mat.cmd(MatCommand::SelectDivision {
+        division: DivisionId(9),
+        confirmed: false,
+    });
     out.push(("operator-bracket-finished", mat.operator_json()));
 
     // ---- phases and boards ----

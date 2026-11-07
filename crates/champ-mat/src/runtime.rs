@@ -791,7 +791,10 @@ mod tests {
                 .clone()
         };
         mat.handle
-            .command(MatCommand::SelectDivision(first))
+            .command(MatCommand::SelectDivision {
+                division: first,
+                confirmed: false,
+            })
             .unwrap();
         std::thread::sleep(Duration::from_millis(3 * EMIT_MIN_MS));
         assert_ne!(

@@ -521,7 +521,10 @@ fn traditional_of_two_valid_runs_is_confirmed_on_the_emulator() {
         if discipline_of(&mut run, division).0 == Discipline::Traditional {
             break;
         }
-        run.cmd(MatCommand::SelectDivision(DivisionId(division.0 + 1)));
+        run.cmd(MatCommand::SelectDivision {
+            division: DivisionId(division.0 + 1),
+            confirmed: false,
+        });
     }
     run.cmd(MatCommand::ShowOnBoard);
     traditional_run(&mut run, 64);
