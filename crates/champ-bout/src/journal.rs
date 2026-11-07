@@ -6,8 +6,8 @@ use crate::rules::{
     derive, derive_team_match, derive_tul, DerivedResult, TeamMatchResult, TulMeeting,
 };
 use crate::{
-    effective, BoutSetup, BoutState, Change, ClockTime, JudgeId, LinkEvent, ManualAction, Mode,
-    RoundKind, Side, SideState, SoundCue, StateDiff, WinBy, VOTING_JUDGES,
+    effective, BoutSetup, BoutState, Change, ClockTime, DeviceRaw, JudgeId, LinkEvent,
+    ManualAction, Mode, RoundKind, Side, SideState, SoundCue, StateDiff, WinBy, VOTING_JUDGES,
 };
 
 /// Milliseconds since the Unix epoch; supplied by the caller, never read here.
@@ -31,6 +31,7 @@ pub enum RecordBody {
     Operator(OperatorAction),
     Link(LinkEvent),
     Sound(SoundCue),
+    DeviceRaw(DeviceRaw),
 }
 
 /// `seq` starts at 1 and grows by 1 per record; the order of records is the order of `seq`,
@@ -94,6 +95,11 @@ impl Journal {
 
     pub fn record_sound(&mut self, at: UnixMillis, cue: SoundCue) -> &JournalRecord {
         self.push(at, RecordBody::Sound(cue))
+    }
+
+    /// Kept, never read for a result; `replay` and `protocol` skip it.
+    pub fn record_device_raw(&mut self, at: UnixMillis, raw: DeviceRaw) -> &JournalRecord {
+        self.push(at, RecordBody::DeviceRaw(raw))
     }
 
     pub fn records(&self) -> &[JournalRecord] {
@@ -221,7 +227,10 @@ impl Journal {
                     }
                     prev = Some(state);
                 }
-                RecordBody::Operator(_) | RecordBody::Link(_) | RecordBody::Sound(_) => {}
+                RecordBody::Operator(_)
+                | RecordBody::Link(_)
+                | RecordBody::Sound(_)
+                | RecordBody::DeviceRaw(_) => {}
             }
         }
         Ok(Journal { records })
@@ -823,5 +832,32 @@ mod tests {
             }
         );
         assert_eq!(last.blue.points, [98, 98, 100, 100, 100]);
+    }
+}
+
+#[cfg(test)]
+mod raw_tests {
+    use super::*;
+    use crate::ROUND_PRESETS;
+
+    #[test]
+    fn raw_records_round_trip_and_stay_out_of_the_protocol() {
+        let mut j = Journal::new();
+        j.record_setup(UnixMillis(1), BoutSetup::sparring(ROUND_PRESETS[0]));
+        j.record_device_raw(UnixMillis(2), DeviceRaw::TulCounters { hex: "0102".into() });
+        j.record_snapshot(UnixMillis(3), BoutState::blank(Mode::Sparring));
+        j.record_device_raw(UnixMillis(4), DeviceRaw::Unknown { hex: "ff".into() });
+        let json = serde_json::to_string(j.records()).unwrap();
+        let back: Vec<JournalRecord> = serde_json::from_str(&json).unwrap();
+        let replayed = Journal::replay(back).unwrap();
+        assert_eq!(replayed.records(), j.records());
+        assert_eq!(replayed.protocol().rows.len(), 1);
+        assert_eq!(replayed.snapshots().len(), 1);
+    }
+
+    #[test]
+    fn a_journal_from_before_the_variant_still_reads() {
+        let old = r#"{"seq":1,"at":5,"body":{"Sound":"Stop"}}"#;
+        assert_eq!(serde_json::from_str::<JournalRecord>(old).unwrap().seq, 1);
     }
 }

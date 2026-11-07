@@ -3,8 +3,8 @@
 use champ_bout::guesses::{EXTRA_ROUND_DISPLAY_NUMBER, EXTRA_WAIT_DISPLAY_NUMBER, SIDE_A_IS_RED};
 use champ_bout::setup::EXTRA_ROUND_SECONDS;
 use champ_bout::{
-    tul_attempt_result, tul_stage, BoutState, ClockTime, DeviceEvent, Flags, Mode, RoundKind,
-    SideState, SoundCue, TeamTally, TulCards, Votes, TUL_RESULT_STAGE,
+    tul_attempt_result, tul_stage, BoutState, ClockTime, DeviceEvent, DeviceRaw, Flags, Mode,
+    RoundKind, SideState, SoundCue, TeamTally, TulCards, Votes, TUL_RESULT_STAGE,
 };
 
 use crate::frame::{SideCells, StateFrame};
@@ -31,6 +31,15 @@ const TRADITIONAL_START: u8 = 100;
 /// The round field alternates these while the first technical waits; 0 stands once it runs.
 const TOGGLE_NINE: u8 = 9;
 const TOGGLE_ZERO: u8 = 0;
+
+/// Unknown bytes kept per connection; more are counted, not stored.
+pub const UNKNOWN_CAP_BYTES: usize = 64 * 1024;
+/// The first byte of a sound frame, kept in front of a code that has no cue.
+const SOUND_BYTE: u8 = 0xB6;
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
 
 /// Where a bout stands between regular rounds and the first technical, as frames show it. Nothing
 /// here counts or times judges' presses: a press clearing itself and two presses in the window are
@@ -351,6 +360,12 @@ pub struct Tracker {
     round_zero_since: Option<u64>,
     tally: TallyCells,
     attempts: AttemptMemory,
+    /// The last `BC` block sent out; an identical one is not sent again.
+    last_counters: Option<Vec<u8>>,
+    /// Bytes of unknown runs and unmapped sounds sent out on this connection.
+    unknown_sent: usize,
+    /// Unknown runs left out once the cap was reached.
+    unknown_dropped: u32,
 }
 
 impl Tracker {
@@ -398,26 +413,55 @@ impl Tracker {
         match frame {
             Frame::State(f) => self.on_state(f, at_ms, out),
             Frame::Sound(code) => {
-                // Unknown codes go out raw in Task 8.
-                if let Some(cue) = SoundCue::from_device_code(*code) {
-                    if cue == SoundCue::Silence {
-                        self.silence_at = Some(at_ms);
-                        self.round_open = true;
-                    }
-                    if cue == SoundCue::TulC {
-                        self.attempts.stage_end_heard = true;
-                    }
-                    out.push(DeviceEvent::Sound(cue));
-                    if cue == SoundCue::Silence
-                        && self.round_phase == RoundPhase::AwaitingFirstTechnical
-                    {
-                        self.publish_first_technical(out);
-                    }
+                let Some(cue) = SoundCue::from_device_code(*code) else {
+                    self.send_unknown(vec![SOUND_BYTE, *code], out);
+                    return;
+                };
+                if cue == SoundCue::Silence {
+                    self.silence_at = Some(at_ms);
+                    self.round_open = true;
+                }
+                if cue == SoundCue::TulC {
+                    self.attempts.stage_end_heard = true;
+                }
+                out.push(DeviceEvent::Sound(cue));
+                if cue == SoundCue::Silence
+                    && self.round_phase == RoundPhase::AwaitingFirstTechnical
+                {
+                    self.publish_first_technical(out);
                 }
             }
-            // `PcRequest` only marks the link alive; counters and unknown bytes are journaled in Task 8.
-            Frame::PcRequest | Frame::TulCounters(_) | Frame::Unknown(_) => {}
+            // Counters and unknown bytes are kept, never read for a result: the index of a counter
+            // to its judge is open (`TUL_COUNTER_INDEX_TO_JUDGE`).
+            Frame::TulCounters(block) => {
+                if self.last_counters.as_deref() != Some(block) {
+                    self.last_counters = Some(block.clone());
+                    out.push(DeviceEvent::Raw(DeviceRaw::TulCounters { hex: hex(block) }));
+                }
+            }
+            Frame::Unknown(bytes) => self.send_unknown(bytes.clone(), out),
+            // Only marks the link alive.
+            Frame::PcRequest => {}
         }
+    }
+
+    /// Past the cap a broken line cannot fill the disk with one journal sync per run: the runs are
+    /// counted and one `EventsDropped` says so.
+    fn send_unknown(&mut self, bytes: Vec<u8>, out: &mut Vec<DeviceEvent>) {
+        if self.unknown_sent + bytes.len() > UNKNOWN_CAP_BYTES {
+            self.unknown_dropped += 1;
+            if self.unknown_dropped == 1 {
+                out.push(DeviceEvent::Raw(DeviceRaw::EventsDropped { count: 1 }));
+            }
+            return;
+        }
+        self.unknown_sent += bytes.len();
+        out.push(DeviceEvent::Raw(DeviceRaw::Unknown { hex: hex(&bytes) }));
+    }
+
+    /// How many unknown runs were left out past the cap.
+    pub fn unknown_dropped(&self) -> u32 {
+        self.unknown_dropped
     }
 
     /// Called when nothing arrived: frames stop in a break and once the first technical runs, so what
@@ -1111,7 +1155,7 @@ mod tests {
     }
 
     #[test]
-    fn sounds_go_out_in_line_order_and_unknown_codes_stay_back() {
+    fn sounds_go_out_in_line_order_and_unknown_codes_go_out_raw() {
         let mut f = Feed::new();
         f.sound(0xD8, 0).sound(0xD1, 10).sound(0x00, 10);
         f.t.on_frame(&Frame::PcRequest, f.at, &mut f.out);
@@ -1119,6 +1163,7 @@ mod tests {
             f.out,
             vec![
                 DeviceEvent::Sound(SoundCue::LastSeconds),
+                DeviceEvent::Raw(DeviceRaw::Unknown { hex: "b6d1".into() }),
                 DeviceEvent::Sound(SoundCue::Silence),
             ]
         );
@@ -1939,6 +1984,60 @@ mod tests {
                 minutes: 0,
                 seconds: 75
             }
+        );
+    }
+
+    #[test]
+    fn counters_go_out_raw_once_per_change() {
+        let mut f = Feed::new();
+        f.frame(fr(0, 1, 0x37), 0);
+        let mut block = vec![0u8; 60];
+        block[1] = 3;
+        for _ in 0..3 {
+            f.t.on_frame(&Frame::TulCounters(block.clone()), 10, &mut f.out);
+        }
+        block[1] = 4;
+        f.t.on_frame(&Frame::TulCounters(block.clone()), 20, &mut f.out);
+        let raws: Vec<_> = f
+            .out
+            .iter()
+            .filter(|e| matches!(e, DeviceEvent::Raw(DeviceRaw::TulCounters { .. })))
+            .collect();
+        assert_eq!(raws.len(), 2);
+    }
+
+    #[test]
+    fn unknown_bytes_and_sounds_go_out_raw() {
+        let mut f = Feed::new();
+        f.t.on_frame(&Frame::Unknown(vec![0x11, 0x22]), 0, &mut f.out);
+        f.sound(0xD1, 10);
+        assert_eq!(
+            f.out[0],
+            DeviceEvent::Raw(DeviceRaw::Unknown { hex: "1122".into() })
+        );
+        assert_eq!(
+            f.out[1],
+            DeviceEvent::Raw(DeviceRaw::Unknown { hex: "b6d1".into() })
+        );
+    }
+
+    #[test]
+    fn unknown_runs_stop_at_the_cap_and_are_counted() {
+        let mut f = Feed::new();
+        let run = vec![0x55u8; 1024];
+        for _ in 0..(UNKNOWN_CAP_BYTES / 1024 + 10) {
+            f.t.on_frame(&Frame::Unknown(run.clone()), 0, &mut f.out);
+        }
+        let unknown = f
+            .out
+            .iter()
+            .filter(|e| matches!(e, DeviceEvent::Raw(DeviceRaw::Unknown { .. })))
+            .count();
+        assert_eq!(unknown, UNKNOWN_CAP_BYTES / 1024);
+        assert_eq!(f.t.unknown_dropped(), 10);
+        assert_eq!(
+            f.out.last(),
+            Some(&DeviceEvent::Raw(DeviceRaw::EventsDropped { count: 1 }))
         );
     }
 
