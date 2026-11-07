@@ -4,9 +4,12 @@ import { logUiError, needsConfirmation, sendCommand } from "../api";
 import { useOperatorView } from "../lib/useView";
 import type { BoutKey, BoutPhase, BracketCell, DivisionRow, MatCommand, OperatorView } from "../lib/view";
 import { Bracket, EntrantCard, keyOf, stageOfRound, useStageText } from "./Bracket";
+import { BoutJournal } from "./BoutJournal";
 import { Dialog } from "./Dialog";
 import { DivisionList } from "./DivisionList";
 import { MiniBoard } from "./MiniBoard";
+import { CallSheetButton } from "../print/CallSheet";
+import { PrintBracketButton } from "../print/PrintBracket";
 import "./operator.css";
 
 type Send = (cmd: MatCommand) => Promise<void>;
@@ -40,6 +43,8 @@ export function OperatorPanels({ view, send }: { view: OperatorView; send: Send 
   const [asking, setAsking] = useState<MatCommand | null>(null);
   /** The played bout whose details are open; looked up in each new view by its key. */
   const [detailsKey, setDetailsKey] = useState<BoutKey | null>(null);
+  /** The played bout whose protocol is open over its details. */
+  const [journalKey, setJournalKey] = useState<BoutKey | null>(null);
   const [failed, setFailed] = useState(false);
   const [busy, setBusy] = useState(false);
   const inFlight = useRef(false);
@@ -51,6 +56,7 @@ export function OperatorPanels({ view, send }: { view: OperatorView; send: Send 
     dialogClosedAt.current = performance.now();
     setAsking(null);
     setDetailsKey(null);
+    setJournalKey(null);
   }, []);
 
   const run = useCallback(
@@ -127,6 +133,11 @@ export function OperatorPanels({ view, send }: { view: OperatorView; send: Send 
         <DivisionList rows={view.divisions} onPick={pickDivision} />
 
         <section className="op-panel op-centre">
+          {/* Printing: the call sheet of the mat's queue, and the selected category's bracket. */}
+          <div className="pr-tools">
+            <CallSheetButton />
+            {division && bracket && <PrintBracketButton label={division.label} bracket={bracket} />}
+          </div>
           {division ? (
             <>
               <div className="op-centre-head">
@@ -184,7 +195,7 @@ export function OperatorPanels({ view, send }: { view: OperatorView; send: Send 
         </Dialog>
       )}
 
-      {details && (
+      {details && !journalKey && (
         <Dialog
           title={t("operator.details.title", { number: details.number ?? "", stage: stageOf(details) })}
           onClose={closeDialog}
@@ -203,6 +214,7 @@ export function OperatorPanels({ view, send }: { view: OperatorView; send: Send 
                     },
                   },
                 ]),
+            { label: t("print.protocol.button"), onClick: () => setJournalKey(details.key) },
           ]}
         >
           <div className="op-details">
@@ -222,6 +234,10 @@ export function OperatorPanels({ view, send }: { view: OperatorView; send: Send 
             </div>
           </div>
         </Dialog>
+      )}
+
+      {details && journalKey && division && (
+        <BoutJournal division={division.id} boutKey={journalKey} onClose={() => setJournalKey(null)} />
       )}
     </div>
   );

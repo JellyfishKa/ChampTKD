@@ -42,7 +42,7 @@ export function useStageText(): (stage: StageView) => string {
     t(`board.stage.${stage.kind}`, stage.kind === "fraction" ? { denominator: stage.denominator } : {});
 }
 
-function placeMark(place: Place, t: (key: string) => string): string {
+export function placeMark(place: Place, t: (key: string) => string): string {
   if (place === "SharedThird") return roman(3);
   if (place === "Eliminated") return t("operator.bracket.eliminated");
   if (place === "Withdrawn") return t("operator.bracket.withdrawn");

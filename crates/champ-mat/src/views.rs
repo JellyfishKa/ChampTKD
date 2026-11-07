@@ -1312,3 +1312,522 @@ fn leader_rows(list: &ScoredList, roster: &Roster) -> Vec<LeaderRow> {
         })
         .collect()
 }
+
+// ---- the call sheet ----
+
+/// Which way a pair's empty place is filled from a bout.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SourceKind {
+    Winner,
+    /// The third-place bout takes the semifinals' losers.
+    Loser,
+}
+
+/// «победитель боя 45»: the bout a place of a pair comes from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BoutSource {
+    pub from: SourceKind,
+    pub number: u32,
+}
+
+/// A place of a pair on the sheet. With the `entrant` known, `source` says which bout sent him
+/// (the winner who advanced); with him unknown, it says which bout he is to come from. `None` in
+/// both: the first round, or a pair that does not exist yet.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CallSlot {
+    pub entrant: Option<EntrantLine>,
+    pub source: Option<BoutSource>,
+}
+
+/// A bout still to be fought. The sheet's columns for the colour and kit, who is there, the
+/// winner and the notes are blank paper: the judges fill them in.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CallPair {
+    pub key: BoutKey,
+    /// The bout's number once its pair is complete.
+    pub number: Option<u32>,
+    pub position: Option<BoutPositionView>,
+    pub red: CallSlot,
+    pub blue: CallSlot,
+    pub on_board: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CallCategory {
+    pub division: DivisionId,
+    pub label: String,
+    pub pairs: Vec<CallPair>,
+}
+
+/// The mat's queue for the judges at the participants' area: the bouts not yet won, by category in
+/// the order of the divisions and by bout number within a category (bouts with no number yet, whose
+/// pair is not complete, after those with one). Red is the upper entrant of every pair.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CallSheetView {
+    pub tournament: String,
+    pub mat: Option<u16>,
+    pub categories: Vec<CallCategory>,
+    /// Pairs of the queue left off the sheet by its limit.
+    pub more: u32,
+}
+
+// ---- the protocol of a bout ----
+
+/// How much of the journal could be read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(
+    tag = "state",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum ProtocolStatus {
+    Whole,
+    /// The file is damaged: the protocol is what stands before the damage, `records` of them.
+    Damaged {
+        records: u32,
+    },
+    /// No journal of the bout: it was not played here, or its file is gone.
+    Missing,
+}
+
+/// Where in the bout a change was made. Tul-like bouts count attempts by their place in the
+/// meeting, whatever the box showed: 1 the meeting's own tuls, 2 the first tie-break, 3 the second.
+/// The box and the tracker count a tie-break after an early stop differently (the box's round 3
+/// against the tracker's 2), so the engine's round is never printed for them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum ProtocolPeriod {
+    /// A round of sparring, or a fight of a team match.
+    Round { round_kind: RoundKind, round: u8 },
+    /// `stage` is the tul of the attempt (1 or 2) in a tul, `None` in a traditional run.
+    Attempt { attempt: u8, stage: Option<u8> },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum ProtocolChange {
+    /// A judge's points (tenths in a tul-like mode).
+    Points {
+        side: Side,
+        judge: u8,
+        from: u8,
+        to: u8,
+    },
+    Remarks {
+        side: Side,
+        from: u8,
+        to: u8,
+    },
+    Warnings {
+        side: Side,
+        from: u8,
+        to: u8,
+    },
+    /// The round went on to an extra round or the first technical action. A change of the round's
+    /// number is no line: the period of each line says it.
+    RoundKind {
+        from: RoundKind,
+        to: RoundKind,
+    },
+    Team {
+        from: Option<TeamTally>,
+        to: Option<TeamTally>,
+    },
+}
+
+/// Who, when and how much: one change of the score, with both sides' totals after it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProtocolLine {
+    pub seq: u64,
+    /// Milliseconds since the Unix epoch: the window writes the time of day.
+    pub at: i64,
+    /// The box's clock in the countdown modes.
+    pub time: Option<String>,
+    pub period: ProtocolPeriod,
+    pub change: ProtocolChange,
+    pub red_total: i16,
+    pub blue_total: i16,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProtocolOutcome {
+    pub winner: Side,
+    pub by: WinBy,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProtocolView {
+    pub division: DivisionId,
+    pub key: BoutKey,
+    pub number: u32,
+    pub category: String,
+    pub status: ProtocolStatus,
+    pub mode: Option<Mode>,
+    pub red: Option<PersonLine>,
+    pub blue: Option<PersonLine>,
+    pub lines: Vec<ProtocolLine>,
+    /// What the operator confirmed; `None` while none stands.
+    pub outcome: Option<ProtocolOutcome>,
+    /// What the rules layer reads from the cards, next to the operator's word.
+    pub rules_winner: Option<Side>,
+}
+
+impl MatSession {
+    /// The whole queue of the mat.
+    pub fn call_sheet(&self) -> CallSheetView {
+        self.call_sheet_first(None)
+    }
+
+    /// The first `limit` pairs of the queue («Сколько пар на листе»); `None` for all of them.
+    pub fn call_sheet_first(&self, limit: Option<usize>) -> CallSheetView {
+        let data = self.view_data();
+        let on_board = self.on_board();
+        let mut categories = Vec::new();
+        let mut left = limit.unwrap_or(usize::MAX);
+        let mut more = 0usize;
+        for cached in &data.divisions {
+            let Some(bracket) = &cached.bracket else {
+                continue;
+            };
+            let roster = data.roster(&cached.division);
+            let mut pairs = call_pairs(bracket, &roster, |key| {
+                on_board == Some((cached.division.id, key))
+            });
+            more += pairs.len().saturating_sub(left);
+            pairs.truncate(left);
+            left -= pairs.len();
+            if !pairs.is_empty() {
+                categories.push(CallCategory {
+                    division: cached.division.id,
+                    label: category_label(&cached.division, self.lang()),
+                    pairs,
+                });
+            }
+        }
+        CallSheetView {
+            tournament: data.name.clone(),
+            mat: self.mat(),
+            categories,
+            more: u32::try_from(more).unwrap_or(u32::MAX),
+        }
+    }
+
+    /// The protocol of a bout from its journal: the one held in memory while the bout is on the
+    /// board or its file is behind, else the newest file of the bout. A file that does not read to
+    /// its end gives what stands before the damage, and says so.
+    pub fn bout_protocol(
+        &self,
+        division: DivisionId,
+        key: BoutKey,
+    ) -> Result<ProtocolView, crate::MatError> {
+        let data = self.view_data();
+        let no_bout = champ_core::BracketError::NoSuchBout(key);
+        let cached = data.division(division).ok_or(no_bout.clone())?;
+        let bracket = cached.bracket.as_ref().ok_or(no_bout)?;
+        let number = bracket.bout(key)?.number;
+        let (journal, status) = match self.bout_journal(division, key, number) {
+            Some(crate::session::FoundJournal::Held(journal)) => {
+                (Some(journal.clone()), ProtocolStatus::Whole)
+            }
+            Some(crate::session::FoundJournal::File(path)) => read_for_protocol(&path),
+            None => (None, ProtocolStatus::Missing),
+        };
+        let roster = data.roster(&cached.division);
+        let (red, blue) = bracket.bout_entrants(key).unwrap_or((None, None));
+        let setup = journal.as_ref().and_then(Journal::setup);
+        let side_line = |side: Side, entrant: Option<DivisionEntryId>| match setup {
+            Some(setup) => {
+                let who = participant(setup, side);
+                Some(PersonLine {
+                    name: who.name,
+                    club: who.club,
+                })
+            }
+            None => entrant.map(|id| person(&roster, id)),
+        };
+        let protocol = journal.as_ref().map(Journal::protocol);
+        Ok(ProtocolView {
+            division,
+            key,
+            number,
+            category: category_label(&cached.division, self.lang()),
+            status,
+            mode: setup.map(|s| s.mode),
+            red: side_line(Side::Red, red),
+            blue: side_line(Side::Blue, blue),
+            lines: journal
+                .as_ref()
+                .zip(protocol.as_ref())
+                .map(|(j, p)| protocol_lines(j, p))
+                .unwrap_or_default(),
+            outcome: protocol
+                .as_ref()
+                .zip(setup)
+                .and_then(|(p, setup)| p.outcome.map(|o| (o, setup)))
+                .map(|((winner, by), setup)| ProtocolOutcome {
+                    winner,
+                    by,
+                    name: participant(setup, winner).name,
+                }),
+            rules_winner: journal
+                .as_ref()
+                .zip(setup)
+                .and_then(|(j, setup)| rules_winner(setup.mode, j))
+                .map(|o| o.winner),
+        })
+    }
+}
+
+/// The journal in a file as far as it reads: before its first damage, and cut back to the
+/// records that replay. A torn tail is no damage: the box's power went.
+fn read_for_protocol(path: &std::path::Path) -> (Option<Journal>, ProtocolStatus) {
+    let Ok((records, damage)) = champ_store::bout_journal::read_until_damage(path) else {
+        return (None, ProtocolStatus::Missing);
+    };
+    let read = records.len();
+    let journal = crate::recovery::valid_prefix(records);
+    let kept = journal.records().len();
+    let status = if damage.is_some() || kept < read {
+        ProtocolStatus::Damaged {
+            records: u32::try_from(kept).unwrap_or(u32::MAX),
+        }
+    } else {
+        ProtocolStatus::Whole
+    };
+    (Some(journal), status)
+}
+
+/// The scoring changes of the journal's protocol rows, one line each. A tul-like journal gets
+/// the attempt's place in the meeting for each row (the rules layer read up to that row), never
+/// the engine's round; the board's first look at the start tenths is no change.
+fn protocol_lines(journal: &Journal, protocol: &champ_bout::Protocol) -> Vec<ProtocolLine> {
+    let Some(setup) = &protocol.setup else {
+        return Vec::new();
+    };
+    let tul_like = setup.mode.is_tul_like();
+    let snapshots: Vec<(u64, BoutState)> = journal
+        .records()
+        .iter()
+        .filter_map(|r| match &r.body {
+            champ_bout::RecordBody::Snapshot { state, .. } => Some((r.seq, state.clone())),
+            _ => None,
+        })
+        .collect();
+    let first = protocol.rows.first().map(|r| r.seq);
+    let mut lines = Vec::new();
+    for row in &protocol.rows {
+        let period = if tul_like {
+            let upto: Vec<BoutState> = snapshots
+                .iter()
+                .take_while(|(seq, _)| *seq <= row.seq)
+                .map(|(_, s)| s.clone())
+                .collect();
+            let attempt = champ_bout::derive_tul(setup, &upto).attempts.len().max(1);
+            let stage = (setup.mode != Mode::TraditionalSparring)
+                .then(|| tul_stage(row.time))
+                .filter(|&stage| stage != 0);
+            ProtocolPeriod::Attempt {
+                attempt: u8::try_from(attempt).unwrap_or(u8::MAX),
+                stage,
+            }
+        } else {
+            ProtocolPeriod::Round {
+                round_kind: row.round_kind,
+                round: row.round,
+            }
+        };
+        for change in &row.changes {
+            let change = match *change {
+                champ_bout::Change::Points {
+                    side,
+                    judge,
+                    from,
+                    to,
+                } => {
+                    if Some(row.seq) == first && tul_like && to == TUL_START_TENTHS {
+                        continue;
+                    }
+                    ProtocolChange::Points {
+                        side,
+                        judge: judge.number(),
+                        from,
+                        to,
+                    }
+                }
+                champ_bout::Change::Remarks { side, from, to } => {
+                    ProtocolChange::Remarks { side, from, to }
+                }
+                champ_bout::Change::Warnings { side, from, to } => {
+                    ProtocolChange::Warnings { side, from, to }
+                }
+                champ_bout::Change::RoundKind { from, to } if !tul_like => {
+                    ProtocolChange::RoundKind { from, to }
+                }
+                champ_bout::Change::Team { from, to } => ProtocolChange::Team { from, to },
+                _ => continue,
+            };
+            lines.push(ProtocolLine {
+                seq: row.seq,
+                at: row.at.0,
+                time: (!tul_like).then(|| clock(row.time)),
+                period,
+                change,
+                red_total: row.red_total,
+                blue_total: row.blue_total,
+            });
+        }
+    }
+    lines
+}
+
+/// The pairs of a bracket not yet won, in the order of the sheet. A bye has no bout and is left
+/// out.
+fn call_pairs(b: &Bracket, roster: &Roster, on_board: impl Fn(BoutKey) -> bool) -> Vec<CallPair> {
+    // The bout for third place is fought before the final.
+    let mains = |rounds: std::ops::RangeInclusive<u8>| {
+        rounds.rev().flat_map(|round| {
+            (0..1u32 << (round - 1)).map(move |pair| BoutKey::Main { round, pair })
+        })
+    };
+    let keys = mains(2..=b.depth)
+        .chain(b.third_place.as_ref().map(|_| BoutKey::ThirdPlace))
+        .chain(mains(1..=1));
+    let mut pairs: Vec<CallPair> = keys
+        .filter(|&key| b.bout_position(key).is_ok())
+        .filter(|&key| b.bouts.get(&key).is_none_or(|bout| bout.winner.is_none()))
+        .map(|key| {
+            let (red, blue) = b.bout_entrants(key).unwrap_or((None, None));
+            let [from_red, from_blue] = feeders(b, key);
+            let slot = |who: Option<DivisionEntryId>, source: Option<BoutSource>| CallSlot {
+                entrant: who.map(|id| entrant(roster, id)),
+                source,
+            };
+            CallPair {
+                key,
+                number: b.bouts.get(&key).map(|bout| bout.number),
+                position: b.bout_position(key).ok().map(position_view),
+                red: slot(red, from_red),
+                blue: slot(blue, from_blue),
+                on_board: on_board(key),
+            }
+        })
+        .collect();
+    // Numbered bouts by number, the rest after them in the tree's order (the sort is stable).
+    pairs.sort_by_key(|p| p.number.unwrap_or(u32::MAX));
+    pairs
+}
+
+/// The bouts that send an entrant to each place of a pair: the winners of the two pairs before
+/// it, the losers of the semifinals for the third place. `None` for the first round, for a feeder
+/// that is a bye, and for a feeder not numbered yet.
+fn feeders(b: &Bracket, key: BoutKey) -> [Option<BoutSource>; 2] {
+    let (round, pairs, from) = match key {
+        BoutKey::Main { round, pair } if round < b.depth => {
+            (round + 1, [2 * pair, 2 * pair + 1], SourceKind::Winner)
+        }
+        BoutKey::ThirdPlace if b.depth >= 2 => (2, [0, 1], SourceKind::Loser),
+        _ => return [None, None],
+    };
+    pairs.map(|pair| {
+        let feeder = BoutKey::Main { round, pair };
+        b.bouts.get(&feeder).map(|bout| BoutSource {
+            from,
+            number: bout.number,
+        })
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    //! The protocol's numbering of a tul tie-break, from journals made of frames. Invented.
+
+    use champ_bout::{UnixMillis, ROUND_PRESETS};
+
+    use super::*;
+
+    fn tul_setup() -> BoutSetup {
+        BoutSetup::sparring(ROUND_PRESETS[0])
+            .with_mode(Mode::Tul)
+            .with_tuls(2)
+    }
+
+    /// A tul board: `stage` on the timer, `round` as the box counts it.
+    fn board(stage: u8, round: u8, red: [u8; 5], blue: [u8; 5]) -> BoutState {
+        let mut s = BoutState::blank(Mode::Tul);
+        s.timer = ClockTime {
+            minutes: 0,
+            seconds: stage,
+        };
+        s.round = round;
+        s.red.points = red;
+        s.blue.points = blue;
+        s
+    }
+
+    /// The attempt of each line of the protocol, one per distinct row.
+    fn attempts_of(states: &[BoutState]) -> Vec<u8> {
+        let mut journal = Journal::new();
+        journal.record_setup(UnixMillis(1), tul_setup());
+        for (i, s) in states.iter().enumerate() {
+            journal.record_snapshot(UnixMillis(2 + i as i64), s.clone());
+        }
+        let lines = protocol_lines(&journal, &journal.protocol());
+        let mut seen: Vec<(u64, u8)> = Vec::new();
+        for line in &lines {
+            let ProtocolPeriod::Attempt { attempt, .. } = line.period else {
+                panic!("a tul line has an attempt, got {:?}", line.period);
+            };
+            if seen.last().is_none_or(|&(seq, _)| seq != line.seq) {
+                seen.push((line.seq, attempt));
+            }
+        }
+        seen.into_iter().map(|(_, attempt)| attempt).collect()
+    }
+
+    #[test]
+    fn a_tie_break_is_attempt_two_in_the_boxs_round_three() {
+        let tie = [200, 200, 200, 200, 0];
+        let states = [
+            board(1, 1, [100; 5], [100; 5]),
+            board(2, 2, [100; 5], [100; 5]),
+            board(3, 2, tie, tie),
+            board(1, 3, [100; 5], [90; 5]),
+            board(3, 3, [100, 100, 100, 100, 0], [90, 90, 90, 90, 0]),
+        ];
+        let attempts = attempts_of(&states);
+        assert_eq!(attempts.first(), Some(&1));
+        assert_eq!(attempts.last(), Some(&2));
+    }
+
+    #[test]
+    fn a_tie_break_after_an_early_stop_is_attempt_two_in_the_boxs_round_two() {
+        let tied = [100, 100, 100, 100, 0];
+        let states = [
+            board(1, 1, [100; 5], [100; 5]),
+            board(3, 1, tied, tied),
+            board(2, 2, [98; 5], [100; 5]),
+            board(3, 2, [98, 98, 98, 98, 0], tied),
+        ];
+        let attempts = attempts_of(&states);
+        assert_eq!(attempts.first(), Some(&1));
+        assert_eq!(attempts.last(), Some(&2));
+    }
+}
