@@ -1,0 +1,189 @@
+{
+  "banner": null,
+  "bout": {
+    "board": {
+      "blue": {
+        "cells": [
+          0,
+          1,
+          0,
+          0,
+          null
+        ],
+        "club": "Северная обл.",
+        "name": "Северные ветры",
+        "remarks": 0,
+        "total": null,
+        "warnings": 0
+      },
+      "fight": 3,
+      "fights": [
+        {
+          "differences": [
+            2,
+            0,
+            1,
+            0
+          ],
+          "fight": 1,
+          "votes": {
+            "blue": 0,
+            "draw": 2,
+            "red": 2
+          },
+          "winner": "Red"
+        },
+        {
+          "differences": [
+            -1,
+            0,
+            -2,
+            1
+          ],
+          "fight": 2,
+          "votes": {
+            "blue": 2,
+            "draw": 1,
+            "red": 1
+          },
+          "winner": "Blue"
+        }
+      ],
+      "header": {
+        "category": "Мужчины, 14-15 лет",
+        "mat": 3,
+        "position": {
+          "count": 1,
+          "index": 1,
+          "stage": {
+            "kind": "final"
+          }
+        }
+      },
+      "inBreak": false,
+      "paused": false,
+      "red": {
+        "cells": [
+          1,
+          0,
+          0,
+          0,
+          null
+        ],
+        "club": "Южный край",
+        "name": "Южные огни",
+        "remarks": 0,
+        "total": null,
+        "warnings": 0
+      },
+      "screen": "teamSparring",
+      "tally": {
+        "blue": 2,
+        "draws": 0,
+        "red": 4
+      },
+      "time": "1:00",
+      "winner": null
+    },
+    "division": 6,
+    "key": {
+      "Main": {
+        "pair": 0,
+        "round": 1
+      }
+    },
+    "number": 1,
+    "onBoard": true,
+    "phase": "running"
+  },
+  "canUndo": true,
+  "device": {
+    "kind": "Hardware",
+    "link": {
+      "Connected": {
+        "port": "COM3"
+      }
+    }
+  },
+  "divisions": [
+    {
+      "bouts": 1,
+      "id": 6,
+      "label": "Мужчины, 14-15 лет, Спарринг",
+      "onBoard": true,
+      "played": 0,
+      "scored": false,
+      "selected": true,
+      "state": "Drawn"
+    }
+  ],
+  "hints": [],
+  "primaryAction": {
+    "action": "none"
+  },
+  "prompts": [
+    {
+      "id": 2,
+      "prompt": {
+        "TeamTallyDiffersFromDevice": {
+          "computed": {
+            "blue": 2,
+            "draws": 3,
+            "red": 3
+          },
+          "device": {
+            "blue": 2,
+            "draws": 0,
+            "red": 4
+          }
+        }
+      }
+    }
+  ],
+  "ruleTimers": {
+    "active": null,
+    "medicalLeft": {
+      "blue": 180,
+      "red": 180
+    }
+  },
+  "selectedDivision": {
+    "bracket": {
+      "places": [],
+      "rounds": [
+        [
+          {
+            "blue": {
+              "club": "Северная обл.",
+              "name": "Северные ветры"
+            },
+            "key": {
+              "Main": {
+                "pair": 0,
+                "round": 1
+              }
+            },
+            "number": 1,
+            "position": {
+              "count": 1,
+              "index": 1,
+              "stage": {
+                "kind": "final"
+              }
+            },
+            "red": {
+              "club": "Южный край",
+              "name": "Южные огни"
+            },
+            "state": "onBoard",
+            "winner": null
+          }
+        ]
+      ],
+      "thirdPlace": null
+    },
+    "id": 6,
+    "label": "Мужчины, 14-15 лет, Спарринг",
+    "scored": null
+  }
+}

@@ -1,0 +1,52 @@
+{
+  "blue": {
+    "cells": [
+      99,
+      99,
+      98,
+      97,
+      96
+    ],
+    "club": "Северная обл.",
+    "name": "Выдумкин Арсений",
+    "remarks": 0,
+    "total": 489,
+    "warnings": 0
+  },
+  "header": {
+    "category": "Мужчины, 14-15 лет",
+    "mat": 3,
+    "position": {
+      "count": 1,
+      "index": 1,
+      "stage": {
+        "kind": "final"
+      }
+    }
+  },
+  "red": {
+    "cells": [
+      97,
+      98,
+      96,
+      99,
+      95
+    ],
+    "club": "Южный край",
+    "name": "Примеров Глеб",
+    "remarks": 0,
+    "total": 485,
+    "warnings": 0
+  },
+  "screen": "tul",
+  "stage": {
+    "attempt": 1,
+    "stage": "firstTul",
+    "tieBreak": false,
+    "tuls": 2
+  },
+  "team": false,
+  "tulName": "До-сан",
+  "votes": null,
+  "winner": null
+}

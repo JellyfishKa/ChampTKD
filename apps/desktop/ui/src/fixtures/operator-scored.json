@@ -1,0 +1,95 @@
+{
+  "banner": null,
+  "bout": null,
+  "canUndo": false,
+  "device": {
+    "kind": "Hardware",
+    "link": {
+      "Connected": {
+        "port": "COM3"
+      }
+    }
+  },
+  "divisions": [
+    {
+      "bouts": 0,
+      "id": 8,
+      "label": "Мужчины, 14-15 лет, Силомер",
+      "onBoard": false,
+      "played": 0,
+      "scored": true,
+      "selected": true,
+      "state": "Running"
+    }
+  ],
+  "hints": [],
+  "primaryAction": {
+    "action": "none"
+  },
+  "prompts": [],
+  "ruleTimers": {
+    "active": null,
+    "medicalLeft": {
+      "blue": 180,
+      "red": 180
+    }
+  },
+  "selectedDivision": {
+    "bracket": null,
+    "id": 8,
+    "label": "Мужчины, 14-15 лет, Силомер",
+    "scored": {
+      "rerounds": [],
+      "rows": [
+        {
+          "club": "Северная обл.",
+          "eliminated": false,
+          "finished": false,
+          "inReround": false,
+          "name": "Выдумкин Арсений",
+          "rank": 1,
+          "strikesDone": 2,
+          "strikesTotal": 3,
+          "total": 255,
+          "withdrawn": false
+        },
+        {
+          "club": "Южный край",
+          "eliminated": false,
+          "finished": false,
+          "inReround": false,
+          "name": "Примеров Глеб",
+          "rank": 2,
+          "strikesDone": 1,
+          "strikesTotal": 3,
+          "total": 140,
+          "withdrawn": false
+        },
+        {
+          "club": "Озёрная обл.",
+          "eliminated": false,
+          "finished": false,
+          "inReround": false,
+          "name": "Сочинёнов Тимур",
+          "rank": null,
+          "strikesDone": 0,
+          "strikesTotal": 3,
+          "total": 0,
+          "withdrawn": false
+        },
+        {
+          "club": "Горный край",
+          "eliminated": false,
+          "finished": false,
+          "inReround": false,
+          "name": "Небывалов Илья",
+          "rank": null,
+          "strikesDone": 0,
+          "strikesTotal": 3,
+          "total": 0,
+          "withdrawn": false
+        }
+      ]
+    }
+  }
+}

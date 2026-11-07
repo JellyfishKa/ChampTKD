@@ -280,6 +280,8 @@ pub struct MatSession {
     /// Bouts off the board whose result is saved and whose journal file is behind: written when
     /// the disk is back.
     behind: Vec<OnBoard>,
+    /// The mat's number in the board's header, set by the shell.
+    mat: Option<u16>,
 }
 
 impl MatSession {
@@ -331,6 +333,7 @@ impl MatSession {
             link_lost: false,
             restarted: None,
             behind: Vec::new(),
+            mat: None,
         };
         session.complete_journals(now)?;
         session.last_confirmed = session.recover_last_confirmed()?;
@@ -409,6 +412,57 @@ impl MatSession {
 
     pub fn device(&self) -> &DeviceSlot {
         &self.slot
+    }
+
+    /// The mat's number on the board's header; `None` shows none.
+    pub fn set_mat(&mut self, mat: Option<u16>) {
+        self.mat = mat;
+    }
+
+    pub(crate) fn mat(&self) -> Option<u16> {
+        self.mat
+    }
+
+    pub(crate) fn lang(&self) -> Lang {
+        self.lang
+    }
+
+    /// False while the box still shows the last bout: its frames are not the bout on the board's.
+    pub(crate) fn gate_open(&self) -> bool {
+        self.board.as_ref().is_some_and(|b| b.gate_open)
+    }
+
+    /// The tul chosen for pass `pass_no` of the selected bout.
+    pub(crate) fn chosen_tul(&self, pass_no: u8) -> Option<&TulName> {
+        self.chosen_tuls
+            .iter()
+            .find(|t| t.pass_no == pass_no)
+            .map(|t| &t.tul)
+    }
+
+    /// The board before the box's power went, while nobody has taken over.
+    pub(crate) fn restarted_board(&self) -> Option<&BoutState> {
+        self.restarted.as_ref().map(|(state, _)| state)
+    }
+
+    /// Something was played on the bout on the board: it cannot be left without its result.
+    pub(crate) fn bout_played(&self) -> bool {
+        self.board.as_ref().is_some_and(OnBoard::played)
+    }
+
+    /// `UndoResult` has something to take back.
+    pub(crate) fn can_undo(&self) -> bool {
+        self.last_confirmed.is_some() || self.bout_played()
+    }
+
+    /// The bout `SelectDivision` picks next: the pending one with the lowest number.
+    pub(crate) fn next_bout_in(&self, division: DivisionId) -> Option<BoutKey> {
+        self.next_bout_of(division).ok().flatten()
+    }
+
+    /// The setup a bout would be shown with, for the operator's preview of the selected bout.
+    pub(crate) fn setup_of(&self, division: DivisionId, key: BoutKey) -> Option<BoutSetup> {
+        self.build_setup(division, key).ok()
     }
 
     // ---- commands ----

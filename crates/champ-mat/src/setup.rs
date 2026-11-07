@@ -54,6 +54,16 @@ fn rule_set(d: &Division) -> RuleSet {
 
 /// `d.name` when set, else built from sex, age, qualification, weight and discipline.
 pub fn category_label(d: &Division, lang: Lang) -> String {
+    label(d, lang, true)
+}
+
+/// The category on the hall's board: `d.name` when set, else as `category_label` without the
+/// discipline, which the spectators see for themselves (spec 7).
+pub fn board_category(d: &Division, lang: Lang) -> String {
+    label(d, lang, false)
+}
+
+fn label(d: &Division, lang: Lang, with_discipline: bool) -> String {
     if let Some(name) = &d.name {
         return name.clone();
     }
@@ -70,7 +80,9 @@ pub fn category_label(d: &Division, lang: Lang) -> String {
     if let Some(weight) = &d.weight {
         parts.push(weight_text(weight, lang));
     }
-    parts.push(discipline_text(d.discipline, lang).to_string());
+    if with_discipline {
+        parts.push(discipline_text(d.discipline, lang).to_string());
+    }
     parts.retain(|p| !p.is_empty());
     parts.join(", ")
 }
@@ -444,6 +456,17 @@ mod tests {
         let d = sparring(&[1, 2]);
         assert_eq!(category_label(&d, Lang::Ru), "Cadets");
         assert_eq!(final_setup(&d).unwrap().category, "Cadets");
+    }
+
+    #[test]
+    fn board_category_has_no_discipline() {
+        let mut d = sparring(&[1, 2]);
+        assert_eq!(board_category(&d, Lang::Ru), "Cadets");
+        d.name = None;
+        assert_eq!(
+            board_category(&d, Lang::Ru),
+            "Мужчины, 12-13 лет, 30-35,5 кг"
+        );
     }
 
     #[test]

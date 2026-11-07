@@ -1,0 +1,25 @@
+{
+  "next": {
+    "blue": {
+      "club": "Южный край",
+      "name": "Примеров Глеб"
+    },
+    "header": {
+      "category": "Мужчины, 14-15 лет",
+      "mat": 3,
+      "position": {
+        "count": 2,
+        "index": 1,
+        "stage": {
+          "kind": "semifinal"
+        }
+      }
+    },
+    "red": {
+      "club": "Горный край",
+      "name": "Небывалов Илья"
+    }
+  },
+  "screen": "waiting",
+  "tournament": "Кубок Вымышленного края"
+}

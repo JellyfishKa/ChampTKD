@@ -139,26 +139,46 @@ fn sparring_results(
         push_attempt(b, key, j, Some(outcome), &mut seq, &mut steps)?;
         return Ok(steps);
     };
-    let states = j.snapshots();
-    let cuts: Vec<Journal> = period_ends(&states)
-        .into_iter()
-        .map(|end| journal_until(j, &states[..end]))
-        .collect();
-    for (index, period) in cuts.iter().enumerate().take(won_in) {
-        let tied = period.derived().is_some_and(|d| decide(d.votes).is_none());
-        if !tied {
-            let decided = Outcome {
-                winner: outcome.winner,
-                by: PERIOD_GROUNDS[index],
-            };
-            push_attempt(b, key, period, Some(decided), &mut seq, &mut steps)?;
-            return Ok(steps);
-        }
+    let cuts = period_cuts(j);
+    let decided = first_decided(&cuts, won_in);
+    for period in cuts.iter().take(decided.unwrap_or(won_in)) {
         push_attempt(b, key, period, None, &mut seq, &mut steps)?;
+    }
+    if let Some(index) = decided {
+        let decided = Outcome {
+            winner: outcome.winner,
+            by: PERIOD_GROUNDS[index],
+        };
+        push_attempt(b, key, &cuts[index], Some(decided), &mut seq, &mut steps)?;
+        return Ok(steps);
     }
     let last = cuts.get(won_in).unwrap_or(j);
     push_attempt(b, key, last, Some(outcome), &mut seq, &mut steps)?;
     Ok(steps)
+}
+
+/// The journal cut at the end of each period the bout went on from.
+fn period_cuts(j: &Journal) -> Vec<Journal> {
+    let states = j.snapshots();
+    period_ends(&states)
+        .into_iter()
+        .map(|end| journal_until(j, &states[..end]))
+        .collect()
+}
+
+/// The first period before `won_in` that the rules layer does not read as a tie.
+fn first_decided(cuts: &[Journal], won_in: usize) -> Option<usize> {
+    cuts.iter()
+        .take(won_in)
+        .position(|period| !period.derived().is_some_and(|d| decide(d.votes).is_none()))
+}
+
+/// The ground a sparring result confirmed as `by` is stored with, when it is not `by`: an earlier
+/// period that the rules layer decides ends the bout there, with that period's own ground. The
+/// confirmation screen says so.
+pub(crate) fn ground_changed(j: &Journal, by: WinBy) -> Option<WinBy> {
+    let won_in = period_of(by)?;
+    first_decided(&period_cuts(j), won_in).map(|index| PERIOD_GROUNDS[index])
 }
 
 /// The next attempt, from `journal`: the winner's, or a tie for `None`.
