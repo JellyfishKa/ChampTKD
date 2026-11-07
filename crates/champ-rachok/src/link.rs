@@ -1,0 +1,1110 @@
+//! The reader thread: finds the device among the FTDI ports, reads it, says when the link comes and
+//! goes. Spec 6.2. Everything the device says goes through `Parser` and `Tracker`.
+
+use std::io;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
+
+use champ_bout::{BoutSetup, DeviceEvent, DeviceInfo, DeviceKind, DeviceRaw, LinkEvent};
+
+use crate::outgoing::setup_frame;
+use crate::parser::{Frame, Parser};
+use crate::queue::EventQueue;
+use crate::tracker::Tracker;
+
+pub const FTDI_USB_IDS: [(u16, u16); 5] = [
+    (0x0403, 0x6001),
+    (0x0403, 0x6010),
+    (0x0403, 0x6011),
+    (0x0403, 0x6014),
+    (0x0403, 0x6015),
+];
+/// Between tries to open the ports; the last repeats.
+pub const BACKOFF_MS: [u64; 4] = [250, 500, 1_000, 2_000];
+pub const READ_TIMEOUT_MS: u64 = 20;
+/// While a timer runs frames come twice a second (03-sparring-2). No frame for this long is a lost link.
+pub const SILENCE_LOST_MS: u64 = 3_000;
+/// Longer than any pause inside a send in the recordings, which is what a test holds it to, and far
+/// shorter than the half second between sends. Bytes the parser still holds after this are no frame.
+pub const LINE_QUIET_MS: u64 = 250;
+
+const READ_BUFFER: usize = 1024;
+pub(crate) const DEVICE_NAME: &str = "Рачок";
+
+pub trait Port: Send {
+    /// `Ok(0)` or `TimedOut`: nothing yet. Any other error: the port is gone.
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize>;
+    fn write_all(&mut self, bytes: &[u8]) -> io::Result<()>;
+}
+
+pub trait Ports: Send {
+    /// FTDI VID:PID only.
+    fn candidates(&self) -> Vec<String>;
+    fn open(&self, name: &str) -> io::Result<Box<dyn Port>>;
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LinkStatus {
+    Searching,
+    PortOpenSilent { port: String },
+    Connected { port: String },
+}
+
+/// Says when silence means a lost link. `Tracker::expects_traffic` cannot be asked at the moment of
+/// silence: `Tracker::tick` reads a stopped blink as a stopped timer after `BLINK_WINDOW_MS`, so past
+/// that it is false on any silence. What counts is whether traffic was due when the last frame came.
+/// A real stop goes on with `B2 B3` about once a second, and that frame clears the promise. The
+/// recordings hold this to one `Lost`, at the power cycle in 04-tul-2.
+#[derive(Debug, Clone, Copy)]
+pub struct SilenceWatch {
+    last_frame_ms: u64,
+    traffic_due: bool,
+}
+
+impl SilenceWatch {
+    /// A state resumed from the journal promises traffic until a frame says otherwise.
+    pub fn new(now_ms: u64, tracker: &Tracker) -> SilenceWatch {
+        SilenceWatch {
+            last_frame_ms: now_ms,
+            traffic_due: tracker.expects_traffic(),
+        }
+    }
+
+    /// Any frame but `Frame::Unknown`: noise is no sign of the device.
+    pub fn on_frame(&mut self, now_ms: u64, tracker: &Tracker) {
+        *self = SilenceWatch::new(now_ms, tracker);
+    }
+
+    pub fn is_silent(&self, now_ms: u64) -> bool {
+        self.traffic_due && now_ms.saturating_sub(self.last_frame_ms) >= SILENCE_LOST_MS
+    }
+}
+
+/// What the device object and the thread both touch. The lock is held for short steps only, never
+/// across a read or a write, so `command` and `link_status` do not wait on the line.
+#[derive(Debug)]
+pub(crate) struct Shared {
+    pub(crate) tracker: Tracker,
+    pub(crate) status: LinkStatus,
+    pub(crate) setup: Option<BoutSetup>,
+    /// The port the stored setup went to.
+    pub(crate) written_to: Option<String>,
+}
+
+pub(crate) fn lock(shared: &Mutex<Shared>) -> MutexGuard<'_, Shared> {
+    shared.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+struct OpenPort {
+    name: String,
+    port: Box<dyn Port>,
+    /// Starts clean on every open.
+    parser: Parser,
+    last_bytes_ms: u64,
+    /// The parser has been told of the pause since the last bytes.
+    told_quiet: bool,
+    /// A short frame seen before this port has won, waiting for a second one.
+    held: Vec<Frame>,
+}
+
+pub(crate) struct Reader {
+    ports: Box<dyn Ports>,
+    queue: Arc<EventQueue>,
+    shared: Arc<Mutex<Shared>>,
+    stop: Arc<AtomicBool>,
+    began: Instant,
+    /// With `won`, the one entry is the device.
+    open: Vec<OpenPort>,
+    won: bool,
+    next_try_ms: u64,
+    tries: usize,
+    watch: SilenceWatch,
+    /// `Lost` is out and no `Connected` has followed.
+    lost_reported: bool,
+}
+
+impl Reader {
+    pub(crate) fn new(
+        ports: Box<dyn Ports>,
+        queue: Arc<EventQueue>,
+        shared: Arc<Mutex<Shared>>,
+        stop: Arc<AtomicBool>,
+    ) -> Reader {
+        let watch = SilenceWatch::new(0, &lock(&shared).tracker);
+        Reader {
+            ports,
+            queue,
+            shared,
+            stop,
+            began: Instant::now(),
+            open: Vec::new(),
+            won: false,
+            next_try_ms: 0,
+            tries: 0,
+            watch,
+            lost_reported: false,
+        }
+    }
+
+    pub(crate) fn run(mut self) {
+        while !self.stop.load(Ordering::Relaxed) {
+            self.open_when_due();
+            self.write_setup();
+            if self.open.is_empty() {
+                std::thread::sleep(Duration::from_millis(READ_TIMEOUT_MS));
+                self.tick();
+            }
+            self.read_all();
+            if self.watch.is_silent(self.now_ms()) && !self.lost_reported {
+                self.lost();
+            }
+        }
+    }
+
+    fn now_ms(&self) -> u64 {
+        u64::try_from(self.began.elapsed().as_millis()).unwrap_or(u64::MAX)
+    }
+
+    /// The whole candidate list each time, until a port has won: the device may be plugged in while a
+    /// stranger's adapter sits open and silent.
+    fn open_when_due(&mut self) {
+        let now = self.now_ms();
+        if self.won || now < self.next_try_ms {
+            return;
+        }
+        let mut opened = false;
+        for name in self.ports.candidates() {
+            if self.open.iter().any(|o| o.name == name) {
+                continue;
+            }
+            if let Ok(port) = self.ports.open(&name) {
+                self.open.push(OpenPort {
+                    name,
+                    port,
+                    parser: Parser::new(),
+                    last_bytes_ms: now,
+                    told_quiet: false,
+                    held: Vec::new(),
+                });
+                opened = true;
+            }
+        }
+        if opened {
+            lock(&self.shared).tracker.new_connection();
+        }
+        self.next_try_ms = now + BACKOFF_MS[self.tries.min(BACKOFF_MS.len() - 1)];
+        self.tries += 1;
+        self.update_status();
+    }
+
+    fn update_status(&self) {
+        let status = match self.open.first() {
+            None => LinkStatus::Searching,
+            Some(open) if self.won => LinkStatus::Connected {
+                port: open.name.clone(),
+            },
+            Some(open) => LinkStatus::PortOpenSilent {
+                port: open.name.clone(),
+            },
+        };
+        lock(&self.shared).status = status;
+    }
+
+    /// Between reads, as one `write_all`, when exactly one port is open or one has won. Never to a
+    /// device in a bout: a stored setup waits on a changed port until the device is quiet (07 section 5).
+    fn write_setup(&mut self) {
+        let [open] = self.open.as_mut_slice() else {
+            return;
+        };
+        let frame = {
+            let mut shared = lock(&self.shared);
+            let Some(setup) = &shared.setup else {
+                return;
+            };
+            if shared.written_to.as_deref() == Some(open.name.as_str())
+                || shared.tracker.bout_in_progress()
+            {
+                return;
+            }
+            let frame = setup_frame(setup);
+            shared.written_to = Some(open.name.clone());
+            frame
+        };
+        if open.port.write_all(&frame).is_err() {
+            lock(&self.shared).written_to = None;
+            self.port_failed(0);
+        }
+    }
+
+    fn read_all(&mut self) {
+        let mut buf = [0u8; READ_BUFFER];
+        let mut at = 0;
+        while at < self.open.len() {
+            match self.open[at].port.read(&mut buf) {
+                Ok(0) => self.nothing_read(at),
+                Ok(n) => {
+                    let now = self.now_ms();
+                    let open = &mut self.open[at];
+                    open.last_bytes_ms = now;
+                    open.told_quiet = false;
+                    let mut frames = Vec::new();
+                    open.parser.feed(&buf[..n], &mut frames);
+                    if self.take_frames(at, frames) {
+                        at = 0;
+                    }
+                }
+                Err(e)
+                    if matches!(
+                        e.kind(),
+                        io::ErrorKind::TimedOut | io::ErrorKind::Interrupted
+                    ) =>
+                {
+                    self.nothing_read(at);
+                }
+                Err(_) => {
+                    self.port_failed(at);
+                    continue;
+                }
+            }
+            at += 1;
+        }
+    }
+
+    fn nothing_read(&mut self, at: usize) {
+        let now = self.now_ms();
+        let open = &mut self.open[at];
+        if !open.told_quiet && now.saturating_sub(open.last_bytes_ms) >= LINE_QUIET_MS {
+            open.told_quiet = true;
+            let mut frames = Vec::new();
+            open.parser.line_quiet(&mut frames);
+            self.take_frames(at, frames);
+        }
+        self.tick();
+    }
+
+    fn tick(&mut self) {
+        let now = self.now_ms();
+        let mut events = Vec::new();
+        lock(&self.shared).tracker.tick(now, &mut events);
+        self.send(events);
+    }
+
+    /// Returns whether a port won here, which leaves it the only entry.
+    fn take_frames(&mut self, at: usize, frames: Vec<Frame>) -> bool {
+        let mut won_here = false;
+        let mut at = at;
+        for frame in frames {
+            if !self.won {
+                let held = &mut self.open[at].held;
+                match frame {
+                    // Before a win noise is a stranger's, not worth a journal.
+                    Frame::Unknown(_) => {
+                        held.clear();
+                        continue;
+                    }
+                    Frame::State(_) => {}
+                    // `B2 B3` is two bytes, and a stranger's stream holds them sooner or later. Two with
+                    // no noise between are the device; a `B0` carries a checksum and needs no second.
+                    short if held.is_empty() => {
+                        held.push(short);
+                        continue;
+                    }
+                    _ => {}
+                }
+                self.win(at);
+                at = 0;
+                won_here = true;
+                for early in std::mem::take(&mut self.open[0].held) {
+                    self.deliver(&early);
+                }
+            }
+            self.deliver(&frame);
+        }
+        won_here
+    }
+
+    /// The others close; `Connected` goes out at the frame that proved the port.
+    fn win(&mut self, at: usize) {
+        let winner = self.open.swap_remove(at);
+        let description = format!("{DEVICE_NAME}, {}", winner.name);
+        self.open = vec![winner];
+        self.won = true;
+        self.tries = 0;
+        self.lost_reported = false;
+        self.update_status();
+        self.queue
+            .push(DeviceEvent::Link(LinkEvent::Connected(DeviceInfo {
+                kind: DeviceKind::Hardware,
+                description,
+            })));
+    }
+
+    fn deliver(&mut self, frame: &Frame) {
+        let now = self.now_ms();
+        let mut events = Vec::new();
+        {
+            let mut shared = lock(&self.shared);
+            shared.tracker.on_frame(frame, now, &mut events);
+            if !matches!(frame, Frame::Unknown(_)) {
+                self.watch.on_frame(now, &shared.tracker);
+            }
+        }
+        self.send(events);
+    }
+
+    fn send(&self, events: Vec<DeviceEvent>) {
+        for event in events {
+            self.queue.push(event);
+        }
+    }
+
+    /// A stranger's failure is no lost link: it just leaves the list.
+    fn port_failed(&mut self, at: usize) {
+        if self.won {
+            self.lost();
+        } else {
+            self.open.remove(at);
+            self.update_status();
+        }
+    }
+
+    /// Goes out once. A won port is closed and looked for again; before a win (a state resumed from
+    /// the journal with a silent port) the search just goes on.
+    fn lost(&mut self) {
+        if self.won {
+            // What the parser still held is the last of this connection.
+            let mut frames = Vec::new();
+            for mut open in std::mem::take(&mut self.open) {
+                open.parser.line_quiet(&mut frames);
+            }
+            for frame in &frames {
+                self.deliver(frame);
+            }
+            self.won = false;
+            self.next_try_ms = self.now_ms() + BACKOFF_MS[0];
+            self.tries = 1;
+            self.update_status();
+            // The tracker's own notice said 1 when the cap was reached.
+            let count = lock(&self.shared).tracker.unknown_dropped();
+            if count > 1 {
+                self.queue
+                    .push(DeviceEvent::Raw(DeviceRaw::EventsDropped { count }));
+            }
+        }
+        self.lost_reported = true;
+        self.queue.push(DeviceEvent::Link(LinkEvent::Lost));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::device::RachokDevice;
+    use crate::frame::{SideCells, StateFrame};
+    use champ_bout::guesses::DEVICE_APPLIES_RESTORE;
+    use champ_bout::{
+        BoutSetup, BoutState, Capabilities, ClockTime, DeviceCommand, DeviceError, DeviceEvent,
+        DeviceKind, DeviceRaw, JudgingDevice, LinkEvent, Mode, ROUND_PRESETS, TEAM_ROUND_PRESETS,
+    };
+    use std::collections::VecDeque;
+    use std::io;
+    use std::sync::{Arc, Mutex};
+    use std::time::{Duration, Instant};
+    use Script::{Bytes, Fail, Refuse, Silence};
+
+    enum Script {
+        Bytes(Vec<u8>),
+        Silence(u64),
+        Fail,
+        /// As the first step: this open fails, as for a port not plugged in yet.
+        Refuse,
+    }
+
+    type Written = Arc<Mutex<Vec<Vec<u8>>>>;
+
+    struct FakePort {
+        script: VecDeque<Script>,
+        silent_until: Option<Instant>,
+        written: Written,
+    }
+
+    impl Port for FakePort {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            match self.script.front_mut() {
+                Some(Bytes(bytes)) => {
+                    let n = bytes.len().min(buf.len());
+                    buf[..n].copy_from_slice(&bytes[..n]);
+                    bytes.drain(..n);
+                    if bytes.is_empty() {
+                        self.script.pop_front();
+                    }
+                    Ok(n)
+                }
+                Some(Silence(ms)) => {
+                    let ms = *ms;
+                    let until = *self
+                        .silent_until
+                        .get_or_insert_with(|| Instant::now() + Duration::from_millis(ms));
+                    std::thread::sleep(Duration::from_millis(READ_TIMEOUT_MS));
+                    if Instant::now() >= until {
+                        self.script.pop_front();
+                        self.silent_until = None;
+                    }
+                    Err(io::ErrorKind::TimedOut.into())
+                }
+                Some(Fail) => Err(io::ErrorKind::BrokenPipe.into()),
+                Some(Refuse) | None => {
+                    std::thread::sleep(Duration::from_millis(READ_TIMEOUT_MS));
+                    Ok(0)
+                }
+            }
+        }
+
+        fn write_all(&mut self, bytes: &[u8]) -> io::Result<()> {
+            self.written.lock().unwrap().push(bytes.to_vec());
+            Ok(())
+        }
+    }
+
+    /// Each name has one script per open; an open past the last one fails.
+    struct FakePorts {
+        ports: Mutex<Vec<(String, VecDeque<Vec<Script>>)>>,
+        written: Written,
+    }
+
+    impl FakePorts {
+        fn new(ports: Vec<(&str, Vec<Vec<Script>>)>) -> Box<FakePorts> {
+            Box::new(FakePorts {
+                ports: Mutex::new(
+                    ports
+                        .into_iter()
+                        .map(|(name, scripts)| (name.to_string(), scripts.into()))
+                        .collect(),
+                ),
+                written: Written::default(),
+            })
+        }
+        fn one(name: &str, script: Vec<Script>) -> Box<FakePorts> {
+            FakePorts::new(vec![(name, vec![script])])
+        }
+        fn many<const N: usize>(ports: [(&str, Vec<Script>); N]) -> Box<FakePorts> {
+            FakePorts::new(ports.into_iter().map(|(n, s)| (n, vec![s])).collect())
+        }
+        fn sequence(name: &str, scripts: Vec<Vec<Script>>) -> Box<FakePorts> {
+            FakePorts::new(vec![(name, scripts)])
+        }
+        fn recording(name: &str, script: Vec<Script>) -> (Box<FakePorts>, Written) {
+            let ports = FakePorts::one(name, script);
+            let written = ports.written.clone();
+            (ports, written)
+        }
+    }
+
+    impl Ports for FakePorts {
+        fn candidates(&self) -> Vec<String> {
+            let ports = self.ports.lock().unwrap();
+            ports.iter().map(|(name, _)| name.clone()).collect()
+        }
+
+        fn open(&self, name: &str) -> io::Result<Box<dyn Port>> {
+            let mut ports = self.ports.lock().unwrap();
+            let script = ports
+                .iter_mut()
+                .find(|(n, _)| n == name)
+                .and_then(|(_, scripts)| scripts.pop_front())
+                .ok_or(io::ErrorKind::NotFound)?;
+            if matches!(script.first(), Some(Refuse)) {
+                return Err(io::ErrorKind::NotFound.into());
+            }
+            Ok(Box::new(FakePort {
+                script: script.into(),
+                silent_until: None,
+                written: self.written.clone(),
+            }))
+        }
+    }
+
+    /// One `B0` send as the line carries it.
+    fn send_of(f: StateFrame) -> Vec<u8> {
+        let raw = f.encode();
+        let mut bytes = raw.to_vec();
+        bytes.extend(raw);
+        bytes.push(0xB3);
+        bytes.extend([0xFF; 6]);
+        bytes
+    }
+
+    fn frame(minutes: u8, seconds: u8, round: u8) -> StateFrame {
+        let empty = SideCells {
+            cells: [0; 5],
+            remarks: 0,
+            warnings: 0,
+        };
+        StateFrame {
+            minutes,
+            seconds,
+            a: empty,
+            b: empty,
+            round,
+            votes: [0; 3],
+            flags: 0,
+        }
+    }
+
+    /// 2:00, round 2: the board at rest.
+    fn idle_send() -> Vec<u8> {
+        send_of(frame(2, 0, 2))
+    }
+
+    /// `n` sends of a running timer, its bit toggling.
+    fn running_sends(n: u8) -> Vec<u8> {
+        (0..n)
+            .flat_map(|i| {
+                let mut f = frame(1, 50 - i, 1);
+                f.flags = (i % 2) * 2;
+                send_of(f)
+            })
+            .collect()
+    }
+
+    fn setup() -> BoutSetup {
+        BoutSetup::sparring(ROUND_PRESETS[0])
+    }
+
+    fn team_setup() -> BoutSetup {
+        BoutSetup::sparring(TEAM_ROUND_PRESETS[0]).with_mode(Mode::TeamSparring)
+    }
+
+    fn wait_for(d: &mut RachokDevice, pred: impl Fn(&DeviceEvent) -> bool) -> Vec<DeviceEvent> {
+        let began = Instant::now();
+        let mut seen = vec![];
+        while began.elapsed() < Duration::from_secs(5) {
+            while let Some(event) = d.poll() {
+                let hit = pred(&event);
+                seen.push(event);
+                if hit {
+                    return seen;
+                }
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        panic!("not seen in 5 s: {seen:#?}");
+    }
+
+    fn drain_for(d: &mut RachokDevice, ms: u64) -> Vec<DeviceEvent> {
+        let began = Instant::now();
+        let mut seen = vec![];
+        while began.elapsed() < Duration::from_millis(ms) {
+            while let Some(event) = d.poll() {
+                seen.push(event);
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        seen
+    }
+
+    fn wait_until(what: impl Fn() -> bool) {
+        let began = Instant::now();
+        while !what() {
+            assert!(began.elapsed() < Duration::from_secs(5), "not in 5 s");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    fn connected(e: &DeviceEvent) -> bool {
+        matches!(e, DeviceEvent::Link(LinkEvent::Connected(_)))
+    }
+
+    fn lost(e: &DeviceEvent) -> bool {
+        *e == DeviceEvent::Link(LinkEvent::Lost)
+    }
+
+    fn running(e: &DeviceEvent) -> bool {
+        matches!(e, DeviceEvent::State(s) if s.flags.main_timer_running)
+    }
+
+    fn on(port: &str) -> LinkStatus {
+        LinkStatus::Connected { port: port.into() }
+    }
+
+    fn setups_in(written: &Written) -> usize {
+        let written = written.lock().unwrap();
+        written
+            .iter()
+            .filter(|w| w[0] == 0xB1 && w.len() == 50)
+            .count()
+    }
+
+    #[test]
+    fn connected_comes_with_the_first_valid_frame_not_with_the_port() {
+        let mut d = RachokDevice::start_with(
+            FakePorts::one("COM3", vec![Silence(100), Bytes(idle_send())]),
+            None,
+        );
+        assert!(matches!(
+            d.link_status(),
+            LinkStatus::Searching | LinkStatus::PortOpenSilent { .. }
+        ));
+        wait_for(&mut d, connected);
+        assert_eq!(d.link_status(), on("COM3"));
+    }
+
+    #[test]
+    fn a_silent_open_port_reads_as_silent() {
+        let d = RachokDevice::start_with(FakePorts::one("COM3", vec![Silence(5000)]), None);
+        wait_until(|| {
+            d.link_status()
+                == LinkStatus::PortOpenSilent {
+                    port: "COM3".into(),
+                }
+        });
+    }
+
+    #[test]
+    fn the_port_with_a_valid_frame_wins() {
+        let ports = FakePorts::many([
+            ("COM1", vec![Bytes(vec![0x55; 200]), Silence(5000)]),
+            ("COM3", vec![Bytes(idle_send()), Silence(5000)]),
+        ]);
+        let mut d = RachokDevice::start_with(ports, None);
+        wait_for(&mut d, connected);
+        assert_eq!(d.link_status(), on("COM3"));
+    }
+
+    #[test]
+    fn a_noisy_stranger_does_not_win_on_a_two_byte_accident() {
+        // A real request stream has nothing between its frames but its own residue.
+        let noise = [vec![0x55; 40], vec![0xB2, 0xB3]].concat().repeat(50);
+        let ports = FakePorts::many([
+            ("COM1", vec![Bytes(noise), Silence(5000)]),
+            (
+                "COM3",
+                vec![Silence(300), Bytes(idle_send()), Silence(5000)],
+            ),
+        ]);
+        let mut d = RachokDevice::start_with(ports, None);
+        wait_for(&mut d, connected);
+        assert_eq!(d.link_status(), on("COM3"));
+    }
+
+    #[test]
+    fn requests_alone_win_for_a_device_found_in_a_pause() {
+        // 03-sparring-2 opens on `B2 B3`: no `B0` comes until something changes.
+        let mut request = [0xB2, 0xB3, 0xB2, 0xB3].to_vec();
+        request.extend([0xFF; 29]);
+        let ports = FakePorts::one(
+            "COM3",
+            vec![
+                Bytes(request.clone()),
+                Silence(100),
+                Bytes(request),
+                Silence(5000),
+            ],
+        );
+        let mut d = RachokDevice::start_with(ports, None);
+        wait_for(&mut d, connected);
+    }
+
+    #[test]
+    fn silence_is_lost_only_while_the_timer_runs() {
+        let idle = FakePorts::one(
+            "COM3",
+            vec![Bytes(idle_send()), Silence(SILENCE_LOST_MS + 1000)],
+        );
+        let mut d = RachokDevice::start_with(idle, None);
+        let seen = drain_for(&mut d, SILENCE_LOST_MS + 500);
+        assert!(!seen.contains(&DeviceEvent::Link(LinkEvent::Lost)));
+
+        let running = FakePorts::one(
+            "COM3",
+            vec![Bytes(running_sends(4)), Silence(SILENCE_LOST_MS + 1000)],
+        );
+        let mut d = RachokDevice::start_with(running, None);
+        let seen = drain_for(&mut d, SILENCE_LOST_MS + 500);
+        assert!(seen.contains(&DeviceEvent::Link(LinkEvent::Lost)));
+    }
+
+    #[test]
+    fn lost_goes_out_once() {
+        let ports = FakePorts::one(
+            "COM3",
+            vec![Bytes(running_sends(4)), Silence(SILENCE_LOST_MS * 3)],
+        );
+        let mut d = RachokDevice::start_with(ports, None);
+        let seen = drain_for(&mut d, SILENCE_LOST_MS + 1500);
+        assert_eq!(seen.iter().filter(|e| lost(e)).count(), 1, "{seen:#?}");
+    }
+
+    #[test]
+    fn a_break_is_no_silence() {
+        // 03-sparring-2 199.648 to 204.830: a break reads as running and sends nothing.
+        let mut brk = frame(0, 30, 1);
+        brk.flags = 1;
+        let ports = FakePorts::one(
+            "COM3",
+            vec![Bytes(send_of(brk)), Silence(SILENCE_LOST_MS + 1000)],
+        );
+        let mut d = RachokDevice::start_with(ports, None);
+        wait_for(
+            &mut d,
+            |e| matches!(e, DeviceEvent::State(s) if s.flags.in_break && s.flags.main_timer_running),
+        );
+        let seen = drain_for(&mut d, SILENCE_LOST_MS + 500);
+        assert!(!seen.iter().any(lost), "{seen:#?}");
+        assert_eq!(
+            d.command(DeviceCommand::SetupBout(setup())),
+            Err(DeviceError::BoutInProgress)
+        );
+    }
+
+    fn resumed_running() -> BoutState {
+        let mut last = BoutState::blank(Mode::Sparring);
+        last.timer.minutes = 1;
+        last.round = 1;
+        last.flags.main_timer_running = true;
+        last
+    }
+
+    #[test]
+    fn a_resumed_running_state_with_a_silent_port_is_lost() {
+        let ports = FakePorts::one("COM3", vec![Silence(SILENCE_LOST_MS * 3)]);
+        let mut d = RachokDevice::start_with(ports, Some(resumed_running()));
+        let began = Instant::now();
+        let seen = wait_for(&mut d, lost);
+        assert!(began.elapsed().as_millis() >= u128::from(SILENCE_LOST_MS) - 100);
+        assert!(!seen.iter().any(connected));
+        assert!(!drain_for(&mut d, 500).iter().any(lost), "once");
+    }
+
+    #[test]
+    fn a_resumed_running_state_with_no_port_at_all_is_lost() {
+        let mut d = RachokDevice::start_with(FakePorts::new(vec![]), Some(resumed_running()));
+        wait_for(&mut d, lost);
+        assert_eq!(d.link_status(), LinkStatus::Searching);
+    }
+
+    #[test]
+    fn a_resumed_idle_state_is_never_lost_by_silence() {
+        let last = BoutState {
+            timer: ClockTime {
+                minutes: 2,
+                seconds: 0,
+            },
+            round: 2,
+            ..BoutState::blank(Mode::Sparring)
+        };
+        let ports = FakePorts::one("COM3", vec![Silence(SILENCE_LOST_MS * 3)]);
+        let mut d = RachokDevice::start_with(ports, Some(last));
+        assert!(!drain_for(&mut d, SILENCE_LOST_MS + 300).iter().any(lost));
+    }
+
+    #[test]
+    fn a_stray_counters_byte_does_not_hold_a_real_frame_back() {
+        // `BC` wants 62 bytes and a send has 55: without the line's pause the frame waits forever.
+        let bytes = [vec![0xBC], idle_send()].concat();
+        let ports = FakePorts::one("COM3", vec![Bytes(bytes), Silence(5000)]);
+        let mut d = RachokDevice::start_with(ports, None);
+        wait_for(&mut d, connected);
+    }
+
+    #[test]
+    fn a_held_frame_does_not_read_as_silence() {
+        let stray_then_send = [vec![0xBC], send_of(frame(1, 46, 1))].concat();
+        let ports = FakePorts::one(
+            "COM3",
+            vec![
+                Bytes(running_sends(4)),
+                Silence(SILENCE_LOST_MS - 500),
+                Bytes(stray_then_send),
+                Silence(SILENCE_LOST_MS),
+            ],
+        );
+        let mut d = RachokDevice::start_with(ports, None);
+        let seen = drain_for(&mut d, SILENCE_LOST_MS + 500);
+        assert!(!seen.iter().any(lost), "{seen:#?}");
+    }
+
+    #[test]
+    fn read_error_is_lost_then_reconnect_is_connected() {
+        let ports = FakePorts::sequence(
+            "COM3",
+            vec![vec![Bytes(idle_send()), Fail], vec![Bytes(idle_send())]],
+        );
+        let mut d = RachokDevice::start_with(ports, None);
+        let seen = wait_for(&mut d, connected);
+        let seen = [seen, wait_for(&mut d, lost)].concat();
+        assert!(seen.iter().any(connected));
+        wait_for(&mut d, connected);
+    }
+
+    #[test]
+    fn a_stranger_failing_before_any_win_is_no_lost_link() {
+        let ports = FakePorts::many([
+            ("COM1", vec![Fail]),
+            (
+                "COM3",
+                vec![Silence(200), Bytes(idle_send()), Silence(5000)],
+            ),
+        ]);
+        let mut d = RachokDevice::start_with(ports, None);
+        let seen = wait_for(&mut d, connected);
+        assert!(!seen.iter().any(lost), "{seen:#?}");
+    }
+
+    #[test]
+    fn a_port_plugged_in_later_is_found() {
+        let ports = FakePorts::sequence("COM3", vec![vec![Refuse], vec![Bytes(idle_send())]]);
+        let mut d = RachokDevice::start_with(ports, None);
+        wait_for(&mut d, connected);
+    }
+
+    #[test]
+    fn garbage_never_kills_the_thread() {
+        let ports = FakePorts::one(
+            "COM3",
+            vec![
+                Bytes((0..=255).cycle().take(8192).collect()),
+                Bytes(idle_send()),
+            ],
+        );
+        let mut d = RachokDevice::start_with(ports, None);
+        wait_for(&mut d, |e| matches!(e, DeviceEvent::State(_)));
+    }
+
+    #[test]
+    fn the_dropped_count_is_flushed_at_loss_and_the_cap_is_per_connection() {
+        let first = vec![
+            Bytes(idle_send()),
+            Bytes(vec![0x55; 300 * 1024]),
+            Bytes(idle_send()),
+            Fail,
+        ];
+        let second = vec![
+            Bytes(idle_send()),
+            Bytes(vec![0x55; 300]),
+            Bytes(idle_send()),
+        ];
+        let ports = FakePorts::sequence("COM3", vec![first, second]);
+        let mut d = RachokDevice::start_with(ports, None);
+
+        let seen = wait_for(&mut d, lost);
+        let counts: Vec<u32> = seen
+            .iter()
+            .filter_map(|e| match e {
+                DeviceEvent::Raw(DeviceRaw::EventsDropped { count }) => Some(*count),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(counts.first(), Some(&1), "the cap's own notice");
+        assert!(counts.last().is_some_and(|c| *c > 1), "{counts:?}");
+
+        wait_for(&mut d, connected);
+        wait_for(&mut d, |e| {
+            matches!(e, DeviceEvent::Raw(DeviceRaw::Unknown { .. }))
+        });
+    }
+
+    #[test]
+    fn setup_is_written_once_a_port_is_open_and_refused_in_a_bout() {
+        let (ports, written) =
+            FakePorts::recording("COM3", vec![Silence(200), Bytes(idle_send()), Silence(200)]);
+        let mut d = RachokDevice::start_with(ports, None);
+        d.command(DeviceCommand::SetupBout(setup())).unwrap();
+        wait_until(|| {
+            written
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|w| w[0] == 0xB1 && w.len() == 50)
+        });
+
+        let (ports, _) = FakePorts::recording("COM3", vec![Bytes(running_sends(4)), Silence(500)]);
+        let mut d = RachokDevice::start_with(ports, None);
+        wait_for(&mut d, running);
+        assert_eq!(
+            d.command(DeviceCommand::SetupBout(setup())),
+            Err(DeviceError::BoutInProgress)
+        );
+    }
+
+    #[test]
+    fn a_refused_setup_changes_nothing() {
+        let mut more = frame(1, 40, 1);
+        more.flags = 2;
+        let (ports, written) = FakePorts::recording(
+            "COM3",
+            vec![
+                Bytes(running_sends(4)),
+                Silence(300),
+                Bytes(send_of(more)),
+                Silence(300),
+            ],
+        );
+        let mut d = RachokDevice::start_with(ports, None);
+        wait_for(&mut d, running);
+        assert_eq!(
+            d.command(DeviceCommand::SetupBout(team_setup())),
+            Err(DeviceError::BoutInProgress)
+        );
+        let seen = wait_for(
+            &mut d,
+            |e| matches!(e, DeviceEvent::State(s) if s.timer.seconds == 40),
+        );
+        let Some(DeviceEvent::State(last)) = seen.last() else {
+            panic!("{seen:#?}");
+        };
+        assert_eq!(last.mode, Mode::Sparring, "the setup's mode was not taken");
+        drain_for(&mut d, 100);
+        assert_eq!(setups_in(&written), 0);
+    }
+
+    #[test]
+    fn an_accepted_setup_sets_the_expected_mode() {
+        let ports = FakePorts::one(
+            "COM3",
+            vec![
+                Bytes(idle_send()),
+                Silence(400),
+                Bytes(running_sends(2)),
+                Silence(200),
+            ],
+        );
+        let mut d = RachokDevice::start_with(ports, None);
+        wait_for(&mut d, connected);
+        d.command(DeviceCommand::SetupBout(team_setup())).unwrap();
+        wait_for(
+            &mut d,
+            |e| matches!(e, DeviceEvent::State(s) if s.mode == Mode::TeamSparring),
+        );
+    }
+
+    #[test]
+    fn an_invalid_setup_is_refused() {
+        let (ports, written) = FakePorts::recording("COM3", vec![Silence(300)]);
+        let mut d = RachokDevice::start_with(ports, None);
+        let mut bad = setup();
+        bad.rounds = 0;
+        assert!(matches!(
+            d.command(DeviceCommand::SetupBout(bad)),
+            Err(DeviceError::InvalidSetup(_))
+        ));
+        drain_for(&mut d, 150);
+        assert_eq!(setups_in(&written), 0);
+    }
+
+    #[test]
+    fn setup_waits_while_two_ports_are_open_and_goes_to_the_winner() {
+        let ports = FakePorts::many([
+            ("COM1", vec![Silence(5000)]),
+            (
+                "COM3",
+                vec![Silence(300), Bytes(idle_send()), Silence(5000)],
+            ),
+        ]);
+        let written = ports.written.clone();
+        let mut d = RachokDevice::start_with(ports, None);
+        d.command(DeviceCommand::SetupBout(setup())).unwrap();
+        std::thread::sleep(Duration::from_millis(100));
+        assert_eq!(setups_in(&written), 0, "two ports open, none has won");
+        wait_for(&mut d, connected);
+        wait_until(|| setups_in(&written) == 1);
+        drain_for(&mut d, 100);
+        assert_eq!(setups_in(&written), 1);
+    }
+
+    #[test]
+    fn setup_is_not_written_again_on_the_same_port() {
+        let ports = FakePorts::sequence(
+            "COM3",
+            vec![
+                vec![Bytes(idle_send()), Silence(200), Fail],
+                vec![Bytes(idle_send()), Silence(5000)],
+            ],
+        );
+        let written = ports.written.clone();
+        let mut d = RachokDevice::start_with(ports, None);
+        d.command(DeviceCommand::SetupBout(setup())).unwrap();
+        wait_for(&mut d, lost);
+        wait_for(&mut d, connected);
+        drain_for(&mut d, 100);
+        assert_eq!(setups_in(&written), 1);
+    }
+
+    #[test]
+    fn a_changed_port_gets_the_setup_again_once_the_device_is_quiet() {
+        let ports = FakePorts::new(vec![
+            (
+                "COM3",
+                vec![vec![
+                    Silence(50),
+                    Bytes(idle_send()),
+                    Silence(200),
+                    Bytes(running_sends(4)),
+                    Fail,
+                ]],
+            ),
+            (
+                "COM4",
+                vec![
+                    vec![Refuse],
+                    vec![
+                        Bytes(running_sends(2)),
+                        Silence(500),
+                        Bytes(idle_send()),
+                        Silence(5000),
+                    ],
+                ],
+            ),
+        ]);
+        let written = ports.written.clone();
+        let mut d = RachokDevice::start_with(ports, None);
+        d.command(DeviceCommand::SetupBout(setup())).unwrap();
+        wait_until(|| setups_in(&written) == 1);
+        wait_for(&mut d, lost);
+        wait_for(&mut d, connected);
+        assert_eq!(d.link_status(), on("COM4"));
+        std::thread::sleep(Duration::from_millis(150));
+        assert_eq!(setups_in(&written), 1, "never mid-bout");
+        wait_until(|| setups_in(&written) == 2);
+    }
+
+    #[test]
+    fn restore_is_unsupported_until_the_capture_check() {
+        let mut d = RachokDevice::start_with(FakePorts::one("COM3", vec![]), None);
+        assert_eq!(
+            d.command(DeviceCommand::RestoreState(BoutState::blank(
+                Mode::Sparring
+            ))),
+            Err(DeviceError::Unsupported)
+        );
+        const { assert!(!DEVICE_APPLIES_RESTORE) };
+    }
+
+    #[test]
+    fn poll_never_blocks_and_drop_stops_the_thread() {
+        let mut d = RachokDevice::start_with(FakePorts::one("COM3", vec![Silence(60_000)]), None);
+        let began = Instant::now();
+        for _ in 0..1000 {
+            let _ = d.poll();
+        }
+        assert!(began.elapsed().as_millis() < 100);
+        drop(d);
+    }
+
+    #[test]
+    fn trait_object_and_capabilities() {
+        let d: Box<dyn JudgingDevice> = Box::new(RachokDevice::start_with(
+            FakePorts::one("COM3", vec![]),
+            None,
+        ));
+        assert_eq!(d.info().kind, DeviceKind::Hardware);
+        assert_eq!(
+            d.capabilities(),
+            Capabilities {
+                accepts_setup: true,
+                accepts_restore: DEVICE_APPLIES_RESTORE
+            }
+        );
+    }
+}

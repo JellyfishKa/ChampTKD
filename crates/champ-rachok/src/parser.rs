@@ -56,6 +56,23 @@ impl Parser {
         self.buf.drain(..at);
     }
 
+    /// The line has paused longer than any send takes: what the parser is waiting for will not come.
+    /// A stray `BC` waits for 62 bytes, more than a whole 55-byte `B0` send behind it, and in idle the
+    /// next bytes may be a long way off. So the bytes held go to the hunt with nothing left to wait for,
+    /// and no copy or residue of the last send is expected in the next. Nothing else ever waits on time.
+    pub fn line_quiet(&mut self, out: &mut Vec<Frame>) {
+        self.copy = None;
+        self.residue = 0;
+        while !self.buf.is_empty() {
+            let byte = self.buf.remove(0);
+            self.stray(byte, out);
+            self.feed(&[], out);
+        }
+        if !self.unknown.is_empty() {
+            out.push(Frame::Unknown(std::mem::take(&mut self.unknown)));
+        }
+    }
+
     /// Decides the head of `buf[at..]`. `Some(n)`: n bytes consumed. `None`: wait for more bytes.
     fn step(&mut self, at: usize, out: &mut Vec<Frame>) -> Option<usize> {
         let head = &self.buf[at..];
@@ -322,6 +339,82 @@ mod tests {
             parse(&bytes),
             vec![Frame::Unknown(vec![0x11, 0x22]), Frame::State(idle())]
         );
+    }
+
+    fn after_a_pause(bytes: &[u8]) -> Vec<Frame> {
+        let mut p = Parser::new();
+        let mut out = vec![];
+        p.feed(bytes, &mut out);
+        assert_eq!(out, vec![], "held until the line pauses");
+        p.line_quiet(&mut out);
+        out
+    }
+
+    #[test]
+    fn a_pause_frees_a_real_send_held_by_a_stray_counters_byte() {
+        let bytes = [&[0xBC][..], &send(&idle())].concat();
+        assert_eq!(
+            after_a_pause(&bytes),
+            vec![
+                Frame::Unknown(vec![0xBC]),
+                Frame::State(idle()),
+                Frame::State(idle())
+            ]
+        );
+    }
+
+    #[test]
+    fn a_stray_state_byte_never_holds_a_whole_frame() {
+        // A frame after it brings the 24 bytes that settle the stray.
+        let bytes = [&[0xB0][..], &idle().encode()].concat();
+        assert_eq!(
+            parse(&bytes),
+            vec![Frame::Unknown(vec![0xB0]), Frame::State(idle())]
+        );
+    }
+
+    #[test]
+    fn a_pause_turns_a_cut_frame_into_unknown() {
+        let good = idle().encode();
+        let frames = after_a_pause(&good[..10]);
+        let bytes: Vec<u8> = frames
+            .iter()
+            .flat_map(|f| match f {
+                Frame::Unknown(run) => run.clone(),
+                other => panic!("{other:?}"),
+            })
+            .collect();
+        // 00 cells are strays too; the B3-free cut leaves nothing behind.
+        assert_eq!(bytes, good[..10].to_vec());
+        let mut p = Parser::new();
+        let mut out = vec![];
+        p.feed(&good[..10], &mut out);
+        p.line_quiet(&mut out);
+        out.clear();
+        p.feed(&good, &mut out);
+        assert_eq!(out, vec![Frame::State(idle())]);
+    }
+
+    #[test]
+    fn a_pause_ends_the_residue_of_a_cut_short_send() {
+        let mut p = Parser::new();
+        let mut out = vec![];
+        p.feed(&[0xB6, 0xD4, 0xB3, 0xB6, 0xD4, 0xB3, 0x00, 0x00], &mut out);
+        assert_eq!(out, vec![Frame::Sound(0xD4)]);
+        p.line_quiet(&mut out);
+        out.clear();
+        p.feed(&[0xB6, 0xD4, 0xB3], &mut out);
+        assert_eq!(out, vec![Frame::Sound(0xD4)]);
+    }
+
+    #[test]
+    fn a_pause_on_a_clean_line_is_nothing() {
+        let mut p = Parser::new();
+        let mut out = vec![];
+        p.feed(&send(&idle()), &mut out);
+        out.clear();
+        p.line_quiet(&mut out);
+        assert_eq!(out, vec![]);
     }
 
     #[test]
