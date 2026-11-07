@@ -639,7 +639,10 @@ fn drop_an_earlier_meeting<T>(attempts: &mut Vec<T>, last_number: Option<u8>, nu
 
 /// An attempt of a mode with stages, while its frames are read.
 struct StagedAttempt {
+    /// The round its stage 1 showed.
     number: u8,
+    /// The round on its last frame. The engine's stage 2 shows the next one.
+    round: u8,
     /// Boards of stages 1 and 2; each frame of a stage replaces the last, because a restart of the
     /// stage goes back to 100 and a stage start shows an all-zero board first (`04-tul-2` 143.0).
     stages: [Option<TulCards>; 2],
@@ -647,35 +650,49 @@ struct StagedAttempt {
     device_total: Option<TulCards>,
 }
 
+/// Reads two numberings of `round`: the engine's counts performances, so stage 2 of an attempt reads
+/// one more and a tie after two tuls makes 3; the tracker's counts attempts, 1 and then 2. So stage 2
+/// and the result belong to the open attempt whatever the round, and only stage 1 opens one. A stage 2
+/// with no attempt open has no stage 1 to add to, and is passed over.
 fn staged_attempts<'a>(states: impl Iterator<Item = &'a BoutState>) -> Vec<StagedAttempt> {
     let mut attempts: Vec<StagedAttempt> = Vec::new();
     let mut previous_stage = 0;
     for state in states {
         let stage = tul_stage(state.timer);
-        if stage == TUL_RESULT_STAGE {
-            let on_board = attempts
-                .last_mut()
-                .filter(|a| a.number == state.round && a.stages.iter().any(Option::is_some));
-            if let Some(attempt) = on_board {
+        let open = attempts.last_mut().filter(|a| a.device_total.is_none());
+        match (stage, open) {
+            (0, _) => {}
+            (TUL_RESULT_STAGE, Some(attempt)) => {
+                attempt.round = state.round;
                 attempt.device_total = Some(cards_of(state));
             }
-        } else if stage != 0 {
-            let last = attempts.last();
-            if !last.is_some_and(|a| a.number == state.round && a.device_total.is_none()) {
-                let last_number = last.map(|a| a.number);
+            // The same result frame again, a typed cell on it included.
+            (TUL_RESULT_STAGE, None) => {
+                if let Some(attempt) = attempts.last_mut().filter(|a| a.round == state.round) {
+                    attempt.device_total = Some(cards_of(state));
+                }
+            }
+            (1, Some(attempt)) if attempt.number == state.round => {
+                if previous_stage != 1 {
+                    attempt.stages = [None, None];
+                }
+                attempt.stages[0] = Some(cards_of(state));
+            }
+            (1, _) => {
+                let last_number = attempts.last().map(|a| a.number);
                 drop_an_earlier_meeting(&mut attempts, last_number, state.round);
                 attempts.push(StagedAttempt {
                     number: state.round,
-                    stages: [None, None],
+                    round: state.round,
+                    stages: [Some(cards_of(state)), None],
                     device_total: None,
                 });
             }
-            if let Some(attempt) = attempts.last_mut() {
-                if stage == 1 && previous_stage != 1 {
-                    attempt.stages = [None, None];
-                }
-                attempt.stages[usize::from(stage - 1)] = Some(cards_of(state));
+            (_, Some(attempt)) => {
+                attempt.round = state.round;
+                attempt.stages[1] = Some(cards_of(state));
             }
+            (_, None) => {}
         }
         previous_stage = stage;
     }
@@ -1887,15 +1904,73 @@ mod tests {
     #[test]
     fn a_restarted_stage_counts_its_last_board_only() {
         let states = [
+            board(1, 1, [100; 5], [100; 5]),
             board(2, 1, [80; 5], [80; 5]),
             board(2, 1, [0; 5], [0; 5]),
             board(2, 1, [100; 5], [100; 5]),
             board(3, 1, [100, 100, 100, 100, 0], [100, 100, 100, 100, 0]),
         ];
         assert_eq!(
-            derive_tul(&tul_setup(), &states).attempts[0].performances[0].red,
+            derive_tul(&tul_setup(), &states).attempts[0].performances[1].red,
             [100; 5]
         );
+    }
+
+    #[test]
+    fn stage_two_and_the_result_join_the_open_attempt_whatever_the_round() {
+        // The engine's numbering: stage 2 shows round 2, and so does its result.
+        let states = [
+            board(1, 1, [100; 5], [94; 5]),
+            board(2, 2, [98; 5], [100; 5]),
+            board(3, 2, [198, 198, 198, 198, 0], [194, 194, 194, 194, 0]),
+        ];
+        let m = derive_tul(&tul_setup(), &states);
+        assert_eq!(m.attempts.len(), 1);
+        assert_eq!(m.attempts[0].number, 1);
+        assert_eq!(m.attempts[0].sums, [[198; 5], [194; 5]]);
+        assert_eq!(m.winner, Some(Side::Red));
+        assert!(m.prompts.is_empty(), "{:?}", m.prompts);
+    }
+
+    #[test]
+    fn only_stage_one_opens_an_attempt() {
+        // No stage 1 to add to: no attempt, and no winner read from half a meeting.
+        let states = [
+            board(2, 1, [100; 5], [90; 5]),
+            board(3, 1, [100, 100, 100, 100, 0], [90, 90, 90, 90, 0]),
+        ];
+        let m = derive_tul(&tul_setup(), &states);
+        assert!(m.attempts.is_empty());
+        assert_eq!(m.winner, None);
+    }
+
+    #[test]
+    fn a_tie_break_in_the_engines_numbering_is_its_own_attempt() {
+        let states = [
+            board(1, 1, [100; 5], [100; 5]),
+            board(2, 2, [100; 5], [100; 5]),
+            board(3, 2, [200, 200, 200, 200, 0], [200, 200, 200, 200, 0]),
+            board(1, 3, [100; 5], [90; 5]),
+            board(3, 3, [100, 100, 100, 100, 0], [90, 90, 90, 90, 0]),
+        ];
+        let m = derive_tul(&tul_setup(), &states);
+        let numbers: Vec<_> = m.attempts.iter().map(|a| a.number).collect();
+        assert_eq!(numbers, [1, 3]);
+        assert_eq!(m.attempts[1].sums, [[100; 5], [90; 5]]);
+        assert_eq!(m.winner, Some(Side::Red));
+    }
+
+    #[test]
+    fn a_result_frame_of_another_round_does_not_change_a_concluded_attempt() {
+        let result = [100, 100, 100, 100, 0];
+        let states = [
+            board(1, 1, [100; 5], [100; 5]),
+            board(3, 1, result, result),
+            board(3, 2, [90, 90, 90, 90, 0], result),
+        ];
+        let m = derive_tul(&tul_setup(), &states);
+        assert_eq!(m.attempts.len(), 1);
+        assert!(m.prompts.is_empty(), "{:?}", m.prompts);
     }
 
     #[test]

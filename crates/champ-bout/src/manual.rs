@@ -129,6 +129,69 @@ impl JudgingDevice for ManualDevice {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Two tuls through a journal of a manual device: blue 94 in stage 1, red 98 in stage 2 is Red's on
+    /// the sums, though stage 2 alone would be Blue's. The second meeting ties, and waits as the engine
+    /// does. Its protocol rows hold the engine's number as it stood, and split nothing.
+    #[test]
+    fn a_journal_of_two_tuls_derives_what_the_engine_decided() {
+        let press = |judge: u8, performer: Side| {
+            ManualAction::Press(Input::Judge {
+                judge: crate::types::JudgeId::new(judge).unwrap(),
+                button: JudgeButton::Tul {
+                    performer,
+                    button: TulButton::B1,
+                },
+            })
+        };
+        let tk = |button: TkButton| ManualAction::Press(Input::Timekeeper(button));
+        let meeting = |blue_presses: usize| {
+            let setup = BoutSetup::sparring(ROUND_PRESETS[0])
+                .with_mode(crate::types::Mode::Tul)
+                .with_tuls(2);
+            let mut device = ManualDevice::new(setup.clone()).unwrap();
+            let mut journal = Journal::new();
+            journal.record_setup(UnixMillis(0), setup);
+            let mut actions = vec![tk(TkButton::Start)];
+            for judge in 1..=5 {
+                actions.extend((0..blue_presses).map(|_| press(judge, Side::Blue)));
+            }
+            actions.push(tk(TkButton::Start));
+            actions.extend((1..=5).map(|judge| press(judge, Side::Red)));
+            actions.push(tk(TkButton::Stop));
+            for (at, action) in actions.into_iter().enumerate() {
+                device.act(action, Ticks(at as u64)).unwrap();
+            }
+            while let Some(event) = device.poll() {
+                if let DeviceEvent::State(state) = event {
+                    journal.record_snapshot(UnixMillis(1), state);
+                }
+            }
+            (device, journal)
+        };
+
+        let (device, journal) = meeting(3);
+        assert_eq!(device.engine().outcome().map(|o| o.winner), Some(Side::Red));
+        let derived = journal.derived_tul().unwrap();
+        assert_eq!(derived.winner, Some(Side::Red));
+        assert!(!derived.another_tul_due);
+        assert!(derived.prompts.is_empty(), "{:?}", derived.prompts);
+        assert_eq!(derived.attempts.len(), 1);
+        assert_eq!(derived.attempts[0].sums, [[198; 5], [194; 5]]);
+        let rows = journal.protocol().rows;
+        assert_eq!(rows.first().unwrap().round, 1);
+        assert_eq!(rows.last().unwrap().round, 2);
+
+        let (device, journal) = meeting(1);
+        assert_eq!(
+            device.engine().phase(),
+            Phase::Awaiting(Awaiting::AnotherTul)
+        );
+        let derived = journal.derived_tul().unwrap();
+        assert_eq!(derived.winner, None);
+        assert!(derived.another_tul_due);
+        assert_eq!(derived.attempts.len(), 1);
+    }
     use crate::engine::{Awaiting, Outcome, Phase, WinBy};
     use crate::guesses::ROUND_END_CUE;
     use crate::input::{JudgeButton, OperatorInput, TkButton, TulButton};

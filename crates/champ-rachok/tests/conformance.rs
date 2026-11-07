@@ -3,9 +3,9 @@
 mod common;
 
 use champ_bout::{
-    Awaiting, BoutSetup, BoutState, DeviceEvent, Emulator, Input, JudgeButton, JudgeId,
-    JudgingDevice, Mode, Phase, RoundKind, Side, SoundCue, Ticks, TkButton, TulButton, Votes,
-    ROUND_PRESETS, TEAM_ROUND_PRESETS,
+    derive_tul, Awaiting, BoutSetup, BoutState, DeviceEvent, Emulator, Input, JudgeButton, JudgeId,
+    JudgingDevice, Mode, Phase, RoundKind, Side, SoundCue, Ticks, TkButton, TulButton, TulMeeting,
+    Votes, ROUND_PRESETS, TEAM_ROUND_PRESETS,
 };
 use champ_rachok::{Frame, Parser, Tracker, BLINK_WINDOW_MS, TRADITIONAL_BLINK_WINDOW_MS};
 use common::{encode_like_the_device, encode_sound_like_the_device};
@@ -19,6 +19,10 @@ const BLINK_TICKS: u64 = 50;
 const FIRST_CHANGE_TICKS: u64 = 115;
 /// The tied wait's bit 2 starts this long after the wait does (03-sparring-4 109.079 to 117.300).
 const TIED_WAIT_BLINK_DELAY_TICKS: u64 = 822;
+
+fn votes(red: u8, draw: u8, blue: u8) -> Votes {
+    Votes { red, draw, blue }
+}
 
 enum Step {
     Press(Input),
@@ -69,6 +73,8 @@ struct Conformance {
     sent_sounds: Vec<SoundCue>,
     heard: Vec<DeviceEvent>,
     compare_states: bool,
+    /// What the engine reported, as a journal over the emulator holds it.
+    engine_states: Vec<BoutState>,
 }
 
 impl Conformance {
@@ -89,6 +95,7 @@ impl Conformance {
             sent_sounds: Vec::new(),
             heard: Vec::new(),
             compare_states: false,
+            engine_states: Vec::new(),
         }
     }
 
@@ -114,7 +121,10 @@ impl Conformance {
     fn drain(&mut self) {
         while let Some(event) = self.emulator.poll() {
             match event {
-                DeviceEvent::State(state) => self.send_state(&state),
+                DeviceEvent::State(state) => {
+                    self.send_state(&state);
+                    self.engine_states.push(state);
+                }
                 DeviceEvent::Sound(cue) => {
                     self.sent_sounds.push(cue);
                     self.send(&encode_sound_like_the_device(cue));
@@ -180,6 +190,16 @@ impl Conformance {
         }
     }
 
+    fn tracker_states(&self) -> Vec<BoutState> {
+        self.heard
+            .iter()
+            .filter_map(|e| match e {
+                DeviceEvent::State(state) => Some(state.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
     fn run(&mut self, steps: &[Step]) {
         self.compare_states = true;
         self.play(steps);
@@ -226,7 +246,8 @@ impl Conformance {
 
     /// `round` of a tul-like mode: the engine numbers performances, so that stage 2 is 2 and a tie after
     /// two tuls makes 3; the tracker numbers attempts, as no frame holds either. The second follows
-    /// from the first, so it is compared and not stripped.
+    /// from the first, so it is compared and not stripped. `derive_tul` reads both, see the tests at the
+    /// end of this file.
     fn round_as_the_tracker_counts(&self, engine: &BoutState) -> u8 {
         let tuls = match engine.mode {
             Mode::Tul | Mode::TeamTul => self.emulator.engine().setup().tuls_per_meeting,
@@ -457,14 +478,16 @@ fn team_flow_comes_back_the_same() {
     assert_conforms(team_scenario());
 }
 
-/// A known gap, not a target. Two valid runs tied on the votes, 0-4-1: the engine's `Stop` makes the next
-/// attempt, the tracker a new meeting, as anything but both sides out of time does. A frame cannot tell
-/// this board from a clear of a run left unfinished (05-trad 198.1), which keeps the number, and the
-/// case was not recorded. `derive_tul` still says another tul is due; this is about `round` and
-/// `bout_in_progress` only.
+/// A known gap, not a target; it goes to a recording with the owner. Two valid runs tied on the votes,
+/// 0-4-1. `traditional_attempts` concludes only on a side out of time, so neither the engine's states
+/// nor the tracker's say another tul is due, and neither has a winner, while the engine waits for it.
+/// After `Stop` the engine stands at round 2, ready; the tracker reads a new meeting, attempt 1 on a
+/// fresh board, not in progress. A frame cannot tell this board from a clear of a run left unfinished
+/// (05-trad 198.1), which keeps the number.
 #[test]
 fn a_tie_on_the_votes_of_two_valid_runs_reads_as_a_new_meeting() {
     let mut run = Conformance::new(traditional_scenario().setup);
+    let setup = run.emulator.engine().setup().clone();
     run.play(&[
         tk(TkButton::Start),
         wait(65),
@@ -475,10 +498,169 @@ fn a_tie_on_the_votes_of_two_valid_runs_reads_as_a_new_meeting() {
         wait(65),
         tk(TkButton::Stop),
         wait(3),
-        tk(TkButton::Stop),
-        wait(3),
     ]);
+    assert_eq!(run.emulator.phase(), Phase::Awaiting(Awaiting::AnotherTul));
+    assert_eq!(run.emulator.engine().state().votes, votes(0, 4, 1));
+    for states in [run.engine_states.clone(), run.tracker_states()] {
+        let meeting = derive_tul(&setup, &states);
+        assert_eq!(meeting.winner, None);
+        assert!(!meeting.another_tul_due);
+    }
+
+    run.play(&[tk(TkButton::Stop), wait(3)]);
+    assert_eq!(run.emulator.phase(), Phase::Ready);
     assert_eq!(run.emulator.engine().state().round, 2);
     assert_eq!(run.tracker.state().unwrap().round, 1);
     assert!(!run.tracker.bout_in_progress());
+    let meeting = derive_tul(&setup, &run.tracker_states());
+    let last = meeting.attempts.last().unwrap();
+    assert_eq!((last.number, last.votes), (1, votes(0, 5, 0)));
+}
+
+// ---- `derive_tul` reads the engine's numbering and the tracker's alike ----
+
+fn tul_of(mode: Mode, tuls: u8) -> BoutSetup {
+    BoutSetup::sparring(ROUND_PRESETS[0])
+        .with_mode(mode)
+        .with_tuls(tuls)
+}
+
+/// Every judge presses the 0.5 button `times` for `performer`: each press takes two tenths.
+fn all_judges(performer: Side, times: usize) -> Vec<Step> {
+    (1..=5)
+        .flat_map(|judge| (0..times).map(move |_| tul_press(judge, performer, TulButton::B1)))
+        .collect()
+}
+
+/// The flow conforms, and `derive_tul` over the engine's states and over the tracker's says what the
+/// engine says. Returns the meeting over the engine's states.
+fn assert_meeting_agrees(setup: BoutSetup, steps: Vec<Vec<Step>>) -> TulMeeting {
+    let mut run = Conformance::new(setup.clone());
+    run.run(&steps.into_iter().flatten().collect::<Vec<_>>());
+    let engine = run.emulator.engine();
+    let mut from_engine = None;
+    for states in [run.engine_states.clone(), run.tracker_states()] {
+        let meeting = derive_tul(&setup, &states);
+        assert_eq!(meeting.winner, engine.outcome().map(|o| o.winner));
+        assert_eq!(
+            meeting.another_tul_due,
+            engine.phase() == Phase::Awaiting(Awaiting::AnotherTul)
+        );
+        assert!(meeting.prompts.is_empty(), "{:?}", meeting.prompts);
+        let last = meeting.attempts.last().unwrap();
+        assert!(last.concluded);
+        assert_eq!(last.votes, engine.state().votes);
+        from_engine.get_or_insert(meeting);
+    }
+    from_engine.unwrap()
+}
+
+#[test]
+fn derived_two_tuls_decide_as_the_engine_does() {
+    // Blue 94 in stage 1, red 98 in stage 2: stage 2 alone would give Blue.
+    let m = assert_meeting_agrees(
+        tul_of(Mode::Tul, 2),
+        vec![
+            vec![tk(TkButton::Start)],
+            all_judges(Side::Blue, 3),
+            vec![tk(TkButton::Start)],
+            all_judges(Side::Red, 1),
+            vec![tk(TkButton::Stop)],
+        ],
+    );
+    assert_eq!(m.winner, Some(Side::Red));
+    assert_eq!(m.attempts.len(), 1);
+    assert_eq!(m.attempts[0].sums, [[198; 5], [194; 5]]);
+    assert_eq!(m.attempts[0].votes, votes(5, 0, 0));
+}
+
+#[test]
+fn derived_team_tul_with_two_tuls_decides_as_the_engine_does() {
+    let m = assert_meeting_agrees(
+        tul_of(Mode::TeamTul, 2),
+        vec![
+            vec![tk(TkButton::Start)],
+            all_judges(Side::Blue, 3),
+            vec![tk(TkButton::Start)],
+            all_judges(Side::Red, 1),
+            vec![tk(TkButton::Stop)],
+        ],
+    );
+    assert_eq!(m.winner, Some(Side::Red));
+    assert_eq!(m.attempts.len(), 1);
+}
+
+#[test]
+fn derived_tied_sums_wait_as_the_engine_does() {
+    let m = assert_meeting_agrees(
+        tul_of(Mode::Tul, 2),
+        vec![
+            vec![tk(TkButton::Start)],
+            all_judges(Side::Blue, 1),
+            vec![tk(TkButton::Start)],
+            all_judges(Side::Red, 1),
+            vec![tk(TkButton::Stop)],
+        ],
+    );
+    assert!(m.another_tul_due);
+    assert_eq!(m.attempts.len(), 1);
+}
+
+#[test]
+fn derived_tie_break_counts_alone() {
+    // The engine's round 3 after two tuls, the tracker's attempt 2. Its sums leave the first attempt's.
+    let m = assert_meeting_agrees(
+        tul_of(Mode::Tul, 2),
+        vec![
+            vec![tk(TkButton::Start)],
+            all_judges(Side::Blue, 1),
+            vec![tk(TkButton::Start)],
+            all_judges(Side::Red, 1),
+            vec![tk(TkButton::Stop), tk(TkButton::Start)],
+            all_judges(Side::Red, 2),
+            vec![tk(TkButton::Stop)],
+        ],
+    );
+    assert_eq!(m.winner, Some(Side::Blue));
+    assert_eq!(
+        m.attempts.iter().map(|a| a.number).collect::<Vec<_>>(),
+        vec![1, 3]
+    );
+    assert_eq!(m.attempts[1].sums, [[96; 5], [100; 5]]);
+}
+
+#[test]
+fn derived_stage_one_restarted_reads_its_last_board() {
+    // A round abort leaves stage 0 with the board kept, and `Start` shows stage 1 again.
+    let m = assert_meeting_agrees(
+        tul_of(Mode::Tul, 2),
+        vec![
+            vec![tk(TkButton::Start)],
+            all_judges(Side::Blue, 1),
+            vec![tk(TkButton::RoundAbort), tk(TkButton::Start)],
+            all_judges(Side::Blue, 1),
+            vec![tk(TkButton::Start)],
+            vec![tk(TkButton::Stop)],
+        ],
+    );
+    assert_eq!(m.attempts.len(), 1);
+    assert_eq!(m.attempts[0].sums, [[200; 5], [196; 5]]);
+}
+
+#[test]
+fn derived_stage_two_restarted_reads_its_last_board() {
+    // `Start` at the last stage clears this tul, and the stage stays.
+    let m = assert_meeting_agrees(
+        tul_of(Mode::Tul, 2),
+        vec![
+            vec![tk(TkButton::Start), tk(TkButton::Start)],
+            all_judges(Side::Red, 3),
+            vec![tk(TkButton::Start)],
+            all_judges(Side::Red, 1),
+            vec![tk(TkButton::Stop)],
+        ],
+    );
+    assert_eq!(m.attempts.len(), 1);
+    assert_eq!(m.attempts[0].sums, [[198; 5], [200; 5]]);
+    assert_eq!(m.winner, Some(Side::Blue));
 }
