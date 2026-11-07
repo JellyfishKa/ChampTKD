@@ -89,13 +89,9 @@ export function sendCommand(cmd: MatCommand): Promise<void> {
   return invoke<void>("mat_command", { cmd });
 }
 
-/**
- * The mat refused a command until the operator confirms it (`MatError::NeedsConfirmation`).
- * The shell answers with the error's text; its variant name is accepted too.
- */
+/** The mat refused a command until the operator confirms it (`MatError::NeedsConfirmation`). */
 export function needsConfirmation(error: unknown): boolean {
-  const text = typeof error === "string" ? error : error instanceof Error ? error.message : JSON.stringify(error);
-  return /NeedsConfirmation|needs the operator's confirmation/.test(text ?? "");
+  return isCommandError(error) && error.kind === "NeedsConfirmation";
 }
 
 export function getOperatorView(): Promise<OperatorView> {

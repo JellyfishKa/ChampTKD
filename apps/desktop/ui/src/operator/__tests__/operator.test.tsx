@@ -78,7 +78,7 @@ test("click_on_ready_selects", () => {
 test("leaving_a_played_bout_asks_first", async () => {
   const send = vi
     .fn<(cmd: MatCommand) => Promise<void>>()
-    .mockRejectedValueOnce("this needs the operator's confirmation")
+    .mockRejectedValueOnce({ kind: "NeedsConfirmation", message: "this needs the operator's confirmation" })
     .mockResolvedValue();
   renderPanels(withBracket, send);
   fireEvent.click(pairOf(4));
@@ -91,7 +91,7 @@ test("leaving_a_played_bout_asks_first", async () => {
   expect(send).toHaveBeenCalledTimes(1);
 
   clock.later();
-  send.mockRejectedValueOnce("this needs the operator's confirmation");
+  send.mockRejectedValueOnce({ kind: "NeedsConfirmation", message: "this needs the operator's confirmation" });
   fireEvent.click(pairOf(4));
   fireEvent.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Уйти с боя" }));
   expect(send).toHaveBeenLastCalledWith({

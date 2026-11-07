@@ -16,6 +16,10 @@ vi.mock("../board/Board", () => ({
   BoardWindow: vi.fn(() => <main data-route="board" />),
 }));
 
+vi.mock("../operator/OperatorScreen", () => ({
+  default: () => <div data-testid="operator-screen" />,
+}));
+
 const settings: api.Settings = {
   schema: 2,
   language: "en",

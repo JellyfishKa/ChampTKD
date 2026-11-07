@@ -14,6 +14,7 @@ import { initI18n } from "./i18n";
 import LanguageSwitch from "./components/LanguageSwitch";
 import MatNotices from "./components/MatNotices";
 import StartScreen from "./components/StartScreen";
+import OperatorScreen from "./operator/OperatorScreen";
 import { BoardWindow } from "./board/Board";
 import { routeOf } from "./lib/route";
 
@@ -120,6 +121,7 @@ export default function App() {
           onStarted={opened}
         />
       )}
+      {status?.open === true && <OperatorScreen />}
     </main>
   );
 }
