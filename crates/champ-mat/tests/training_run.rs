@@ -511,10 +511,8 @@ fn results_of(run: &Run) -> (Vec<String>, Vec<(String, u8, String)>) {
     results(&run.db())
 }
 
-/// Two valid runs, the cards deciding: not confirmable yet, the rules layer concludes a
-/// traditional attempt only on a run out of time.
+/// Two valid runs, the cards deciding: a normal traditional bout is decided by votes.
 #[test]
-#[ignore = "enable once traditional sparring concludes an attempt of two valid runs"]
 fn traditional_of_two_valid_runs_is_confirmed_on_the_emulator() {
     let mut run = Run::new();
     while let Some((division, _)) = run.selected() {
@@ -527,7 +525,11 @@ fn traditional_of_two_valid_runs_is_confirmed_on_the_emulator() {
         });
     }
     run.cmd(MatCommand::ShowOnBoard);
-    traditional_run(&mut run, 64);
+    // Red's run loses a point on one card, so the second run is visibly Blue's.
+    run.tk(TkButton::Start);
+    run.deduct(4, Side::Red);
+    run.wait(64 * SECOND);
+    run.tk(TkButton::Start);
     run.tk(TkButton::Start);
     run.wait(30 * SECOND);
     for judge in 1..=3 {
