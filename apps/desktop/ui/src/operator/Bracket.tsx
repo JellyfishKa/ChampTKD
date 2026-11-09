@@ -180,6 +180,29 @@ function Pair({
 }
 
 /**
+ * Brings the bout on the board, or the selected one, to the middle of the bracket's box; with
+ * `orReady`, the first ready bout when there is neither. Only the box scrolls, never the window.
+ * Returns that bout's pair.
+ */
+export function showCurrent(box: HTMLElement, orReady = false): HTMLElement | null {
+  const target =
+    box.querySelector<HTMLElement>("[data-current]") ??
+    (orReady ? box.querySelector<HTMLElement>('[data-state="ready"]') : null);
+  if (!target || typeof box.scrollTo !== "function") return target;
+  const at = target.getBoundingClientRect();
+  const frame = box.getBoundingClientRect();
+  // Sideways only as far as needed: the first round stays in sight whenever it can.
+  const left = at.left - frame.left;
+  const right = left + at.width - box.clientWidth;
+  const sideways = left < 0 ? left : right > 0 ? right : 0;
+  box.scrollTo({
+    top: box.scrollTop + at.top - frame.top - (box.clientHeight - at.height) / 2,
+    left: box.scrollLeft + sideways,
+  });
+  return target;
+}
+
+/**
  * The bracket of the selected division: a column a round from the first to the final, the
  * places at the right. Every pair shows red on top. It scrolls both ways when large.
  */
@@ -231,24 +254,12 @@ export function Bracket({
   const box = useRef<HTMLDivElement>(null);
   useEffect(() => {
     // The bout on the board, or the selected one, is brought to the middle of a large bracket.
-    // Only the bracket's own box scrolls, never the window.
-    const b = box.current;
-    const target = b?.querySelector<HTMLElement>("[data-current]");
-    if (!b || !target || typeof b.scrollTo !== "function") return;
-    const at = target.getBoundingClientRect();
-    const frame = b.getBoundingClientRect();
-    // Sideways only as far as needed: the first round stays in sight whenever it can.
-    const left = at.left - frame.left;
-    const right = left + at.width - b.clientWidth;
-    const sideways = left < 0 ? left : right > 0 ? right : 0;
-    b.scrollTo({
-      top: b.scrollTop + at.top - frame.top - (b.clientHeight - at.height) / 2,
-      left: b.scrollLeft + sideways,
-    });
+    if (box.current) showCurrent(box.current);
   }, [currentKey]);
 
   return (
-    <div ref={box} className="op-bracket-scroll" data-testid="bracket">
+    // The box takes the focus on F4, so the arrow keys and Tab start from the bracket.
+    <div ref={box} className="op-bracket-scroll" data-testid="bracket" tabIndex={-1}>
       <div
         className="op-bracket"
         style={{

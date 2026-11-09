@@ -76,7 +76,9 @@ export type Prompt =
   | { ResultDiffersFromDevice: { device: Votes; computed: Votes } }
   | { TrueScoreBelowZero: { side: Side; judge: JudgeId; true_points: number } }
   | { TeamTallyDiffersFromDevice: { device: TeamTally; computed: TeamTally } }
-  | { TulTotalDiffersFromDevice: { judge: JudgeId; device: number; computed: number } };
+  | { TulTotalDiffersFromDevice: { judge: JudgeId; device: number; computed: number } }
+  /** A traditional attempt held for the operator: the votes give it to `winner`, but the run may be Red's again. */
+  | { TraditionalWinnerHeld: { winner: Side } };
 
 export const SETUP_ERROR_UNITS = ["RuleSetNeedsSparringMode"] as const;
 export type SetupError =
@@ -496,7 +498,7 @@ export const KNOWN_KEYS: ReadonlySet<string> = new Set([
   "RoundSecondsOutOfRange", "RoundsOutOfRange", "BreakSecondsOutOfRange",
   "TeamSparringNeedsFiveRounds", "TulsPerMeetingOutOfRange", "TooManyMissingMembers",
   "DisqualifyNow", "ResultDiffersFromDevice", "TrueScoreBelowZero", "TeamTallyDiffersFromDevice",
-  "TulTotalDiffersFromDevice", "side", "judge", "true_points", "device", "computed",
+  "TulTotalDiffersFromDevice", "TraditionalWinnerHeld", "side", "judge", "true_points", "device", "computed",
   // bout state (snake_case)
   "timer", "points", "round_kind", "flags", "in_break", "main_timer_running", "extra_timer_running",
 ]);

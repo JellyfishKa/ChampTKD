@@ -1,18 +1,34 @@
 import { useCallback, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { logUiError, needsConfirmation, sendCommand } from "../api";
+import { isCommandError, logUiError, needsConfirmation, sendCommand } from "../api";
 import { useOperatorView } from "../lib/useView";
-import type { BoutKey, BoutPhase, BracketCell, DivisionRow, MatCommand, OperatorView } from "../lib/view";
-import { Bracket, EntrantCard, keyOf, stageOfRound, useStageText } from "./Bracket";
+import type { BoutKey, BracketCell, DivisionRow, MatCommand, OperatorView } from "../lib/view";
+import { Banner, DeviceLine } from "./Banner";
+import { BoutPanel, boutInProgress, type Commands, type Notice } from "./BoutPanel";
+import { Bracket, EntrantCard, keyOf, showCurrent, stageOfRound, useStageText } from "./Bracket";
 import { Dialog } from "./Dialog";
 import { DivisionList } from "./DivisionList";
 import { MiniBoard } from "./MiniBoard";
+import { useHotkeys } from "./useHotkeys";
 import "./operator.css";
 
 type Send = (cmd: MatCommand) => Promise<void>;
 
-/** Phases of a bout on the board before anything was played: it can be left without a word. */
-const NOT_STARTED: BoutPhase[] = ["selected", "staleBoard", "ready"];
+/** Where a command's answer is told: over the bracket, or in the bout's panel. */
+type Where = "bracket" | "bout";
+
+/** Errors told in their own words in the bout's panel; `JournalBehind` is a warning, not a refusal. */
+const TOLD: string[] = [
+  "JournalBehind",
+  "JournalNotWriting",
+  "BoardNotCleared",
+  "BoutRunning",
+  "NothingToConfirm",
+  "RuleTimer",
+  "NoAnswer",
+  "CommandFault",
+  "Restarting",
+];
 
 /**
  * After a dialog closes, clicks are ignored this long: the second click of a double click on a
@@ -40,7 +56,7 @@ export function OperatorPanels({ view, send }: { view: OperatorView; send: Send 
   const [asking, setAsking] = useState<MatCommand | null>(null);
   /** The played bout whose details are open; looked up in each new view by its key. */
   const [detailsKey, setDetailsKey] = useState<BoutKey | null>(null);
-  const [failed, setFailed] = useState(false);
+  const [notice, setNotice] = useState<(Notice & { where: Where }) | null>(null);
   const [busy, setBusy] = useState(false);
   const inFlight = useRef(false);
   const dialogClosedAt = useRef(-Infinity);
@@ -54,11 +70,11 @@ export function OperatorPanels({ view, send }: { view: OperatorView; send: Send 
   }, []);
 
   const run = useCallback(
-    async (cmd: MatCommand, confirmed?: MatCommand) => {
+    async (cmd: MatCommand, confirmed?: MatCommand, where: Where = "bracket") => {
       if (inFlight.current) return;
       inFlight.current = true;
       setBusy(true);
-      setFailed(false);
+      setNotice(null);
       try {
         await send(cmd);
       } catch (e) {
@@ -66,22 +82,47 @@ export function OperatorPanels({ view, send }: { view: OperatorView; send: Send 
           setAsking(confirmed);
           return;
         }
+        // The result is saved and the next bout selected: only its journal is behind.
+        if (isCommandError(e) && e.kind === "JournalBehind") {
+          setNotice({ where, tone: "warning", text: t("operator.bout.notice.JournalBehind") });
+          return;
+        }
         console.error("The mat refused a command", e);
-        logUiError(`The mat refused ${JSON.stringify(cmd)}: ${String(e)}`);
-        setFailed(true);
+        logUiError(`The mat refused ${JSON.stringify(cmd)}: ${isCommandError(e) ? `${e.kind}: ${e.message}` : String(e)}`);
+        const kind = isCommandError(e) && TOLD.includes(e.kind) ? e.kind : null;
+        setNotice({ where, tone: "error", text: kind ? t(`operator.bout.notice.${kind}`) : t("operator.failed") });
       } finally {
         inFlight.current = false;
         setBusy(false);
       }
     },
-    [send],
+    [send, t],
   );
+  const commands: Commands = {
+    run: (cmd, confirmed) => run(cmd, confirmed, "bout"),
+    busy,
+    ready,
+    dialogClosed: () => {
+      dialogClosedAt.current = performance.now();
+    },
+  };
 
   const division = view.selectedDivision;
   const row = view.divisions.find((d) => d.id === division?.id);
   const bout = view.bout;
-  const inProgress = !!bout && bout.onBoard && !NOT_STARTED.includes(bout.phase);
+  const inProgress = boutInProgress(bout);
   const bracket = division?.bracket ?? null;
+  const bracketBox = useRef<HTMLDivElement>(null);
+
+  /** F4, as in the old program: the selected category's bracket, at the current bout. */
+  const openBracket = () => {
+    const box = bracketBox.current?.querySelector<HTMLElement>('[data-testid="bracket"]');
+    if (!box) return;
+    const target = showCurrent(box, true);
+    if (target instanceof HTMLButtonElement) target.focus({ preventScroll: true });
+    else box.focus({ preventScroll: true });
+  };
+  useHotkeys({ F4: openBracket });
 
   const pickDivision = (r: DivisionRow) => {
     if (r.selected || !ready()) return;
@@ -115,18 +156,28 @@ export function OperatorPanels({ view, send }: { view: OperatorView; send: Send 
     const r = bracket.rounds.findIndex((round) => round.some((c) => keyOf(c) === keyOf(cell)));
     return stageText(cell.position?.stage ?? stageOfRound(r, bracket.rounds.length));
   };
-  const failure = failed && (
+  const failure = notice?.where === "bracket" && (
     <div className="op-failed" role="alert">
-      {t("operator.failed")}
+      {notice.text}
     </div>
   );
 
   return (
     <div className="op-screen">
+      {view.banner && (
+        <Banner
+          banner={view.banner}
+          resultsBehind={view.resultsBehind}
+          busy={busy}
+          onTakeOver={() => {
+            if (ready()) void run("TakeOverManually", undefined, "bout");
+          }}
+        />
+      )}
       <div className="op-columns">
         <DivisionList rows={view.divisions} onPick={pickDivision} />
 
-        <section className="op-panel op-centre">
+        <section className="op-panel op-centre" ref={bracketBox}>
           {division ? (
             <>
               <div className="op-centre-head">
@@ -137,6 +188,12 @@ export function OperatorPanels({ view, send }: { view: OperatorView; send: Send 
                   <div className="op-centre-sub" data-testid="bracket-sub">
                     {t("operator.bracket.sub", { entrants, played: row.played, bouts: row.bouts })}
                   </div>
+                )}
+                {bracket && (
+                  <button type="button" className="op-button op-open-bracket" onClick={openBracket}>
+                    {t("operator.openBracket")}
+                    <span className="op-key">F4</span>
+                  </button>
                 )}
               </div>
               {failure}
@@ -158,9 +215,9 @@ export function OperatorPanels({ view, send }: { view: OperatorView; send: Send 
         </section>
 
         <aside className="op-panel op-right">
+          <DeviceLine device={view.device} />
           <MiniBoard board={bout?.board ?? null} />
-          {/* The bout's panel: banners' actions, prompts, rule timers and the main button. */}
-          <div className="op-actions" data-testid="bout-actions" />
+          <BoutPanel view={view} commands={commands} notice={notice?.where === "bout" ? notice : null} />
         </aside>
       </div>
 
