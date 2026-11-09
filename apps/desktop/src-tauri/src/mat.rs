@@ -82,16 +82,15 @@ pub fn link_line(status: LinkStatus) -> LinkLine {
     }
 }
 
-/// Opens the box: from the journal of the bout on the board when there is one, else afresh. Only
-/// this opens the port. The session drops the box it holds before it calls (`open_hardware`), and
-/// the worker drops a session before it opens the next, so the port is never open twice at once.
+/// Opens the mat's box, resuming the journal when a bout is on the board. The session releases
+/// its previous box and diagnostics release their reader before the mat claims the port.
 fn rachok_factory(ports: SelectedPorts, equipment: SharedEquipment) -> HardwareFactory {
     Box::new(
         move |journal: Option<&Journal>| -> Box<dyn HardwareDevice> {
             equipment
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
-                .reset_hardware_observation();
+                .claim_hardware();
             let ports = Box::new(ports.clone());
             let device = match journal {
                 Some(journal) => RachokDevice::resume_from(ports, journal),
@@ -327,6 +326,9 @@ impl ViewSink for ShellSink {
                 .equipment
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner);
+            if v.device.kind != DeviceKind::Hardware {
+                equipment.release_hardware();
+            }
             if equipment.set_bout_on_board(v.bout.as_ref().is_some_and(|b| b.on_board)) {
                 emit_board(&self.app, equipment.presentation());
             }
@@ -356,6 +358,7 @@ impl ViewSink for ShellSink {
                 .equipment
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner);
+            equipment.release_hardware();
             if equipment.set_bout_on_board(true) {
                 emit_board(&self.app, equipment.presentation());
             }

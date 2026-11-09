@@ -363,6 +363,16 @@ pub fn mat_command(
         .mat_handle()
         .map_err(|e| CommandError::new("NotOpen", &e))?;
     let placing_bout = matches!(cmd, MatCommand::ShowOnBoard);
+    if placing_bout
+        || matches!(
+            cmd,
+            MatCommand::SwitchDevice(
+                settings::DeviceChoice::Auto | settings::DeviceChoice::Hardware
+            )
+        )
+    {
+        lock(&state.equipment).stop_probe();
+    }
     handle.command(cmd)?;
     if placing_bout {
         // The command may return before the coalesced operator event is sent.
@@ -458,19 +468,19 @@ pub fn equipment_status(app: AppHandle, state: tauri::State<AppState>) -> Equipm
     let (ports, no_driver) = lock(&state.port_inventory).read();
     let settings = state.current();
     let (link, active_judges, test_picture, simulation_allowed) = {
-        // Keep this lock until the standalone probe is ready: opening a tournament drops it
-        // under the same lock before the mat's own reader starts.
+        // Serialize probe admission with ShowOnBoard, SwitchDevice, and opening a tournament.
+        // The worker query sees commands that completed without a new operator view yet.
+        let _action = lock(&state.mat_actions);
         let mat = lock(&state.mat);
+        let may_probe = lock(&state.equipment).may_probe();
+        let idle = may_probe
+            && mat.as_ref().is_none_or(|open| {
+                open.handle()
+                    .and_then(|handle| handle.idle_without_hardware().ok())
+                    .unwrap_or(false)
+            });
         let mut equipment = lock(&state.equipment);
-        let link = match mat.as_ref() {
-            Some(open) => open
-                .handle()
-                .and_then(|h| h.operator_view())
-                .filter(|v| v.device.kind == DeviceKind::Hardware)
-                .and_then(|v| equipment.hardware_link().or(v.device.link))
-                .unwrap_or(LinkLine::Searching),
-            None => equipment.probe_link(&state.ports),
-        };
+        let link = equipment.input_link(&state.ports, idle);
         (
             link,
             equipment.active_judges(),

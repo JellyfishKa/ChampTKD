@@ -121,7 +121,7 @@ pub(crate) struct EquipmentState {
     picture: Option<EquipmentPicture>,
     lamps: JudgeLamps,
     hardware_link: Option<LinkLine>,
-    /// An input-only reader while the equipment page is open with no tournament.
+    /// An input-only reader while no mat needs the port or has a bout on the board.
     probe: Option<RachokDevice>,
 }
 
@@ -150,12 +150,15 @@ impl EquipmentState {
     /// A real bout immediately takes the hall window back, including after recovery.
     pub(crate) fn set_bout_on_board(&mut self, on: bool) -> bool {
         self.bout_on_board = on;
-        on && self.picture.take().is_some()
+        if on {
+            self.stop_probe();
+            return self.picture.take().is_some();
+        }
+        false
     }
 
     pub(crate) fn opening_mat(&mut self) -> bool {
-        self.stop_probe();
-        self.reset_hardware_observation();
+        self.release_hardware();
         self.live_board = None;
         self.set_bout_on_board(true)
     }
@@ -193,9 +196,16 @@ impl EquipmentState {
         Ok(())
     }
 
-    pub(crate) fn reset_hardware_observation(&mut self) {
-        self.hardware_link = None;
+    pub(crate) fn claim_hardware(&mut self) {
+        self.stop_probe();
+        self.hardware_link = Some(LinkLine::Searching);
         self.lamps = JudgeLamps::default();
+    }
+
+    pub(crate) fn release_hardware(&mut self) {
+        if self.hardware_link.take().is_some() {
+            self.lamps = JudgeLamps::default();
+        }
     }
 
     pub(crate) fn observe_hardware(&mut self, link: LinkLine, event: Option<&DeviceEvent>) {
@@ -209,6 +219,10 @@ impl EquipmentState {
         self.hardware_link.clone()
     }
 
+    pub(crate) fn may_probe(&self) -> bool {
+        self.allowed() && self.hardware_link.is_none()
+    }
+
     pub(crate) fn active_judges(&self) -> Vec<JudgeId> {
         self.lamps.active_at(Instant::now())
     }
@@ -219,7 +233,14 @@ impl EquipmentState {
         }
     }
 
-    pub(crate) fn probe_link(&mut self, ports: &SelectedPorts) -> LinkLine {
+    pub(crate) fn input_link(&mut self, ports: &SelectedPorts, idle: bool) -> LinkLine {
+        if let Some(link) = self.hardware_link() {
+            return link;
+        }
+        if !idle || !self.may_probe() {
+            self.stop_probe();
+            return LinkLine::Searching;
+        }
         let probe = self
             .probe
             .get_or_insert_with(|| RachokDevice::start_with(Box::new(ports.clone()), None));
@@ -234,6 +255,59 @@ impl EquipmentState {
 mod tests {
     use super::*;
     use champ_bout::Mode;
+    use champ_rachok::{Port, Ports};
+    use std::io;
+    use std::sync::mpsc::{self, Sender};
+
+    struct ProbePort(Sender<&'static str>);
+
+    impl Port for ProbePort {
+        fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+            std::thread::sleep(Duration::from_millis(2));
+            Err(io::ErrorKind::TimedOut.into())
+        }
+
+        fn write_all(&mut self, _: &[u8]) -> io::Result<()> {
+            panic!("the equipment reader must only listen");
+        }
+    }
+
+    impl Drop for ProbePort {
+        fn drop(&mut self) {
+            let _ = self.0.send("closed");
+        }
+    }
+
+    struct ProbePorts(Sender<&'static str>);
+
+    impl Ports for ProbePorts {
+        fn candidates(&self) -> Vec<String> {
+            vec!["COM3".into()]
+        }
+
+        fn open(&self, _: &str) -> io::Result<Box<dyn Port>> {
+            self.0.send("opened").unwrap();
+            Ok(Box::new(ProbePort(self.0.clone())))
+        }
+    }
+
+    #[test]
+    fn the_mat_releases_the_diagnostic_port_before_claiming_hardware() {
+        let (events, observed) = mpsc::channel();
+        let mut equipment = EquipmentState {
+            probe: Some(RachokDevice::start_with(Box::new(ProbePorts(events)), None)),
+            ..EquipmentState::default()
+        };
+        assert_eq!(
+            observed.recv_timeout(Duration::from_secs(2)).unwrap(),
+            "opened"
+        );
+
+        equipment.claim_hardware();
+        assert_eq!(observed.try_recv().unwrap(), "closed");
+        assert_eq!(equipment.hardware_link(), Some(LinkLine::Searching));
+        assert!(equipment.probe.is_none());
+    }
 
     #[test]
     fn lamps_track_the_changed_judge_then_expire() {

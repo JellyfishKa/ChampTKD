@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use champ_bout::{SoundCue, UnixMillis};
+use champ_bout::{DeviceKind, SoundCue, UnixMillis};
 use champ_core::{BoutKey, DivisionId};
 
 use crate::session::{MatCommand, MatError, MatSession};
@@ -65,6 +65,7 @@ enum Message {
     Command(MatCommand, Sender<Result<(), MatError>>),
     CallSheet(Option<usize>, Sender<Result<CallSheetView, MatError>>),
     BoutProtocol(DivisionId, BoutKey, Sender<Result<ProtocolView, MatError>>),
+    IdleWithoutHardware(Sender<Result<bool, MatError>>),
     Stop,
 }
 
@@ -132,6 +133,11 @@ impl MatHandle {
         key: BoutKey,
     ) -> Result<ProtocolView, MatError> {
         self.request(|reply| Message::BoutProtocol(division, key, reply))
+    }
+
+    /// Reads the session after queued commands, independent of coalesced view updates.
+    pub fn idle_without_hardware(&self) -> Result<bool, MatError> {
+        self.request(Message::IdleWithoutHardware)
     }
 
     fn request<T>(
@@ -221,6 +227,13 @@ impl Worker {
                     }
                     Message::BoutProtocol(division, key, reply) => {
                         let answer = self.query(|session| session.bout_protocol(division, key));
+                        let _ = reply.send(answer);
+                    }
+                    Message::IdleWithoutHardware(reply) => {
+                        let answer = self.query(|session| {
+                            Ok(session.on_board().is_none()
+                                && session.device().kind() != DeviceKind::Hardware)
+                        });
                         let _ = reply.send(answer);
                     }
                 }
@@ -576,6 +589,31 @@ mod tests {
         let mat = started(Fake::default(), |f| f);
         wait_until("the mat opens", || mat.handle.operator_view().is_some());
         mat
+    }
+
+    #[test]
+    fn only_an_idle_software_mat_allows_a_separate_probe() {
+        use crate::DeviceChoice;
+
+        let mat = mat();
+        let switch = |choice| {
+            mat.handle
+                .command(MatCommand::SwitchDevice(choice))
+                .unwrap();
+        };
+        assert!(!mat.handle.idle_without_hardware().unwrap());
+        switch(DeviceChoice::Emulator);
+        assert!(mat.handle.idle_without_hardware().unwrap());
+        switch(DeviceChoice::Manual);
+        assert!(mat.handle.idle_without_hardware().unwrap());
+        mat.handle.command(MatCommand::ShowOnBoard).unwrap();
+        assert!(!mat.handle.idle_without_hardware().unwrap());
+        mat.handle
+            .command(MatCommand::UndoResult { confirmed: true })
+            .unwrap();
+        assert!(mat.handle.idle_without_hardware().unwrap());
+        switch(DeviceChoice::Hardware);
+        assert!(!mat.handle.idle_without_hardware().unwrap());
     }
 
     fn sparring(red: u8, seconds: u16, running: bool) -> BoutState {
