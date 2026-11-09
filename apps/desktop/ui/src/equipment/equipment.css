@@ -1,0 +1,135 @@
+.equipment-screen {
+  max-width: 1100px;
+  margin: 0 auto;
+  padding: 24px;
+  color: #16181d;
+  font: 17px/1.45 "Segoe UI", Arial, sans-serif;
+}
+
+.equipment-screen header {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.equipment-screen h1,
+.equipment-card h2 {
+  margin: 0;
+}
+
+.equipment-screen header a {
+  color: #174c97;
+}
+
+.equipment-panels {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  margin-top: 16px;
+}
+
+.equipment-card {
+  padding: 18px;
+  border: 1px solid #d7d7d1;
+  border-radius: 10px;
+  background: #f9f9f5;
+}
+
+.equipment-connection {
+  font-size: 20px;
+  font-weight: 700;
+}
+
+.equipment-field,
+.equipment-controls,
+.equipment-lamps {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.equipment-field,
+.equipment-controls {
+  margin-top: 12px;
+}
+
+.equipment-lamps {
+  padding: 0;
+  list-style: none;
+}
+
+.equipment-lamps li {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.equipment-lamp {
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: #797b75;
+}
+
+.equipment-lamps [data-active="true"] .equipment-lamp {
+  background: #137638;
+  outline: 2px solid #0b4b22;
+}
+
+.equipment-card :is(button, select) {
+  min-height: 44px;
+  padding: 6px 12px;
+  font: inherit;
+}
+
+.equipment-card summary {
+  width: fit-content;
+  cursor: pointer;
+}
+
+.equipment-picture {
+  position: fixed;
+  inset: 0;
+  box-sizing: border-box;
+  display: grid;
+  place-content: center;
+  gap: 3vh;
+  padding: 3vh 3vw;
+  background: #0e1522;
+  color: white;
+  text-align: center;
+  font: 700 clamp(18px, 5vw, 72px)/1.2 "Segoe UI", Arial, sans-serif;
+}
+
+.equipment-picture :is(h1, p, ul) {
+  margin: 0;
+  font-size: inherit;
+}
+
+.equipment-picture ul {
+  display: flex;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 1vw;
+  padding: 0;
+  list-style: none;
+}
+
+.equipment-picture li {
+  padding: .25em .45em;
+  border: 2px solid #c9d2e0;
+  border-radius: .2em;
+}
+
+.equipment-picture li[data-active="true"] {
+  color: #142718;
+  background: #8ceeab;
+}
+
+@media (max-width: 780px) {
+  .equipment-panels {
+    grid-template-columns: 1fr;
+  }
+}

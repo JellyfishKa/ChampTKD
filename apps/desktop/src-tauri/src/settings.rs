@@ -22,6 +22,8 @@ pub struct Settings {
     /// The monitor the hall's board goes to, by its name; `None` picks the first that is not the
     /// main one.
     pub board_monitor: Option<String>,
+    /// Advanced override for the automatic FTDI port scan.
+    pub port_override: Option<String>,
     pub animations: bool,
     pub device: DeviceChoice,
     /// The tournament file opened last, opened again at startup.
@@ -41,6 +43,7 @@ impl Default for Settings {
             schema: SETTINGS_SCHEMA,
             language: Language::Ru,
             board_monitor: None,
+            port_override: None,
             animations: true,
             device: DeviceChoice::Auto,
             last_tournament: None,
@@ -203,6 +206,7 @@ mod tests {
         assert_eq!(s.language, Language::En);
         assert_eq!(s.schema, SETTINGS_SCHEMA);
         assert_eq!(s.board_monitor, None);
+        assert_eq!(s.port_override, None);
         assert!(s.animations);
         assert_eq!(s.device, DeviceChoice::Auto);
         assert_eq!(s.last_tournament, None);
@@ -213,6 +217,7 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let s = Settings {
             board_monitor: Some(r"\\.\DISPLAY2".into()),
+            port_override: Some("COM7".into()),
             animations: false,
             device: DeviceChoice::Emulator,
             last_tournament: Some(PathBuf::from("C:/Турниры/учебный.champ")),

@@ -20,6 +20,10 @@
     "allow-choose-board-monitor",
     "allow-show-board-preview",
     "allow-equipment-status",
+    "allow-set-equipment-picture",
+    "allow-simulate-handset",
+    "allow-set-port-override",
+    "allow-finish-equipment-check",
     "allow-test-sound"
   ]
 }

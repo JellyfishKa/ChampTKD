@@ -6,15 +6,17 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::Duration;
 
-use champ_bout::SoundCue;
+use champ_bout::{DeviceKind, JudgeId, SoundCue};
 use champ_core::{BoutKey, DivisionId};
 use champ_mat::views::{CallSheetView, ProtocolView};
-use champ_mat::{BoardView, Clock, Lang, MatHandle, OperatorView, SystemClock};
+use champ_mat::{Clock, Lang, LinkLine, MatCommand, MatHandle, OperatorView, SystemClock};
+use champ_rachok::serial::{port_names, SelectedPorts};
 use serde::Serialize;
-use tauri::{AppHandle, Emitter};
+use tauri::{AppHandle, Emitter, Manager};
 
-use crate::board_window::{self, BoardControl, MonitorInfo, MAIN_LABEL};
-use crate::mat::{self, CommandError, EquipmentStatus, MatPlace, OpenMat, StartupNotice};
+use crate::board_window::{self, BoardControl, MonitorInfo, BOARD_LABEL, MAIN_LABEL};
+use crate::equipment::{EquipmentStatus, PortInventory, PresentedBoard, SharedEquipment};
+use crate::mat::{self, CommandError, MatPlace, OpenMat, StartupNotice};
 use crate::paths;
 use crate::settings::{self, Language, Settings};
 use crate::sound::SoundPlayer;
@@ -44,6 +46,10 @@ pub const COMMANDS: &[&str] = &[
     "choose_board_monitor",
     "show_board_preview",
     "equipment_status",
+    "set_equipment_picture",
+    "simulate_handset",
+    "set_port_override",
+    "finish_equipment_check",
     "test_sound",
 ];
 
@@ -57,6 +63,11 @@ pub struct AppState {
     notice: Mutex<Option<StartupNotice>>,
     sound: OnceLock<Arc<SoundPlayer>>,
     board: Arc<BoardControl>,
+    equipment: SharedEquipment,
+    /// The port or test picture cannot be changed in the middle of a mat command.
+    mat_actions: Mutex<()>,
+    ports: SelectedPorts,
+    port_inventory: Mutex<PortInventory>,
     /// The startup's own work is done: the last tournament is open, or it is not and `notice`
     /// says why.
     started: (Mutex<bool>, Condvar),
@@ -86,6 +97,10 @@ impl AppState {
             dir,
             data_dir,
             board: Arc::new(BoardControl::new(settings.board_monitor.clone())),
+            ports: SelectedPorts::new(settings.port_override.clone()),
+            equipment: SharedEquipment::default(),
+            mat_actions: Mutex::default(),
+            port_inventory: Mutex::default(),
             settings: Mutex::new(settings),
             mat: Mutex::new(None),
             notice: Mutex::new(None),
@@ -203,7 +218,19 @@ impl AppState {
         let sound = self.start_sound();
         // The old mat goes first: it holds the box's port.
         drop(slot.take());
-        *slot = Some(OpenMat::open(app, sound, place));
+        {
+            let mut equipment = lock(&self.equipment);
+            if equipment.opening_mat() {
+                mat::emit_board(&app, equipment.presentation());
+            }
+        }
+        *slot = Some(OpenMat::open(
+            app,
+            sound,
+            place,
+            self.ports.clone(),
+            self.equipment.clone(),
+        ));
     }
 
     /// The open mat, taken out to be dropped: at exit, before anything else, so the port is
@@ -326,14 +353,25 @@ pub fn start_training_tournament(
 /// comes back with its kind (`mat::CommandError`).
 #[tauri::command(async)]
 pub fn mat_command(
+    app: AppHandle,
     state: tauri::State<AppState>,
     cmd: serde_json::Value,
 ) -> Result<(), CommandError> {
     let cmd = mat::parse_command(cmd)?;
+    let _action = lock(&state.mat_actions);
     let handle = state
         .mat_handle()
         .map_err(|e| CommandError::new("NotOpen", &e))?;
-    Ok(handle.command(cmd)?)
+    let placing_bout = matches!(cmd, MatCommand::ShowOnBoard);
+    handle.command(cmd)?;
+    if placing_bout {
+        // The command may return before the coalesced operator event is sent.
+        let mut equipment = lock(&state.equipment);
+        if equipment.set_bout_on_board(true) {
+            mat::emit_board(&app, equipment.presentation());
+        }
+    }
+    Ok(())
 }
 
 #[tauri::command(async)]
@@ -368,10 +406,9 @@ pub fn get_bout_protocol(
 }
 
 #[tauri::command(async)]
-pub fn get_board_view(state: tauri::State<AppState>) -> Result<BoardView, String> {
-    state
-        .mat_handle()?
-        .board_view()
+pub fn get_board_view(state: tauri::State<AppState>) -> Result<PresentedBoard, String> {
+    lock(&state.equipment)
+        .presentation()
         .ok_or_else(|| "the mat is not open yet".to_string())
 }
 
@@ -386,35 +423,149 @@ pub fn choose_board_monitor(
     state: tauri::State<AppState>,
     name: Option<String>,
 ) -> Result<(), CommandError> {
-    state.board().choose(name.clone());
     state
-        .update(|s| s.board_monitor = name)
-        .map(|_| ())
+        .update(|s| s.board_monitor = name.clone())
         .map_err(|e| {
             tracing::warn!("cannot save the board's monitor: {e}");
             CommandError::new("SettingsNotSaved", &e)
-        })
+        })?;
+    state.board().choose(name);
+    Ok(())
 }
 
 /// The board in a window on the main screen, for one screen only.
 #[tauri::command(async)]
-pub fn show_board_preview(state: tauri::State<AppState>, on: bool) {
-    state.board().preview(on);
+pub fn show_board_preview(app: AppHandle, state: tauri::State<AppState>, on: bool) {
+    let board = state.board();
+    if !on
+        && board.shown_on().is_some_and(|name| {
+            board_window::monitors(&app)
+                .iter()
+                .any(|monitor| monitor.primary && monitor.name == name)
+        })
+        && app
+            .get_webview_window(BOARD_LABEL)
+            .is_some_and(|window| window.hide().is_ok())
+    {
+        board.closed();
+        return;
+    }
+    board.preview(on);
 }
 
 #[tauri::command(async)]
 pub fn equipment_status(app: AppHandle, state: tauri::State<AppState>) -> EquipmentStatus {
-    let device = state
-        .mat_handle()
-        .ok()
-        .and_then(|h| h.operator_view())
-        .map(|v| v.device);
+    let (ports, no_driver) = lock(&state.port_inventory).read();
+    let settings = state.current();
+    let (link, active_judges, test_picture, simulation_allowed) = {
+        // Keep this lock until the standalone probe is ready: opening a tournament drops it
+        // under the same lock before the mat's own reader starts.
+        let mat = lock(&state.mat);
+        let mut equipment = lock(&state.equipment);
+        let link = match mat.as_ref() {
+            Some(open) => open
+                .handle()
+                .and_then(|h| h.operator_view())
+                .filter(|v| v.device.kind == DeviceKind::Hardware)
+                .and_then(|v| equipment.hardware_link().or(v.device.link))
+                .unwrap_or(LinkLine::Searching),
+            None => equipment.probe_link(&state.ports),
+        };
+        (
+            link,
+            equipment.active_judges(),
+            equipment.has_picture(),
+            equipment.allowed(),
+        )
+    };
+    let driver_missing = no_driver && link == LinkLine::Searching;
     EquipmentStatus {
-        device: device.as_ref().map(|d| d.kind),
-        link: device.and_then(|d| d.link),
+        link,
+        driver_missing,
         sound: state.sound().is_some_and(|s| s.available()),
         monitors: board_window::monitors(&app),
         board_on: state.board().shown_on(),
+        board_monitor: settings.board_monitor,
+        preview_on: state.board().preview_on(),
+        port_override: settings.port_override,
+        ports,
+        active_judges,
+        test_picture,
+        simulation_allowed,
+    }
+}
+
+#[tauri::command(async)]
+pub fn set_equipment_picture(
+    app: AppHandle,
+    state: tauri::State<AppState>,
+    on: bool,
+) -> Result<(), CommandError> {
+    let _action = lock(&state.mat_actions);
+    let mut equipment = lock(&state.equipment);
+    equipment.set_picture(on)?;
+    mat::emit_board(&app, equipment.presentation());
+    Ok(())
+}
+
+/// This changes only the diagnostic picture. It has no route to the worker or a judging device.
+#[tauri::command(async)]
+pub fn simulate_handset(
+    app: AppHandle,
+    state: tauri::State<AppState>,
+    judge: JudgeId,
+) -> Result<(), CommandError> {
+    let _action = lock(&state.mat_actions);
+    let mut equipment = lock(&state.equipment);
+    equipment.simulate(judge)?;
+    mat::emit_board(&app, equipment.presentation());
+    Ok(())
+}
+
+#[tauri::command(async)]
+pub fn set_port_override(
+    state: tauri::State<AppState>,
+    port: Option<String>,
+) -> Result<(), CommandError> {
+    let available = port.as_ref().is_none_or(|name| port_names().contains(name));
+    let _action = lock(&state.mat_actions);
+    lock(&state.equipment).require_idle()?;
+    if state.current().port_override != port {
+        if !available {
+            return Err(CommandError::new(
+                "PortUnavailable",
+                "the serial port is unavailable",
+            ));
+        }
+        state
+            .update(|s| s.port_override = port.clone())
+            .map_err(|e| CommandError::new("SettingsNotSaved", &e))?;
+        state.ports.select(port);
+    }
+    // Retrying the saved selection still reopens the reader.
+    lock(&state.equipment).stop_probe();
+    let hardware = state.mat_handle().ok().filter(|handle| {
+        handle
+            .operator_view()
+            .is_some_and(|v| v.device.kind == DeviceKind::Hardware)
+    });
+    if let Some(handle) = hardware {
+        handle
+            .command(MatCommand::SwitchDevice(settings::DeviceChoice::Hardware))
+            .map_err(|e| CommandError::new("PortReconnectFailed", &e.to_string()))?;
+    }
+    Ok(())
+}
+
+#[tauri::command(async)]
+pub fn finish_equipment_check(app: AppHandle, state: tauri::State<AppState>) {
+    let _action = lock(&state.mat_actions);
+    let mut equipment = lock(&state.equipment);
+    equipment.stop_probe();
+    if equipment.has_picture() {
+        // Turning off a picture is also safe after a bout starts.
+        let _ = equipment.set_picture(false);
+        mat::emit_board(&app, equipment.presentation());
     }
 }
 

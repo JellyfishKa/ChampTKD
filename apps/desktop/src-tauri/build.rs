@@ -16,6 +16,10 @@ const COMMANDS: &[&str] = &[
     "choose_board_monitor",
     "show_board_preview",
     "equipment_status",
+    "set_equipment_picture",
+    "simulate_handset",
+    "set_port_override",
+    "finish_equipment_check",
     "test_sound",
 ];
 

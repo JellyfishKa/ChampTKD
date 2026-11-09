@@ -164,6 +164,10 @@ fn main() {
             commands::choose_board_monitor,
             commands::show_board_preview,
             commands::equipment_status,
+            commands::set_equipment_picture,
+            commands::simulate_handset,
+            commands::set_port_override,
+            commands::finish_equipment_check,
             commands::test_sound
         ])
         .build(context);

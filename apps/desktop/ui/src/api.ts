@@ -1,10 +1,11 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import type { BoardPresentation, EquipmentStatus } from "./equipment/equipment";
 import type {
-  BoardView,
   BoutKey,
   CallSheetView,
   DivisionId,
+  JudgeId,
   MatCommand,
   OperatorView,
   ProtocolView,
@@ -106,8 +107,8 @@ export function getOperatorView(): Promise<OperatorView> {
   return invoke<OperatorView>("get_operator_view");
 }
 
-export function getBoardView(): Promise<BoardView> {
-  return invoke<BoardView>("get_board_view");
+export function getBoardView(): Promise<BoardPresentation> {
+  return invoke<BoardPresentation>("get_board_view");
 }
 
 /** Resolves with the function that stops listening. */
@@ -116,8 +117,8 @@ export function onOperatorView(handler: (view: OperatorView) => void): Promise<(
 }
 
 /** Resolves with the function that stops listening. */
-export function onBoardView(handler: (view: BoardView) => void): Promise<() => void> {
-  return listen<BoardView>("mat-board", (e) => handler(e.payload));
+export function onBoardView(handler: (view: BoardPresentation | null) => void): Promise<() => void> {
+  return listen<BoardPresentation | null>("mat-board", (e) => handler(e.payload));
 }
 
 /** The mat stopped on a fault and was opened again from its journal; the reason is in the log. */
@@ -145,4 +146,36 @@ export function getCallSheet(limit: number | null): Promise<CallSheetView> {
 /** The protocol of a bout from its journal. */
 export function getBoutProtocol(division: DivisionId, key: BoutKey): Promise<ProtocolView> {
   return invoke<ProtocolView>("get_bout_protocol", { division, key });
+}
+
+export function getEquipmentStatus(): Promise<EquipmentStatus> {
+  return invoke<EquipmentStatus>("equipment_status");
+}
+
+export function chooseBoardMonitor(name: string | null): Promise<void> {
+  return invoke("choose_board_monitor", { name });
+}
+
+export function showBoardPreview(on: boolean): Promise<void> {
+  return invoke("show_board_preview", { on });
+}
+
+export function testSound(): Promise<void> {
+  return invoke("test_sound", { cue: "RoundStart" });
+}
+
+export function setEquipmentPicture(on: boolean): Promise<void> {
+  return invoke("set_equipment_picture", { on });
+}
+
+export function simulateHandset(judge: JudgeId): Promise<void> {
+  return invoke("simulate_handset", { judge });
+}
+
+export function setPortOverride(port: string | null): Promise<void> {
+  return invoke("set_port_override", { port });
+}
+
+export function finishEquipmentCheck(): Promise<void> {
+  return invoke("finish_equipment_check");
 }

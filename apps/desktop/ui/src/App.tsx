@@ -16,6 +16,7 @@ import MatNotices from "./components/MatNotices";
 import StartScreen from "./components/StartScreen";
 import OperatorScreen from "./operator/OperatorScreen";
 import { BoardWindow } from "./board/Board";
+import EquipmentScreen from "./equipment/EquipmentScreen";
 import { routeOf } from "./lib/route";
 
 export default function App() {
@@ -73,7 +74,7 @@ export default function App() {
     })();
     // The board's window may read only its view and the settings.
     let stopStatus: (() => void) | undefined;
-    if (routeOf(window.location.hash) === "operator") {
+    if (routeOf(window.location.hash) !== "board") {
       appVersion()
         .then((v) => !cancelled && setVersion(v))
         .catch(() => !cancelled && setVersion(""));
@@ -100,14 +101,7 @@ export default function App() {
   if (!ready) return null;
   const route = routeOf(hash);
   if (route === "board") return <BoardWindow animations={animations} />;
-  if (route !== "operator") {
-    // The equipment check's screen comes with its own task.
-    return (
-      <main data-route={route}>
-        <h1>{t(`route.${route}`)}</h1>
-      </main>
-    );
-  }
+  if (route === "equipment") return <EquipmentScreen />;
   return (
     <main data-route="operator">
       <h1>{t("app.title")}</h1>
@@ -115,11 +109,14 @@ export default function App() {
       <LanguageSwitch />
       <MatNotices />
       {status?.open === false && (
-        <StartScreen
-          notice={status.notice}
-          trainingExists={status.trainingExists}
-          onStarted={opened}
-        />
+        <>
+          <StartScreen
+            notice={status.notice}
+            trainingExists={status.trainingExists}
+            onStarted={opened}
+          />
+          <a href="#/equipment">{t("route.equipment")}</a>
+        </>
       )}
       {status?.open === true && <OperatorScreen />}
     </main>

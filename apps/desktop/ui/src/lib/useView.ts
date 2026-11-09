@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { getBoardView, getOperatorView, logUiError, onBoardView, onOperatorView } from "../api";
-import type { BoardView, OperatorView } from "./view";
+import type { BoardPresentation } from "../equipment/equipment";
+import type { OperatorView } from "./view";
 
 /** The first fetch is tried once more, twice, after this long each. */
 export const FETCH_RETRY_DELAY_MS = 500;
@@ -19,7 +20,7 @@ export interface ViewState<T> {
  * ends the retries and clears the error.
  */
 function useView<T>(
-  subscribe: (handler: (view: T) => void) => Promise<() => void>,
+  subscribe: (handler: (view: T | null) => void) => Promise<() => void>,
   fetchCurrent: () => Promise<T>,
   name: string,
 ): ViewState<T> {
@@ -86,6 +87,6 @@ export function useOperatorView(): ViewState<OperatorView> {
   return useView(onOperatorView, getOperatorView, "operator");
 }
 
-export function useBoardView(): ViewState<BoardView> {
+export function useBoardView(): ViewState<BoardPresentation> {
   return useView(onBoardView, getBoardView, "board");
 }

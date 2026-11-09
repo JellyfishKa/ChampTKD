@@ -20,13 +20,15 @@ use champ_mat::{
     MatCommand, MatError, MatHandle, MatSession, OperatorView, SessionFactory, SetupMapError,
     SystemClock, ViewSink,
 };
-use champ_rachok::{LinkStatus, Ports, RachokDevice, SerialPorts};
+use champ_rachok::serial::SelectedPorts;
+use champ_rachok::{LinkStatus, Ports, RachokDevice};
 use champ_store::Store;
 use serde::Serialize;
 use tauri::{AppHandle, Emitter};
 
-use crate::board_window::{MonitorInfo, BOARD_LABEL, MAIN_LABEL};
+use crate::board_window::{BOARD_LABEL, MAIN_LABEL};
 use crate::commands::sanitize_ui_message;
+use crate::equipment::SharedEquipment;
 use crate::sound::SoundPlayer;
 
 pub const OPERATOR_EVENT: &str = "mat-operator";
@@ -39,26 +41,35 @@ pub const UNAVAILABLE_EVENT: &str = "mat-unavailable";
 pub const FILE_CHECK_MS: u64 = 3_000;
 
 /// The «Рачок» box as the mat sees it.
-pub struct Rachok(pub RachokDevice);
+struct Rachok {
+    device: RachokDevice,
+    equipment: SharedEquipment,
+}
 
 impl JudgingDevice for Rachok {
     fn info(&self) -> DeviceInfo {
-        self.0.info()
+        self.device.info()
     }
     fn capabilities(&self) -> Capabilities {
-        self.0.capabilities()
+        self.device.capabilities()
     }
     fn command(&mut self, cmd: DeviceCommand) -> Result<(), DeviceError> {
-        self.0.command(cmd)
+        self.device.command(cmd)
     }
     fn poll(&mut self) -> Option<DeviceEvent> {
-        self.0.poll()
+        let event = self.device.poll();
+        // An open but silent port updates the adapter's link status without producing a frame.
+        self.equipment
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .observe_hardware(self.link_line(), event.as_ref());
+        event
     }
 }
 
 impl HardwareDevice for Rachok {
     fn link_line(&self) -> LinkLine {
-        link_line(self.0.link_status())
+        link_line(self.device.link_status())
     }
 }
 
@@ -74,19 +85,24 @@ pub fn link_line(status: LinkStatus) -> LinkLine {
 /// Opens the box: from the journal of the bout on the board when there is one, else afresh. Only
 /// this opens the port. The session drops the box it holds before it calls (`open_hardware`), and
 /// the worker drops a session before it opens the next, so the port is never open twice at once.
-pub fn rachok_factory() -> HardwareFactory {
-    Box::new(|journal: Option<&Journal>| -> Box<dyn HardwareDevice> {
-        let device = match journal {
-            Some(journal) => RachokDevice::resume_from(Box::new(SerialPorts), journal),
-            None => RachokDevice::start(),
-        };
-        Box::new(Rachok(device))
-    })
-}
-
-/// A FTDI port is there: the box's USB cable is plugged in.
-pub fn box_port_present() -> bool {
-    !SerialPorts.candidates().is_empty()
+fn rachok_factory(ports: SelectedPorts, equipment: SharedEquipment) -> HardwareFactory {
+    Box::new(
+        move |journal: Option<&Journal>| -> Box<dyn HardwareDevice> {
+            equipment
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .reset_hardware_observation();
+            let ports = Box::new(ports.clone());
+            let device = match journal {
+                Some(journal) => RachokDevice::resume_from(ports, journal),
+                None => RachokDevice::start_with(ports, None),
+            };
+            Box::new(Rachok {
+                device,
+                equipment: equipment.clone(),
+            })
+        },
+    )
 }
 
 /// The device the mat starts with (spec 6.1). `Auto` is the box when its port is there, and in a
@@ -239,11 +255,16 @@ fn setup_error(e: champ_bout::SetupError) -> MatError {
 /// The kind of the factory's last failure, for the sink's `unavailable`, which gets only text.
 type LastFault = Arc<Mutex<Option<String>>>;
 
-fn open_session(place: &MatPlace, journals: &Path) -> Result<MatSession, MatError> {
+fn open_session(
+    place: &MatPlace,
+    journals: &Path,
+    ports: &SelectedPorts,
+    equipment: &SharedEquipment,
+) -> Result<MatSession, MatError> {
     let store = Store::open(&place.db)?;
-    let mut hardware = rachok_factory();
+    let mut hardware = rachok_factory(ports.clone(), equipment.clone());
     let setup = BoutSetup::sparring(ROUND_PRESETS[0]);
-    let slot = match starting_device(place.device, place.training, box_port_present()) {
+    let slot = match starting_device(place.device, place.training, !ports.candidates().is_empty()) {
         DeviceKind::Hardware => DeviceSlot::Hardware(hardware(None)),
         DeviceKind::Emulator => {
             let mut emulator = Emulator::new(setup).map_err(setup_error)?;
@@ -262,10 +283,15 @@ fn open_session(place: &MatPlace, journals: &Path) -> Result<MatSession, MatErro
 }
 
 /// Opens the store, the device and the session; called again by the worker after a fault.
-fn session_factory(place: MatPlace, fault: LastFault) -> SessionFactory {
+fn session_factory(
+    place: MatPlace,
+    fault: LastFault,
+    ports: SelectedPorts,
+    equipment: SharedEquipment,
+) -> SessionFactory {
     let journals = journals_dir(&place.db);
     Box::new(move || {
-        open_session(&place, &journals).inspect_err(|e| {
+        open_session(&place, &journals, &ports, &equipment).inspect_err(|e| {
             *fault.lock().unwrap_or_else(PoisonError::into_inner) = Some(error_kind(e));
         })
     })
@@ -285,6 +311,7 @@ pub struct ShellSink {
     app: AppHandle,
     sound: Arc<SoundPlayer>,
     fault: LastFault,
+    equipment: SharedEquipment,
     /// The last reason the mat could not be opened, so the log gets it once and not every try.
     last_unavailable: Mutex<Option<String>>,
 }
@@ -295,13 +322,27 @@ impl ViewSink for ShellSink {
             .last_unavailable
             .lock()
             .unwrap_or_else(PoisonError::into_inner) = None;
+        {
+            let mut equipment = self
+                .equipment
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            if equipment.set_bout_on_board(v.bout.as_ref().is_some_and(|b| b.on_board)) {
+                emit_board(&self.app, equipment.presentation());
+            }
+        }
         if let Err(e) = self.app.emit_to(MAIN_LABEL, OPERATOR_EVENT, v) {
             tracing::warn!("the operator's view was not sent: {e}");
         }
     }
     fn board(&self, v: &BoardView) {
-        if let Err(e) = self.app.emit_to(BOARD_LABEL, BOARD_EVENT, v) {
-            tracing::warn!("the board's view was not sent: {e}");
+        let mut equipment = self
+            .equipment
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        equipment.set_live_board(v);
+        if !equipment.has_picture() {
+            emit_board(&self.app, v);
         }
     }
     fn sound(&self, c: SoundCue) {
@@ -310,6 +351,15 @@ impl ViewSink for ShellSink {
     fn panicked(&self, text: &str) {
         let text = sanitize_ui_message(text);
         tracing::error!("the mat stopped on a fault and is opened again from its journal: {text}");
+        {
+            let mut equipment = self
+                .equipment
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            if equipment.set_bout_on_board(true) {
+                emit_board(&self.app, equipment.presentation());
+            }
+        }
         let _ = self.app.emit_to(MAIN_LABEL, PANIC_EVENT, ());
     }
     fn unavailable(&self, text: &str) {
@@ -332,6 +382,12 @@ impl ViewSink for ShellSink {
         let _ = self
             .app
             .emit_to(MAIN_LABEL, UNAVAILABLE_EVENT, MatUnavailable { kind });
+    }
+}
+
+pub(crate) fn emit_board(app: &AppHandle, view: impl Serialize + Clone) {
+    if let Err(e) = app.emit_to(BOARD_LABEL, BOARD_EVENT, view) {
+        tracing::warn!("the board's view was not sent: {e}");
     }
 }
 
@@ -361,17 +417,24 @@ pub struct OpenMat {
 }
 
 impl OpenMat {
-    pub fn open(app: AppHandle, sound: Arc<SoundPlayer>, place: MatPlace) -> OpenMat {
+    pub(crate) fn open(
+        app: AppHandle,
+        sound: Arc<SoundPlayer>,
+        place: MatPlace,
+        ports: SelectedPorts,
+        equipment: SharedEquipment,
+    ) -> OpenMat {
         tracing::info!("opening the mat on {}", place.db.display());
         let fault = LastFault::default();
         let sink = ShellSink {
             app,
             sound,
             fault: fault.clone(),
+            equipment: equipment.clone(),
             last_unavailable: Mutex::new(None),
         };
         let handle = Arc::new(MatHandle::spawn(
-            session_factory(place.clone(), fault),
+            session_factory(place.clone(), fault, ports, equipment),
             Box::new(sink),
             Box::new(SystemClock),
         ));
@@ -448,18 +511,6 @@ impl Drop for OpenMat {
     }
 }
 
-/// The equipment check's picture of the box, the sound and the board.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct EquipmentStatus {
-    pub device: Option<DeviceKind>,
-    /// `None` for the emulator and manual entry, and while no mat is open.
-    pub link: Option<LinkLine>,
-    pub sound: bool,
-    pub monitors: Vec<MonitorInfo>,
-    pub board_on: Option<String>,
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -468,6 +519,55 @@ mod tests {
     fn manual_edit_refusal_has_specific_kind() {
         let error = CommandError::from(MatError::Edit(champ_bout::EditError::TimerIsTheStage));
         assert_eq!(error.kind, "TimerIsTheStage");
+    }
+
+    #[test]
+    fn simulated_press_never_reaches_the_journal() {
+        use crate::equipment::{EquipmentState, PresentedBoard};
+        use champ_bout::{JudgeId, UnixMillis};
+        use champ_mat::{create_training_tournament, Lang};
+
+        let dir = tempfile::tempdir().unwrap();
+        let store =
+            create_training_tournament(&dir.path().join("training.db"), Lang::Ru, 2026).unwrap();
+        let mut emulator = Emulator::new(BoutSetup::sparring(ROUND_PRESETS[0])).unwrap();
+        emulator.power_on(Ticks(0));
+        let mut session = MatSession::open(
+            store,
+            dir.path().join("journals"),
+            DeviceSlot::Emulator(emulator),
+            Box::new(|_| unreachable!("this test uses the emulator")),
+            UnixMillis(1),
+        )
+        .unwrap();
+        let mut equipment = EquipmentState::default();
+        let judge = JudgeId::ALL[2];
+
+        equipment.simulate(judge).unwrap();
+        assert!(matches!(
+            equipment.presentation(),
+            Some(PresentedBoard::Equipment(ref picture)) if picture.judge == Some(judge)
+        ));
+        assert!(session.journal().is_none());
+
+        session
+            .handle(MatCommand::ShowOnBoard, UnixMillis(2))
+            .unwrap();
+        let on_board = session
+            .operator_view()
+            .bout
+            .is_some_and(|bout| bout.on_board);
+        assert!(on_board);
+        let path = session.journal_path().unwrap();
+        let before = std::fs::read(path).unwrap();
+        assert!(!before.is_empty());
+        assert!(equipment.set_bout_on_board(on_board));
+        assert!(equipment.simulate(judge).is_err());
+        assert!(!matches!(
+            equipment.presentation(),
+            Some(PresentedBoard::Equipment(_))
+        ));
+        assert_eq!(std::fs::read(path).unwrap(), before);
     }
 
     #[test]

@@ -144,6 +144,10 @@ impl BoardControl {
         self.asked(|w| w.preview = on);
     }
 
+    pub fn preview_on(&self) -> bool {
+        self.lock().preview
+    }
+
     /// The board window was closed. A preview ends with it.
     pub fn closed(&self) {
         let mut wanted = self.lock();

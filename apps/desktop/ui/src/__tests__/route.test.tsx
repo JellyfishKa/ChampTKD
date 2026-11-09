@@ -16,6 +16,8 @@ beforeEach(() => {
   vi.mocked(api.onOperatorView).mockResolvedValue(() => {});
   vi.mocked(api.onBoardView).mockResolvedValue(() => {});
   vi.mocked(api.getBoardView).mockReturnValue(new Promise(() => {}));
+  vi.mocked(api.getEquipmentStatus).mockReturnValue(new Promise(() => {}));
+  vi.mocked(api.finishEquipmentCheck).mockResolvedValue(undefined);
 });
 
 afterEach(() => {

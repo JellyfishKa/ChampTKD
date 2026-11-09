@@ -197,6 +197,7 @@ export function OperatorPanels({ view, send }: { view: OperatorView; send: Send 
           <div className="pr-tools">
             <CallSheetButton />
             {division && bracket && <PrintBracketButton label={division.label} bracket={bracket} />}
+            <a className="op-equipment-link" href="#/equipment">{t("route.equipment")}</a>
           </div>
           {division ? (
             <>

@@ -2,6 +2,7 @@
 
 pub mod board_window;
 pub mod commands;
+pub mod equipment;
 pub mod logging;
 pub mod mat;
 pub mod paths;

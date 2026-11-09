@@ -1,5 +1,6 @@
 import type { ComponentType } from "react";
 import { useTranslation } from "react-i18next";
+import EquipmentPicture from "../equipment/EquipmentPicture";
 import { useBoardView } from "../lib/useView";
 import type { BoardScreen, BoardView } from "../lib/view";
 import type { Perspective } from "./BoardParts";
@@ -58,7 +59,9 @@ export function BoardWindow({ animations = true }: { animations?: boolean }) {
   const { view, error } = useBoardView();
   return (
     <main data-route="board">
-      {view ? (
+      {view?.screen === "equipment" ? (
+        <EquipmentPicture {...view} />
+      ) : view ? (
         <Board view={view} animations={animations} />
       ) : (
         <div className="board board-no-view">{error ? t("board.noView") : ""}</div>
