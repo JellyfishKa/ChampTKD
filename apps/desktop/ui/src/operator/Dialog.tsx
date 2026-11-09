@@ -6,6 +6,8 @@ export interface DialogAction {
   onClick: () => void;
   /** The main choice: blue; a choice that loses something: red. */
   tone?: "main" | "danger";
+  /** The key that does the same, shown on the button: `Esc` on the one that closes. */
+  hotkey?: string;
 }
 
 /**
@@ -19,14 +21,16 @@ export function Dialog({
   children,
   actions,
   onClose,
+  focusInput = false,
 }: {
   title: string;
   children: ReactNode;
   actions: DialogAction[];
   onClose: () => void;
+  focusInput?: boolean;
 }) {
   const titleId = useId();
-  const { box, first } = useModalFocus<HTMLDivElement, HTMLButtonElement>(onClose);
+  const { box, first } = useModalFocus<HTMLDivElement, HTMLButtonElement>(onClose, true, focusInput);
 
   return (
     <div className="op-dialog-shade">
@@ -45,6 +49,7 @@ export function Dialog({
               onClick={a.onClick}
             >
               {a.label}
+              {a.hotkey && <span className="op-key">{a.hotkey}</span>}
             </button>
           ))}
         </div>

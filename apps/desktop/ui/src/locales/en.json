@@ -126,6 +126,193 @@
     },
     "board": {
       "none": "No bout chosen"
+    },
+    "openBracket": "Open the bracket",
+    "bout": {
+      "primary": {
+        "showOnBoard": "Show on the board",
+        "showOnBoardSub": "Bout {{number}}: {{red}} and {{blue}}",
+        "showOnBoardNumber": "Bout {{number}}",
+        "confirm": "Confirm the winner",
+        "confirmSub": "{{name}}, {{method}}",
+        "nextBout": "Select the next bout",
+        "nextBoutSub": "Category «{{division}}»",
+        "setUpBox": "Set the device to: {{what}}",
+        "setUpBoxSub": "The program checks it when the device sends its state",
+        "roundTime": "round {{time}}",
+        "chairSub": "Mark the chair's decision above",
+        "pickSub": "Mark the winner above",
+        "byChair": "the chair's decision",
+        "byHand": "chosen by hand",
+        "storedAs": "The bracket gets: {{method}}. The rules decided it on an earlier round.",
+        "waitLink": "Waiting for the device",
+        "waitLinkSub": "The bout is kept, waiting for the link",
+        "noBout": "No bouts are ready",
+        "noBoutSub": "Choose a category on the left"
+      },
+      "phase": {
+        "selected": "Bout selected",
+        "selectedSub": "Show it on the board",
+        "staleBoard": "The device shows the last bout",
+        "staleBoardSub": "Clear it with STOP",
+        "ready": "Bout on the board",
+        "readySub": "Start the bout on the device",
+        "running": "Bout running",
+        "paused": "Bout paused",
+        "break": "Break",
+        "tiedWait": "A tie, the bout goes on",
+        "ended": "Bout ended",
+        "endedSub": "Waiting for the result",
+        "later": "Confirm after the bout ends"
+      },
+      "method": {
+        "Votes": "on the judges' votes",
+        "ExtraRound": "in the extra round",
+        "FirstTechnical": "on the first technique",
+        "Warnings": "the opponent has three warnings",
+        "PenaltySum": "the opponent's penalties",
+        "Disqualification": "the opponent disqualified",
+        "NoShow": "the opponent did not show",
+        "EquipmentNotReplaced": "the opponent's equipment not replaced",
+        "CoachNotReplaced": "the opponent's coach not replaced",
+        "MedicalTimeExceeded": "the opponent's medical time ran out",
+        "CannotContinueOpponentAtFault": "injured by the opponent's fault",
+        "CannotContinueOwnFault": "the opponent cannot continue",
+        "BothInjuredOnPoints": "both injured, on points",
+        "RefusedOfficials": "the opponent refused the officials",
+        "ProtestDecision": "by a protest decision",
+        "MatchScore": "on the match score",
+        "Operator": "the operator's decision",
+        "withScore": "{{method}} {{winner}} : {{loser}}"
+      },
+      "mode": {
+        "Sparring": "sparring",
+        "Tul": "tul",
+        "TeamTul": "team tul",
+        "TraditionalSparring": "traditional sparring",
+        "TeamSparring": "team sparring"
+      },
+      "undo": "Undo",
+      "undoLast": {
+        "title": "Undo the last confirmation?",
+        "text": "The result leaves the bracket and the bout waits for a confirmation again. The journal keeps a record of the undo.",
+        "keep": "Keep it",
+        "undo": "Undo the confirmation"
+      },
+      "undoUnplayed": {
+        "title": "Undo the action on this mat?",
+        "text": "If there is a confirmed result, it will be undone. The current bout will be taken off the board.",
+        "keep": "Return to the bout",
+        "undo": "Undo the action"
+      },
+      "undoBoard": {
+        "title": "Take bout {{number}} off the board?",
+        "text": "Bout {{number}} has not ended. If it is taken off, its score is lost and the bout is fought again. The journal keeps a record of it.",
+        "keep": "Keep the bout",
+        "undo": "Take it off"
+      },
+      "timers": {
+        "title": "Officials' timers",
+        "Red": "Red",
+        "Blue": "Blue",
+        "medical": "Doctor",
+        "medicalOn": "Doctor running",
+        "left": "{{time}} left",
+        "out": "time is up",
+        "equipment": "Equipment",
+        "equipmentOn": "Equipment running"
+      },
+      "prompt": {
+        "chair": "The chair decides: {{name}} has {{penalty}}",
+        "threeWarnings": "three warnings",
+        "penalties": "{{warnings}} warnings, {{remarks}} remarks",
+        "chairText": "Stop the bout. Ask the chair of the jury and mark the winner the chair names.",
+        "differs": "The device's votes differ from the journal",
+        "differsText": "The device showed {{device}}, the journal gives {{computed}}. {{winner}} The bracket gets the journal's count; the difference is recorded.",
+        "votes": "{{red}} : {{blue}}",
+        "votesDraw": "{{red}} : {{blue}}, {{draw}} draws",
+        "sameWinner": "The winner is the same.",
+        "otherWinner": "The winner differs: check with the judges.",
+        "belowZero": "A score below zero: judge {{judge}}, {{name}}",
+        "belowZeroText": "The device shows 0; with the penalties it is {{points}}. The bracket gets the journal's score.",
+        "tally": "The device's match score differs from the journal",
+        "tallyText": "Device: {{device}}. Journal: {{computed}}. The bracket gets the journal's count.",
+        "tallyLine": "red {{red}}, blue {{blue}}, draws {{draws}}",
+        "tulTotal": "Judge {{judge}}'s tul total differs from the device",
+        "tulTotalText": "The device showed {{device}}, the marks give {{computed}}. The bracket gets the sum of the marks.",
+        "held": "Mark the winner by hand",
+        "heldText": "The votes give it to {{name}}, but the program cannot tell whose the second run was. Check with the judges and mark the winner.",
+        "dismiss": "Got it"
+      },
+      "hint": {
+        "staleBoard": "The device still shows the last bout",
+        "staleBoardText": "Clear it with STOP. This bout's score starts after that.",
+        "setupNotSent": "The device did not take the bout's setup",
+        "setupNotSentBusy": "A bout is still running on the device. Stop it with STOP and the program sends the setup again.",
+        "setupNotSentText": "Set the mode on the device by hand. The program checks it when the device sends its state.",
+        "setUpTheBox": "The device is set up otherwise than the bout needs",
+        "mode": "Mode: the device shows {{shown}}, the bout needs {{expected}}.",
+        "roundTime": "Round time: the device shows {{shown}}, the bout needs {{expected}}.",
+        "rounds": "Rounds: the device shows {{shown}}, the bout needs {{expected}}.",
+        "setTheTime": "Set the time on the clock",
+        "setTheTimeText": "The bout goes on by hand. The journal had {{from}} on the clock.",
+        "setTheTimeButton": "Set the time"
+      },
+      "time": {
+        "title": "Carry on by hand",
+        "text": "The journal had {{from}} on the clock. Points, remarks and warnings came back from the journal. You run the bout on this laptop from now. Set the time the referee calls.",
+        "field": "Time on the clock",
+        "help": "Write the time like this: 1:12.",
+        "bad": "Check the time: minutes and seconds with a colon, like 1:12.",
+        "ok": "Carry on",
+        "cancel": "Cancel"
+      },
+      "notice": {
+        "JournalBehind": "The result is saved and the next bout is selected. The bout's journal is written to the disk when it is back.",
+        "JournalNotWriting": "The result is not saved: the bout's journal is not being written. Free some space or put the stick back, then confirm again.",
+        "BoardNotCleared": "The device still shows the last bout: clear it with STOP and confirm again.",
+        "BoutRunning": "A bout is running: confirm its result first.",
+        "NothingToConfirm": "Nothing to confirm: the bout is already confirmed or off the board.",
+        "RuleTimer": "The timer did not start: another timer is running or the doctor's time is up.",
+        "NoAnswer": "The mat did not answer in time. Look at the screen before you press again.",
+        "CommandFault": "The mat had a fault. Look at the screen before you press again.",
+        "Restarting": "The mat is starting again after a fault. Try again in a minute."
+      }
+    },
+    "banner": {
+      "LinkLost": {
+        "title": "The link to the device is lost",
+        "text": "The bout is kept. The judges carry on with the device, which keeps the score. Check the cable: when the link is back, the program checks the score itself."
+      },
+      "DeviceRestarted": {
+        "title": "The device restarted and forgot the bout",
+        "text": "The program kept everything: points, remarks and warnings from the journal. Carry on with the bout by hand on this laptop.",
+        "textTime": "The program kept everything: points, remarks and warnings from the journal; the clock showed {{time}}. Carry on with the bout by hand on this laptop and set the time.",
+        "keep": "If the bout goes on with the device, this message stays until the bout ends.",
+        "takeOver": "Carry on by hand"
+      },
+      "JournalFailed": {
+        "title": "The bout's journal is not being written to the disk",
+        "text": "The disk is full or the stick was taken out. The bout goes on; the score is kept in memory and on the device. The result can be confirmed when writing is back: free some space or put the stick back.",
+        "behind": "The last bout's result is saved in the bracket; its journal is written when the disk is back. The next bout can be confirmed as usual."
+      },
+      "Resumed": {
+        "title": "The program was restarted",
+        "text": "The bout goes on from where it was, by its journal.",
+        "damaged": "The bout goes on from where it was, by its journal. The end of the old journal could not be read; it is kept apart: {{kept}}."
+      },
+      "JournalDamaged": {
+        "title": "The bout's journal file was damaged",
+        "text": "The old file is kept apart ({{kept}}) and the journal is written anew. Nothing was lost."
+      }
+    },
+    "device": {
+      "Connected": "Device found",
+      "PortOpenSilent": "Port found, the device is silent: press F on the device",
+      "DriverMissing": "No driver: the device is not seen. Install the driver from the program's folder",
+      "Searching": "The device is not connected: check the cable",
+      "Manual": "Manual mode: you run the bout",
+      "Emulator": "Training handsets on the screen"
     }
   },
   "close": {

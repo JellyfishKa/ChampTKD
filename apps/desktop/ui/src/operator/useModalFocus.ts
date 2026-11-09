@@ -11,6 +11,7 @@ const STOPS = "button:not([disabled]), select:not([disabled]), input:not([disabl
 export function useModalFocus<B extends HTMLElement, F extends HTMLElement>(
   onClose: () => void,
   escape = true,
+  focusInput = false,
 ): { box: RefObject<B | null>; first: RefObject<F | null> } {
   const box = useRef<B>(null);
   const first = useRef<F>(null);
@@ -24,7 +25,8 @@ export function useModalFocus<B extends HTMLElement, F extends HTMLElement>(
 
   useEffect(() => {
     const before = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    first.current?.focus();
+    const input = focusInput ? box.current?.querySelector<HTMLInputElement>("input:not([disabled])") : null;
+    (input ?? first.current)?.focus();
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         if (escapes.current) close.current();
@@ -43,7 +45,7 @@ export function useModalFocus<B extends HTMLElement, F extends HTMLElement>(
       window.removeEventListener("keydown", onKey);
       before?.focus();
     };
-  }, []);
+  }, [focusInput]);
 
   return { box, first };
 }
