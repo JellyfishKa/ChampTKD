@@ -316,6 +316,7 @@ fn team_match(
             tally.is_some_and(|t| t.red == t.blue),
             "a level match: {tally:?}"
         );
+        assert_extra_bout_fighters(run);
         // The coaches choose, the second press starts the extra bout.
         run.tk(TkButton::Start);
         run.tk(TkButton::Start);
@@ -328,6 +329,34 @@ fn team_match(
         run.cmd(MatCommand::ExtraBoutFighters { red, blue });
     }
     run.confirm_offered()
+}
+
+fn assert_extra_bout_fighters(run: &mut Run) {
+    let operator = serde_json::to_value(run.s().operator_view()).unwrap();
+    let team = &operator["teamMatch"];
+    assert_eq!(team["extraDue"], true);
+    assert!(!team["redFighters"].as_array().unwrap().is_empty());
+    assert!(!team["blueFighters"].as_array().unwrap().is_empty());
+}
+
+#[test]
+fn extra_bout_asks_for_fighters() {
+    let mut run = Run::new();
+    let divisions = run.s().store().list_divisions().unwrap();
+    let division = divisions
+        .into_iter()
+        .find(|&id| {
+            let (discipline, mode) = discipline_of(&mut run, id);
+            mode == Mode::Team && matches!(discipline, Discipline::Sparring(_))
+        })
+        .unwrap();
+    run.cmd(MatCommand::SelectDivision {
+        division,
+        confirmed: false,
+    });
+    let (_, key) = run.selected().unwrap();
+    run.cmd(MatCommand::ShowOnBoard);
+    team_match(&mut run, division, key, [(0, 0); 5], Some(Side::Red));
 }
 
 // ---- the tournament ----

@@ -8,9 +8,9 @@ use champ_core::{
     apply_protest_decision, record_protest_on_scored, AthleteEntry, Attempt, AutoPlacement,
     BoutKey, Bracket, Brigade, CategoryScheme, Correction, Delegation, Disqualification, Division,
     DivisionEntryId, DivisionId, DqEffect, DqScope, DqWorld, Judge, LdjFile, Mat, MedicalAdmission,
-    Participant, Protest, ProtestDecision, ProtestEffect, ProtestError, ProtestId, SchemeId,
-    ScoredList, Side, StrikeResult, Team, Timestamp, TournamentSettings, TulMeetingStatus, TulPass,
-    WeighIn,
+    Participant, Protest, ProtestDecision, ProtestEffect, ProtestError, ProtestId, ReroundBasis,
+    SchemeId, ScoredList, Side, StrikeResult, Team, Timestamp, TournamentSettings,
+    TulMeetingStatus, TulPass, WeighIn,
 };
 use rusqlite::{Connection, TransactionBehavior};
 use thiserror::Error;
@@ -340,6 +340,22 @@ impl Store {
             let mut list = mapping::read_scored(c, id)?
                 .ok_or_else(|| StoreError::NotFound(format!("scored list of division {}", id.0)))?;
             list.set_strike(entrant, round_no, strike_no, r)?;
+            mapping::write_scored(c, id, Some(&list))
+        })
+    }
+
+    /// Opens the next round using the current standings, within the same transaction as the save.
+    pub fn open_scored_reround(
+        &mut self,
+        id: DivisionId,
+        contested_place: u16,
+        basis: ReroundBasis,
+        target_boards: Option<u8>,
+    ) -> Result<(), StoreError> {
+        self.write(|c| {
+            let mut list = mapping::read_scored(c, id)?
+                .ok_or_else(|| StoreError::NotFound(format!("scored list of division {}", id.0)))?;
+            list.open_reround(contested_place, basis, target_boards)?;
             mapping::write_scored(c, id, Some(&list))
         })
     }

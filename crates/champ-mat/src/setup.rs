@@ -210,7 +210,7 @@ pub fn bout_setup(
     let mut setup = BoutSetup::sparring(fallback)
         .with_mode(mode)
         .with_rules(rule_set(d))
-        .with_tuls(match d.tuls_per_meeting {
+        .with_tuls(match b.tuls_for(key, d.tuls_per_meeting)? {
             TulsPerMeeting::One => 1,
             TulsPerMeeting::Two => 2,
         });

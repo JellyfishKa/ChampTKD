@@ -72,6 +72,61 @@
     }
   },
   "operator": {
+    "events": {
+      "close": "Close",
+      "choose": "Choose…",
+      "empty": "—"
+    },
+    "tul": {
+      "choose": "Choose tul {{pass}}",
+      "extra": "Choose the tie-break tul",
+      "chosen": "{{title}} · {{name}}",
+      "pending": "TUL TO BE CHOSEN",
+      "picked": "TUL",
+      "redFirst": "The red side performs first.",
+      "draw": "Draw at random",
+      "manual": "Manual choice",
+      "use": "Use tul"
+    },
+    "team": {
+      "title": "Team match",
+      "tally": "Red {{red}} · Blue {{blue}} · Ties {{draws}}",
+      "absence": "Absent: red {{red}}, blue {{blue}}. {{points}} points to the other team per absent member.",
+      "fight": "Fight",
+      "votes": "Votes · Red / Tie / Blue",
+      "votesLine": "{{red}} / {{draw}} / {{blue}}",
+      "extra": "Extra bout",
+      "setup": "Set up team match",
+      "coin": "Coin toss winner",
+      "first": "First side out",
+      "redAbsent": "Red members absent",
+      "blueAbsent": "Blue members absent",
+      "repeat": "A member can fight again. Each absence gives the other team {{points}} points.",
+      "save": "Save match",
+      "fighters": "Choose extra-bout fighters",
+      "redFighter": "Red fighter",
+      "blueFighter": "Blue fighter",
+      "saveFighters": "Save fighters"
+    },
+    "scored": {
+      "title": "Scored event",
+      "leaders": "Show leaders on board",
+      "main": "Main round",
+      "round": "Round {{round}} · place {{place}}",
+      "entrant": "Competitor",
+      "strike": "Strike {{number}}",
+      "cell": "{{name}}, strike {{number}}",
+      "points": "Points",
+      "savePoints": "Save points",
+      "Refused": "Refused",
+      "Void": "No score",
+      "reround": "Re-round for place {{place}}",
+      "reroundBasis": "Strike drawn by the chair",
+      "target": "Target boards (optional)",
+      "hand": "Chair’s choice: hand",
+      "foot": "Chair’s choice: foot",
+      "startReround": "Open re-round"
+    },
     "noView": "No connection to the mat. The program keeps trying…",
     "failed": "That did not work. Try again; if it still fails, tell the chief secretary.",
     "divisions": {

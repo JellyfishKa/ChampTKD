@@ -190,5 +190,53 @@
     "id": 6,
     "label": "Мужчины, 14-15 лет, Спарринг",
     "scored": null
+  },
+  "teamMatch": {
+    "absentPenalty": 5,
+    "blueAbsent": 0,
+    "blueFighters": [],
+    "extraDue": false,
+    "extraFighters": null,
+    "fights": [
+      {
+        "differences": [
+          2,
+          0,
+          1,
+          0
+        ],
+        "fight": 1,
+        "votes": {
+          "blue": 0,
+          "draw": 2,
+          "red": 2
+        },
+        "winner": "Red"
+      },
+      {
+        "differences": [
+          -1,
+          0,
+          -2,
+          1
+        ],
+        "fight": 2,
+        "votes": {
+          "blue": 2,
+          "draw": 1,
+          "red": 1
+        },
+        "winner": "Blue"
+      }
+    ],
+    "redAbsent": 0,
+    "redFighters": [],
+    "regularFights": 5,
+    "started": false,
+    "tally": {
+      "blue": 2,
+      "draws": 3,
+      "red": 3
+    }
   }
 }

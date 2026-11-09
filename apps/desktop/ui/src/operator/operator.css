@@ -839,6 +839,140 @@ button.op-pair {
   color: var(--op-alert-ink);
 }
 
+/* ---- event-specific controls ---- */
+
+.op-event-actions,
+.op-event-fields,
+.op-team-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.op-event-fields {
+  align-items: end;
+  margin-top: 12px;
+}
+
+.op-event-fields label {
+  display: grid;
+  gap: 4px;
+  font-size: 14px;
+}
+
+.op-event-fields select,
+.op-event-fields input {
+  min-height: 38px;
+  max-width: 100%;
+  padding: 4px 8px;
+  border: 1px solid var(--op-line);
+  border-radius: 6px;
+  color: var(--op-ink);
+  background: var(--op-panel);
+  font: inherit;
+}
+
+.op-event-fields input {
+  width: 120px;
+}
+
+.op-event-fields p {
+  flex-basis: 100%;
+  margin: 0;
+}
+
+.op-screen .op-event-button {
+  min-height: 36px;
+  padding: 4px 12px;
+  font-size: 14px;
+  white-space: normal;
+}
+
+.op-team-panel {
+  max-height: 42%;
+  overflow: auto;
+  padding: 8px 0 2px;
+  border-top: 1px solid var(--op-line);
+}
+
+.op-team-head {
+  justify-content: space-between;
+}
+
+.op-team-panel p,
+.op-team-tally {
+  margin: 4px 0;
+  font-size: 14px;
+  font-variant-numeric: tabular-nums;
+}
+
+.op-event-table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 6px 0;
+  font-size: 14px;
+}
+
+.op-event-table caption,
+.op-event-table th,
+.op-event-table td {
+  padding: 5px 6px;
+  text-align: left;
+}
+
+.op-event-table th,
+.op-event-table td {
+  border-bottom: 1px solid var(--op-line);
+}
+
+.op-event-table caption {
+  font-size: 16px;
+  font-weight: 600;
+}
+
+.op-scored {
+  overflow: auto;
+  min-height: 0;
+}
+
+.op-screen .op-strike {
+  min-height: 36px;
+  min-width: 48px;
+  padding: 4px 8px;
+  font-variant-numeric: tabular-nums;
+}
+
+.op-tul-reel {
+  display: grid;
+  justify-items: center;
+  gap: 4px;
+  padding: 14px;
+  border-radius: 10px;
+  background: #000000;
+  color: #a1a4aa;
+  font-weight: 700;
+  text-align: center;
+}
+
+.op-tul-reel strong {
+  color: #ffffff;
+  font-size: 32px;
+  overflow-wrap: anywhere;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .op-tul-land {
+    animation: op-tul-land 0.4s ease-out;
+  }
+}
+
+@keyframes op-tul-land {
+  0% { transform: scale(0.9); }
+  55% { transform: scale(1.06); }
+  100% { transform: scale(1); }
+}
+
 /* ---- dialogs ---- */
 
 .op-dialog-shade {

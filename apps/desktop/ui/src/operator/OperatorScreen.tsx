@@ -12,6 +12,9 @@ import { Bracket, EntrantCard, keyOf, showCurrent, stageOfRound, useStageText } 
 import { Dialog } from "./Dialog";
 import { DivisionList } from "./DivisionList";
 import { MiniBoard } from "./MiniBoard";
+import { ScoredPanel } from "./ScoredPanel";
+import { TeamMatchPanel } from "./TeamMatchPanel";
+import { TulPicker } from "./TulPicker";
 import { useHotkeys } from "./useHotkeys";
 import "./operator.css";
 
@@ -118,6 +121,7 @@ export function OperatorPanels({ view, send }: { view: OperatorView; send: Send 
   const bout = view.bout;
   const inProgress = boutInProgress(bout);
   const bracket = division?.bracket ?? null;
+  const scored = division?.scored ?? null;
   const bracketBox = useRef<HTMLDivElement>(null);
 
   /** F4, as in the old program: the selected category's bracket, at the current bout. */
@@ -213,8 +217,23 @@ export function OperatorPanels({ view, send }: { view: OperatorView; send: Send 
                   <div className="op-hint">{t("operator.bracket.hint")}</div>
                   <Bracket bracket={bracket} onSelect={pickBout} onOpen={openDetails} busy={busy} />
                 </>
+              ) : scored ? (
+                <ScoredPanel
+                  key={division.id}
+                  scored={scored}
+                  division={division.id}
+                  commands={{ ...commands, run }}
+                />
               ) : (
                 <div className="op-empty">{t("operator.bracket.noBracket")}</div>
+              )}
+              {view.teamMatch && bout && (
+                <TeamMatchPanel
+                  key={JSON.stringify([bout.division, bout.key])}
+                  match={view.teamMatch}
+                  onBoard={bout.onBoard}
+                  commands={commands}
+                />
               )}
             </>
           ) : (
@@ -227,8 +246,19 @@ export function OperatorPanels({ view, send }: { view: OperatorView; send: Send 
 
         <aside className="op-panel op-right">
           <DeviceLine device={view.device} />
-          <MiniBoard board={bout?.board ?? null} />
-          <BoutPanel view={view} commands={commands} notice={notice?.where === "bout" ? notice : null} />
+          <MiniBoard board={scored ? {
+            screen: "leaders",
+            header: { mat: null, category: division?.label ?? "", position: null },
+            rows: scored.rows,
+          } : bout?.board ?? null} />
+          {!scored && (
+            <>
+              {!!view.tulPicker?.length && bout && (
+                <TulPicker key={JSON.stringify([bout.division, bout.key])} picks={view.tulPicker} commands={commands} />
+              )}
+              <BoutPanel view={view} commands={commands} notice={notice?.where === "bout" ? notice : null} />
+            </>
+          )}
         </aside>
       </div>
 

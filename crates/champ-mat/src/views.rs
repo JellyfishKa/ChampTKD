@@ -10,7 +10,8 @@ use champ_bout::{
 };
 use champ_core::{
     places, AthleteEntry, BoutKey, BoutPosition, Bracket, Delegation, Division, DivisionEntryId,
-    DivisionId, DivisionState, Place, RoundStage, ScoredList, Team,
+    DivisionId, DivisionState, Participant, Place, PlannedTul, Qualification, ReroundBasis,
+    RoundStage, ScoredList, StrikeResult, Team, TulName, TEAM_REGULAR_BOUTS,
 };
 use champ_store::{Store, StoreError};
 use serde::Serialize;
@@ -303,6 +304,55 @@ pub struct ScoredView {
     pub rows: Vec<LeaderRow>,
     /// The places a re-round is due for.
     pub rerounds: Vec<u16>,
+    pub rounds: Vec<ScoredRoundView>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScoredRoundView {
+    pub round_no: u16,
+    pub contested_place: Option<u16>,
+    pub strike_labels: Vec<StrikeLabel>,
+    pub entries: Vec<StrikeEntry>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct StrikeLabel {
+    pub number: u8,
+    pub name: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct StrikeEntry {
+    pub entrant: DivisionEntryId,
+    pub name: String,
+    pub withdrawn: bool,
+    pub strikes: Vec<Option<StrikeResult>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TulPick {
+    pub pass_no: u8,
+    pub tie_break: bool,
+    pub chosen: Option<TulName>,
+    pub available: Vec<TulName>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TeamMatchView {
+    pub started: bool,
+    pub red_absent: u8,
+    pub blue_absent: u8,
+    pub absent_penalty: u16,
+    pub regular_fights: u8,
+    pub tally: TeamTally,
+    pub fights: Vec<FightLine>,
+    pub extra_due: bool,
+    pub red_fighters: Vec<String>,
+    pub blue_fighters: Vec<String>,
+    pub extra_fighters: Option<(String, String)>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -415,6 +465,10 @@ pub struct OperatorView {
     pub primary_action: PrimaryAction,
     /// `UndoResult` has something to take back.
     pub can_undo: bool,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub tul_picker: Vec<TulPick>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub team_match: Option<TeamMatchView>,
 }
 
 // ---- builders ----
@@ -476,7 +530,148 @@ impl MatSession {
             },
             primary_action: self.primary_action(data),
             can_undo: self.can_undo(),
+            tul_picker: self.tul_picker(),
+            team_match: self.team_match_view(data),
         }
+    }
+
+    pub(crate) fn tul_picker(&self) -> Vec<TulPick> {
+        let Some((division, Some(key))) = self.selected() else {
+            return Vec::new();
+        };
+        let data = self.view_data();
+        let Some(cached) = data.division(division) else {
+            return Vec::new();
+        };
+        let d = &cached.division;
+        let Some(b) = cached.bracket.as_ref() else {
+            return Vec::new();
+        };
+        if d.discipline != champ_core::Discipline::Tul {
+            return Vec::new();
+        }
+        let Ok((Some(red), Some(blue))) = b.bout_entrants(key) else {
+            return Vec::new();
+        };
+        let Ok(count) = b.tuls_for(key, d.tuls_per_meeting) else {
+            return Vec::new();
+        };
+        let count = match count {
+            champ_core::TulsPerMeeting::One => 1u8,
+            champ_core::TulsPerMeeting::Two => 2u8,
+        };
+        let journal = self.journal();
+        let meeting = journal.and_then(Journal::derived_tul);
+        let extra = meeting
+            .as_ref()
+            .filter(|m| m.another_tul_due)
+            .and_then(|m| m.attempts.last())
+            .and_then(|a| count.checked_add(a.number));
+        let pass_numbers = if let Some(extra) = extra {
+            extra..=extra
+        } else {
+            let stage = journal
+                .and_then(Journal::last_state)
+                .map_or(0, |s| tul_stage(s.timer));
+            let next = match stage {
+                0 if meeting.as_ref().is_none_or(|m| m.attempts.is_empty()) => 1,
+                1 if meeting.as_ref().is_none_or(|m| m.attempts.len() <= 1) => 2,
+                _ => return Vec::new(),
+            };
+            next..=count
+        };
+        let qual = |id| data.tul_qualification(d, id);
+        let (red, blue) = (qual(red), qual(blue));
+        pass_numbers
+            .map(|pass_no| {
+                let tie_break = pass_no > count;
+                let pool = if tie_break {
+                    champ_core::tie_pool(red, blue)
+                } else {
+                    champ_core::meeting_pool(red, blue)
+                };
+                let used: Vec<String> = (1..=pass_no.max(count))
+                    .filter(|&n| n != pass_no)
+                    .filter_map(|n| self.chosen_tul(n))
+                    .map(|t| t.0.to_lowercase())
+                    .collect();
+                let fresh: Vec<_> = pool
+                    .iter()
+                    .filter(|t| !used.contains(&t.0.to_lowercase()))
+                    .cloned()
+                    .collect();
+                TulPick {
+                    pass_no,
+                    tie_break,
+                    chosen: self.chosen_tul(pass_no).cloned(),
+                    available: if fresh.is_empty() { pool } else { fresh },
+                }
+            })
+            .collect()
+    }
+
+    fn team_match_view(&self, data: &ViewData) -> Option<TeamMatchView> {
+        let (division, Some(key)) = self.selected()? else {
+            return None;
+        };
+        let cached = data.division(division)?;
+        let d = &cached.division;
+        if crate::device_mode(d).ok()? != Mode::TeamSparring {
+            return None;
+        }
+        let b = cached.bracket.as_ref()?;
+        let (Some(red), Some(blue)) = b.bout_entrants(key).ok()? else {
+            return None;
+        };
+        let setup = b.bout(key).ok()?.team.as_ref();
+        let red_absent = setup.map_or(0, |t| t.red_absent);
+        let blue_absent = setup.map_or(0, |t| t.blue_absent);
+        let absent_penalty = setup.map_or(self.absent_penalty(), |t| t.absent_penalty);
+        let initial = |absent| {
+            u8::try_from(absent_penalty.saturating_mul(u16::from(absent))).unwrap_or(u8::MAX)
+        };
+        let journal = self.journal();
+        let result = journal.and_then(Journal::derived_team_match);
+        let extra_due = result
+            .as_ref()
+            .is_some_and(|r| r.extra_bout_due || r.fight_numbers.contains(&TEAM_EXTRA_BOUT_ROUND))
+            || self.frame().is_some_and(|s| {
+                journal.is_some()
+                    && s.mode == Mode::TeamSparring
+                    && (s.round == TEAM_EXTRA_BOUT_ROUND
+                        || s.round_kind == RoundKind::FirstTechnical)
+            });
+        let fighters = |id| {
+            data.team_members(d, id)
+                .map(|e| e.full_name.clone())
+                .collect()
+        };
+        Some(TeamMatchView {
+            started: setup.is_some(),
+            red_absent,
+            blue_absent,
+            absent_penalty,
+            regular_fights: TEAM_REGULAR_BOUTS,
+            tally: result.map_or(
+                TeamTally {
+                    red: initial(blue_absent),
+                    blue: initial(red_absent),
+                    draws: 0,
+                },
+                |r| r.tally,
+            ),
+            fights: journal.map(fight_lines).unwrap_or_default(),
+            extra_due,
+            red_fighters: if extra_due { fighters(red) } else { Vec::new() },
+            blue_fighters: if extra_due {
+                fighters(blue)
+            } else {
+                Vec::new()
+            },
+            extra_fighters: self
+                .selected_extra_fighters()
+                .map(|(r, b)| (r.into(), b.into())),
+        })
     }
 
     // ---- the bout ----
@@ -758,10 +953,11 @@ impl MatSession {
             scored: cached.list.as_ref().map(|list| ScoredView {
                 rows: leader_rows(list, &roster),
                 rerounds: list
-                    .required_rerounds()
-                    .iter()
+                    .available_rerounds()
+                    .into_iter()
                     .map(|r| r.contested_place)
                     .collect(),
+                rounds: strike_rounds(list, &roster),
             }),
         })
     }
@@ -814,6 +1010,69 @@ impl ViewData {
 
     fn division(&self, id: DivisionId) -> Option<&CachedDivision> {
         self.divisions.iter().find(|c| c.division.id == id)
+    }
+
+    pub(crate) fn planned_tuls(&self, id: DivisionId, key: BoutKey) -> Option<&[PlannedTul]> {
+        Some(
+            &self
+                .division(id)?
+                .bracket
+                .as_ref()?
+                .bout(key)
+                .ok()?
+                .planned_tuls,
+        )
+    }
+
+    pub(crate) fn is_scored(&self, id: DivisionId) -> bool {
+        self.division(id).is_some_and(|d| d.list.is_some())
+    }
+
+    fn team_members<'a>(
+        &'a self,
+        d: &Division,
+        id: DivisionEntryId,
+    ) -> impl Iterator<Item = &'a AthleteEntry> {
+        let team = d
+            .entrants
+            .iter()
+            .find(|e| e.id == id)
+            .and_then(|e| match e.participant {
+                Participant::Team(id) => self.teams.iter().find(|t| t.id == id),
+                Participant::Athlete(_) => None,
+            });
+        team.into_iter()
+            .flat_map(|t| &t.members)
+            .filter_map(|m| self.entries.iter().find(|e| e.id == m.entry_id))
+    }
+
+    fn tul_qualification(&self, d: &Division, id: DivisionEntryId) -> Qualification {
+        let fallback = |range: &champ_core::QualRange| range.from.or(range.to);
+        let athlete = |e: &AthleteEntry| e.qual_for(champ_core::Discipline::Tul);
+        let known = d
+            .entrants
+            .iter()
+            .find(|e| e.id == id)
+            .and_then(|e| match e.participant {
+                Participant::Athlete(id) => {
+                    self.entries.iter().find(|e| e.id == id).and_then(athlete)
+                }
+                Participant::Team(team) => self
+                    .team_members(d, id)
+                    .filter_map(athlete)
+                    .min()
+                    .or_else(|| {
+                        self.teams
+                            .iter()
+                            .find(|t| t.id == team)?
+                            .qual
+                            .as_ref()
+                            .and_then(fallback)
+                    }),
+            });
+        known
+            .or_else(|| d.qual.as_ref().and_then(fallback))
+            .unwrap_or_else(|| Qualification::gup(10).expect("valid base qualification"))
     }
 
     fn roster(&self, d: &Division) -> Roster {
@@ -1308,6 +1567,53 @@ fn leader_rows(list: &ScoredList, roster: &Roster) -> Vec<LeaderRow> {
                 eliminated: row.eliminated,
                 withdrawn: row.withdrawn,
                 in_reround: row.in_reround,
+            }
+        })
+        .collect()
+}
+
+fn strike_rounds(list: &ScoredList, roster: &Roster) -> Vec<ScoredRoundView> {
+    let label = |number: u8| StrikeLabel {
+        number,
+        name: list
+            .format
+            .strike_names
+            .get(usize::from(number - 1))
+            .cloned(),
+    };
+    list.rounds
+        .iter()
+        .map(|round| {
+            let count = if round.contested_place.is_some() {
+                1
+            } else {
+                list.format.strikes
+            };
+            let strike_labels = match round.basis {
+                Some(ReroundBasis::DrawnStrike(number)) => vec![label(number)],
+                _ => (1..=count).map(label).collect(),
+            };
+            ScoredRoundView {
+                round_no: round.round_no,
+                contested_place: round.contested_place,
+                strike_labels,
+                entries: round
+                    .participants
+                    .iter()
+                    .filter_map(|id| {
+                        let entrant = list.entrants.iter().find(|e| e.id == *id)?;
+                        let row = list
+                            .rows
+                            .iter()
+                            .find(|r| r.round_no == round.round_no && r.entrant == *id)?;
+                        Some(StrikeEntry {
+                            entrant: *id,
+                            name: roster.participant(*id).name,
+                            withdrawn: entrant.withdrawn,
+                            strikes: (1..=count).map(|i| row.strikes.get(&i).cloned()).collect(),
+                        })
+                    })
+                    .collect(),
             }
         })
         .collect()

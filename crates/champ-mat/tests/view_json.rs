@@ -26,6 +26,173 @@ use tempfile::TempDir;
 const T0: i64 = 1_762_300_000_000;
 const FINAL: BoutKey = BoutKey::Main { round: 1, pair: 0 };
 
+#[test]
+fn drawn_tul_reaches_the_board() {
+    let mut mat = Mat::open(tul_store(TulsPerMeeting::One));
+    mat.cmd(
+        serde_json::from_value(serde_json::json!({
+            "DrawTul": {"pass_no": 1, "seed": 15}
+        }))
+        .unwrap(),
+    );
+    let selected = mat.operator_json()["tulPicker"][0]["chosen"].clone();
+    assert!(selected.is_string());
+    mat.cmd(MatCommand::ShowOnBoard);
+    assert_eq!(mat.board_json()["tulName"], selected);
+}
+
+#[test]
+fn manual_tul_is_recorded() {
+    let mut mat = Mat::open(tul_store(TulsPerMeeting::One));
+    mat.cmd(MatCommand::ChooseTul {
+        pass_no: 1,
+        tul: champ_core::TulName("Чон-Джи".into()),
+        selection: champ_core::TulSelection::Manual,
+    });
+    let (d, b, _) = mat.session.store().load_division(DivisionId(5)).unwrap();
+    let b = b.unwrap();
+    let key = b.pending_bouts()[0];
+    let plan = &b.bout(key).unwrap().planned_tuls;
+    assert_eq!(plan[0].tul.0, "Чон-Джи");
+    assert_eq!(plan[0].selection, champ_core::TulSelection::Manual);
+    assert_eq!(d.discipline, Discipline::Tul);
+    mat.cmd(MatCommand::ShowOnBoard);
+    assert!(mat
+        .session
+        .journal()
+        .unwrap()
+        .records()
+        .iter()
+        .any(|r| matches!(
+            &r.body,
+            champ_bout::RecordBody::Operator(champ_bout::OperatorAction::TulChosen {
+                number: 1, name, selection: champ_bout::TulChoice::Manual,
+            }) if name == "Чон-Джи"
+        )));
+}
+
+#[test]
+fn traditional_asks_no_tul() {
+    let mut mat = Mat::open(traditional_store());
+    assert!(mat.operator_json()["tulPicker"].is_null());
+    let choice = MatCommand::ChooseTul {
+        pass_no: 1,
+        tul: champ_core::TulName("Чон-Джи".into()),
+        selection: champ_core::TulSelection::Manual,
+    };
+    assert!(mat.session.handle(choice, at(1)).is_err());
+}
+
+fn team_setup(absent: u8) -> MatCommand {
+    MatCommand::StartTeamMatch {
+        coin_winner: Some(Side::Red),
+        first_out: Some(Side::Blue),
+        red_absent: absent,
+        blue_absent: 0,
+        absent_penalty: 5,
+    }
+}
+
+#[test]
+fn absent_member_adds_the_penalty() {
+    let mut mat = Mat::open(team_store());
+    assert_eq!(mat.operator_json()["teamMatch"]["absentPenalty"], 5);
+    mat.cmd(team_setup(1));
+    mat.cmd(MatCommand::ShowOnBoard);
+    assert_eq!(mat.operator_json()["teamMatch"]["tally"]["blue"], 5);
+}
+
+#[test]
+fn more_than_two_absent_is_refused() {
+    let mut mat = Mat::open(team_store());
+    assert!(matches!(
+        mat.session.handle(team_setup(3), at(1)),
+        Err(champ_mat::MatError::Bracket(
+            champ_core::BracketError::TooManyAbsent { absent: 3 }
+        ))
+    ));
+    assert_eq!(mat.operator_json()["teamMatch"]["started"], false);
+}
+
+#[test]
+fn tally_runs_through_fights() {
+    let mut mat = Mat::open(team_store());
+    mat.cmd(team_setup(1));
+    mat.cmd(MatCommand::ShowOnBoard);
+    let mut idle_team = BoutState::blank(champ_bout::Mode::TeamSparring);
+    idle_team.round = 5;
+    mat.frame(idle_team);
+    mat.frame(team_fight(1, [2, 1, 0, 2], [0, 0, 1, 1], (15, 0)));
+    mat.frame(team_fight(2, [0; 4], [0; 4], (15, 0)));
+    let team = &mat.operator_json()["teamMatch"];
+    assert_eq!(
+        team["fights"][0]["votes"],
+        serde_json::json!({"red": 3, "draw": 0, "blue": 1})
+    );
+    assert_eq!(
+        team["tally"],
+        serde_json::json!({"red": 3, "draws": 0, "blue": 6})
+    );
+}
+
+#[test]
+fn strike_entry_updates_leaders() {
+    let mut mat = Mat::open(scored_store());
+    mat.cmd(MatCommand::SelectDivision {
+        division: DivisionId(8),
+        confirmed: false,
+    });
+    mat.cmd(serde_json::from_value(serde_json::json!({"ShowLeaders": {"division": 8}})).unwrap());
+    mat.cmd(MatCommand::SetStrike {
+        division: DivisionId(8),
+        entrant: DivisionEntryId(801),
+        round_no: 1,
+        strike_no: 3,
+        result: StrikeResult::Points(25),
+    });
+    assert_eq!(mat.board_json()["rows"][0]["total"], 280);
+    let operator = mat.operator_json();
+    let entry = &operator["selectedDivision"]["scored"]["rounds"][0]["entries"][0];
+    assert_eq!(
+        entry["strikes"],
+        serde_json::json!([{"Points": 120}, {"Points": 135}, {"Points": 25}])
+    );
+}
+
+#[test]
+fn reround_is_offered() {
+    let mut mat = Mat::open(scored_store());
+    mat.cmd(MatCommand::SelectDivision {
+        division: DivisionId(8),
+        confirmed: false,
+    });
+    for (id, points) in [(801, 10), (802, 10), (803, 4), (804, 1)] {
+        for strike_no in 1..=3 {
+            mat.cmd(MatCommand::SetStrike {
+                division: DivisionId(8),
+                entrant: DivisionEntryId(id),
+                round_no: 1,
+                strike_no,
+                result: StrikeResult::Points(points),
+            });
+        }
+    }
+    assert_eq!(
+        mat.operator_json()["selectedDivision"]["scored"]["rerounds"],
+        serde_json::json!([1])
+    );
+    mat.cmd(serde_json::from_value(serde_json::json!({
+        "OpenReround": {"division": 8, "contested_place": 1, "basis": {"DrawnStrike": 2}, "target_boards": null}
+    })).unwrap());
+    let scored = &mat.operator_json()["selectedDivision"]["scored"];
+    assert_eq!(scored["rerounds"], serde_json::json!([]));
+    assert_eq!(scored["rounds"][1]["entries"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        scored["rounds"][1]["strikeLabels"],
+        serde_json::json!([{"number": 2, "name": null}])
+    );
+}
+
 fn at(ms: i64) -> champ_bout::UnixMillis {
     champ_bout::UnixMillis(T0 + ms)
 }

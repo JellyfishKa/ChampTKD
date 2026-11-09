@@ -144,5 +144,15 @@
     "id": 5,
     "label": "Мужчины, 14-15 лет, Туль",
     "scored": null
-  }
+  },
+  "tulPicker": [
+    {
+      "available": [
+        "Са Джу Джириги"
+      ],
+      "chosen": null,
+      "passNo": 2,
+      "tieBreak": true
+    }
+  ]
 }

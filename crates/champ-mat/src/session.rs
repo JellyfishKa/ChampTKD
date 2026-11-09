@@ -11,8 +11,9 @@ use champ_bout::{
     UnixMillis, WinBy, ROUND_PRESETS, TUL_START_TENTHS,
 };
 use champ_core::{
-    BoutKey, Bracket, BracketError, Division, DivisionEntryId, DivisionId, EntryId,
-    FlRemarkDeduction, Participant, RevertCause, StrikeResult, TulName, TulSelection,
+    BoutKey, Bracket, BracketError, Discipline, Division, DivisionEntryId, DivisionId, EntryId,
+    FlRemarkDeduction, Participant, PlannedTul, ReroundBasis, RevertCause, StrikeResult, TulName,
+    TulSelection,
 };
 use champ_store::bout_journal::{self, journal_file_name, JournalWriter};
 use champ_store::{MatState, OutboxItem, Store, StoreError};
@@ -70,6 +71,10 @@ pub enum MatCommand {
         tul: TulName,
         selection: TulSelection,
     },
+    DrawTul {
+        pass_no: u8,
+        seed: u64,
+    },
     /// On the selected bout, before `ShowOnBoard`: the setup sent to the box carries the absent
     /// members. A match not started by then starts at the confirmation with the setup's values.
     StartTeamMatch {
@@ -89,6 +94,15 @@ pub enum MatCommand {
         round_no: u16,
         strike_no: u8,
         result: StrikeResult,
+    },
+    OpenReround {
+        division: DivisionId,
+        contested_place: u16,
+        basis: ReroundBasis,
+        target_boards: Option<u8>,
+    },
+    ShowLeaders {
+        division: DivisionId,
     },
     SwitchDevice(DeviceChoice),
     TakeOverManually,
@@ -122,6 +136,12 @@ pub enum MatError {
     ExtraFightersMissing,
     #[error("{0} is not a member of the team")]
     UnknownFighter(String),
+    #[error("this tul cannot be chosen for the selected bout")]
+    TulUnavailable,
+    #[error("select a scored event before showing its leaders")]
+    ScoredNotSelected,
+    #[error("set up the team match before showing it on the board")]
+    TeamSetupUnavailable,
     #[error("the rule timer did not start: {0:?}")]
     RuleTimer(IgnoreReason),
     #[error(transparent)]
@@ -494,10 +514,30 @@ impl MatSession {
 
     /// The tul chosen for pass `pass_no` of the selected bout.
     pub(crate) fn chosen_tul(&self, pass_no: u8) -> Option<&TulName> {
-        self.chosen_tuls
+        if self.board.is_some() {
+            return self
+                .chosen_tuls
+                .iter()
+                .find(|t| t.pass_no == pass_no)
+                .map(|t| &t.tul);
+        }
+        let (division, Some(key)) = self.selected()? else {
+            return None;
+        };
+        self.view_data
+            .planned_tuls(division, key)?
             .iter()
             .find(|t| t.pass_no == pass_no)
             .map(|t| &t.tul)
+    }
+
+    pub(crate) fn absent_penalty(&self) -> u16 {
+        self.absent_penalty
+    }
+
+    pub(crate) fn selected_extra_fighters(&self) -> Option<(&str, &str)> {
+        let (red, blue) = self.board.as_ref()?.extra_fighters.as_ref()?;
+        Some((red, blue))
     }
 
     /// The board before the box's power went, while nobody has taken over.
@@ -543,6 +583,9 @@ impl MatSession {
                 | MatCommand::ReopenBout { .. }
                 | MatCommand::StartTeamMatch { .. }
                 | MatCommand::SetStrike { .. }
+                | MatCommand::OpenReround { .. }
+                | MatCommand::ChooseTul { .. }
+                | MatCommand::DrawTul { .. }
         );
         let done = self.apply(cmd, now);
         // A refusal may come after a write: `JournalBehind` follows a saved result.
@@ -616,24 +659,16 @@ impl MatSession {
                 pass_no,
                 tul,
                 selection,
-            } => {
-                if let Some(board) = &mut self.board {
-                    board.record_operator(
-                        now,
-                        OperatorAction::TulChosen {
-                            number: pass_no,
-                            name: tul.0.clone(),
-                            selection: tul_choice(selection),
-                        },
-                    );
-                }
-                self.chosen_tuls.retain(|t| t.pass_no != pass_no);
-                self.chosen_tuls.push(ChosenTul {
-                    pass_no,
-                    tul,
-                    selection,
-                });
-                Ok(())
+            } => self.choose_tul(pass_no, tul, selection, now),
+            MatCommand::DrawTul { pass_no, seed } => {
+                let options = self
+                    .tul_picker()
+                    .into_iter()
+                    .find(|choice| choice.pass_no == pass_no)
+                    .ok_or(MatError::TulUnavailable)?;
+                let draw = champ_core::draw_meeting_tul(&options.available, &[], seed)
+                    .ok_or(MatError::TulUnavailable)?;
+                self.choose_tul(pass_no, draw.tul, TulSelection::Drawn { seed }, now)
             }
             MatCommand::StartTeamMatch {
                 coin_winner,
@@ -644,6 +679,9 @@ impl MatSession {
             } => {
                 let (division, key) = self.selected_bout()?;
                 let (d, mut b) = self.load_bracket(division)?;
+                if self.board.is_some() || crate::device_mode(&d)? != Mode::TeamSparring {
+                    return Err(MatError::TeamSetupUnavailable);
+                }
                 b.start_team_match(
                     key,
                     coin_winner.map(bridge::core_side),
@@ -676,6 +714,24 @@ impl MatSession {
             } => {
                 self.store
                     .set_strike(division, entrant, round_no, strike_no, result)?;
+                Ok(())
+            }
+            MatCommand::OpenReround {
+                division,
+                contested_place,
+                basis,
+                target_boards,
+            } => {
+                self.store
+                    .open_scored_reround(division, contested_place, basis, target_boards)?;
+                Ok(())
+            }
+            MatCommand::ShowLeaders { division } => {
+                if self.selected() != Some((division, None)) || !self.view_data.is_scored(division)
+                {
+                    return Err(MatError::ScoredNotSelected);
+                }
+                self.finished_board = None;
                 Ok(())
             }
             MatCommand::SwitchDevice(choice) => self.switch_device(choice, now),
@@ -792,6 +848,53 @@ impl MatSession {
             }) => Ok((*division, *key)),
             _ => Err(MatError::NothingSelected),
         }
+    }
+
+    fn choose_tul(
+        &mut self,
+        pass_no: u8,
+        tul: TulName,
+        selection: TulSelection,
+        now: UnixMillis,
+    ) -> Result<(), MatError> {
+        let (division, key) = self.selected_bout()?;
+        let (d, mut bracket) = self.load_bracket(division)?;
+        if d.discipline != Discipline::Tul
+            || tul.0.trim().is_empty()
+            || !self
+                .tul_picker()
+                .iter()
+                .any(|choice| choice.pass_no == pass_no)
+        {
+            return Err(MatError::TulUnavailable);
+        }
+        if let Some(board) = &mut self.board {
+            board.record_operator(
+                now,
+                OperatorAction::TulChosen {
+                    number: pass_no,
+                    name: tul.0.clone(),
+                    selection: tul_choice(selection),
+                },
+            );
+            self.chosen_tuls.retain(|t| t.pass_no != pass_no);
+            self.chosen_tuls.push(ChosenTul {
+                pass_no,
+                tul,
+                selection,
+            });
+        } else {
+            bracket.plan_tul(
+                key,
+                PlannedTul {
+                    pass_no,
+                    tul,
+                    selection,
+                },
+            )?;
+            self.store.save_division(&d, Some(&bracket), None)?;
+        }
+        Ok(())
     }
 
     /// The pending bout with the lowest number; `None` for a division with none or no bracket.
@@ -914,6 +1017,20 @@ impl MatSession {
         }
         let setup = self.build_setup(division, key)?;
         self.leave_board()?;
+
+        if matches!(setup.mode, Mode::Tul | Mode::TeamTul) {
+            let (_, bracket) = self.load_bracket(division)?;
+            self.chosen_tuls = bracket
+                .bout(key)?
+                .planned_tuls
+                .iter()
+                .map(|plan| ChosenTul {
+                    pass_no: plan.pass_no,
+                    tul: plan.tul.clone(),
+                    selection: plan.selection,
+                })
+                .collect();
+        }
 
         let board = self.new_board(division, key, setup.clone(), now);
         let path = board.path.clone();

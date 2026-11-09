@@ -41,6 +41,74 @@
     "label": "Мужчины, 14-15 лет, Силомер",
     "scored": {
       "rerounds": [],
+      "rounds": [
+        {
+          "contestedPlace": null,
+          "entries": [
+            {
+              "entrant": 801,
+              "name": "Выдумкин Арсений",
+              "strikes": [
+                {
+                  "Points": 120
+                },
+                {
+                  "Points": 135
+                },
+                null
+              ],
+              "withdrawn": false
+            },
+            {
+              "entrant": 802,
+              "name": "Примеров Глеб",
+              "strikes": [
+                {
+                  "Points": 140
+                },
+                null,
+                null
+              ],
+              "withdrawn": false
+            },
+            {
+              "entrant": 803,
+              "name": "Сочинёнов Тимур",
+              "strikes": [
+                null,
+                null,
+                null
+              ],
+              "withdrawn": false
+            },
+            {
+              "entrant": 804,
+              "name": "Небывалов Илья",
+              "strikes": [
+                null,
+                null,
+                null
+              ],
+              "withdrawn": false
+            }
+          ],
+          "roundNo": 1,
+          "strikeLabels": [
+            {
+              "name": null,
+              "number": 1
+            },
+            {
+              "name": null,
+              "number": 2
+            },
+            {
+              "name": null,
+              "number": 3
+            }
+          ]
+        }
+      ],
       "rows": [
         {
           "club": "Северная обл.",

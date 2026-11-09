@@ -312,6 +312,40 @@ export interface BracketView {
 export interface ScoredView {
   rows: LeaderRow[];
   rerounds: number[];
+  rounds: ScoredRound[];
+}
+
+export interface StrikeLabel {
+  number: number;
+  name: string | null;
+}
+
+export interface ScoredRound {
+  roundNo: number;
+  contestedPlace: number | null;
+  strikeLabels: StrikeLabel[];
+  entries: { entrant: DivisionEntryId; name: string; withdrawn: boolean; strikes: (StrikeResult | null)[] }[];
+}
+
+export interface TulPick {
+  passNo: number;
+  tieBreak: boolean;
+  chosen: string | null;
+  available: string[];
+}
+
+export interface TeamMatchView {
+  started: boolean;
+  redAbsent: number;
+  blueAbsent: number;
+  absentPenalty: number;
+  regularFights: number;
+  tally: TeamTally;
+  fights: FightLine[];
+  extraDue: boolean;
+  redFighters: string[];
+  blueFighters: string[];
+  extraFighters: [string, string] | null;
 }
 
 export interface DivisionDetail {
@@ -368,6 +402,8 @@ export interface OperatorView {
   ruleTimers: RuleTimersView;
   primaryAction: PrimaryAction;
   canUndo: boolean;
+  tulPicker?: TulPick[];
+  teamMatch?: TeamMatchView;
 }
 
 // ---- commands (`MatCommand`: serde's external tagging, snake_case fields) ----
@@ -410,6 +446,7 @@ export type Edit =
 
 export type TulSelection = "Assigned" | { Drawn: { seed: number } } | "Manual";
 export type StrikeResult = { Points: number } | "Refused" | "Void";
+export type ReroundBasis = { DrawnStrike: number } | { ChairChoice: "Hand" | "Foot" };
 export type DeviceChoice = "Auto" | "Hardware" | "Emulator" | "Manual";
 
 export type MatCommand =
@@ -424,6 +461,7 @@ export type MatCommand =
   | { ManualEdit: Edit }
   | { RuleTimer: { kind: RuleTimerKind; side: Side } }
   | { ChooseTul: { pass_no: number; tul: string; selection: TulSelection } }
+  | { DrawTul: { pass_no: number; seed: number } }
   | {
       StartTeamMatch: {
         coin_winner: Side | null;
@@ -444,6 +482,8 @@ export type MatCommand =
       };
     }
   | { SwitchDevice: DeviceChoice }
+  | { OpenReround: { division: DivisionId; contested_place: number; basis: ReroundBasis; target_boards: number | null } }
+  | { ShowLeaders: { division: DivisionId } }
   | "TakeOverManually"
   | { SetTime: ClockTime }
   | { DismissPrompt: PromptId };
@@ -468,12 +508,13 @@ export const KNOWN_LITERALS: ReadonlySet<string> = new Set<string>([
   ...RULE_TIMER_KINDS, ...WIN_BY, ...TUL_STAGES, ...TRADITIONAL_STAGES, ...CELL_STATES,
   ...BOUT_PHASES, ...PLACE_UNITS, ...SETUP_ERROR_UNITS, ...DEVICE_ERROR_UNITS,
   ...LINK_LINE_UNITS, ...BANNER_UNITS, ...HINT_UNITS, ...BOARD_SCREENS, ...STAGE_KINDS,
-  ...ACTIONS, "ThirdPlace",
+  ...ACTIONS, "ThirdPlace", "Refused", "Void",
 ]);
 
 /** Fields whose strings are free text: names, clubs, titles, ports, paths, clock faces. */
 export const FREE_TEXT_FIELDS: ReadonlySet<string> = new Set([
   "name", "club", "category", "tournament", "tulName", "label", "port", "kept", "time", "expected_code",
+  "chosen", "available", "redFighters", "blueFighters", "extraFighters",
 ]);
 
 /** Every key a view may carry: field names and the variant names of externally tagged enums. */
@@ -490,6 +531,9 @@ export const KNOWN_KEYS: ReadonlySet<string> = new Set([
   "scored", "selected", "onBoard", "bracket", "rounds", "thirdPlace", "places", "key", "number",
   "place", "entrant", "rerounds", "division", "phase", "board", "prompt", "active", "seconds",
   "medicalLeft", "action", "by", "storedAs", "mode",
+  "tulPicker", "passNo", "chosen", "available", "teamMatch", "started", "redAbsent", "blueAbsent", "absentPenalty",
+  "regularFights", "extraDue", "redFighters", "blueFighters", "extraFighters", "roundNo", "contestedPlace",
+  "strikeLabels", "entries", "strikes", "Points",
   // externally tagged variants and their fields
   "Main", "pair", "Exact", "Range", "from", "to", "Connected", "PortOpenSilent", "port",
   "DeviceRestarted", "Resumed", "JournalDamaged", "last", "damaged", "kept", "lost_from",
