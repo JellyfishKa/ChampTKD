@@ -1,0 +1,27 @@
+{
+  "blue": {
+    "club": "Южный край",
+    "name": "Примеров Глеб"
+  },
+  "category": "Мужчины, 14-15 лет, Спарринг",
+  "division": 2,
+  "key": {
+    "Main": {
+      "pair": 0,
+      "round": 2
+    }
+  },
+  "lines": [],
+  "mode": "Sparring",
+  "number": 1,
+  "outcome": null,
+  "red": {
+    "club": "Горный край",
+    "name": "Небывалов Илья"
+  },
+  "rulesWinner": null,
+  "status": {
+    "records": 3,
+    "state": "damaged"
+  }
+}

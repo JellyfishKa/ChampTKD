@@ -1,0 +1,219 @@
+{
+  "categories": [
+    {
+      "division": 9,
+      "label": "Мужчины, 14-15 лет, Спарринг",
+      "pairs": [
+        {
+          "blue": {
+            "candidates": [],
+            "entrant": {
+              "club": "Южный край",
+              "name": "Примеров Глеб",
+              "number": 2,
+              "team": false
+            },
+            "source": null
+          },
+          "key": {
+            "Main": {
+              "pair": 2,
+              "round": 3
+            }
+          },
+          "number": 2,
+          "onBoard": false,
+          "position": {
+            "count": 2,
+            "index": 2,
+            "stage": {
+              "kind": "quarterfinal"
+            }
+          },
+          "red": {
+            "candidates": [],
+            "entrant": {
+              "club": "Северная обл.",
+              "name": "Задумкина Вера",
+              "number": 5,
+              "team": false
+            },
+            "source": null
+          }
+        },
+        {
+          "blue": {
+            "candidates": [],
+            "entrant": {
+              "club": "Южный край",
+              "name": "Образцова Нина",
+              "number": 6,
+              "team": false
+            },
+            "source": null
+          },
+          "key": {
+            "Main": {
+              "pair": 0,
+              "round": 2
+            }
+          },
+          "number": 3,
+          "onBoard": false,
+          "position": {
+            "count": 2,
+            "index": 1,
+            "stage": {
+              "kind": "semifinal"
+            }
+          },
+          "red": {
+            "candidates": [],
+            "entrant": {
+              "club": "Горный край",
+              "name": "Небывалов Илья",
+              "number": 4,
+              "team": false
+            },
+            "source": {
+              "from": "winner",
+              "number": 1
+            }
+          }
+        },
+        {
+          "blue": {
+            "candidates": [],
+            "entrant": {
+              "club": "Озёрная обл.",
+              "name": "Сочинёнов Тимур",
+              "number": 3,
+              "team": false
+            },
+            "source": null
+          },
+          "key": {
+            "Main": {
+              "pair": 1,
+              "round": 2
+            }
+          },
+          "number": null,
+          "onBoard": false,
+          "position": {
+            "count": 2,
+            "index": 2,
+            "stage": {
+              "kind": "semifinal"
+            }
+          },
+          "red": {
+            "candidates": [
+              {
+                "club": "Северная обл.",
+                "name": "Задумкина Вера",
+                "number": 5,
+                "team": false
+              },
+              {
+                "club": "Южный край",
+                "name": "Примеров Глеб",
+                "number": 2,
+                "team": false
+              }
+            ],
+            "entrant": null,
+            "source": {
+              "from": "winner",
+              "number": 2
+            }
+          }
+        },
+        {
+          "blue": {
+            "candidates": [],
+            "entrant": null,
+            "source": null
+          },
+          "key": "ThirdPlace",
+          "number": null,
+          "onBoard": false,
+          "position": {
+            "count": 1,
+            "index": 1,
+            "stage": {
+              "kind": "thirdPlace"
+            }
+          },
+          "red": {
+            "candidates": [
+              {
+                "club": "Горный край",
+                "name": "Небывалов Илья",
+                "number": 4,
+                "team": false
+              },
+              {
+                "club": "Южный край",
+                "name": "Образцова Нина",
+                "number": 6,
+                "team": false
+              }
+            ],
+            "entrant": null,
+            "source": {
+              "from": "loser",
+              "number": 3
+            }
+          }
+        },
+        {
+          "blue": {
+            "candidates": [],
+            "entrant": null,
+            "source": null
+          },
+          "key": {
+            "Main": {
+              "pair": 0,
+              "round": 1
+            }
+          },
+          "number": null,
+          "onBoard": false,
+          "position": {
+            "count": 1,
+            "index": 1,
+            "stage": {
+              "kind": "final"
+            }
+          },
+          "red": {
+            "candidates": [
+              {
+                "club": "Горный край",
+                "name": "Небывалов Илья",
+                "number": 4,
+                "team": false
+              },
+              {
+                "club": "Южный край",
+                "name": "Образцова Нина",
+                "number": 6,
+                "team": false
+              }
+            ],
+            "entrant": null,
+            "source": {
+              "from": "winner",
+              "number": 3
+            }
+          }
+        }
+      ]
+    }
+  ],
+  "mat": 3,
+  "more": 0,
+  "tournament": "Кубок Вымышленного края"
+}

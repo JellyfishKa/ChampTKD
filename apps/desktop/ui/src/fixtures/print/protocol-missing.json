@@ -1,0 +1,26 @@
+{
+  "blue": {
+    "club": "Северная обл.",
+    "name": "Выдумкин Арсений"
+  },
+  "category": "Мужчины, 14-15 лет, Спарринг",
+  "division": 1,
+  "key": {
+    "Main": {
+      "pair": 0,
+      "round": 1
+    }
+  },
+  "lines": [],
+  "mode": null,
+  "number": 1,
+  "outcome": null,
+  "red": {
+    "club": "Южный край",
+    "name": "Примеров Глеб"
+  },
+  "rulesWinner": null,
+  "status": {
+    "state": "missing"
+  }
+}

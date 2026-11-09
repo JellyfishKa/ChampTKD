@@ -1,6 +1,14 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import type { BoardView, MatCommand, OperatorView } from "./lib/view";
+import type {
+  BoardView,
+  BoutKey,
+  CallSheetView,
+  DivisionId,
+  MatCommand,
+  OperatorView,
+  ProtocolView,
+} from "./lib/view";
 
 export type Language = "ru" | "en";
 export type DeviceChoice = "Auto" | "Hardware" | "Emulator" | "Manual";
@@ -125,4 +133,16 @@ export interface MatUnavailable {
 /** The mat cannot be opened, and the shell keeps trying. */
 export function onMatUnavailable(handler: (u: MatUnavailable) => void): Promise<() => void> {
   return listen<MatUnavailable>("mat-unavailable", (e) => handler(e.payload));
+}
+
+// ---- printing (queries of the Tauri shell; `MatSession::call_sheet_first`, `bout_protocol`) ----
+
+/** The mat's queue for the judges at the participants' area: the first `limit` pairs, or all of them. */
+export function getCallSheet(limit: number | null): Promise<CallSheetView> {
+  return invoke<CallSheetView>("get_call_sheet", { limit });
+}
+
+/** The protocol of a bout from its journal. */
+export function getBoutProtocol(division: DivisionId, key: BoutKey): Promise<ProtocolView> {
+  return invoke<ProtocolView>("get_bout_protocol", { division, key });
 }

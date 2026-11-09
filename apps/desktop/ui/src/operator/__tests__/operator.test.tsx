@@ -268,11 +268,14 @@ test("a_new_view_does_not_move_the_focus_in_a_dialog", () => {
   // The mat sends new views several times a second while a bout runs: the focus stays.
   for (let i = 0; i < 3; i++) rerender(<OperatorPanels view={structuredClone(withBracket)} send={send} />);
   expect(button("Открыть для правки")).toHaveFocus();
+  // The bout's protocol is the last button.
+  fireEvent.keyDown(window, { key: "Tab" });
+  expect(button("Протокол боя")).toHaveFocus();
   // From the last button Tab comes back to the first: the focus stays inside the dialog.
   fireEvent.keyDown(window, { key: "Tab" });
   expect(button("Закрыть")).toHaveFocus();
   fireEvent.keyDown(window, { key: "Tab", shiftKey: true });
-  expect(button("Открыть для правки")).toHaveFocus();
+  expect(button("Протокол боя")).toHaveFocus();
 });
 
 test("the_details_follow_the_view", () => {

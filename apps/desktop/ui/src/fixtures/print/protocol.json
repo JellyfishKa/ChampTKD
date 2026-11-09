@@ -1,0 +1,126 @@
+{
+  "blue": {
+    "club": "Южный край",
+    "name": "Примеров Глеб"
+  },
+  "category": "Мужчины, 14-15 лет, Спарринг",
+  "division": 2,
+  "key": {
+    "Main": {
+      "pair": 0,
+      "round": 2
+    }
+  },
+  "lines": [
+    {
+      "at": 1762300000040,
+      "blueTotal": 0,
+      "change": {
+        "from": 0,
+        "judge": 1,
+        "kind": "points",
+        "side": "Red",
+        "to": 3
+      },
+      "period": {
+        "kind": "round",
+        "round": 1,
+        "roundKind": "Regular"
+      },
+      "redTotal": 3,
+      "seq": 5,
+      "time": "1:50"
+    },
+    {
+      "at": 1762300000050,
+      "blueTotal": 2,
+      "change": {
+        "from": 0,
+        "judge": 2,
+        "kind": "points",
+        "side": "Blue",
+        "to": 2
+      },
+      "period": {
+        "kind": "round",
+        "round": 1,
+        "roundKind": "Regular"
+      },
+      "redTotal": 3,
+      "seq": 6,
+      "time": "1:45"
+    },
+    {
+      "at": 1762300000070,
+      "blueTotal": 2,
+      "change": {
+        "from": 0,
+        "judge": 2,
+        "kind": "points",
+        "side": "Red",
+        "to": 3
+      },
+      "period": {
+        "kind": "round",
+        "round": 1,
+        "roundKind": "Regular"
+      },
+      "redTotal": 12,
+      "seq": 8,
+      "time": "0:00"
+    },
+    {
+      "at": 1762300000070,
+      "blueTotal": 2,
+      "change": {
+        "from": 0,
+        "judge": 3,
+        "kind": "points",
+        "side": "Red",
+        "to": 3
+      },
+      "period": {
+        "kind": "round",
+        "round": 1,
+        "roundKind": "Regular"
+      },
+      "redTotal": 12,
+      "seq": 8,
+      "time": "0:00"
+    },
+    {
+      "at": 1762300000070,
+      "blueTotal": 2,
+      "change": {
+        "from": 0,
+        "judge": 4,
+        "kind": "points",
+        "side": "Red",
+        "to": 3
+      },
+      "period": {
+        "kind": "round",
+        "round": 1,
+        "roundKind": "Regular"
+      },
+      "redTotal": 12,
+      "seq": 8,
+      "time": "0:00"
+    }
+  ],
+  "mode": "Sparring",
+  "number": 1,
+  "outcome": {
+    "by": "Votes",
+    "name": "Небывалов Илья",
+    "winner": "Red"
+  },
+  "red": {
+    "club": "Горный край",
+    "name": "Небывалов Илья"
+  },
+  "rulesWinner": "Red",
+  "status": {
+    "state": "whole"
+  }
+}

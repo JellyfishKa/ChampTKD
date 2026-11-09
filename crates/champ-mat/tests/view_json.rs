@@ -1398,7 +1398,96 @@ fn fixtures() -> Vec<(&'static str, Value)> {
     out.push(("board-traditional-ended", mat.board_json()));
     out.push(("operator-traditional-ended", mat.operator_json()));
 
+    let mat = Mat::open(bracket_store(0));
+    out.push((
+        "print/call-sheet",
+        serde_json::to_value(mat.session.call_sheet()).unwrap(),
+    ));
+    let mut mat = Mat::open(bracket_store(0));
+    mat.cmd(MatCommand::ShowOnBoard);
+    mat.frame(idle());
+    mat.frame(sparring([3, 3, 3, 3], [0; 4], 0, false));
+    mat.cmd(MatCommand::ConfirmResult {
+        winner: Side::Red,
+        by: WinBy::Votes,
+    });
+    out.push((
+        "print/call-sheet-advanced",
+        serde_json::to_value(mat.session.call_sheet()).unwrap(),
+    ));
+    for (name, n) in [
+        ("print/bracket-16", 16),
+        ("print/bracket-32", 32),
+        ("print/bracket-64", 64),
+    ] {
+        let mat = Mat::open(sized_store(n));
+        out.push((name, mat.operator_json()["selectedDivision"].clone()));
+    }
+    let (mat, key) = protocol_bout();
+    let protocol = |mat: &Mat| {
+        serde_json::to_value(mat.session.bout_protocol(DivisionId(2), key).unwrap()).unwrap()
+    };
+    out.push(("print/protocol", protocol(&mat)));
+    damage_journal(&mat);
+    out.push(("print/protocol-damaged", protocol(&mat)));
+    let mat = Mat::open(two_divisions());
+    out.push((
+        "print/protocol-missing",
+        serde_json::to_value(mat.session.bout_protocol(DivisionId(1), FINAL).unwrap()).unwrap(),
+    ));
+
     out
+}
+
+const NAMES16: [&str; 16] = [
+    "Выдумкин Арсений",
+    "Примеров Глеб",
+    "Сочинёнов Тимур",
+    "Небывалов Илья",
+    "Задумкина Вера",
+    "Образцова Нина",
+    "Придумова Лада",
+    "Тестова Ада",
+    "Мнимов Родион",
+    "Кажущийся Пётр",
+    "Условный Савва",
+    "Гипотезов Лев",
+    "Допустимова Алла",
+    "Предположенко Яна",
+    "Воображаев Семён-Иван",
+    "Гипотетичная Ирина",
+];
+/// One division of `n` entrants, none played: a whole bracket. The first sixteen have the names
+/// above, the rest invented ones.
+fn sized_store(n: usize) -> Store {
+    let mut store = base_store();
+    let mut entries = Vec::new();
+    for i in 0..n {
+        let name = NAMES16
+            .get(i)
+            .map_or_else(|| format!("Условников{} Артём", i + 1), |n| (*n).to_owned());
+        let id = 1_000 + i64::try_from(i).unwrap() + 1;
+        entries.push(entry(
+            id,
+            &name,
+            1 + i64::try_from(i % REGIONS.len()).unwrap(),
+        ));
+    }
+    store.save_entries(&entries).unwrap();
+    let entrants = ids(1_000, i64::try_from(n).unwrap());
+    store
+        .save_division(
+            &division(
+                10,
+                1,
+                Discipline::Sparring(SparringVariant::Standard),
+                &entrants,
+            ),
+            Some(&drawn(&entrants)),
+            None,
+        )
+        .unwrap();
+    store
 }
 
 fn fixture_dir() -> PathBuf {
@@ -1422,6 +1511,7 @@ fn view_json_matches_fixtures() {
         let path = dir.join(format!("{name}.json"));
         let fresh = serde_json::to_string_pretty(&value).unwrap() + "\n";
         if update {
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
             std::fs::write(&path, fresh).unwrap();
             continue;
         }
@@ -1440,4 +1530,312 @@ fn view_json_matches_fixtures() {
             );
         }
     }
+}
+
+// ---- printing: the call sheet and the protocol of a bout ----
+
+use champ_mat::views::{CallSheetView, ProtocolChange, ProtocolPeriod, ProtocolStatus, SourceKind};
+
+fn numbers(sheet: &CallSheetView) -> Vec<Option<u32>> {
+    sheet
+        .categories
+        .iter()
+        .flat_map(|c| c.pairs.iter().map(|p| p.number))
+        .collect()
+}
+
+#[test]
+fn call_sheet_lists_next_pairs_in_order() {
+    let mat = Mat::open(bracket_store(0));
+    let sheet = mat.session.call_sheet();
+    assert_eq!(sheet.tournament, "Кубок Вымышленного края");
+    assert_eq!(sheet.mat, Some(3));
+    assert_eq!(sheet.categories.len(), 1);
+    assert_eq!(sheet.more, 0);
+    let pairs = &sheet.categories[0].pairs;
+    // The numbered bouts first, by number; then the semifinals, the third place and the final,
+    // whose pairs are not complete. The byes are no bouts.
+    assert_eq!(
+        numbers(&sheet),
+        [Some(1), Some(2), None, None, None, None],
+        "{pairs:?}"
+    );
+    let keys: Vec<BoutKey> = pairs.iter().map(|p| p.key).collect();
+    assert_eq!(
+        keys,
+        [
+            BoutKey::Main { round: 3, pair: 0 },
+            BoutKey::Main { round: 3, pair: 2 },
+            BoutKey::Main { round: 2, pair: 0 },
+            BoutKey::Main { round: 2, pair: 1 },
+            BoutKey::ThirdPlace,
+            FINAL,
+        ]
+    );
+    // Red is the upper entrant, and the first pair is complete.
+    let view = mat.session.operator_view();
+    let bracket = view.selected_division.unwrap().bracket.unwrap();
+    let cell = bracket
+        .rounds
+        .iter()
+        .flatten()
+        .find(|c| c.key == pairs[0].key)
+        .unwrap();
+    assert_eq!(pairs[0].red.entrant, cell.red);
+    assert_eq!(pairs[0].blue.entrant, cell.blue);
+    assert!(pairs[0].red.entrant.is_some() && pairs[0].blue.entrant.is_some());
+    // The first pair is the selected one, not yet on the board.
+    assert!(pairs.iter().all(|p| !p.on_board));
+    // A semifinal waits for the winner of bout 1; its other place came by a bye.
+    assert_eq!(pairs[2].red.entrant, None);
+    assert_eq!(
+        pairs[2].red.source.map(|s| (s.from, s.number)),
+        Some((SourceKind::Winner, 1))
+    );
+    assert!(pairs[2].blue.entrant.is_some() && pairs[2].blue.source.is_none());
+    // The names that may come from bout 1 are its two fighters, red first; none where the feeder
+    // is not a complete pair yet.
+    let names = |slot: &champ_mat::views::CallSlot| -> Vec<String> {
+        slot.candidates.iter().map(|c| c.name.clone()).collect()
+    };
+    assert_eq!(
+        names(&pairs[2].red),
+        [
+            pairs[0].red.entrant.clone().unwrap().name,
+            pairs[0].blue.entrant.clone().unwrap().name
+        ]
+    );
+    assert!(names(&pairs[0].red).is_empty() && names(&pairs[2].blue).is_empty());
+    assert!(
+        names(&pairs[4].red).is_empty(),
+        "the third place waits for semifinals not yet pairs"
+    );
+}
+
+#[test]
+fn call_sheet_stops_at_its_limit_and_counts_the_rest() {
+    let mat = Mat::open(bracket_store(0));
+    let sheet = mat.session.call_sheet_first(Some(2));
+    assert_eq!(numbers(&sheet), [Some(1), Some(2)]);
+    assert_eq!(sheet.more, 4);
+    let sheet = mat.session.call_sheet_first(Some(100));
+    assert_eq!(sheet.more, 0);
+    assert_eq!(sheet, mat.session.call_sheet());
+}
+
+#[test]
+fn call_sheet_marks_winners_and_who_advanced() {
+    let mut mat = Mat::open(bracket_store(0));
+    // Bout 1 on the board, won by red: it leaves the sheet, and its winner stands in the semifinal
+    // with the bout he came from.
+    mat.cmd(MatCommand::ShowOnBoard);
+    mat.frame(idle());
+    mat.frame(sparring([3, 3, 3, 3], [0, 0, 0, 0], 0, false));
+    let on_board = mat.session.call_sheet();
+    assert!(on_board.categories[0].pairs[0].on_board);
+    mat.cmd(MatCommand::ConfirmResult {
+        winner: Side::Red,
+        by: WinBy::Votes,
+    });
+    let sheet = mat.session.call_sheet();
+    let pairs = &sheet.categories[0].pairs;
+    assert_eq!(
+        numbers(&sheet),
+        [Some(2), Some(3), None, None, None],
+        "bout 1 is played; the semifinal's pair is complete and numbered"
+    );
+    let semifinal = &pairs[1];
+    assert_eq!(semifinal.key, BoutKey::Main { round: 2, pair: 0 });
+    let winner = semifinal.red.entrant.as_ref().expect("the winner advanced");
+    assert_eq!(winner.name, "Небывалов Илья", "red of bout 1 won it");
+    assert_eq!(
+        semifinal.red.source.map(|s| (s.from, s.number)),
+        Some((SourceKind::Winner, 1))
+    );
+    // The other semifinal still waits for bout 2.
+    assert_eq!(pairs[2].red.entrant, None);
+    assert_eq!(
+        pairs[2].red.source.map(|s| (s.from, s.number)),
+        Some((SourceKind::Winner, 2))
+    );
+    // The third place waits for the losers of the semifinals, the final for their winners.
+    assert_eq!(
+        pairs[3].red.source.map(|s| (s.from, s.number)),
+        Some((SourceKind::Loser, 3))
+    );
+    assert_eq!(
+        pairs[4].blue.source.map(|s| (s.from, s.number)),
+        None,
+        "the other semifinal has no number yet"
+    );
+}
+
+#[test]
+fn a_finished_division_is_not_on_the_sheet() {
+    let mat = Mat::open(finished_only());
+    let sheet = mat.session.call_sheet();
+    assert!(sheet.categories.is_empty());
+    assert_eq!(sheet.more, 0);
+}
+
+/// Bout of division 2 played: red leads by judge 1, then blue gets two from judge 2, and red wins.
+fn protocol_bout() -> (Mat, BoutKey) {
+    let mut mat = Mat::open(two_divisions());
+    mat.cmd(MatCommand::ShowOnBoard);
+    mat.frame(idle());
+    mat.frame(sparring([0; 4], [0; 4], 119, true));
+    mat.frame(sparring([3, 0, 0, 0], [0; 4], 110, true));
+    mat.frame(sparring([3, 0, 0, 0], [0, 2, 0, 0], 105, true));
+    // A tick with no score in it: no line.
+    mat.frame(sparring([3, 0, 0, 0], [0, 2, 0, 0], 100, true));
+    mat.frame(sparring([3, 3, 3, 3], [0, 2, 0, 0], 0, false));
+    let (_, key) = mat.session.on_board().unwrap();
+    mat.cmd(MatCommand::ConfirmResult {
+        winner: Side::Red,
+        by: WinBy::Votes,
+    });
+    (mat, key)
+}
+
+#[test]
+fn protocol_shows_who_when_how_much() {
+    let (mat, key) = protocol_bout();
+    let protocol = mat.session.bout_protocol(DivisionId(2), key).unwrap();
+    assert_eq!(protocol.status, ProtocolStatus::Whole);
+    assert_eq!(protocol.number, 1);
+    assert!(protocol.red.is_some() && protocol.blue.is_some());
+    let points: Vec<_> = protocol
+        .lines
+        .iter()
+        .filter_map(|l| match l.change {
+            ProtocolChange::Points {
+                side,
+                judge,
+                from,
+                to,
+            } => Some((
+                side,
+                judge,
+                from,
+                to,
+                l.time.clone(),
+                l.red_total,
+                l.blue_total,
+            )),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        points[..2],
+        [
+            (Side::Red, 1, 0, 3, Some("1:50".to_owned()), 3, 0),
+            (Side::Blue, 2, 0, 2, Some("1:45".to_owned()), 3, 2),
+        ],
+        "{points:?}"
+    );
+    // The last frame: judges 2 to 4 give red three each.
+    assert_eq!(points.len(), 5, "{points:?}");
+    // When: the moments of the records, in the order of the journal.
+    let times: Vec<i64> = protocol.lines.iter().map(|l| l.at).collect();
+    assert!(times.windows(2).all(|w| w[0] <= w[1]), "{times:?}");
+    assert!(times[0] >= T0);
+    assert!(protocol
+        .lines
+        .iter()
+        .all(|l| matches!(l.period, ProtocolPeriod::Round { round: 1 | 2, .. })));
+    // The operator's word, next to the rules layer's.
+    let outcome = protocol.outcome.expect("the confirmed winner");
+    assert_eq!(outcome.winner, Side::Red);
+    assert_eq!(outcome.by, WinBy::Votes);
+    assert_eq!(Some(outcome.name), protocol.red.map(|p| p.name));
+    assert_eq!(protocol.rules_winner, Some(Side::Red));
+}
+
+/// The only journal file of division 2.
+fn journal_file(mat: &Mat) -> PathBuf {
+    std::fs::read_dir(mat.dir.path().join("2"))
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .find(|p| p.extension().is_some_and(|e| e == "jnl"))
+        .unwrap()
+}
+
+/// A flipped byte inside the fourth record of the bout's journal in division 2, with more records
+/// after it.
+fn damage_journal(mat: &Mat) {
+    let file = journal_file(mat);
+    let mut bytes = std::fs::read(&file).unwrap();
+    let mut at = 8;
+    for _ in 0..3 {
+        at += 8 + u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap()) as usize;
+    }
+    bytes[at + 8 + 5] ^= 0xFF;
+    std::fs::write(&file, bytes).unwrap();
+}
+
+#[test]
+fn protocol_of_a_damaged_journal_says_so() {
+    let (mat, key) = protocol_bout();
+    damage_journal(&mat);
+    let protocol = mat.session.bout_protocol(DivisionId(2), key).unwrap();
+    assert_eq!(protocol.status, ProtocolStatus::Damaged { records: 3 });
+    // What stands before the damage is there; the confirmation behind it is not.
+    assert!(protocol.mode.is_some());
+    assert!(protocol.outcome.is_none());
+    let whole = protocol_bout()
+        .0
+        .session
+        .bout_protocol(DivisionId(2), key)
+        .unwrap();
+    assert!(protocol.lines.len() < whole.lines.len());
+    assert_eq!(protocol.lines, whole.lines[..protocol.lines.len()]);
+}
+
+#[test]
+fn protocol_of_a_journal_that_cannot_be_read_is_not_a_missing_one() {
+    let (mat, key) = protocol_bout();
+    // A folder where the file was: it is there, and reading it fails.
+    let file = journal_file(&mat);
+    std::fs::remove_file(&file).unwrap();
+    std::fs::create_dir(&file).unwrap();
+    let protocol = mat.session.bout_protocol(DivisionId(2), key).unwrap();
+    assert_eq!(protocol.status, ProtocolStatus::Unreadable);
+    assert!(protocol.lines.is_empty());
+    // A file that is gone is another thing.
+    std::fs::remove_dir(&file).unwrap();
+    let protocol = mat.session.bout_protocol(DivisionId(2), key).unwrap();
+    assert_eq!(protocol.status, ProtocolStatus::Missing);
+}
+
+#[test]
+fn protocol_of_a_bout_with_no_journal_says_so() {
+    let mat = Mat::open(two_divisions());
+    let protocol = mat.session.bout_protocol(DivisionId(1), FINAL).unwrap();
+    assert_eq!(protocol.status, ProtocolStatus::Missing);
+    assert!(protocol.lines.is_empty() && protocol.outcome.is_none());
+    // The pair is still named, from the bracket.
+    assert!(protocol.red.is_some() && protocol.blue.is_some());
+    assert!(mat.session.bout_protocol(DivisionId(77), FINAL).is_err());
+}
+
+#[test]
+fn the_protocol_of_the_bout_on_the_board_is_read_from_memory() {
+    let mut mat = Mat::open(two_divisions());
+    mat.cmd(MatCommand::ShowOnBoard);
+    mat.frame(idle());
+    mat.frame(sparring([2, 0, 0, 0], [0; 4], 100, true));
+    let (division, key) = mat.session.on_board().unwrap();
+    let protocol = mat.session.bout_protocol(division, key).unwrap();
+    assert_eq!(protocol.status, ProtocolStatus::Whole);
+    assert!(protocol.outcome.is_none());
+    assert!(protocol.lines.iter().any(|l| matches!(
+        l.change,
+        ProtocolChange::Points {
+            side: Side::Red,
+            judge: 1,
+            from: 0,
+            to: 2,
+            ..
+        }
+    )));
 }

@@ -11,9 +11,10 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use champ_bout::{SoundCue, UnixMillis};
+use champ_core::{BoutKey, DivisionId};
 
 use crate::session::{MatCommand, MatError, MatSession};
-use crate::views::{BoardView, OperatorView};
+use crate::views::{BoardView, CallSheetView, OperatorView, ProtocolView};
 
 /// How long the worker waits for a command before it pumps the device again, and the most one pump
 /// spends on the device's events: a device that sends faster than the journal is written never
@@ -62,6 +63,8 @@ pub type SessionFactory = Box<dyn FnMut() -> Result<MatSession, MatError> + Send
 
 enum Message {
     Command(MatCommand, Sender<Result<(), MatError>>),
+    CallSheet(Option<usize>, Sender<Result<CallSheetView, MatError>>),
+    BoutProtocol(DivisionId, BoutKey, Sender<Result<ProtocolView, MatError>>),
     Stop,
 }
 
@@ -116,9 +119,28 @@ impl MatHandle {
     /// The command's own answer; `NoAnswer` after `COMMAND_TIMEOUT_MS`, `Restarting` while the mat
     /// is being opened again, `CommandFault` when the session panicked inside the command.
     pub fn command(&self, cmd: MatCommand) -> Result<(), MatError> {
+        self.request(|reply| Message::Command(cmd, reply))
+    }
+
+    pub fn call_sheet(&self, limit: Option<usize>) -> Result<CallSheetView, MatError> {
+        self.request(|reply| Message::CallSheet(limit, reply))
+    }
+
+    pub fn bout_protocol(
+        &self,
+        division: DivisionId,
+        key: BoutKey,
+    ) -> Result<ProtocolView, MatError> {
+        self.request(|reply| Message::BoutProtocol(division, key, reply))
+    }
+
+    fn request<T>(
+        &self,
+        message: impl FnOnce(Sender<Result<T, MatError>>) -> Message,
+    ) -> Result<T, MatError> {
         let (reply, answer) = mpsc::channel();
         self.sender
-            .send(Message::Command(cmd, reply))
+            .send(message(reply))
             .map_err(|_| MatError::NoAnswer)?;
         answer
             .recv_timeout(Duration::from_millis(COMMAND_TIMEOUT_MS))
@@ -193,6 +215,14 @@ impl Worker {
                         // The caller may have stopped waiting.
                         let _ = reply.send(answer);
                     }
+                    Message::CallSheet(limit, reply) => {
+                        let answer = self.query(|session| Ok(session.call_sheet_first(limit)));
+                        let _ = reply.send(answer);
+                    }
+                    Message::BoutProtocol(division, key, reply) => {
+                        let answer = self.query(|session| session.bout_protocol(division, key));
+                        let _ = reply.send(answer);
+                    }
                 }
             }
             self.pump();
@@ -242,6 +272,20 @@ impl Worker {
                 self.dirty = true;
                 answer
             }
+            Err(payload) => {
+                self.crashed(payload.as_ref());
+                Err(MatError::CommandFault)
+            }
+        }
+    }
+
+    fn query<T>(
+        &mut self,
+        read: impl FnOnce(&MatSession) -> Result<T, MatError>,
+    ) -> Result<T, MatError> {
+        let session = self.session.as_ref().ok_or(MatError::Restarting)?;
+        match catch_unwind(AssertUnwindSafe(|| read(session))) {
+            Ok(answer) => answer,
             Err(payload) => {
                 self.crashed(payload.as_ref());
                 Err(MatError::CommandFault)
@@ -592,6 +636,33 @@ mod tests {
             matches!(mat.handle.board_view(), Some(BoardView::Sparring { .. }))
         });
         mat
+    }
+
+    #[test]
+    fn call_sheet_query_shows_the_pair_on_the_mat() {
+        let mat = on_the_board();
+        let bout = mat.handle.operator_view().unwrap().bout.unwrap();
+        let sheet = mat.handle.call_sheet(Some(1)).unwrap();
+        let [category] = sheet.categories.as_slice() else {
+            panic!("expected one category on the limited sheet");
+        };
+        let [pair] = category.pairs.as_slice() else {
+            panic!("expected one pair on the limited sheet");
+        };
+        assert_eq!(category.division, bout.division);
+        assert_eq!(pair.key, bout.key);
+        assert!(pair.on_board);
+        assert!(sheet.more > 0);
+    }
+
+    #[test]
+    fn bout_protocol_query_reads_the_journal_on_the_mat() {
+        let mat = on_the_board();
+        let bout = mat.handle.operator_view().unwrap().bout.unwrap();
+        let protocol = mat.handle.bout_protocol(bout.division, bout.key).unwrap();
+        assert_eq!(protocol.number, bout.number);
+        assert_eq!(protocol.mode, Some(Mode::Sparring));
+        assert_eq!(protocol.status, crate::views::ProtocolStatus::Whole);
     }
 
     /// States with a point each, `count` of them over `over_ms`, from another thread.

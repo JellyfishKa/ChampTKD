@@ -82,7 +82,7 @@ pub(crate) fn find_journal(path: &Path) -> Found {
 }
 
 /// The longest start of `records` that replays.
-fn valid_prefix(mut records: Vec<JournalRecord>) -> Journal {
+pub(crate) fn valid_prefix(mut records: Vec<JournalRecord>) -> Journal {
     loop {
         let keep = match Journal::replay(records.clone()) {
             Ok(journal) => return journal,

@@ -500,3 +500,97 @@ export const KNOWN_KEYS: ReadonlySet<string> = new Set([
   // bout state (snake_case)
   "timer", "points", "round_kind", "flags", "in_break", "main_timer_running", "extra_timer_running",
 ]);
+
+// ---- the call sheet and the protocol of a bout (views.rs; printed, not shown on the screens) ----
+
+export type SourceKind = "winner" | "loser";
+
+/** The bout a place of a pair comes from. */
+export interface BoutSource {
+  from: SourceKind;
+  number: number;
+}
+
+/**
+ * With `entrant`: the source says which bout sent him (the winner who advanced); without: which bout
+ * he is to come from. Neither: the first round, or a pair that does not exist yet.
+ */
+export interface CallSlot {
+  entrant: EntrantLine | null;
+  source: BoutSource | null;
+  /** With the entrant unknown: the two who fight the bout it comes from, when both are known. */
+  candidates: EntrantLine[];
+}
+
+export interface CallPair {
+  key: BoutKey;
+  number: number | null;
+  position: BoutPositionView | null;
+  red: CallSlot;
+  blue: CallSlot;
+  onBoard: boolean;
+}
+
+export interface CallCategory {
+  division: DivisionId;
+  label: string;
+  pairs: CallPair[];
+}
+
+export interface CallSheetView {
+  tournament: string;
+  mat: number | null;
+  categories: CallCategory[];
+  /** Pairs of the queue left off the sheet by its limit. */
+  more: number;
+}
+
+export type ProtocolStatus =
+  | { state: "whole" }
+  | { state: "damaged"; records: number }
+  | { state: "missing" }
+  | { state: "unreadable" };
+
+/** Tul-like bouts count attempts by their place in the meeting: 1 the meeting, 2 the first tie-break. */
+export type ProtocolPeriod =
+  | { kind: "round"; roundKind: RoundKind; round: number }
+  | { kind: "attempt"; attempt: number; stage: number | null };
+
+export type ProtocolChange =
+  | { kind: "points"; side: Side; judge: JudgeId; from: number; to: number }
+  | { kind: "remarks"; side: Side; from: number; to: number }
+  | { kind: "warnings"; side: Side; from: number; to: number }
+  | { kind: "roundKind"; from: RoundKind; to: RoundKind }
+  | { kind: "team"; from: TeamTally | null; to: TeamTally | null };
+
+export interface ProtocolLine {
+  seq: number;
+  /** Milliseconds since the Unix epoch. */
+  at: number;
+  /** The box's clock in the countdown modes. */
+  time: string | null;
+  period: ProtocolPeriod;
+  change: ProtocolChange;
+  redTotal: number;
+  blueTotal: number;
+}
+
+export interface ProtocolOutcome {
+  winner: Side;
+  by: WinBy;
+  name: string;
+}
+
+export interface ProtocolView {
+  division: DivisionId;
+  key: BoutKey;
+  number: number;
+  category: string;
+  status: ProtocolStatus;
+  mode: BoutMode | null;
+  red: PersonLine | null;
+  blue: PersonLine | null;
+  lines: ProtocolLine[];
+  outcome: ProtocolOutcome | null;
+  rulesWinner: Side | null;
+}

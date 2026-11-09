@@ -9,6 +9,8 @@ const COMMANDS: &[&str] = &[
     "start_training_tournament",
     "mat_command",
     "get_operator_view",
+    "get_call_sheet",
+    "get_bout_protocol",
     "get_board_view",
     "list_monitors",
     "choose_board_monitor",

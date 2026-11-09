@@ -7,6 +7,8 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::Duration;
 
 use champ_bout::SoundCue;
+use champ_core::{BoutKey, DivisionId};
+use champ_mat::views::{CallSheetView, ProtocolView};
 use champ_mat::{BoardView, Clock, Lang, MatHandle, OperatorView, SystemClock};
 use serde::Serialize;
 use tauri::{AppHandle, Emitter};
@@ -35,6 +37,8 @@ pub const COMMANDS: &[&str] = &[
     "start_training_tournament",
     "mat_command",
     "get_operator_view",
+    "get_call_sheet",
+    "get_bout_protocol",
     "get_board_view",
     "list_monitors",
     "choose_board_monitor",
@@ -338,6 +342,29 @@ pub fn get_operator_view(state: tauri::State<AppState>) -> Result<OperatorView, 
         .mat_handle()?
         .operator_view()
         .ok_or_else(|| "the mat is not open yet".to_string())
+}
+
+#[tauri::command(async)]
+pub fn get_call_sheet(
+    state: tauri::State<AppState>,
+    limit: Option<usize>,
+) -> Result<CallSheetView, String> {
+    state
+        .mat_handle()?
+        .call_sheet(limit)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command(async)]
+pub fn get_bout_protocol(
+    state: tauri::State<AppState>,
+    division: DivisionId,
+    key: BoutKey,
+) -> Result<ProtocolView, String> {
+    state
+        .mat_handle()?
+        .bout_protocol(division, key)
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command(async)]

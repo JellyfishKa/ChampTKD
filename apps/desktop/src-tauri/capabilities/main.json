@@ -13,6 +13,8 @@
     "allow-start-training-tournament",
     "allow-mat-command",
     "allow-get-operator-view",
+    "allow-get-call-sheet",
+    "allow-get-bout-protocol",
     "allow-get-board-view",
     "allow-list-monitors",
     "allow-choose-board-monitor",

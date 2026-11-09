@@ -263,6 +263,12 @@ impl OnBoard {
     }
 }
 
+/// A bout's journal as `MatSession::bout_journal` finds it.
+pub(crate) enum FoundJournal<'a> {
+    Held(&'a Journal),
+    File(PathBuf),
+}
+
 /// The last result confirmed, for a repeated confirmation and for its undo. After a restart it is
 /// found again in the outbox, and its winner and ground in its journal (`None` when unreadable).
 struct Confirmed {
@@ -400,6 +406,25 @@ impl MatSession {
 
     pub fn journal_path(&self) -> Option<&Path> {
         self.board.as_ref().map(|b| b.path.as_path())
+    }
+
+    /// Where bout `number` of a division has its journal: in memory while it is on the board or
+    /// its file is behind, else the newest file of that number.
+    pub(crate) fn bout_journal(
+        &self,
+        division: DivisionId,
+        key: BoutKey,
+        number: u32,
+    ) -> Option<FoundJournal<'_>> {
+        let held = self
+            .board
+            .iter()
+            .chain(self.behind.iter().rev())
+            .find(|b| b.division == division && b.key == key);
+        if let Some(held) = held {
+            return Some(FoundJournal::Held(&held.journal));
+        }
+        latest_journal(&self.journals.join(division.0.to_string()), number).map(FoundJournal::File)
     }
 
     /// False when the bout on the board cannot have its result saved.

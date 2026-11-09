@@ -157,6 +157,8 @@ fn main() {
             commands::start_training_tournament,
             commands::mat_command,
             commands::get_operator_view,
+            commands::get_call_sheet,
+            commands::get_bout_protocol,
             commands::get_board_view,
             commands::list_monitors,
             commands::choose_board_monitor,
