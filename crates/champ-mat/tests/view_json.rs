@@ -170,12 +170,21 @@ fn tally_runs_through_fights() {
 
 #[test]
 fn strike_entry_updates_leaders() {
-    let mut mat = Mat::open(scored_store());
+    let mut store = scored_store();
+    let other = division(9, 2, Discipline::Sparring(SparringVariant::Standard), &[]);
+    store.save_division(&other, None, None).unwrap();
+    let mut mat = Mat::open(store);
     mat.cmd(MatCommand::SelectDivision {
         division: DivisionId(8),
         confirmed: false,
     });
+    assert_eq!(mat.board_json()["screen"], "waiting");
+    assert_eq!(
+        mat.operator_json()["selectedDivision"]["scored"]["rows"][0]["total"],
+        255
+    );
     mat.cmd(serde_json::from_value(serde_json::json!({"ShowLeaders": {"division": 8}})).unwrap());
+    assert_eq!(mat.board_json()["screen"], "leaders");
     mat.cmd(MatCommand::SetStrike {
         division: DivisionId(8),
         entrant: DivisionEntryId(801),
@@ -190,6 +199,13 @@ fn strike_entry_updates_leaders() {
         entry["strikes"],
         serde_json::json!([{"Points": 120}, {"Points": 135}, {"Points": 25}])
     );
+    for division in [DivisionId(9), DivisionId(8)] {
+        mat.cmd(MatCommand::SelectDivision {
+            division,
+            confirmed: false,
+        });
+        assert_eq!(mat.board_json()["screen"], "waiting");
+    }
 }
 
 #[test]
@@ -1466,6 +1482,9 @@ fn fixtures() -> Vec<(&'static str, Value)> {
     mat.cmd(MatCommand::SelectDivision {
         division: DivisionId(8),
         confirmed: false,
+    });
+    mat.cmd(MatCommand::ShowLeaders {
+        division: DivisionId(8),
     });
     out.push(("board-leaders", mat.board_json()));
     out.push(("operator-scored", mat.operator_json()));

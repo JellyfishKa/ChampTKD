@@ -340,6 +340,7 @@ pub struct MatSession {
     view_data: ViewData,
     /// The bout last confirmed, with its winner, shown in the hall until the next bout is shown.
     finished_board: Option<BoardView>,
+    leaders_on_board: Option<DivisionId>,
 }
 
 impl MatSession {
@@ -394,6 +395,7 @@ impl MatSession {
             mat: None,
             view_data: ViewData::default(),
             finished_board: None,
+            leaders_on_board: None,
         };
         session.complete_journals(now)?;
         session.last_confirmed = session.recover_last_confirmed()?;
@@ -568,6 +570,10 @@ impl MatSession {
         self.finished_board.as_ref()
     }
 
+    pub(crate) fn leaders_on_board(&self) -> Option<DivisionId> {
+        self.leaders_on_board
+    }
+
     /// Results saved whose journal file is behind them.
     pub(crate) fn results_behind(&self) -> usize {
         self.behind.len()
@@ -732,6 +738,7 @@ impl MatSession {
                     return Err(MatError::ScoredNotSelected);
                 }
                 self.finished_board = None;
+                self.leaders_on_board = Some(division);
                 Ok(())
             }
             MatCommand::SwitchDevice(choice) => self.switch_device(choice, now),
@@ -923,6 +930,7 @@ impl MatSession {
         }
         self.selected = None;
         self.chosen_tuls.clear();
+        self.leaders_on_board = None;
         Ok(())
     }
 
@@ -933,6 +941,7 @@ impl MatSession {
             .is_some_and(|s| s.division == division && s.key == key);
         if !same {
             self.chosen_tuls.clear();
+            self.leaders_on_board = None;
         }
         self.selected = Some(Selected { division, key });
     }
@@ -1036,6 +1045,7 @@ impl MatSession {
         let path = board.path.clone();
         self.board = Some(board);
         self.finished_board = None;
+        self.leaders_on_board = None;
         self.hints.clear();
         self.send_setup(&setup);
         // A box that is idle already shows the new bout's start: it opens the gate at once.

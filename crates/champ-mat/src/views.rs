@@ -479,7 +479,7 @@ pub struct OperatorView {
 
 impl MatSession {
     /// The bout on the board; after a confirmation the finished bout with its winner until the
-    /// next one is shown; the leaders of a selected scored event; else the waiting screen.
+    /// next one is shown; leaders explicitly shown by the operator; else the waiting screen.
     pub fn board_view(&self) -> BoardView {
         if let Some(screen) = self.bout_screen() {
             return screen;
@@ -488,7 +488,7 @@ impl MatSession {
             return finished.clone();
         }
         let data = self.view_data();
-        if let Some(leaders) = self.selected().and_then(|(d, _)| self.leaders(data, d)) {
+        if let Some(leaders) = self.leaders_on_board().and_then(|d| self.leaders(data, d)) {
             return leaders;
         }
         BoardView::Waiting {
