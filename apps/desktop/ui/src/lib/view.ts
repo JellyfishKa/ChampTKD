@@ -424,7 +424,12 @@ export type TkButton =
   | "RoundAbort"
   | "TechPause"
   | "Equipment"
-  | "Doctor";
+  | "Doctor"
+  | "FirstTechnical"
+  | "F1"
+  | "F2"
+  | "F3"
+  | "F4";
 
 export type Input =
   | { Judge: { judge: JudgeId; button: JudgeButton } }

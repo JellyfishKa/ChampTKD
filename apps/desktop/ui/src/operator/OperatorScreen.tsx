@@ -11,6 +11,8 @@ import { BoutPanel, boutInProgress, type Commands, type Notice } from "./BoutPan
 import { Bracket, EntrantCard, keyOf, showCurrent, stageOfRound, useStageText } from "./Bracket";
 import { Dialog } from "./Dialog";
 import { DivisionList } from "./DivisionList";
+import { EmulatorPanel } from "./EmulatorPanel";
+import { EDIT_REFUSALS, ManualPanel } from "./ManualPanel";
 import { MiniBoard } from "./MiniBoard";
 import { ScoredPanel } from "./ScoredPanel";
 import { TeamMatchPanel } from "./TeamMatchPanel";
@@ -21,7 +23,7 @@ import "./operator.css";
 type Send = (cmd: MatCommand) => Promise<void>;
 
 /** Where a command's answer is told: over the bracket, or in the bout's panel. */
-type Where = "bracket" | "bout";
+type Where = "bracket" | "bout" | "handsets";
 
 /** Errors told in their own words in the bout's panel; `JournalBehind` is a warning, not a refusal. */
 const TOLD: string[] = [
@@ -34,6 +36,7 @@ const TOLD: string[] = [
   "NoAnswer",
   "CommandFault",
   "Restarting",
+  ...EDIT_REFUSALS,
 ];
 
 /**
@@ -119,6 +122,8 @@ export function OperatorPanels({ view, send }: { view: OperatorView; send: Send 
   const division = view.selectedDivision;
   const row = view.divisions.find((d) => d.id === division?.id);
   const bout = view.bout;
+  const handsets = view.device.kind !== "Hardware";
+  const handsetBoard = bout?.onBoard && "red" in bout.board ? bout.board : null;
   const inProgress = boutInProgress(bout);
   const bracket = division?.bracket ?? null;
   const scored = division?.scored ?? null;
@@ -244,8 +249,13 @@ export function OperatorPanels({ view, send }: { view: OperatorView; send: Send 
           )}
         </section>
 
-        <aside className="op-panel op-right">
+        <aside className={`op-panel op-right${handsets && !scored ? " op-right-with-handsets" : ""}`}>
           <DeviceLine device={view.device} />
+          {handsets && (
+            <div className="op-handset-mode" role="status" data-device={view.device.kind}>
+              {t(`operator.handsets.mode.${view.device.kind}`)}
+            </div>
+          )}
           <MiniBoard board={scored ? {
             screen: "leaders",
             header: { mat: null, category: division?.label ?? "", position: null },
@@ -257,6 +267,15 @@ export function OperatorPanels({ view, send }: { view: OperatorView; send: Send 
                 <TulPicker key={JSON.stringify([bout.division, bout.key])} picks={view.tulPicker} commands={commands} />
               )}
               <BoutPanel view={view} commands={commands} notice={notice?.where === "bout" ? notice : null} />
+              {view.device.kind === "Emulator" && <EmulatorPanel board={handsetBoard} commands={commands} />}
+              {view.device.kind === "Manual" && (
+                <ManualPanel
+                  key={JSON.stringify([bout?.division, bout?.key, handsetBoard?.screen])}
+                  board={handsetBoard}
+                  commands={{ ...commands, run: (cmd) => run(cmd, undefined, "handsets") }}
+                  notice={notice?.where === "handsets" ? notice : null}
+                />
+              )}
             </>
           )}
         </aside>

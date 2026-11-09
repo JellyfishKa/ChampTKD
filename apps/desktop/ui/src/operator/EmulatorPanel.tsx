@@ -1,0 +1,111 @@
+import { useTranslation } from "react-i18next";
+import { SIDES, type BoardSide, type BoardView, type Input, type JudgeButton, type Side, type TkButton, type TulButton } from "../lib/view";
+import type { Commands } from "./BoutPanel";
+import "./handsets.css";
+
+export type HandsetBoard = Extract<BoardView, { red: BoardSide }>;
+export type HandsetCommands = Pick<Commands, "run" | "ready" | "busy">;
+
+const TIMEKEEPER: TkButton[] = [
+  "Start", "Stop", "Pause", "RoundAbort", "TechPause", "Equipment", "Doctor", "FirstTechnical", "F1", "F2", "F3", "F4",
+];
+const JUDGE_KEYS: TulButton[] = ["B1", "B2", "B3"];
+const PENALTIES = ["Remark", "Warning"] as const;
+
+export function judgesFor(board: HandsetBoard): number[] {
+  return board.screen === "sparring" || board.screen === "teamSparring" ? [1, 2, 3, 4] : [1, 2, 3, 4, 5];
+}
+
+function judgeButton(side: Side, value: number, key: TulButton, tul: boolean, cancel: boolean): JudgeButton {
+  if (tul) {
+    const input = { performer: side, button: key };
+    return cancel ? { TulCancel: input } : { Tul: input };
+  }
+  const input = { side, value };
+  return cancel ? { Cancel: input } : { Point: input };
+}
+
+/** The same handset and console keys drive the emulator and the manual device. */
+export function EmulatorPanel({ board, commands }: { board: HandsetBoard | null; commands: HandsetCommands }) {
+  const { t } = useTranslation();
+  if (!board) return <div className="op-handset-help">{t("operator.handsets.showBout")}</div>;
+
+  const tul = board.screen === "tul" || board.screen === "traditional";
+  const press = (input: Input) => {
+    if (commands.ready()) void commands.run({ Press: input });
+  };
+  return (
+    <section className="op-handsets" aria-label={t("operator.handsets.title")}>
+      <fieldset className="op-handset" disabled={commands.busy}>
+        <legend>{t("operator.handsets.timekeeper")}</legend>
+        <div className="op-handset-keys">
+          {TIMEKEEPER.map((key) => (
+            <button key={key} type="button" onClick={() => press({ Timekeeper: key })}>
+              {t(`operator.handsets.keys.${key}`)}
+            </button>
+          ))}
+        </div>
+      </fieldset>
+      <fieldset className="op-handset" disabled={commands.busy}>
+        <legend>{t("operator.handsets.penalties")}</legend>
+        <div className="op-handset-sides">
+          {SIDES.map((side) => (
+            <div className="op-handset-side" data-side={side} key={side}>
+              <div className="op-handset-side-label">{t(`operator.handsets.side.${side}`)}</div>
+              <div className="op-handset-keys">
+                {PENALTIES.flatMap((kind) =>
+                  [false, true].map((cancel) => (
+                    <button
+                      key={`${kind}-${cancel}`}
+                      type="button"
+                      aria-label={t(`operator.handsets.penalty.${kind}.${cancel ? "cancelLabel" : "addLabel"}`, {
+                        side: t(`operator.handsets.side.${side}`),
+                      })}
+                      onClick={() => press({ Penalty: { side, kind, cancel } })}
+                    >
+                      {cancel ? "−" : "+"} {t(`operator.handsets.penalty.${kind}.short`)}
+                    </button>
+                  )),
+                )}
+              </div>
+            </div>
+          ))}
+        </div>
+      </fieldset>
+      {judgesFor(board).map((judge) => (
+        <fieldset key={judge} className="op-handset" disabled={commands.busy}>
+          <legend>{t("operator.handsets.judge", { judge })}</legend>
+          <div className="op-handset-sides">
+            {SIDES.map((side) => (
+              <div className="op-handset-side" data-side={side} key={side}>
+                <div className="op-handset-side-label">{t(`operator.handsets.side.${side}`)}</div>
+                <div className="op-handset-keys">
+                  {[false, true].flatMap((cancel) =>
+                    JUDGE_KEYS.map((key, index) => {
+                      const value = index + 1;
+                      const label = tul ? (cancel ? "tulCancel" : "tul") : cancel ? "pointsCancel" : "points";
+                      const sign = tul ? (cancel ? "↶" : "") : cancel ? "−" : "+";
+                      return (
+                        <button
+                          key={`${key}-${cancel}`}
+                          type="button"
+                          aria-label={t(`operator.handsets.${label}`, {
+                            side: t(`operator.handsets.side.${side}`),
+                            value,
+                          })}
+                          onClick={() => press({ Judge: { judge, button: judgeButton(side, value, key, tul, cancel) } })}
+                        >
+                          {sign}{value}
+                        </button>
+                      );
+                    }),
+                  )}
+                </div>
+              </div>
+            ))}
+          </div>
+        </fieldset>
+      ))}
+    </section>
+  );
+}

@@ -1,0 +1,118 @@
+.op-right-with-handsets {
+  overflow-y: auto;
+}
+
+.op-right-with-handsets > .op-actions,
+.op-handset-mode,
+.op-handsets,
+.op-manual {
+  flex: 0 0 auto;
+}
+
+.op-handset-mode {
+  padding: 6px 10px;
+  border: 1px solid var(--op-warn-line);
+  border-radius: 6px;
+  background: var(--op-warn-bg);
+  color: var(--op-warn-ink);
+  font-weight: 700;
+}
+
+.op-handset-mode[data-device="Manual"] {
+  border-color: var(--op-alert-ink);
+  background: var(--op-alert-bg);
+  color: var(--op-alert-ink);
+}
+
+.op-handsets {
+  display: grid;
+  gap: 6px;
+}
+
+.op-handset {
+  min-width: 0;
+  margin: 0;
+  padding: 5px 8px 8px;
+  border: 1px solid var(--op-line);
+  border-radius: 6px;
+}
+
+.op-handset legend,
+.op-handset-side-label {
+  font-weight: 600;
+}
+
+.op-handset-sides {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.op-handset-side-label {
+  margin-bottom: 4px;
+  text-transform: capitalize;
+  color: var(--op-blue-ui-dark);
+}
+
+.op-handset-side[data-side="Red"] .op-handset-side-label {
+  color: var(--op-alert-ink);
+}
+
+.op-handset-keys,
+.op-manual form {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.op-manual form {
+  align-items: end;
+}
+
+.op-manual form + form,
+.op-manual .op-notice {
+  margin-top: 6px;
+}
+
+.op-handset button,
+.op-manual input,
+.op-manual select {
+  min-height: 32px;
+  box-sizing: border-box;
+  padding: 3px 6px;
+  border: 1px solid var(--op-line);
+  border-radius: 4px;
+  background: var(--op-panel);
+}
+
+.op-handset button:not(:disabled):hover {
+  background: var(--op-hover);
+}
+
+.op-handset button:focus-visible {
+  outline: 2px solid var(--op-blue-ui);
+}
+
+.op-manual label {
+  display: grid;
+  gap: 2px;
+}
+
+.op-manual input {
+  width: 76px;
+}
+
+.op-handset-help,
+.op-manual p[role="alert"] {
+  flex-basis: 100%;
+  margin: 2px 0;
+  font-size: 13px;
+}
+
+.op-handset-help {
+  color: var(--op-muted);
+}
+
+.op-manual p[role="alert"] {
+  color: var(--op-alert-ink);
+}

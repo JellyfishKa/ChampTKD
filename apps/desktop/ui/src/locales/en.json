@@ -127,6 +127,64 @@
       "foot": "Chair’s choice: foot",
       "startReround": "Open re-round"
     },
+    "handsets": {
+      "title": "On-screen handsets",
+      "mode": {
+        "Emulator": "Training mode",
+        "Manual": "Manual mode"
+      },
+      "showBout": "Show the bout on the board to enable the on-screen handsets.",
+      "timekeeper": "Timekeeper's console",
+      "penalties": "Remarks and warnings",
+      "judge": "Judge {{judge}} handset",
+      "side": {
+        "Red": "red",
+        "Blue": "blue"
+      },
+      "keys": {
+        "Start": "Start",
+        "Stop": "Stop",
+        "Pause": "Pause",
+        "RoundAbort": "Reset round",
+        "TechPause": "Technical pause",
+        "Equipment": "Equipment",
+        "Doctor": "Doctor",
+        "FirstTechnical": "First technical",
+        "F1": "F1",
+        "F2": "F2",
+        "F3": "F3",
+        "F4": "F4"
+      },
+      "penalty": {
+        "Remark": {
+          "short": "Remark",
+          "addLabel": "Add a remark — {{side}}",
+          "cancelLabel": "Cancel a remark — {{side}}"
+        },
+        "Warning": {
+          "short": "Warning",
+          "addLabel": "Add a warning — {{side}}",
+          "cancelLabel": "Cancel a warning — {{side}}"
+        }
+      },
+      "points": "Add {{value}} — {{side}}",
+      "pointsCancel": "Cancel {{value}} — {{side}}",
+      "tul": "Tul, {{side}}, button {{value}}",
+      "tulCancel": "Tul, {{side}}, cancel button {{value}}",
+      "manual": {
+        "title": "Manual entry",
+        "judge": "Judge {{judge}}",
+        "side": "Side",
+        "cell": "Cell",
+        "value": "Value",
+        "saveCell": "Save",
+        "tenths": "Enter judges' scores in tenths of a point. For 9.5, enter 95.",
+        "time": "Bout time",
+        "saveTime": "Set bout time",
+        "badNumber": "Enter a whole number from 0 to 255.",
+        "badTime": "Enter minutes and seconds separated by a colon, such as 1:20."
+      }
+    },
     "noView": "No connection to the mat. The program keeps trying…",
     "failed": "That did not work. Try again; if it still fails, tell the chief secretary.",
     "divisions": {
@@ -331,7 +389,17 @@
         "RuleTimer": "The timer did not start: another timer is running or the doctor's time is up.",
         "NoAnswer": "The mat did not answer in time. Look at the screen before you press again.",
         "CommandFault": "The mat had a fault. Look at the screen before you press again.",
-        "Restarting": "The mat is starting again after a fault. Try again in a minute."
+        "Restarting": "The mat is starting again after a fault. Try again in a minute.",
+        "Finished": "This bout is finished. Check the result before correcting it.",
+        "PointsAboveCap": "That value is over the limit for this cell. Enter a smaller number.",
+        "RoundOutOfRange": "This bout has no such round. Enter a round listed for the bout.",
+        "TimerAboveRoundLength": "That time is longer than this round or break. Enter a shorter time.",
+        "TimerNotNormalised": "Enter seconds from 00 to 59.",
+        "PenaltiesWouldEndBout": "That penalty would end the bout. Use the handset button and confirm the result.",
+        "NotDeclarable": "The operator cannot declare a win on this ground. Choose a different ground.",
+        "CellShowsTally": "The fifth cell shows the team tally. Edit the score of one of the four judges.",
+        "FightClosed": "This fight already counts in the team tally. Check the bout journal before making corrections.",
+        "TimerIsTheStage": "In tul, the clock shows the stage. Use the handset buttons to change the stage."
       }
     },
     "banner": {

@@ -121,9 +121,12 @@ impl CommandError {
     }
 }
 
-/// The name of the error's variant: where its derived `Debug` text ends its first word.
+/// The variant sent to the UI. Manual edits keep their specific refusal so the UI can translate it.
 pub fn error_kind(e: &MatError) -> String {
-    let debug = format!("{e:?}");
+    let debug = match e {
+        MatError::Edit(edit) => format!("{edit:?}"),
+        _ => format!("{e:?}"),
+    };
     debug
         .split(|c: char| !c.is_alphanumeric())
         .next()
@@ -460,6 +463,12 @@ pub struct EquipmentStatus {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn manual_edit_refusal_has_specific_kind() {
+        let error = CommandError::from(MatError::Edit(champ_bout::EditError::TimerIsTheStage));
+        assert_eq!(error.kind, "TimerIsTheStage");
+    }
 
     #[test]
     fn bad_command_json_is_a_clean_error() {
