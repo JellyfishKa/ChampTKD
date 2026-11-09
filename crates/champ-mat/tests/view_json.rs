@@ -42,6 +42,39 @@ fn drawn_tul_reaches_the_board() {
 }
 
 #[test]
+fn two_tul_meeting_keeps_consecutive_choices_through_two_tie_breaks() {
+    let mut mat = Mat::open(tul_store(TulsPerMeeting::Two));
+    mat.cmd(MatCommand::ShowOnBoard);
+    let mut show = |round, stage, cards| {
+        let mut state = tul_board(stage, cards, cards);
+        state.round = round;
+        mat.frame(state);
+    };
+    show(1, 1, [100; 5]);
+    show(2, 2, [100; 5]);
+    show(2, 3, [200, 200, 200, 200, 0]);
+
+    for (pass, round, attempt, name) in [(3, 3, 2, "Дан-Гун"), (4, 4, 3, "До-Сан")] {
+        assert_eq!(mat.operator_json()["tulPicker"][0]["passNo"], pass);
+        mat.cmd(MatCommand::ChooseTul {
+            pass_no: pass,
+            tul: champ_core::TulName(name.into()),
+            selection: champ_core::TulSelection::Manual,
+        });
+        let mut state = tul_board(1, [100; 5], [100; 5]);
+        state.round = round;
+        mat.frame(state);
+        let board = mat.board_json();
+        assert_eq!(board["stage"]["attempt"], attempt);
+        assert_eq!(board["tulName"], name);
+
+        let mut result = tul_board(3, [100, 100, 100, 100, 0], [100, 100, 100, 100, 0]);
+        result.round = round;
+        mat.frame(result);
+    }
+}
+
+#[test]
 fn manual_tul_is_recorded() {
     let mut mat = Mat::open(tul_store(TulsPerMeeting::One));
     mat.cmd(MatCommand::ChooseTul {
@@ -190,6 +223,40 @@ fn reround_is_offered() {
     assert_eq!(
         scored["rounds"][1]["strikeLabels"],
         serde_json::json!([{"number": 2, "name": null}])
+    );
+}
+
+#[test]
+fn a_saved_chair_choice_retains_the_limb_and_target_boards() {
+    let mut store = scored_store();
+    let (division, _, list) = store.load_division(DivisionId(8)).unwrap();
+    let mut list = list.unwrap();
+    list.format.strike_names = vec!["Roundhouse kick".into()];
+    for (id, points) in [(801, 10), (802, 10), (803, 4), (804, 1)] {
+        for strike in 1..=3 {
+            list.set_strike(DivisionEntryId(id), 1, strike, StrikeResult::Points(points))
+                .unwrap();
+        }
+    }
+    list.open_reround(
+        1,
+        champ_core::ReroundBasis::ChairChoice(champ_core::Limb::Hand),
+        Some(4),
+    )
+    .unwrap();
+    store.save_division(&division, None, Some(&list)).unwrap();
+    let mut mat = Mat::open(store);
+    mat.cmd(MatCommand::SelectDivision {
+        division: DivisionId(8),
+        confirmed: false,
+    });
+    let view = mat.operator_json();
+    let round = &view["selectedDivision"]["scored"]["rounds"][1];
+    assert_eq!(round["basis"], serde_json::json!({"ChairChoice": "Hand"}));
+    assert_eq!(round["targetBoards"], 4);
+    assert_eq!(
+        round["strikeLabels"],
+        serde_json::json!([{"number": 1, "name": null}])
     );
 }
 

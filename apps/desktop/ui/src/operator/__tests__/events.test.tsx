@@ -65,3 +65,19 @@ test("a strike cell sends the entrant, round and strike number", async () => {
     SetStrike: { division: division.id, entrant: 801, round_no: 2, strike_no: 1, result: { Points: 12 } },
   });
 });
+
+test("a saved hand re-round identifies the chosen limb and target", () => {
+  const division = {
+    ...scored.selectedDivision,
+    scored: {
+      ...scored.selectedDivision.scored,
+      rounds: [{
+        roundNo: 2, contestedPlace: 1, basis: { ChairChoice: "Hand" }, targetBoards: 4,
+        strikeLabels: [{ number: 1, name: null }], entries: [],
+      }],
+    },
+  };
+  panels({ ...scored, selectedDivision: division });
+  expect(screen.getByRole("columnheader", { name: /choice: hand/ })).toBeInTheDocument();
+  expect(screen.getByText("Target boards: 4")).toBeInTheDocument();
+});

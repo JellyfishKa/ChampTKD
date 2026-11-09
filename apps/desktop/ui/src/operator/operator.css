@@ -938,6 +938,12 @@ button.op-pair {
   font-weight: 600;
 }
 
+.op-event-table caption small {
+  display: block;
+  margin-top: 3px;
+  color: var(--op-muted);
+}
+
 .op-scored {
   overflow: auto;
   min-height: 0;

@@ -323,6 +323,8 @@ export interface StrikeLabel {
 export interface ScoredRound {
   roundNo: number;
   contestedPlace: number | null;
+  basis?: ReroundBasis;
+  targetBoards?: number;
   strikeLabels: StrikeLabel[];
   entries: { entrant: DivisionEntryId; name: string; withdrawn: boolean; strikes: (StrikeResult | null)[] }[];
 }
@@ -513,7 +515,7 @@ export const KNOWN_LITERALS: ReadonlySet<string> = new Set<string>([
   ...RULE_TIMER_KINDS, ...WIN_BY, ...TUL_STAGES, ...TRADITIONAL_STAGES, ...CELL_STATES,
   ...BOUT_PHASES, ...PLACE_UNITS, ...SETUP_ERROR_UNITS, ...DEVICE_ERROR_UNITS,
   ...LINK_LINE_UNITS, ...BANNER_UNITS, ...HINT_UNITS, ...BOARD_SCREENS, ...STAGE_KINDS,
-  ...ACTIONS, "ThirdPlace", "Refused", "Void",
+  ...ACTIONS, "ThirdPlace", "Refused", "Void", "Hand", "Foot",
 ]);
 
 /** Fields whose strings are free text: names, clubs, titles, ports, paths, clock faces. */
@@ -538,7 +540,7 @@ export const KNOWN_KEYS: ReadonlySet<string> = new Set([
   "medicalLeft", "action", "by", "storedAs", "mode",
   "tulPicker", "passNo", "chosen", "available", "teamMatch", "started", "redAbsent", "blueAbsent", "absentPenalty",
   "regularFights", "extraDue", "redFighters", "blueFighters", "extraFighters", "roundNo", "contestedPlace",
-  "strikeLabels", "entries", "strikes", "Points",
+  "strikeLabels", "entries", "strikes", "Points", "basis", "targetBoards", "ChairChoice", "DrawnStrike",
   // externally tagged variants and their fields
   "Main", "pair", "Exact", "Range", "from", "to", "Connected", "PortOpenSilent", "port",
   "DeviceRestarted", "Resumed", "JournalDamaged", "last", "damaged", "kept", "lost_from",

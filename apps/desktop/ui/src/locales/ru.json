@@ -155,6 +155,8 @@
       "entrant": "Участник",
       "strike": "Удар {{number}}",
       "cell": "{{name}}, удар {{number}}",
+      "namedCell": "{{name}} · {{strike}}",
+      "boards": "Число досок: {{count}}",
       "points": "Очки",
       "savePoints": "Сохранить очки",
       "Refused": "Отказ",

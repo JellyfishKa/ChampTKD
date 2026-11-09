@@ -155,6 +155,8 @@
       "entrant": "Competitor",
       "strike": "Strike {{number}}",
       "cell": "{{name}}, strike {{number}}",
+      "namedCell": "{{name}} · {{strike}}",
+      "boards": "Target boards: {{count}}",
       "points": "Points",
       "savePoints": "Save points",
       "Refused": "Refused",

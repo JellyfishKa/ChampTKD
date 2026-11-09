@@ -7,9 +7,8 @@ import { Dialog } from "./Dialog";
 interface StrikeCell {
   roundNo: number;
   strikeNo: number;
-  label: StrikeLabel;
+  title: string;
   entrant: number;
-  name: string;
   result: StrikeResult | null;
 }
 
@@ -77,18 +76,23 @@ function ReroundEditor({ strikes, save }: { strikes: StrikeLabel[]; save: (basis
 
 function StrikeTable({ round, edit, busy }: { round: ScoredRound; edit: (cell: StrikeCell) => void; busy: boolean }) {
   const { t } = useTranslation();
+  const limb = round.basis && "ChairChoice" in round.basis ? round.basis.ChairChoice : null;
+  const choice = limb && t(limb === "Hand" ? "operator.scored.hand" : "operator.scored.foot");
   return (
     <table className="op-event-table op-strikes">
       <caption>
         {round.contestedPlace === null
           ? t("operator.scored.main")
           : t("operator.scored.round", { round: round.roundNo, place: round.contestedPlace })}
+        {round.targetBoards != null && <small>{t("operator.scored.boards", { count: round.targetBoards })}</small>}
       </caption>
       <thead>
         <tr>
           <th scope="col">{t("operator.scored.entrant")}</th>
           {round.strikeLabels.map((label) => (
-            <th key={label.number} scope="col">{label.name || t("operator.scored.strike", { number: label.number })}</th>
+            <th key={label.number} scope="col">
+              {choice || label.name || t("operator.scored.strike", { number: label.number })}
+            </th>
           ))}
         </tr>
       </thead>
@@ -99,6 +103,9 @@ function StrikeTable({ round, edit, busy }: { round: ScoredRound; edit: (cell: S
             {entry.strikes.map((result, index) => {
               const label = round.strikeLabels[index];
               const strikeNo = index + 1;
+              const title = choice
+                ? t("operator.scored.namedCell", { name: entry.name, strike: choice })
+                : t("operator.scored.cell", { name: entry.name, number: label.number });
               const text = result === null
                 ? t("operator.events.empty")
                 : typeof result === "object" ? result.Points : t(`operator.scored.${result}`);
@@ -108,8 +115,8 @@ function StrikeTable({ round, edit, busy }: { round: ScoredRound; edit: (cell: S
                     type="button"
                     className="op-button op-strike"
                     disabled={busy || entry.withdrawn}
-                    aria-label={t("operator.scored.cell", { name: entry.name, number: label.number })}
-                    onClick={() => edit({ roundNo: round.roundNo, strikeNo, label, entrant: entry.entrant, name: entry.name, result })}
+                    aria-label={title}
+                    onClick={() => edit({ roundNo: round.roundNo, strikeNo, title, entrant: entry.entrant, result })}
                   >
                     {text}
                   </button>
@@ -166,7 +173,7 @@ export function ScoredPanel({
       ))}
       {cell && (
         <Dialog
-          title={t("operator.scored.cell", { name: cell.name, number: cell.label.number })}
+          title={cell.title}
           onClose={close}
           actions={cancel}
           focusInput

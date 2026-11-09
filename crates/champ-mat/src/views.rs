@@ -312,6 +312,10 @@ pub struct ScoredView {
 pub struct ScoredRoundView {
     pub round_no: u16,
     pub contested_place: Option<u16>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub basis: Option<ReroundBasis>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub target_boards: Option<u8>,
     pub strike_labels: Vec<StrikeLabel>,
     pub entries: Vec<StrikeEntry>,
 }
@@ -565,8 +569,8 @@ impl MatSession {
         let extra = meeting
             .as_ref()
             .filter(|m| m.another_tul_due)
-            .and_then(|m| m.attempts.last())
-            .and_then(|a| count.checked_add(a.number));
+            .and_then(|m| u8::try_from(m.attempts.len()).ok())
+            .and_then(|attempts| count.checked_add(attempts));
         let pass_numbers = if let Some(extra) = extra {
             extra..=extra
         } else {
@@ -765,7 +769,7 @@ impl MatSession {
                         TulStage::Ready | TulStage::FirstTul => 1,
                     }
                 } else {
-                    setup.tuls_per_meeting + stage.attempt - 1
+                    setup.tuls_per_meeting.saturating_add(stage.attempt - 1)
                 };
                 let cells = r.tul_cells();
                 BoardView::Tul {
@@ -1184,10 +1188,11 @@ impl<'a> Reading<'a> {
     }
 
     fn tul_stage(&self, setup: &BoutSetup) -> TulStageView {
+        // The engine counts performances in its rounds, including the second regular tul.
         let attempt = self
             .journal
             .and_then(Journal::derived_tul)
-            .and_then(|m| m.attempts.last().map(|a| a.number))
+            .map(|m| u8::try_from(m.attempts.len()).unwrap_or(u8::MAX))
             .unwrap_or(1)
             .max(1);
         let stage = match tul_stage(self.state.timer) {
@@ -1591,11 +1596,17 @@ fn strike_rounds(list: &ScoredList, roster: &Roster) -> Vec<ScoredRoundView> {
             };
             let strike_labels = match round.basis {
                 Some(ReroundBasis::DrawnStrike(number)) => vec![label(number)],
+                Some(ReroundBasis::ChairChoice(_)) => vec![StrikeLabel {
+                    number: 1,
+                    name: None,
+                }],
                 _ => (1..=count).map(label).collect(),
             };
             ScoredRoundView {
                 round_no: round.round_no,
                 contested_place: round.contested_place,
+                basis: round.basis.clone(),
+                target_boards: round.target_boards,
                 strike_labels,
                 entries: round
                     .participants
