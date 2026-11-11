@@ -89,7 +89,10 @@ export function OperatorPanels({ view, send, notices, footer }: { view: Operator
   const dialogClosedAt = useRef(-Infinity);
 
   /** Clicks right after a dialog closed, or while a command is on its way, are dropped. */
-  const ready = () => !inFlight.current && performance.now() - dialogClosedAt.current >= AFTER_DIALOG_MS;
+  const ready = useCallback(
+    () => !inFlight.current && performance.now() - dialogClosedAt.current >= AFTER_DIALOG_MS,
+    [],
+  );
   const closeDialog = useCallback(() => {
     dialogClosedAt.current = performance.now();
     setAsking(null);
@@ -162,16 +165,24 @@ export function OperatorPanels({ view, send, notices, footer }: { view: Operator
       { SelectDivision: { division: r.id, confirmed: true } },
     );
   };
-  const pickBout = (cell: BracketCell) => {
-    if (!division || !ready()) return;
-    void run(
-      { SelectBout: { division: division.id, key: cell.key, confirmed: false } },
-      { SelectBout: { division: division.id, key: cell.key, confirmed: true } },
-    );
-  };
-  const openDetails = (cell: BracketCell) => {
-    if (ready()) setDetailsKey(cell.key);
-  };
+  // Stable while the division is the same: the bracket is drawn again only when it changes.
+  const divisionId = division?.id ?? null;
+  const pickBout = useCallback(
+    (cell: BracketCell) => {
+      if (divisionId === null || !ready()) return;
+      void run(
+        { SelectBout: { division: divisionId, key: cell.key, confirmed: false } },
+        { SelectBout: { division: divisionId, key: cell.key, confirmed: true } },
+      );
+    },
+    [divisionId, ready, run],
+  );
+  const openDetails = useCallback(
+    (cell: BracketCell) => {
+      if (ready()) setDetailsKey(cell.key);
+    },
+    [ready],
+  );
 
   const cells = bracket ? [...bracket.rounds.flat(), ...(bracket.thirdPlace ? [bracket.thirdPlace] : [])] : [];
   // The details follow the view: a result undone elsewhere closes them.

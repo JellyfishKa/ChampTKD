@@ -1,5 +1,5 @@
 import type { TFunction } from "i18next";
-import { useEffect, useRef } from "react";
+import { memo, useEffect, useRef } from "react";
 import { useTranslation } from "react-i18next";
 import type { BracketCell, BracketView, EntrantLine, Place, Side, StageView } from "../lib/view";
 import { shortName } from "./names";
@@ -217,21 +217,18 @@ export function showCurrent(box: HTMLElement, orReady = false): HTMLElement | nu
   return target;
 }
 
-/**
- * The bracket of the selected division: a column a round from the first to the final, the
- * places at the right. Every pair shows red on top. It scrolls both ways when large.
- */
-export function Bracket({
-  bracket,
-  onSelect,
-  onOpen,
-  busy = false,
-}: {
+export interface BracketProps {
   bracket: BracketView;
   onSelect: (cell: BracketCell) => void;
   onOpen: (cell: BracketCell) => void;
   busy?: boolean;
-}) {
+}
+
+/**
+ * The bracket of the selected division: a column a round from the first to the final, the
+ * places at the right. Every pair shows red on top. It scrolls both ways when large.
+ */
+export function BracketTree({ bracket, onSelect, onOpen, busy = false }: BracketProps) {
   const { t } = useTranslation();
   const stageText = useStageText();
   const { rounds, thirdPlace, places } = bracket;
@@ -314,3 +311,19 @@ export function Bracket({
     </div>
   );
 }
+
+/**
+ * The same bracket: the same callbacks and the same content. Every view of the mat is a new
+ * object, several a second while a bout runs, and a large bracket must not be drawn again for a
+ * view that changed only the clock.
+ */
+export function sameBracket(a: BracketProps, b: BracketProps): boolean {
+  return (
+    a.onSelect === b.onSelect &&
+    a.onOpen === b.onOpen &&
+    (a.busy ?? false) === (b.busy ?? false) &&
+    (a.bracket === b.bracket || JSON.stringify(a.bracket) === JSON.stringify(b.bracket))
+  );
+}
+
+export const Bracket = memo(BracketTree, sameBracket);
