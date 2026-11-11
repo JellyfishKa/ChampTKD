@@ -151,6 +151,30 @@ impl Bracket {
         pass: TulPass,
         per_meeting: TulsPerMeeting,
     ) -> Result<TulMeetingStatus, BracketError> {
+        self.record_pass(key, seq, pass, per_meeting, None)
+    }
+
+    /// `record_tul_pass` for a meeting whose first attempt concluded with fewer performances than
+    /// its count asks (stopped early on the device): a bout not started yet is frozen at `count`
+    /// instead of `tuls_for`, so the result the device gave can be recorded.
+    pub fn record_short_tul_pass(
+        &mut self,
+        key: BoutKey,
+        seq: u8,
+        pass: TulPass,
+        count: TulsPerMeeting,
+    ) -> Result<TulMeetingStatus, BracketError> {
+        self.record_pass(key, seq, pass, count, Some(count))
+    }
+
+    fn record_pass(
+        &mut self,
+        key: BoutKey,
+        seq: u8,
+        pass: TulPass,
+        per_meeting: TulsPerMeeting,
+        forced: Option<TulsPerMeeting>,
+    ) -> Result<TulMeetingStatus, BracketError> {
         let bout = self.bout_to_play(key)?;
         let replay = bout.attempts.iter().any(|attempt| {
             attempt.seq == seq && matches!(&attempt.scores, AttemptScores::Tul(p) if *p == pass)
@@ -162,7 +186,10 @@ impl Bracket {
         if bout.winner.is_some() || stale {
             return Err(BracketError::AlreadyDecided(key));
         }
-        let count = self.tuls_for(key, per_meeting)?;
+        let count = match (bout.tuls_required, forced) {
+            (None, Some(count)) => count,
+            _ => self.tuls_for(key, per_meeting)?,
+        };
         let required = passes_required(count);
         let performed = regular_passes(&bout.attempts).count();
         let regulars_due = performed < usize::from(required);

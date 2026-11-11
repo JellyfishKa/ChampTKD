@@ -1144,6 +1144,38 @@ fn tul_board(seconds: u8, red: [u8; 5], blue: [u8; 5]) -> BoutState {
 }
 
 #[test]
+fn an_early_stopped_two_tul_meeting_is_confirmed_after_its_tie_break() {
+    let mut store = Store::open_in_memory().unwrap();
+    let entrants = ids(500, 2);
+    let mut d = division(5, 1, Discipline::Tul, &entrants);
+    d.tuls_per_meeting = TulsPerMeeting::Two;
+    save(&mut store, &d, &drawn(&entrants));
+    let mut mat = open(store);
+    mat.cmd(MatCommand::ShowOnBoard).unwrap();
+    // Stopped after the first tul: the result frame ties on one performance.
+    mat.frame(tul_board(1, [100; 5], [100; 5]));
+    mat.frame(tul_board(1, [97, 98, 96, 99, 95], [97, 98, 96, 99, 95]));
+    mat.frame(tul_board(3, [97, 98, 96, 99, 0], [97, 98, 96, 99, 0]));
+    let at_round = |mut state: BoutState| {
+        state.round = 2;
+        state
+    };
+    mat.frame(at_round(tul_board(1, [100; 5], [100; 5])));
+    mat.frame(at_round(tul_board(1, [99; 5], [95; 5])));
+    mat.frame(at_round(tul_board(
+        3,
+        [99, 99, 99, 99, 0],
+        [95, 95, 95, 95, 0],
+    )));
+    let (_, key) = mat.session.on_board().unwrap();
+    mat.cmd(confirm(Side::Red, WinBy::Votes)).unwrap();
+    let b = bracket_of(&mat.session, 5);
+    let bout = b.bout(key).unwrap();
+    assert_eq!(bout.winner, Some(champ_core::Side::Red));
+    assert_eq!(bout.tuls_required, Some(TulsPerMeeting::One));
+}
+
+#[test]
 fn equal_prompts_are_shown_once_and_dismissed_stay_away() {
     let mut mat = open(tul_store());
     mat.cmd(MatCommand::ShowOnBoard).unwrap();

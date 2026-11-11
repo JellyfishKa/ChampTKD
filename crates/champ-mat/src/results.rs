@@ -8,7 +8,7 @@ use champ_bout::{
 use champ_core::{
     Attempt, AttemptOutcome, AttemptScores, BoutKey, Bracket, BracketError, Division, EntryId,
     TeamBout, TeamExtraBout, TeamMatchStatus, TulMeetingStatus, TulName, TulPass, TulSelection,
-    WinMethod,
+    TulsPerMeeting, WinMethod,
 };
 use champ_store::StoreError;
 use serde::Serialize;
@@ -246,18 +246,32 @@ fn tul_results(
     let mut steps = Vec::new();
     let mut seq = base;
     let mut status = None;
-    let order = j
-        .derived_tul()
+    let meeting = j.derived_tul();
+    let order = meeting
         .as_ref()
         .map(performances_to_record)
         .unwrap_or_default();
+    // Ruling: an attempt that concluded with fewer performances than the meeting requires (stopped
+    // early) is recorded as a one-tul meeting, so that the winner the screen offers can be confirmed.
+    let required = match b.tuls_for(key, d.tuls_per_meeting)? {
+        TulsPerMeeting::One => 1,
+        TulsPerMeeting::Two => 2,
+    };
+    let short = meeting
+        .as_ref()
+        .and_then(|m| m.attempts.first())
+        .is_some_and(|a| a.concluded && a.performances.len() < required);
     for (pass_no, (attempt, performance)) in (1u8..).zip(order) {
         let chosen = tuls.iter().find(|t| t.pass_no == pass_no);
         let tul = chosen.filter(|_| !traditional).map(|t| t.tul.clone());
         let selection = chosen.map_or(TulSelection::Manual, |t| t.selection);
         let pass = bridge::tul_pass(j, attempt, performance, tul.clone(), tul, selection);
         seq = seq.saturating_add(1);
-        status = Some(b.record_tul_pass(key, seq, pass.clone(), d.tuls_per_meeting)?);
+        status = Some(if short {
+            b.record_short_tul_pass(key, seq, pass.clone(), TulsPerMeeting::One)?
+        } else {
+            b.record_tul_pass(key, seq, pass.clone(), d.tuls_per_meeting)?
+        });
         steps.push((seq, Payload::TulPass { seq, pass: &pass }.json()?));
     }
     let winner = bridge::core_side(outcome.winner);
