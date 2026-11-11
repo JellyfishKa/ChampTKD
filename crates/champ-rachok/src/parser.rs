@@ -4,7 +4,8 @@ use crate::frame::{StateFrame, FRAME_END, STATE_FRAME_LEN};
 
 const START_STATE: u8 = 0xB0;
 const START_REQUEST: u8 = 0xB2;
-const START_SOUND: u8 = 0xB6;
+/// The first byte of a sound frame.
+pub(crate) const START_SOUND: u8 = 0xB6;
 const START_COUNTERS: u8 = 0xBC;
 const FILLER: u8 = 0xFF;
 /// `BC`, 60 bytes, `BC`.

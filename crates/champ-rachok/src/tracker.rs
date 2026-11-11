@@ -12,7 +12,7 @@ use champ_bout::{
 };
 
 use crate::frame::{SideCells, StateFrame};
-use crate::parser::Frame;
+use crate::parser::{Frame, START_SOUND};
 
 /// Bit 1 or bit 2 blinks every half second while its timer runs and sticks when it stops (05-trad,
 /// 03-sparring-5). No change for this long means stopped.
@@ -38,8 +38,6 @@ const TOGGLE_ZERO: u8 = 0;
 
 /// Unknown bytes kept per connection; more are counted, not stored.
 pub const UNKNOWN_CAP_BYTES: usize = 64 * 1024;
-/// The first byte of a sound frame, kept in front of a code that has no cue.
-const SOUND_BYTE: u8 = 0xB6;
 
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
@@ -585,7 +583,8 @@ impl Tracker {
             Frame::State(f) => self.on_state(f, at_ms, out),
             Frame::Sound(code) => {
                 let Some(cue) = SoundCue::from_device_code(*code) else {
-                    self.send_unknown(vec![SOUND_BYTE, *code], out);
+                    // The sound frame's first byte, kept in front of a code that has no cue.
+                    self.send_unknown(vec![START_SOUND, *code], out);
                     return;
                 };
                 if cue == SoundCue::Silence {

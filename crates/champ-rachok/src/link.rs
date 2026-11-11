@@ -146,9 +146,6 @@ pub(crate) struct Shared {
     pub(crate) restore: Option<PendingRestore>,
 }
 
-/// How many state frames after a written `B2` may still show the board before it, in flight.
-pub const RESTORE_CHECK_FRAMES: u8 = 2;
-
 /// A restore frame on its way: written once while nothing runs, then checked against the next frames.
 #[derive(Debug, Clone)]
 pub(crate) struct PendingRestore {
@@ -381,7 +378,7 @@ impl Reader {
             return;
         }
         pending.missed += 1;
-        if pending.missed >= RESTORE_CHECK_FRAMES {
+        if pending.missed >= champ_bout::guesses::RESTORE_CHECK_FRAMES {
             shared.restore = None;
             events.push(DeviceEvent::Link(LinkEvent::Restarted));
         }

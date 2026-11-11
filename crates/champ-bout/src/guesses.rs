@@ -221,6 +221,11 @@ pub const TEAM_EXTRA_BOUT_VOTES_ADDED: bool = true;
 /// `Capabilities::accepts_restore` of the real device reads this and nothing else does.
 pub const DEVICE_APPLIES_RESTORE: bool = false;
 
+/// How many state frames after a written restore (`B2`) may still show the board before it, in
+/// flight, before the restore counts as not applied. Open question: capture check 1 shows how many
+/// frames the device sends between taking a `B2` and showing it; 2 is a guess from the frame rate.
+pub const RESTORE_CHECK_FRAMES: u8 = 2;
+
 /// A bout setup sent to an idle device changes its mode and time. Capture check 2.
 pub const DEVICE_SETUP_SETS_MODE_AND_TIME: bool = false;
 
