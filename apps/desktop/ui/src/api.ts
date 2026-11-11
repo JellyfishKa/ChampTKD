@@ -34,6 +34,11 @@ export function getBoardSettings(): Promise<BoardSettings> {
   return invoke<BoardSettings>("get_board_settings");
 }
 
+/** The language or the animations changed: the hall's board takes them at once. */
+export function onBoardSettings(handler: (settings: BoardSettings) => void): Promise<() => void> {
+  return listen<BoardSettings>("board-settings", (e) => handler(e.payload));
+}
+
 export function setLanguage(language: Language): Promise<Settings> {
   return invoke<Settings>("set_language", { language });
 }

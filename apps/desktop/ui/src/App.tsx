@@ -5,13 +5,14 @@ import {
   getBoardSettings,
   getSettings,
   logUiError,
+  onBoardSettings,
   onOperatorView,
   onTournamentStatus,
   tournamentOpen,
   type BoardSettings,
   type TournamentStatus,
 } from "./api";
-import { initI18n } from "./i18n";
+import i18n, { initI18n } from "./i18n";
 import LanguageSwitch from "./components/LanguageSwitch";
 import MatNotices, { useMatNotices } from "./components/MatNotices";
 import StartScreen from "./components/StartScreen";
@@ -90,8 +91,23 @@ export default function App() {
       if (!cancelled) setReady(true);
     })();
     // The board's window may read only its view and its own settings.
-    let stopStatus: (() => void) | undefined;
-    if (!hall) {
+    let stopListening: (() => void) | undefined;
+    const keep = (listening: Promise<() => void>, what: string) =>
+      listening.then(
+        (stop) => (cancelled ? stop() : (stopListening = stop)),
+        (e) => logUiError(`Failed to listen to ${what}: ${String(e)}`),
+      );
+    if (hall) {
+      // The operator changed the language: the hall's board takes it at once, and the animations.
+      void keep(
+        onBoardSettings((next) => {
+          if (cancelled) return;
+          setAnimations(next.animations !== false);
+          i18n.changeLanguage(next.language).catch((e) => logUiError(`Failed to change the language: ${String(e)}`));
+        }),
+        "the settings",
+      );
+    } else {
       appVersion()
         .then((v) => !cancelled && setVersion(v))
         .catch(() => !cancelled && setVersion(""));
@@ -103,15 +119,15 @@ export default function App() {
             if (!cancelled) setStatus({ open: false, notice: null, trainingExists: false });
           });
       // A slow startup answers once it is done.
-      onTournamentStatus(() => void ask()).then(
-        (s) => (cancelled ? s() : (stopStatus = s)),
-        (e) => logUiError(`Failed to listen to the startup: ${String(e)}`),
+      void keep(
+        onTournamentStatus(() => void ask()),
+        "the startup",
       );
       void ask();
     }
     return () => {
       cancelled = true;
-      stopStatus?.();
+      stopListening?.();
     };
   }, [hall]);
 

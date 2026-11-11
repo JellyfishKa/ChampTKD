@@ -29,6 +29,7 @@ beforeEach(() => {
   vi.mocked(api.onMatUnavailable).mockResolvedValue(() => {});
   vi.mocked(api.onOperatorView).mockResolvedValue(() => {});
   vi.mocked(api.onBoardView).mockResolvedValue(() => {});
+  vi.mocked(api.onBoardSettings).mockResolvedValue(() => {});
   vi.mocked(api.getBoardView).mockReturnValue(new Promise(() => {}));
 });
 

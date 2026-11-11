@@ -27,6 +27,8 @@ pub const UI_LOG_MAX_CHARS: usize = 2000;
 const STARTUP_WAIT_MS: u64 = 10_000;
 /// The startup's work is done: `tournament_open` has its final answer.
 pub const STATUS_EVENT: &str = "tournament-status";
+/// The language or the animations changed: the hall's board takes them at once.
+pub const BOARD_SETTINGS_EVENT: &str = "board-settings";
 
 /// Every command the shell answers, as `build.rs` declares them to the app manifest. A test holds
 /// this, `build.rs`, `main.rs` and the capabilities to one another.
@@ -322,10 +324,18 @@ pub fn get_board_settings(state: tauri::State<AppState>) -> BoardSettings {
 }
 
 #[tauri::command(async)]
-pub fn set_language(state: tauri::State<AppState>, language: Language) -> Result<Settings, String> {
-    clean(state.set_language(language).inspect_err(|e| {
+pub fn set_language(
+    app: AppHandle,
+    state: tauri::State<AppState>,
+    language: Language,
+) -> Result<Settings, String> {
+    let saved = clean(state.set_language(language).inspect_err(|e| {
         tracing::warn!("cannot save language: {e}");
-    }))
+    }))?;
+    if let Err(e) = app.emit_to(BOARD_LABEL, BOARD_SETTINGS_EVENT, BoardSettings::of(&saved)) {
+        tracing::warn!("the board was not told the new language: {e}");
+    }
+    Ok(saved)
 }
 
 /// Lets the UI put its errors into the log file.
@@ -718,6 +728,11 @@ mod tests {
         assert_eq!(got, expected);
         assert!(!permissions.contains(&allow("mat_command")));
         assert!(!permissions.contains(&allow("get_settings")));
+    }
+    #[test]
+    fn the_board_listens_for_its_settings_by_name() {
+        let api = include_str!("../../ui/src/api.ts");
+        assert!(api.contains(&format!("listen<BoardSettings>(\"{BOARD_SETTINGS_EVENT}\"")));
     }
     #[test]
     fn the_board_reads_only_its_language_and_animations() {

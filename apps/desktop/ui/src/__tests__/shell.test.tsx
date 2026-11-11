@@ -3,6 +3,7 @@ import userEvent from "@testing-library/user-event";
 import App from "../App";
 import * as api from "../api";
 import { BoardWindow } from "../board/Board";
+import i18n from "i18next";
 
 vi.mock("../api", async (importActual) => {
   const actual = await importActual<typeof import("../api")>();
@@ -41,6 +42,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   vi.mocked(api.getSettings).mockResolvedValue(settings);
   vi.mocked(api.getBoardSettings).mockResolvedValue({ language: "en", animations: true });
+  vi.mocked(api.onBoardSettings).mockResolvedValue(() => {});
   vi.mocked(api.appVersion).mockResolvedValue("0.1.0");
   vi.mocked(api.tournamentOpen).mockResolvedValue(closed);
   vi.mocked(api.startTrainingTournament).mockResolvedValue();
@@ -74,6 +76,25 @@ test("the board route is the board window with the animations setting", async ()
   render(<App />);
   expect(await screen.findByRole("main")).toHaveAttribute("data-route", "board");
   expect(vi.mocked(BoardWindow).mock.calls.at(-1)?.[0]).toEqual({ animations: false });
+});
+
+test("the board window takes a new language and animations at once", async () => {
+  let changed: ((s: api.BoardSettings) => void) | undefined;
+  vi.mocked(api.onBoardSettings).mockImplementation(async (h) => {
+    changed = h;
+    return () => {};
+  });
+  window.location.hash = "#/board";
+  render(<App />);
+  await screen.findByRole("main");
+  await act(async () => {});
+  expect(changed).toBeDefined();
+  await act(async () => changed!({ language: "ru", animations: false }));
+  expect(vi.mocked(BoardWindow).mock.calls.at(-1)?.[0]).toEqual({ animations: false });
+  expect(i18n.language).toBe("ru");
+  await act(async () => changed!({ language: "en", animations: true }));
+  expect(vi.mocked(BoardWindow).mock.calls.at(-1)?.[0]).toEqual({ animations: true });
+  expect(i18n.language).toBe("en");
 });
 
 test("the board window asks only for what its capability allows", async () => {
