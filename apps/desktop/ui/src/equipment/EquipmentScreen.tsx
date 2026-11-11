@@ -155,11 +155,21 @@ export function EquipmentPanel({
 
 const POLL_MS = 400;
 
+/** Refusals told in their own words, by kind, as the operator's screen does; others in general words. */
+const REFUSALS = ["BoutRunning", "PortUnavailable", "PortReconnectFailed", "SettingsNotSaved"];
+
+export function refusalText(error: unknown): string {
+  return isCommandError(error) && REFUSALS.includes(error.kind)
+    ? `equipment.refused.${error.kind}`
+    : "equipment.actionFailed";
+}
+
 export default function EquipmentScreen() {
   const { t } = useTranslation();
   const [status, setStatus] = useState<EquipmentStatus | null>(null);
   const [unavailable, setUnavailable] = useState(false);
-  const [actionError, setActionError] = useState<"equipment.actionFailed" | "equipment.portReconnectFailed" | null>(null);
+  /** The words' key of the last refused command. */
+  const [actionError, setActionError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const active = useRef(false);
   const inFlight = useRef<Promise<void> | null>(null);
@@ -215,11 +225,7 @@ export default function EquipmentScreen() {
       })
       .catch((error) => {
         logUiError(`Equipment check: ${JSON.stringify(error)}`);
-        if (active.current) {
-          setActionError(isCommandError(error) && error.kind === "PortReconnectFailed"
-            ? "equipment.portReconnectFailed"
-            : "equipment.actionFailed");
-        }
+        if (active.current) setActionError(refusalText(error));
       })
       .finally(() => {
         inFlight.current = null;

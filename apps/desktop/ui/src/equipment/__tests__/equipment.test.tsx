@@ -96,3 +96,27 @@ test("a_hidden_board_needs_an_explicit_preview_for_simulation", () => {
   fireEvent.click(screen.getByRole("button", { name: "Показать табло в окне" }));
   expect(actions.onPreview).toHaveBeenCalledWith(true);
 });
+
+test("a refused equipment command is told by its kind", async () => {
+  const api = await import("../../api");
+  vi.spyOn(api, "getEquipmentStatus").mockResolvedValue(base);
+  vi.spyOn(api, "finishEquipmentCheck").mockResolvedValue();
+  vi.spyOn(api, "logUiError").mockImplementation(() => {});
+  const testSound = vi.spyOn(api, "testSound");
+  const { default: EquipmentScreen } = await import("../EquipmentScreen");
+  render(<EquipmentScreen />);
+  const button = await screen.findByRole("button", { name: "Проверить звук" });
+
+  testSound.mockRejectedValueOnce({ kind: "BoutRunning", message: "the mat is not ready" });
+  fireEvent.click(button);
+  expect(await screen.findByRole("alert")).toHaveTextContent("Пока бой на табло");
+
+  testSound.mockRejectedValueOnce({ kind: "SettingsNotSaved", message: "disk" });
+  fireEvent.click(await screen.findByRole("button", { name: "Проверить звук" }));
+  expect(await screen.findByText(/Не удалось сохранить настройку/)).toHaveAttribute("role", "alert");
+
+  testSound.mockRejectedValueOnce({ kind: "Unheard", message: "?" });
+  fireEvent.click(await screen.findByRole("button", { name: "Проверить звук" }));
+  expect(await screen.findByText("Не удалось выполнить команду проверки.")).toHaveAttribute("role", "alert");
+  vi.restoreAllMocks();
+});

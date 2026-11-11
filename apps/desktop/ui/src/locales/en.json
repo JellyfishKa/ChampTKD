@@ -21,6 +21,12 @@
     "loading": "Checking equipment…",
     "statusUnavailable": "Equipment status is unavailable. The program will try again.",
     "actionFailed": "The equipment command did not complete.",
+    "refused": {
+      "BoutRunning": "While a bout is on the board, the equipment check cannot change anything.",
+      "PortUnavailable": "This port is not available now. Check that the device is plugged in and choose the port again.",
+      "PortReconnectFailed": "The port setting is saved. Open Advanced and choose Reconnect device to try again.",
+      "SettingsNotSaved": "The setting was not saved. Check access to the program's settings folder."
+    },
     "device": "Judging device",
     "notConnected": "Device not connected",
     "driverMissing": "Driver missing",
@@ -32,7 +38,6 @@
     "more": "Advanced",
     "port": "Device port",
     "reconnect": "Reconnect device",
-    "portReconnectFailed": "The port setting is saved. Open Advanced and choose Reconnect device to try again.",
     "automatic": "Automatic",
     "sound": "Sound",
     "soundReady": "Audio output is available.",
