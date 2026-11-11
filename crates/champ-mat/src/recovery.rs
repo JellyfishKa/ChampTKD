@@ -199,6 +199,37 @@ pub(crate) fn complete_confirmation(
         .map_err(|e| (journal, e))
 }
 
+/// A closed journal whose result was taken back in the outbox and whose `ResultCancelled` never
+/// reached it (the cancellation is saved first) gets it now. A journal whose last word is a
+/// cancellation already, or that cannot be read, is left as it is.
+pub(crate) fn complete_cancellation(path: &Path, now: UnixMillis) -> io::Result<()> {
+    let Some(mut journal) = read_journal(path) else {
+        return Ok(());
+    };
+    if last_word(&journal) == Some(None) {
+        return Ok(());
+    }
+    let record = journal
+        .record_operator(now, OperatorAction::ResultCancelled)
+        .clone();
+    JournalWriter::open_append(path)?.append(&record)
+}
+
+/// The journals named by the outbox's cancellation rows, each once.
+pub(crate) fn cancelled_journals(outbox: &[OutboxItem]) -> Vec<&OutboxItem> {
+    let mut rows: Vec<&OutboxItem> = Vec::new();
+    for item in outbox {
+        let cancellation = cancelled_ids(&item.payload_json).is_some() && !item.journal.is_empty();
+        let seen = rows
+            .iter()
+            .any(|r| r.division == item.division && r.journal == item.journal);
+        if cancellation && !seen {
+            rows.push(item);
+        }
+    }
+    rows
+}
+
 /// Every result row of the outbox that still stands, one per journal: the results whose journals
 /// must hold their confirmation.
 pub(crate) fn standing_results(outbox: &[OutboxItem]) -> Vec<&OutboxItem> {

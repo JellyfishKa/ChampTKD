@@ -1202,6 +1202,17 @@ impl MatSession {
     /// that cannot be written now stays behind, retried by `pump`, and the mat opens all the same.
     fn complete_journals(&mut self, now: UnixMillis) -> Result<(), MatError> {
         let outbox = self.store.load_outbox()?;
+        // A cancellation is saved before its journal record: a crash between the two leaves the
+        // journal confirmed while the outbox has taken the result back.
+        for row in recovery::cancelled_journals(&outbox) {
+            let path = self.journal_path_of(row);
+            if let Err(e) = recovery::complete_cancellation(&path, now) {
+                eprintln!(
+                    "the journal {} lacks its cancellation and cannot be written now: {e}",
+                    path.display()
+                );
+            }
+        }
         for row in recovery::standing_results(&outbox) {
             let Some(outcome) = recovery::confirmation_of(&row.payload_json) else {
                 continue;

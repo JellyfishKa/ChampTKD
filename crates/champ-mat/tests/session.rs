@@ -2575,3 +2575,27 @@ fn a_journal_that_cannot_be_completed_stays_behind_and_the_mat_opens() {
     assert_eq!(session.banner(), None);
     assert!(ends_confirmed(&older));
 }
+
+#[test]
+fn a_cancellation_saved_before_its_journal_reaches_the_journal_on_open() {
+    let (crash, mut session) = Crashable::new();
+    session.handle(MatCommand::ShowOnBoard, at(10)).unwrap();
+    crash.pump(&mut session, idle(), 20);
+    crash.pump(&mut session, board([1, 1, 1, 0], [0, 0, 0, 1], false), 30);
+    let path = session.journal_path().unwrap().to_path_buf();
+    session
+        .handle(confirm(Side::Red, WinBy::Votes), at(40))
+        .unwrap();
+    session
+        .handle(MatCommand::UndoResult { confirmed: true }, at(50))
+        .unwrap();
+    drop(session);
+    // The crash came after the cancellation row was saved, before the journal had its record.
+    drop_last_record(&path);
+    assert!(ends_confirmed(&path));
+    let _session = crash.reopen(at(5_000));
+    assert!(matches!(
+        records(&path).last(),
+        Some(RecordBody::Operator(OperatorAction::ResultCancelled))
+    ));
+}
