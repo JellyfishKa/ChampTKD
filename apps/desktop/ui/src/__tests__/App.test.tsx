@@ -1,9 +1,15 @@
-import { render, screen } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import App from "../App";
 import * as api from "../api";
 import * as i18nModule from "../i18n";
+import LanguageSwitch from "../components/LanguageSwitch";
+import type { OperatorView } from "../lib/view";
+import runningJson from "../fixtures/operator-running.json";
+
+const running = runningJson as unknown as OperatorView;
 
 vi.mock("../api");
+vi.mock("../components/LanguageSwitch", () => ({ default: vi.fn(() => <div>Язык</div>) }));
 vi.mock("../i18n", async (importActual) => {
   const actual = await importActual<typeof import("../i18n")>();
   return { ...actual, initI18n: vi.fn(actual.initI18n) };
@@ -50,4 +56,39 @@ test("if i18n initialisation fails the app still renders and logs the error", as
   expect(errorSpy).toHaveBeenCalled();
   expect(logUiError).toHaveBeenCalledWith(expect.stringContaining("init failed"));
   errorSpy.mockRestore();
+});
+
+describe("the hall's window", () => {
+  afterEach(() => {
+    window.location.hash = "";
+  });
+
+  test("does not listen to the operator's feed", async () => {
+    getSettings.mockResolvedValue({ schema: 1, language: "ru", animations: true } as api.Settings);
+    window.location.hash = "#/board";
+    const { container } = render(<App />);
+    await waitFor(() => expect(container.querySelector('main[data-route="board"]')).not.toBeNull());
+    expect(api.onOperatorView).not.toHaveBeenCalled();
+    expect(api.tournamentOpen).not.toHaveBeenCalled();
+  });
+});
+
+test("a view of an open mat does not render the main window again", async () => {
+  getSettings.mockResolvedValue({ schema: 1, language: "ru", animations: true } as api.Settings);
+  const handlers: ((view: OperatorView) => void)[] = [];
+  vi.mocked(api.onOperatorView).mockImplementation(async (handler) => {
+    handlers.push(handler);
+    return () => {};
+  });
+  vi.mocked(api.getOperatorView).mockReturnValue(new Promise(() => {}));
+  render(<App />);
+  await waitFor(() => expect(handlers.length).toBeGreaterThan(0));
+  await screen.findByText("Язык");
+  const switchRenders = () => vi.mocked(LanguageSwitch).mock.calls.length;
+  // The first view opens the screen; later ones change nothing in the window around it.
+  act(() => handlers.forEach((h) => h(running)));
+  const afterFirst = switchRenders();
+  act(() => handlers.forEach((h) => h(running)));
+  act(() => handlers.forEach((h) => h(running)));
+  expect(switchRenders()).toBe(afterFirst);
 });

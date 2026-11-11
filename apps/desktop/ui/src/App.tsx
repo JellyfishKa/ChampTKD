@@ -27,8 +27,12 @@ export default function App() {
   const [animations, setAnimations] = useState(true);
   /** `null` until the shell has said whether a tournament is open. */
   const [status, setStatus] = useState<TournamentStatus | null>(null);
+  // An open mat stays the same state: every view of the mat says it is open, and a new object
+  // each time would render the whole window again.
   const opened = () =>
-    setStatus((s) => ({ notice: null, trainingExists: s?.trainingExists ?? false, open: true }));
+    setStatus((s) =>
+      s?.open && s.notice === null ? s : { notice: null, trainingExists: s?.trainingExists ?? false, open: true },
+    );
 
   useEffect(() => {
     const onHashChange = () => setHash(window.location.hash);
@@ -37,8 +41,9 @@ export default function App() {
   }, []);
 
   // The mat's first view means a tournament is open, even when the shell said otherwise because
-  // it was still opening the last one.
+  // it was still opening the last one. The hall's window never listens to the operator's feed.
   useEffect(() => {
+    if (routeOf(window.location.hash) === "board") return;
     let active = true;
     let stop: (() => void) | undefined;
     onOperatorView(() => active && opened()).then(
