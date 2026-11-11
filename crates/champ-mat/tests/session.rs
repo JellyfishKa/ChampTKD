@@ -1364,6 +1364,26 @@ fn a_tul_bout_decided_again_after_an_undo_has_rows_of_its_own() {
 }
 
 #[test]
+fn a_second_undo_of_a_decided_tul_bout_leaves_no_winner() {
+    let mut mat = open(tul_store());
+    for start in [10, 30] {
+        mat.session
+            .handle(MatCommand::ShowOnBoard, at(start))
+            .unwrap();
+        mat.session
+            .handle(confirm(Side::Red, WinBy::NoShow), at(start + 5))
+            .unwrap();
+        mat.session
+            .handle(MatCommand::UndoResult { confirmed: true }, at(start + 10))
+            .unwrap();
+    }
+    let b = bracket_of(&mat.session, 3);
+    let bout = b.bout(FINAL).unwrap();
+    assert_eq!(bout.winner, None);
+    assert!(bout.attempts.is_empty(), "{:?}", bout.attempts);
+}
+
+#[test]
 fn a_clock_set_back_does_not_reuse_an_outbox_id() {
     let mut mat = open(two_divisions());
     let play = |mat: &mut Mat, start: i64| {

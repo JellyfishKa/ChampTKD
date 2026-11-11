@@ -6,8 +6,9 @@ use champ_bout::{
     TEAM_EXTRA_BOUT_ROUND,
 };
 use champ_core::{
-    Attempt, BoutKey, Bracket, BracketError, Division, EntryId, TeamBout, TeamExtraBout,
-    TeamMatchStatus, TulMeetingStatus, TulName, TulPass, TulSelection, WinMethod,
+    Attempt, AttemptOutcome, AttemptScores, BoutKey, Bracket, BracketError, Division, EntryId,
+    TeamBout, TeamExtraBout, TeamMatchStatus, TulMeetingStatus, TulName, TulPass, TulSelection,
+    WinMethod,
 };
 use champ_store::StoreError;
 use serde::Serialize;
@@ -268,8 +269,19 @@ fn tul_results(
         }
         _ if method.needs_votes() => Err(BracketError::OutcomeContradictsVotes(key).into()),
         _ => {
-            b.decide(key, winner, method)?;
+            // Numbered as the outbox row, not as core's `decide` would (after the bracket's last
+            // attempt): an undo takes back the attempts above the mat's base.
             let seq = seq.saturating_add(1);
+            let attempt = Attempt {
+                seq,
+                scores: AttemptScores::None,
+                outcome: AttemptOutcome::Winner {
+                    side: winner,
+                    method,
+                },
+                duration_seconds: None,
+            };
+            b.record_attempt(key, attempt)?;
             let payload = Payload::Decided {
                 side: winner,
                 method,
