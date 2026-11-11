@@ -150,7 +150,11 @@ test("played_opens_details", () => {
 test("a_played_bout_reopens_from_its_details", () => {
   const send = renderPanels(withBracket);
   fireEvent.click(pairOf(2));
-  fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Открыть для правки" }));
+  const reopen = within(screen.getByRole("dialog")).getByRole("button", { name: "Открыть для правки" });
+  // It loses a result, as the undo does: red, not the main blue.
+  expect(reopen).toHaveClass("op-button-danger");
+  expect(reopen).not.toHaveClass("op-button-main");
+  fireEvent.click(reopen);
   expect(send).toHaveBeenCalledWith({ ReopenBout: { key: { Main: { round: 3, pair: 2 } }, confirmed: true } });
 });
 

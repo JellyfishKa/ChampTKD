@@ -342,7 +342,8 @@ export function OperatorPanels({ view, send, notices, footer }: { view: Operator
               : [
                   {
                     label: t("operator.details.reopen"),
-                    tone: "main" as const,
+                    // It takes a result back, as the undo does.
+                    tone: "danger" as const,
                     onClick: () => {
                       closeDialog();
                       // The dialog itself is the confirmation: it says what the correction does.
