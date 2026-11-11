@@ -18,7 +18,7 @@ use crate::board_window::{self, BoardControl, MonitorInfo, BOARD_LABEL, MAIN_LAB
 use crate::equipment::{EquipmentStatus, PortInventory, PresentedBoard, SharedEquipment};
 use crate::mat::{self, CommandError, MatPlace, OpenMat, StartupNotice};
 use crate::paths;
-use crate::settings::{self, Language, Settings};
+use crate::settings::{self, BoardSettings, Language, Settings};
 use crate::sound::{SoundPlayer, SoundSlot};
 
 /// Longest UI-supplied log message, in characters.
@@ -32,6 +32,7 @@ pub const STATUS_EVENT: &str = "tournament-status";
 /// this, `build.rs`, `main.rs` and the capabilities to one another.
 pub const COMMANDS: &[&str] = &[
     "get_settings",
+    "get_board_settings",
     "set_language",
     "log_ui_error",
     "app_version",
@@ -52,6 +53,9 @@ pub const COMMANDS: &[&str] = &[
     "finish_equipment_check",
     "test_sound",
 ];
+
+/// Commands for the hall's board only: the operator's window has their wider forms.
+pub const BOARD_ONLY: &[&str] = &["get_board_settings"];
 
 /// Shared application state: the settings, the open mat, the sound player and the board.
 pub struct AppState {
@@ -309,6 +313,12 @@ fn clean<T, E: std::fmt::Display>(r: Result<T, E>) -> Result<T, String> {
 #[tauri::command(async)]
 pub fn get_settings(state: tauri::State<AppState>) -> Settings {
     state.current()
+}
+
+/// The hall's board reads its language and animations, and nothing else of the settings.
+#[tauri::command(async)]
+pub fn get_board_settings(state: tauri::State<AppState>) -> BoardSettings {
+    BoardSettings::of(&state.current())
 }
 
 #[tauri::command(async)]
@@ -699,7 +709,7 @@ mod tests {
             "core:event:allow-listen".to_string(),
             "core:event:allow-unlisten".to_string(),
             allow("get_board_view"),
-            allow("get_settings"),
+            allow("get_board_settings"),
             allow("log_ui_error"),
         ];
         let mut got = permissions.clone();
@@ -707,13 +717,32 @@ mod tests {
         got.sort();
         assert_eq!(got, expected);
         assert!(!permissions.contains(&allow("mat_command")));
+        assert!(!permissions.contains(&allow("get_settings")));
+    }
+    #[test]
+    fn the_board_reads_only_its_language_and_animations() {
+        let settings = Settings {
+            language: Language::En,
+            animations: false,
+            board_monitor: Some("DISPLAY2".into()),
+            port_override: Some("COM3".into()),
+            last_tournament: Some(PathBuf::from("C:/t.champ")),
+            ..Settings::default()
+        };
+        assert_eq!(
+            serde_json::to_value(BoardSettings::of(&settings)).unwrap(),
+            serde_json::json!({"language": "en", "animations": false})
+        );
     }
     #[test]
     fn the_main_window_has_every_command() {
         let (windows, permissions) = capability(include_str!("../capabilities/main.json"));
         assert_eq!(windows, ["main"]);
-        for command in COMMANDS {
+        for command in COMMANDS.iter().filter(|c| !BOARD_ONLY.contains(c)) {
             assert!(permissions.contains(&allow(command)), "{command}");
+        }
+        for command in BOARD_ONLY {
+            assert!(!permissions.contains(&allow(command)), "{command}");
         }
     }
 }

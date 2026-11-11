@@ -64,7 +64,7 @@ describe("the hall's window", () => {
   });
 
   test("does not listen to the operator's feed", async () => {
-    getSettings.mockResolvedValue({ schema: 1, language: "ru", animations: true } as api.Settings);
+    vi.mocked(api.getBoardSettings).mockResolvedValue({ language: "ru", animations: true });
     window.location.hash = "#/board";
     const { container } = render(<App />);
     await waitFor(() => expect(container.querySelector('main[data-route="board"]')).not.toBeNull());

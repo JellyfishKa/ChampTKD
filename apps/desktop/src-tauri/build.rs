@@ -2,6 +2,7 @@
 // `capabilities/` allows. Keep this list as `commands::COMMANDS` (a test holds them together).
 const COMMANDS: &[&str] = &[
     "get_settings",
+    "get_board_settings",
     "set_language",
     "log_ui_error",
     "app_version",

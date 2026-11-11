@@ -2,12 +2,13 @@ import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
   appVersion,
+  getBoardSettings,
   getSettings,
   logUiError,
   onOperatorView,
   onTournamentStatus,
   tournamentOpen,
-  type Settings,
+  type BoardSettings,
   type TournamentStatus,
 } from "./api";
 import { initI18n } from "./i18n";
@@ -70,9 +71,10 @@ export default function App() {
     let cancelled = false;
     (async () => {
       // Settings failure falls back to the defaults: Russian, animations on.
-      let settings: Pick<Settings, "language" | "animations"> = { language: "ru", animations: true };
+      // The hall's board reads only its language and animations.
+      let settings: BoardSettings = { language: "ru", animations: true };
       try {
-        settings = await getSettings();
+        settings = hall ? await getBoardSettings() : await getSettings();
       } catch (e) {
         console.error("Failed to load settings", e);
         logUiError(`Failed to load settings: ${String(e)}`);
@@ -87,9 +89,9 @@ export default function App() {
       // Always render: the user must never see an empty window.
       if (!cancelled) setReady(true);
     })();
-    // The board's window may read only its view and the settings.
+    // The board's window may read only its view and its own settings.
     let stopStatus: (() => void) | undefined;
-    if (routeOf(window.location.hash) !== "board") {
+    if (!hall) {
       appVersion()
         .then((v) => !cancelled && setVersion(v))
         .catch(() => !cancelled && setVersion(""));
@@ -111,7 +113,7 @@ export default function App() {
       cancelled = true;
       stopStatus?.();
     };
-  }, []);
+  }, [hall]);
 
   if (!ready) return null;
   const route = routeOf(hash);

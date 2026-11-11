@@ -150,6 +150,7 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             commands::get_settings,
+            commands::get_board_settings,
             commands::set_language,
             commands::log_ui_error,
             commands::app_version,

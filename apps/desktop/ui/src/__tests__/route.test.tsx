@@ -8,6 +8,7 @@ vi.mock("../api");
 beforeEach(() => {
   vi.clearAllMocks();
   vi.mocked(api.getSettings).mockResolvedValue({ schema: 1, language: "en" } as api.Settings);
+  vi.mocked(api.getBoardSettings).mockResolvedValue({ language: "en", animations: true });
   vi.mocked(api.appVersion).mockResolvedValue("0.1.0");
   vi.mocked(api.tournamentOpen).mockResolvedValue({ open: true, notice: null, trainingExists: false });
   vi.mocked(api.onMatPanic).mockResolvedValue(() => {});

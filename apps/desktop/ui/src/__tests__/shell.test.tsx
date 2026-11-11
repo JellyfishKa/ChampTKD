@@ -40,6 +40,7 @@ const handlers: {
 beforeEach(() => {
   vi.clearAllMocks();
   vi.mocked(api.getSettings).mockResolvedValue(settings);
+  vi.mocked(api.getBoardSettings).mockResolvedValue({ language: "en", animations: true });
   vi.mocked(api.appVersion).mockResolvedValue("0.1.0");
   vi.mocked(api.tournamentOpen).mockResolvedValue(closed);
   vi.mocked(api.startTrainingTournament).mockResolvedValue();
@@ -68,7 +69,7 @@ afterEach(() => {
 });
 
 test("the board route is the board window with the animations setting", async () => {
-  vi.mocked(api.getSettings).mockResolvedValue({ ...settings, animations: false });
+  vi.mocked(api.getBoardSettings).mockResolvedValue({ language: "en", animations: false });
   window.location.hash = "#/board";
   render(<App />);
   expect(await screen.findByRole("main")).toHaveAttribute("data-route", "board");
@@ -80,9 +81,13 @@ test("the board window asks only for what its capability allows", async () => {
   render(<App />);
   await screen.findByRole("main");
   await act(async () => {});
-  expect(api.getSettings).toHaveBeenCalled();
+  expect(api.getBoardSettings).toHaveBeenCalled();
+  expect(api.getSettings).not.toHaveBeenCalled();
   expect(api.tournamentOpen).not.toHaveBeenCalled();
   expect(api.appVersion).not.toHaveBeenCalled();
+  expect(api.onOperatorView).not.toHaveBeenCalled();
+  expect(api.onMatPanic).not.toHaveBeenCalled();
+  expect(api.onMatUnavailable).not.toHaveBeenCalled();
 });
 
 test("with no tournament open the start screen starts the training one", async () => {

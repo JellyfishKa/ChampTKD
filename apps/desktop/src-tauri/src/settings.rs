@@ -30,6 +30,22 @@ pub struct Settings {
     pub last_tournament: Option<PathBuf>,
 }
 
+/// What the hall's board reads of the settings: nothing else of them reaches its window.
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize)]
+pub struct BoardSettings {
+    pub language: Language,
+    pub animations: bool,
+}
+
+impl BoardSettings {
+    pub fn of(settings: &Settings) -> BoardSettings {
+        BoardSettings {
+            language: settings.language,
+            animations: settings.animations,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Language {
