@@ -1636,22 +1636,24 @@ impl MatSession {
         journal: String,
         now: UnixMillis,
     ) -> Result<(), MatError> {
-        if rows.is_empty() {
+        let items: Vec<OutboxItem> = cancellation(d.id, key, rows, journal, now)?
+            .into_iter()
+            .collect();
+        self.save_cancellations(d, b, &items)
+    }
+
+    /// The bracket after the change with the rows that take back its results, in one transaction.
+    fn save_cancellations(
+        &mut self,
+        d: &Division,
+        b: &Bracket,
+        items: &[OutboxItem],
+    ) -> Result<(), MatError> {
+        if items.is_empty() {
             self.store.save_division(d, Some(b), None)?;
-            return Ok(());
+        } else {
+            self.store.save_bout_result(d, b, items)?;
         }
-        let cancels: Vec<String> = rows.iter().map(|r| r.id.clone()).collect();
-        let seq = rows.iter().map(|r| r.attempt_seq).max().unwrap_or(0);
-        let item = OutboxItem {
-            id: format!("{}-cancelled-{}", outbox_id(d.id, key, seq), now.0),
-            at: now,
-            division: d.id,
-            bout: key,
-            attempt_seq: seq,
-            journal,
-            payload_json: Payload::Cancelled { cancels: &cancels }.json()?,
-        };
-        self.store.save_bout_result(d, b, &[item])?;
         Ok(())
     }
 
@@ -1767,6 +1769,8 @@ impl MatSession {
         Ok(())
     }
 
+    /// Reopens `key` and every later bout core reverts with it: each one's standing rows are taken
+    /// back in the same transaction as the bracket, and its latest journal gets `ResultCancelled`.
     fn reopen(&mut self, key: BoutKey, now: UnixMillis) -> Result<(), MatError> {
         let division = self
             .selected
@@ -1777,26 +1781,58 @@ impl MatSession {
             return Err(MatError::BoutRunning);
         }
         let (d, mut b) = self.load_bracket(division)?;
-        let number = b.bout(key)?.number;
-        b.reopen_bout(key, RevertCause::Correction)?;
-        let path = latest_journal(&self.journals.join(division.0.to_string()), number);
-        let rows = self.standing_rows(division, key, None)?;
-        let journal = path.as_deref().map(journal_name).unwrap_or_default();
-        self.save_cancellation(&d, &b, key, &rows, journal, now)?;
-        if let Some(path) = &path {
+        let reverted = b.reopen_bout(key, RevertCause::Correction)?;
+        let dir = self.journals.join(division.0.to_string());
+        let mut items = Vec::new();
+        let mut paths = Vec::new();
+        for &bout in &reverted {
+            // A reverted bout keeps its number (`Bracket::reopen_bout`).
+            let number = b.bout(bout).map(|x| x.number).ok();
+            let path = number.and_then(|n| latest_journal(&dir, n));
+            let rows = self.standing_rows(division, bout, None)?;
+            let journal = path.as_deref().map(journal_name).unwrap_or_default();
+            items.extend(cancellation(division, bout, &rows, journal, now)?);
+            paths.extend(path);
+        }
+        self.save_cancellations(&d, &b, &items)?;
+        for path in &paths {
             self.cancel_in_journal(path, now)?;
         }
         self.leave_board()?;
         if self
             .last_confirmed
             .as_ref()
-            .is_some_and(|c| c.division == division && c.key == key)
+            .is_some_and(|c| c.division == division && reverted.contains(&c.key))
         {
             self.last_confirmed = None;
         }
         self.set_selected(division, Some(key));
         Ok(())
     }
+}
+
+/// The row that takes back `rows` of this bout; none with nothing to take back.
+fn cancellation(
+    division: DivisionId,
+    key: BoutKey,
+    rows: &[OutboxItem],
+    journal: String,
+    now: UnixMillis,
+) -> Result<Option<OutboxItem>, MatError> {
+    if rows.is_empty() {
+        return Ok(None);
+    }
+    let cancels: Vec<String> = rows.iter().map(|r| r.id.clone()).collect();
+    let seq = rows.iter().map(|r| r.attempt_seq).max().unwrap_or(0);
+    Ok(Some(OutboxItem {
+        id: format!("{}-cancelled-{}", outbox_id(division, key, seq), now.0),
+        at: now,
+        division,
+        bout: key,
+        attempt_seq: seq,
+        journal,
+        payload_json: Payload::Cancelled { cancels: &cancels }.json()?,
+    }))
 }
 
 /// The grounds the cards decide.

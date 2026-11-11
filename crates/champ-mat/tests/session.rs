@@ -1384,6 +1384,80 @@ fn a_second_undo_of_a_decided_tul_bout_leaves_no_winner() {
 }
 
 #[test]
+fn reopening_a_semifinal_takes_back_the_final_it_carried() {
+    let mut mat = open(two_divisions());
+    let mut journals = Vec::new();
+    for start in [1_000, 2_000, 3_000] {
+        mat.session
+            .handle(MatCommand::ShowOnBoard, at(start))
+            .unwrap();
+        let (_, key) = mat.session.on_board().unwrap();
+        journals.push((key, mat.session.journal_path().unwrap().to_path_buf()));
+        mat.fake.push(idle());
+        mat.fake.push(board([1, 1, 1, 0], [0, 0, 0, 1], false));
+        mat.session.pump(at(start + 1));
+        mat.session
+            .handle(confirm(Side::Red, WinBy::Votes), at(start + 2))
+            .unwrap();
+    }
+    let keys: Vec<BoutKey> = journals.iter().map(|(k, _)| *k).collect();
+    assert_eq!(keys, [SEMI_0, SEMI_1, FINAL]);
+    mat.session
+        .handle(
+            MatCommand::SelectDivision {
+                division: DivisionId(2),
+                confirmed: false,
+            },
+            at(3_500),
+        )
+        .unwrap();
+    mat.session
+        .handle(
+            MatCommand::ReopenBout {
+                key: SEMI_0,
+                confirmed: true,
+            },
+            at(4_000),
+        )
+        .unwrap();
+
+    let b = bracket_of(&mat.session, 2);
+    assert_eq!(b.bout(FINAL).unwrap().winner, None);
+    let outbox = mat.session.store().load_outbox().unwrap();
+    let cancelled: Vec<String> = outbox
+        .iter()
+        .filter_map(|i| {
+            let v: serde_json::Value = serde_json::from_str(&i.payload_json).ok()?;
+            (v["kind"] == "cancelled").then_some(v["cancels"].clone())
+        })
+        .flat_map(|c| serde_json::from_value::<Vec<String>>(c).unwrap())
+        .collect();
+    for row in outbox.iter().filter(|i| i.bout != SEMI_1) {
+        let kind: serde_json::Value = serde_json::from_str(&row.payload_json).unwrap();
+        if kind["kind"] != "cancelled" {
+            assert!(cancelled.contains(&row.id), "{} stands", row.id);
+        }
+    }
+    assert!(outbox
+        .iter()
+        .filter(|i| i.bout == SEMI_1)
+        .all(|i| !cancelled.contains(&i.id)));
+    for (key, path) in &journals {
+        let cancelled = matches!(
+            records(path).last(),
+            Some(RecordBody::Operator(OperatorAction::ResultCancelled))
+        );
+        assert_eq!(cancelled, *key != SEMI_1, "{key:?}");
+    }
+    // The final was the last result; it is no longer there to undo.
+    assert!(matches!(
+        mat.session
+            .handle(MatCommand::UndoResult { confirmed: true }, at(5_000)),
+        Err(MatError::NothingToConfirm)
+    ));
+}
+
+#[test]
 fn a_clock_set_back_does_not_reuse_an_outbox_id() {
     let mut mat = open(two_divisions());
     let play = |mat: &mut Mat, start: i64| {
