@@ -66,6 +66,7 @@ pub enum Prompt {
     /// Judges 1 to 4 of a tul result frame against the sum of the stages' cards. The device's total is
     /// never believed. Not raised in team tul while `TEAM_TUL_RESULT_CELLS_COMPARABLE` is false.
     TulTotalDiffersFromDevice {
+        side: Side,
         judge: JudgeId,
         device: u16,
         computed: u16,
@@ -740,12 +741,14 @@ fn staged_attempts<'a>(states: impl Iterator<Item = &'a BoutState>) -> Vec<Stage
 
 /// Judges 1 to 4 only: the device's total shows judge 5 as 00 (`04-tul-2` 144.972).
 fn total_prompts(attempt: &TulAttempt, device: &TulCards, prompts: &mut Vec<Prompt>) {
-    for (side, cells) in [&device.red, &device.blue].into_iter().enumerate() {
+    let sides = [(Side::Red, &device.red), (Side::Blue, &device.blue)];
+    for (index, (side, cells)) in sides.into_iter().enumerate() {
         for judge in VOTING_JUDGES {
             let shown = u16::from(cells[judge.index()]);
-            let computed = attempt.sums[side][judge.index()];
+            let computed = attempt.sums[index][judge.index()];
             if shown != computed {
                 prompts.push(Prompt::TulTotalDiffersFromDevice {
+                    side,
                     judge,
                     device: shown,
                     computed,
@@ -2206,14 +2209,15 @@ mod tests {
         ];
         let m = derive_tul(&tul_setup(), &states);
         assert_eq!(m.attempts[0].sums[0][0], 100);
-        assert!(m.prompts.iter().any(|p| matches!(
-            p,
-            Prompt::TulTotalDiffersFromDevice {
+        assert_eq!(
+            m.prompts,
+            [Prompt::TulTotalDiffersFromDevice {
+                side: Side::Red,
+                judge: JudgeId::new(1).unwrap(),
                 device: 98,
                 computed: 100,
-                ..
-            }
-        )));
+            }]
+        );
     }
 
     #[test]

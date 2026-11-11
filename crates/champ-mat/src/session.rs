@@ -1487,8 +1487,8 @@ impl MatSession {
         }
     }
 
-    /// The rules layer's prompts of the bout on the board, each once: `TulTotalDiffersFromDevice`
-    /// has no side and comes twice for one judge. A prompt keeps its id while it stands.
+    /// The rules layer's prompts of the bout on the board, each once. A prompt keeps its id while
+    /// it stands.
     fn refresh_prompts(&mut self) {
         let mut fresh: Vec<Prompt> = Vec::new();
         if let Some(board) = &self.board {

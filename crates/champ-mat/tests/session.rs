@@ -1184,30 +1184,30 @@ fn equal_prompts_are_shown_once_and_dismissed_stay_away() {
     let mut mat = open(tul_store());
     mat.cmd(MatCommand::ShowOnBoard).unwrap();
     mat.frame(tul_board(1, [100; 5], [100; 5]));
-    // The result frame says 9.5 at judge 1 for both, where the cards sum to 10.0: the rules layer
-    // raises the same sideless prompt twice.
+    // The result frame says 9.5 at judge 1 for both, where the cards sum to 10.0: one prompt for
+    // each side, each shown once however often the frame comes.
     let result = tul_board(3, [95, 100, 100, 100, 0], [95, 100, 100, 100, 0]);
     mat.frame(result.clone());
-    let derived = mat.session.journal().unwrap().derived_tul().unwrap();
-    let raised = derived
-        .prompts
-        .iter()
-        .filter(|p| matches!(p, champ_bout::Prompt::TulTotalDiffersFromDevice { .. }))
-        .count();
-    assert_eq!(raised, 2);
+    mat.frame(result.clone());
     let prompts = mat.session.prompts().to_vec();
-    assert_eq!(prompts.len(), 1, "{prompts:?}");
-    assert!(matches!(
-        prompts[0].prompt,
-        champ_bout::Prompt::TulTotalDiffersFromDevice {
-            device: 95,
-            computed: 100,
-            ..
-        }
-    ));
+    let sides: Vec<Side> = prompts
+        .iter()
+        .map(|p| match p.prompt {
+            champ_bout::Prompt::TulTotalDiffersFromDevice {
+                side,
+                device: 95,
+                computed: 100,
+                ..
+            } => side,
+            ref other => panic!("{other:?}"),
+        })
+        .collect();
+    assert_eq!(sides, [Side::Red, Side::Blue]);
     // Shown, deciding nothing: the bout stays on the board.
     assert!(mat.session.on_board().is_some());
-    mat.cmd(MatCommand::DismissPrompt(prompts[0].id)).unwrap();
+    for prompt in &prompts {
+        mat.cmd(MatCommand::DismissPrompt(prompt.id)).unwrap();
+    }
     assert!(mat.session.prompts().is_empty());
     mat.frame(result);
     assert!(mat.session.prompts().is_empty());
