@@ -76,7 +76,7 @@ export type Prompt =
   | { ResultDiffersFromDevice: { device: Votes; computed: Votes } }
   | { TrueScoreBelowZero: { side: Side; judge: JudgeId; true_points: number } }
   | { TeamTallyDiffersFromDevice: { device: TeamTally; computed: TeamTally } }
-  | { TulTotalDiffersFromDevice: { judge: JudgeId; device: number; computed: number } }
+  | { TulTotalDiffersFromDevice: { side: Side; judge: JudgeId; device: number; computed: number } }
   /** A traditional attempt held for the operator: the votes give it to `winner`, but the run may be Red's again. */
   | { TraditionalWinnerHeld: { winner: Side } };
 
@@ -106,6 +106,7 @@ export type LinkLine =
 
 export interface DamagedJournal {
   kept: string;
+  /** `0` for a journal that was not there at all: `kept` is where it was looked for. */
   lost_from: number | null;
 }
 

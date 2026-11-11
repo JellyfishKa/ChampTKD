@@ -2,6 +2,7 @@ import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { initI18n } from "../../i18n";
 import type { MatCommand, OperatorView, Prompt } from "../../lib/view";
 import { OperatorPanels } from "../OperatorScreen";
+import { namesOf } from "../BoutPanel";
 import selectedJson from "../../fixtures/operator-selected.json";
 import confirmJson from "../../fixtures/operator-confirm.json";
 import nextBoutJson from "../../fixtures/operator-next-bout.json";
@@ -222,14 +223,40 @@ test("a_traditional_winner_held_is_chosen_by_hand", async () => {
   expect(send).toHaveBeenLastCalledWith({ ConfirmResult: { winner: "Red", by: "Votes" } });
 });
 
-test("a_tul_total_prompt_names_the_judge_and_no_side", () => {
-  renderPanels(withPrompt(tul, { TulTotalDiffersFromDevice: { judge: 2, device: 64, computed: 63 } }));
-  const prompt = screen.getByTestId("prompt");
-  expect(prompt).toHaveTextContent("у судьи II");
-  expect(prompt).toHaveTextContent("6.4");
-  expect(prompt).toHaveTextContent("6.3");
-  expect(prompt).not.toHaveTextContent("Красн");
-  expect(prompt).not.toHaveTextContent("Син");
+test("a_tul_total_prompt_names_the_judge_and_the_side", () => {
+  const names = namesOf(tul.bout!.board)!;
+  const sideName = (side: "Red" | "Blue") => names[side];
+  for (const side of ["Red", "Blue"] as const) {
+    const { unmount } = render(
+      <OperatorPanels
+        view={withPrompt(tul, { TulTotalDiffersFromDevice: { side, judge: 2, device: 64, computed: 63 } })}
+        send={vi.fn()}
+      />,
+    );
+    const prompt = screen.getByTestId("prompt");
+    expect(prompt).toHaveTextContent("у судьи II");
+    expect(prompt).toHaveTextContent(sideName(side));
+    expect(prompt).not.toHaveTextContent(sideName(side === "Red" ? "Blue" : "Red"));
+    expect(prompt).toHaveTextContent("6.4");
+    expect(prompt).toHaveTextContent("6.3");
+    unmount();
+  }
+});
+
+test("a_missing_journal_on_resume_is_told_as_not_found", () => {
+  const resumed = (damaged: { kept: string; lost_from: number | null } | null): OperatorView => ({
+    ...restarted,
+    banner: { Resumed: { damaged } },
+  });
+  const { unmount } = render(<OperatorPanels view={resumed({ kept: "C:/j/1.journal", lost_from: 0 })} send={vi.fn()} />);
+  const banner = screen.getByTestId("banner");
+  expect(banner).toHaveTextContent("Журнал боя не найден");
+  expect(banner).toHaveTextContent("проверьте");
+  expect(banner).not.toHaveTextContent("сохранён отдельно");
+  unmount();
+  // A journal whose end did not read is kept apart, as before.
+  render(<OperatorPanels view={resumed({ kept: "C:/j/1.damaged", lost_from: 12 })} send={vi.fn()} />);
+  expect(screen.getByTestId("banner")).toHaveTextContent("сохранён отдельно: C:/j/1.damaged");
 });
 
 test("link_lost_banner_keeps_the_bout_visible", () => {

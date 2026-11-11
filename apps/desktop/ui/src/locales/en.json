@@ -398,7 +398,7 @@
         "tally": "The device's match score differs from the journal",
         "tallyText": "Device: {{device}}. Journal: {{computed}}. The bracket gets the journal's count.",
         "tallyLine": "red {{red}}, blue {{blue}}, draws {{draws}}",
-        "tulTotal": "Judge {{judge}}'s tul total differs from the device",
+        "tulTotal": "Judge {{judge}}'s tul total for {{name}} differs from the device",
         "tulTotalText": "The device showed {{device}}, the marks give {{computed}}. The bracket gets the sum of the marks.",
         "held": "Mark the winner by hand",
         "heldText": "The votes give it to {{name}}, but the program cannot tell whose the second run was. Check with the judges and mark the winner.",
@@ -469,7 +469,8 @@
       "Resumed": {
         "title": "The program was restarted",
         "text": "The bout goes on from where it was, by its journal.",
-        "damaged": "The bout goes on from where it was, by its journal. The end of the old journal could not be read; it is kept apart: {{kept}}."
+        "damaged": "The bout goes on from where it was, by its journal. The end of the old journal could not be read; it is kept apart: {{kept}}.",
+        "missing": "The bout's journal was not found. The score is taken from the device: check it against the judges' records before going on."
       },
       "JournalDamaged": {
         "title": "The bout's journal file was damaged",

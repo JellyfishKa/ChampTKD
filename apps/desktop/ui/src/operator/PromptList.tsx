@@ -58,10 +58,10 @@ function promptWords(prompt: Prompt, names: Names | null, t: TFunction): { title
     };
   }
   if ("TulTotalDiffersFromDevice" in prompt) {
-    // A judge's sum of a tul: no side, as the device's frame has none.
-    const { judge, device, computed } = prompt.TulTotalDiffersFromDevice;
+    // A judge's sum of a tul for one side.
+    const { side, judge, device, computed } = prompt.TulTotalDiffersFromDevice;
     return {
-      title: t("operator.bout.prompt.tulTotal", { judge: roman(judge) }),
+      title: t("operator.bout.prompt.tulTotal", { judge: roman(judge), name: name(side) }),
       text: t("operator.bout.prompt.tulTotalText", { device: tenths(device), computed: tenths(computed) }),
     };
   }
