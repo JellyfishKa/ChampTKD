@@ -147,8 +147,11 @@ struct AttemptMemory {
     vote_tied: bool,
     /// When `run_clock` last went up.
     clock_moved_at: u64,
-    /// The all-zero board at 0:00 came since the last board with something on it.
-    passed_zero_board: bool,
+    /// When the all-zero board at 0:00 came, if it came since the last board with something on it.
+    /// A stop is straight from the running clock if this board came within the window: the cards
+    /// frame after it can come 2.0 s after the last rise when the press is late in the second
+    /// (05-trad 250.5), as `rules::ends_a_run` reads the frame before the zero board.
+    passed_zero_board: Option<u64>,
     /// The cards of the last traditional board with something on it.
     last_cards: Option<TulCards>,
     /// How a stop shows; `TRADITIONAL_STOP_SHAPE`, kept here so that a test can read the other.
@@ -171,7 +174,7 @@ impl Default for AttemptMemory {
             valid_runs: 0,
             vote_tied: false,
             clock_moved_at: 0,
-            passed_zero_board: false,
+            passed_zero_board: None,
             last_cards: None,
             stop_shape: TRADITIONAL_STOP_SHAPE,
         }
@@ -293,7 +296,9 @@ impl AttemptMemory {
         };
         if both(0) {
             self.tied |= self.board_seen && timer != ClockTime::ZERO;
-            self.passed_zero_board |= timer == ClockTime::ZERO;
+            if timer == ClockTime::ZERO && self.passed_zero_board.is_none() {
+                self.passed_zero_board = Some(at_ms);
+            }
             return;
         }
         let fresh_board = both(TRADITIONAL_START) && timer == ClockTime::ZERO;
@@ -336,7 +341,7 @@ impl AttemptMemory {
         }
         self.board_seen = true;
         self.last_cards = Some(cards);
-        self.passed_zero_board = false;
+        self.passed_zero_board = None;
     }
 
     /// The clock dropped below the run going on, so that run is over. It ended, and counts when it went
@@ -347,10 +352,13 @@ impl AttemptMemory {
         if self.run_clock == 0 || seconds >= self.run_clock {
             return false;
         }
-        let straight = at_ms.saturating_sub(self.clock_moved_at) < TRADITIONAL_BLINK_WINDOW_MS;
+        let straight =
+            |at: u64| at.saturating_sub(self.clock_moved_at) < TRADITIONAL_BLINK_WINDOW_MS;
         let ended = match self.stop_shape {
-            TraditionalStopShape::ClockToZero => seconds == 0 && straight && self.passed_zero_board,
-            TraditionalStopShape::KeepsSeconds => !straight,
+            TraditionalStopShape::ClockToZero => {
+                seconds == 0 && self.passed_zero_board.is_some_and(straight)
+            }
+            TraditionalStopShape::KeepsSeconds => !straight(at_ms),
         };
         let counted = ended && time_is_valid(self.run_clock);
         if counted {
@@ -2755,6 +2763,42 @@ mod tests {
         tied(&mut f);
         f.t.expect_mode(Mode::TraditionalSparring);
         assert!(!f.t.bout_in_progress());
+    }
+
+    #[test]
+    fn a_stop_pressed_late_in_the_second_ends_the_run() {
+        // 05-trad 250.5: the press comes late in the second, the zero board 1.1 s after the last rise
+        // and the cards frame 2.0 s after it.
+        let fresh = trad(0, 100, 100, [0, 0, 0]);
+        let one_down = [98, 100, 100, 100, 100];
+        let late_run = |f: &mut Feed| {
+            let at = |seconds| {
+                let mut x = trad(seconds, 100, 100, [0, 4, 1]);
+                x.a.cells = one_down;
+                x
+            };
+            // Two frames a second with the running bit blinking; the clock rises on the first.
+            for seconds in 1..=65 {
+                f.frame(running(at(seconds), 2), 500)
+                    .frame(at(seconds), 500);
+            }
+            f.frame(trad(0, 0, 0, [0, 4, 1]), 600).frame(at(0), 900);
+        };
+        let mut f = Feed::new();
+        f.frame(fresh, 0);
+        late_run(&mut f);
+        late_run(&mut f);
+        f.tick(5000);
+        let setup = champ_bout::BoutSetup::sparring(champ_bout::ROUND_PRESETS[0])
+            .with_mode(Mode::TraditionalSparring);
+        let states: Vec<BoutState> = f.states().into_iter().cloned().collect();
+        assert!(
+            champ_bout::derive_tul(&setup, &states).another_tul_due,
+            "the rules layer reads the same frames as a tie"
+        );
+        f.frame(trad(0, 0, 0, [0, 4, 1]), 1000).frame(fresh, 112);
+        assert_eq!(f.last().round, 2, "the tie by votes reaches attempt 2");
+        assert!(f.t.bout_in_progress());
     }
 
     #[test]
