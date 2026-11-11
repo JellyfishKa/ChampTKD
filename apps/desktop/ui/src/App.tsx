@@ -49,7 +49,6 @@ export default function App() {
 
   // The mat's first view means a tournament is open, even when the shell said otherwise because
   // it was still opening the last one; and the mat is back when it could not be opened.
-
   useEffect(() => {
     if (hall) return;
     let active = true;
