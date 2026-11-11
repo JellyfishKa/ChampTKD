@@ -29,7 +29,7 @@ use tauri::{AppHandle, Emitter};
 use crate::board_window::{BOARD_LABEL, MAIN_LABEL};
 use crate::commands::sanitize_ui_message;
 use crate::equipment::SharedEquipment;
-use crate::sound::SoundPlayer;
+use crate::sound::SoundSlot;
 
 pub const OPERATOR_EVENT: &str = "mat-operator";
 pub const BOARD_EVENT: &str = "mat-board";
@@ -308,7 +308,8 @@ pub struct MatUnavailable {
 /// operator. Nothing here waits.
 pub struct ShellSink {
     app: AppHandle,
-    sound: Arc<SoundPlayer>,
+    /// Empty until the player has started: the mat does not wait for it.
+    sound: SoundSlot,
     fault: LastFault,
     equipment: SharedEquipment,
     /// The last reason the mat could not be opened, so the log gets it once and not every try.
@@ -348,7 +349,9 @@ impl ViewSink for ShellSink {
         }
     }
     fn sound(&self, c: SoundCue) {
-        self.sound.play(c);
+        if let Some(player) = self.sound.get() {
+            player.play(c);
+        }
     }
     fn panicked(&self, text: &str) {
         let text = sanitize_ui_message(text);
@@ -422,7 +425,7 @@ pub struct OpenMat {
 impl OpenMat {
     pub(crate) fn open(
         app: AppHandle,
-        sound: Arc<SoundPlayer>,
+        sound: SoundSlot,
         place: MatPlace,
         ports: SelectedPorts,
         equipment: SharedEquipment,

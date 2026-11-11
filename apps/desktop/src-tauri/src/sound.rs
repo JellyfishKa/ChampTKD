@@ -5,10 +5,19 @@
 
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{channel, Sender};
+use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
+use std::sync::{Arc, OnceLock};
+use std::time::Duration;
 
 use champ_bout::SoundCue;
-use rodio::{Decoder, DeviceSinkBuilder, Player};
+use rodio::{Decoder, DeviceSinkBuilder, MixerDeviceSink, Player};
+
+/// The longest the player waits for the audio output to open. A hung driver must not hold the
+/// startup: past this the program goes on silent and says so in the log.
+pub const OPEN_WAIT: Duration = Duration::from_secs(3);
+
+/// The player once it has started, shared with the mat: cues before that are not played.
+pub type SoundSlot = Arc<OnceLock<Arc<SoundPlayer>>>;
 
 /// File name of the cue's sound, in the bundle and in the overrides directory.
 /// `Silence` has no sound and gets an empty name.
@@ -70,14 +79,27 @@ pub struct SoundPlayer {
 }
 
 impl SoundPlayer {
-    /// Never fails: with no output device it logs once and stays silent.
+    /// Never fails: with no output device, or one that does not answer within `OPEN_WAIT`, it
+    /// logs once and stays silent.
     pub fn start(overrides_dir: PathBuf) -> SoundPlayer {
+        SoundPlayer::start_with(
+            overrides_dir,
+            || DeviceSinkBuilder::open_default_sink().map_err(|e| e.to_string()),
+            OPEN_WAIT,
+        )
+    }
+
+    fn start_with(
+        overrides_dir: PathBuf,
+        open: impl FnOnce() -> Result<MixerDeviceSink, String> + Send + 'static,
+        wait: Duration,
+    ) -> SoundPlayer {
         let (tx, rx) = channel::<SoundCue>();
         let (ready_tx, ready_rx) = channel::<bool>();
         let spawned = std::thread::Builder::new()
             .name("sound".into())
             .spawn(move || {
-                let mut sink = match DeviceSinkBuilder::open_default_sink() {
+                let mut sink = match open() {
                     Ok(sink) => sink,
                     Err(e) => {
                         tracing::warn!("no audio output, sounds stay silent: {e}");
@@ -102,7 +124,23 @@ impl SoundPlayer {
                     current = Some(player);
                 }
             });
-        let available = spawned.is_ok() && ready_rx.recv().unwrap_or(false);
+        let available = match spawned {
+            Err(e) => {
+                tracing::warn!("cannot start the sound thread, sounds stay silent: {e}");
+                false
+            }
+            Ok(_) => match ready_rx.recv_timeout(wait) {
+                Ok(ready) => ready,
+                Err(RecvTimeoutError::Timeout) => {
+                    tracing::warn!(
+                        "the audio output did not answer in {} ms, sounds stay silent",
+                        wait.as_millis()
+                    );
+                    false
+                }
+                Err(RecvTimeoutError::Disconnected) => false,
+            },
+        };
         SoundPlayer { tx, available }
     }
 
@@ -173,6 +211,37 @@ mod tests {
         let own = bundled(SoundCue::TulA).unwrap().to_vec();
         std::fs::write(dir.path().join(sound_file_name(SoundCue::Stop)), &own).unwrap();
         assert_eq!(load(SoundCue::Stop, dir.path()).unwrap(), own);
+    }
+
+    #[test]
+    fn an_audio_output_that_never_answers_leaves_the_player_silent() {
+        let dir = tempfile::tempdir().unwrap();
+        let began = std::time::Instant::now();
+        let player = SoundPlayer::start_with(
+            dir.path().to_path_buf(),
+            || -> Result<MixerDeviceSink, String> {
+                // A hung audio driver: opening never returns.
+                loop {
+                    std::thread::park();
+                }
+            },
+            Duration::from_millis(200),
+        );
+        assert!(began.elapsed() < Duration::from_secs(2));
+        assert!(!player.available());
+        // Must not block or panic.
+        player.play(SoundCue::Stop);
+    }
+
+    #[test]
+    fn an_audio_output_that_fails_leaves_the_player_silent() {
+        let dir = tempfile::tempdir().unwrap();
+        let player = SoundPlayer::start_with(
+            dir.path().to_path_buf(),
+            || -> Result<MixerDeviceSink, String> { Err("no device".into()) },
+            OPEN_WAIT,
+        );
+        assert!(!player.available());
     }
 
     #[test]

@@ -3,7 +3,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use champ_bout::{DeviceKind, JudgeId, SoundCue};
@@ -19,7 +19,7 @@ use crate::equipment::{EquipmentStatus, PortInventory, PresentedBoard, SharedEqu
 use crate::mat::{self, CommandError, MatPlace, OpenMat, StartupNotice};
 use crate::paths;
 use crate::settings::{self, Language, Settings};
-use crate::sound::SoundPlayer;
+use crate::sound::{SoundPlayer, SoundSlot};
 
 /// Longest UI-supplied log message, in characters.
 pub const UI_LOG_MAX_CHARS: usize = 2000;
@@ -61,7 +61,8 @@ pub struct AppState {
     mat: Mutex<Option<OpenMat>>,
     /// Why the last tournament was not opened at startup.
     notice: Mutex<Option<StartupNotice>>,
-    sound: OnceLock<Arc<SoundPlayer>>,
+    /// Started after the last tournament is opened: the mat never waits on the audio output.
+    sound: SoundSlot,
     board: Arc<BoardControl>,
     equipment: SharedEquipment,
     /// The port or test picture cannot be changed in the middle of a mat command.
@@ -104,16 +105,15 @@ impl AppState {
             settings: Mutex::new(settings),
             mat: Mutex::new(None),
             notice: Mutex::new(None),
-            sound: OnceLock::new(),
+            sound: SoundSlot::default(),
             started: (Mutex::new(false), Condvar::new()),
             asking_to_close: AtomicBool::new(false),
         }
     }
 
-    /// The startup's work: the sound player, then the last tournament when it can be opened.
-    /// Not on the main thread.
+    /// The startup's work: the last tournament when it can be opened, then the sound player,
+    /// which may wait on the audio output (`sound::OPEN_WAIT`). Not on the main thread.
     pub fn start(&self, app: AppHandle) {
-        self.start_sound();
         if let Some(db) = self.current().last_tournament {
             match mat::probe(&db) {
                 Ok(()) => self.open_in(&mut lock(&self.mat), app.clone(), db),
@@ -126,6 +126,7 @@ impl AppState {
         if let Err(e) = app.emit_to(MAIN_LABEL, STATUS_EVENT, ()) {
             tracing::warn!("the start screen was not told the startup is done: {e}");
         }
+        self.start_sound();
     }
 
     /// Waits a while for `start`, so a window that has just loaded does not take a tournament
@@ -189,8 +190,8 @@ impl AppState {
         self.sound.get().cloned()
     }
 
-    /// The player, started on first use. Opening the audio device may take a while: never call
-    /// this on the main thread.
+    /// The player, started on first use. Opening the audio device may take up to
+    /// `sound::OPEN_WAIT`: never call this on the main thread nor under the mat's lock.
     pub fn start_sound(&self) -> Arc<SoundPlayer> {
         self.sound
             .get_or_init(|| Arc::new(SoundPlayer::start(paths::sounds_dir(&self.dir))))
@@ -215,7 +216,6 @@ impl AppState {
             device: self.current().device,
             db,
         };
-        let sound = self.start_sound();
         // The old mat goes first: it holds the box's port.
         drop(slot.take());
         {
@@ -226,7 +226,7 @@ impl AppState {
         }
         *slot = Some(OpenMat::open(
             app,
-            sound,
+            self.sound.clone(),
             place,
             self.ports.clone(),
             self.equipment.clone(),
