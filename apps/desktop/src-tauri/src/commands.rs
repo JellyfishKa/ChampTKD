@@ -15,7 +15,7 @@ use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager};
 
 use crate::board_window::{self, BoardControl, MonitorInfo, BOARD_LABEL, MAIN_LABEL};
-use crate::equipment::{EquipmentStatus, PortInventory, PresentedBoard, SharedEquipment};
+use crate::equipment::{self, EquipmentStatus, PortInventory, PresentedBoard, SharedEquipment};
 use crate::mat::{self, CommandError, MatPlace, OpenMat, StartupNotice};
 use crate::paths;
 use crate::settings::{self, BoardSettings, Language, Settings};
@@ -225,7 +225,7 @@ impl AppState {
         // The old mat goes first: it holds the box's port.
         drop(slot.take());
         {
-            let mut equipment = lock(&self.equipment);
+            let mut equipment = equipment::lock(&self.equipment);
             if equipment.opening_mat() {
                 mat::emit_board(&app, equipment.presentation());
             }
@@ -391,12 +391,12 @@ pub fn mat_command(
             )
         )
     {
-        lock(&state.equipment).stop_probe();
+        equipment::lock(&state.equipment).stop_probe();
     }
     handle.command(cmd)?;
     if placing_bout {
         // The command may return before the coalesced operator event is sent.
-        let mut equipment = lock(&state.equipment);
+        let mut equipment = equipment::lock(&state.equipment);
         if equipment.set_bout_on_board(true) {
             mat::emit_board(&app, equipment.presentation());
         }
@@ -437,7 +437,7 @@ pub fn get_bout_protocol(
 
 #[tauri::command(async)]
 pub fn get_board_view(state: tauri::State<AppState>) -> Result<PresentedBoard, String> {
-    lock(&state.equipment)
+    equipment::lock(&state.equipment)
         .presentation()
         .ok_or_else(|| "the mat is not open yet".to_string())
 }
@@ -492,14 +492,14 @@ pub fn equipment_status(app: AppHandle, state: tauri::State<AppState>) -> Equipm
         // The worker query sees commands that completed without a new operator view yet.
         let _action = lock(&state.mat_actions);
         let mat = lock(&state.mat);
-        let may_probe = lock(&state.equipment).may_probe();
+        let may_probe = equipment::lock(&state.equipment).may_probe();
         let idle = may_probe
             && mat.as_ref().is_none_or(|open| {
                 open.handle()
                     .and_then(|handle| handle.idle_without_hardware().ok())
                     .unwrap_or(false)
             });
-        let mut equipment = lock(&state.equipment);
+        let mut equipment = equipment::lock(&state.equipment);
         let link = equipment.input_link(&state.ports, idle);
         (
             link,
@@ -532,7 +532,7 @@ pub fn set_equipment_picture(
     on: bool,
 ) -> Result<(), CommandError> {
     let _action = lock(&state.mat_actions);
-    let mut equipment = lock(&state.equipment);
+    let mut equipment = equipment::lock(&state.equipment);
     equipment.set_picture(on)?;
     mat::emit_board(&app, equipment.presentation());
     Ok(())
@@ -546,7 +546,7 @@ pub fn simulate_handset(
     judge: JudgeId,
 ) -> Result<(), CommandError> {
     let _action = lock(&state.mat_actions);
-    let mut equipment = lock(&state.equipment);
+    let mut equipment = equipment::lock(&state.equipment);
     equipment.simulate(judge)?;
     mat::emit_board(&app, equipment.presentation());
     Ok(())
@@ -559,7 +559,7 @@ pub fn set_port_override(
 ) -> Result<(), CommandError> {
     let available = port.as_ref().is_none_or(|name| port_names().contains(name));
     let _action = lock(&state.mat_actions);
-    lock(&state.equipment).require_idle()?;
+    equipment::lock(&state.equipment).require_idle()?;
     if state.current().port_override != port {
         if !available {
             return Err(CommandError::new(
@@ -573,7 +573,7 @@ pub fn set_port_override(
         state.ports.select(port);
     }
     // Retrying the saved selection still reopens the reader.
-    lock(&state.equipment).stop_probe();
+    equipment::lock(&state.equipment).stop_probe();
     let hardware = state.mat_handle().ok().filter(|handle| {
         handle
             .operator_view()
@@ -590,7 +590,7 @@ pub fn set_port_override(
 #[tauri::command(async)]
 pub fn finish_equipment_check(app: AppHandle, state: tauri::State<AppState>) {
     let _action = lock(&state.mat_actions);
-    let mut equipment = lock(&state.equipment);
+    let mut equipment = equipment::lock(&state.equipment);
     equipment.stop_probe();
     if equipment.has_picture() {
         // Turning off a picture is also safe after a bout starts.

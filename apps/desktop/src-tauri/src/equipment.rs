@@ -1,6 +1,7 @@
 //! Diagnostics have their own output to the hall window and never send commands to a mat session.
 
-use std::sync::{Arc, Mutex};
+use std::ops::{Deref, DerefMut};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use champ_bout::{BoutState, DeviceEvent, JudgeId, JudgingDevice, LinkEvent, JUDGE_COUNT};
@@ -114,6 +115,39 @@ impl PortInventory {
 
 pub(crate) type SharedEquipment = Arc<Mutex<EquipmentState>>;
 
+/// The equipment under its lock. A reader stopped meanwhile is closed once the lock is released,
+/// still before the caller's statement ends: closing joins its thread, and the mat's worker must
+/// not wait on that for the lock.
+pub(crate) struct EquipmentGuard<'a>(Option<MutexGuard<'a, EquipmentState>>);
+
+pub(crate) fn lock(shared: &SharedEquipment) -> EquipmentGuard<'_> {
+    EquipmentGuard(Some(shared.lock().unwrap_or_else(PoisonError::into_inner)))
+}
+
+impl Deref for EquipmentGuard<'_> {
+    type Target = EquipmentState;
+    fn deref(&self) -> &EquipmentState {
+        self.0.as_ref().expect("held until dropped")
+    }
+}
+
+impl DerefMut for EquipmentGuard<'_> {
+    fn deref_mut(&mut self) -> &mut EquipmentState {
+        self.0.as_mut().expect("held until dropped")
+    }
+}
+
+impl Drop for EquipmentGuard<'_> {
+    fn drop(&mut self) {
+        let stopped = self
+            .0
+            .as_mut()
+            .map(|state| std::mem::take(&mut state.stopped));
+        drop(self.0.take());
+        drop(stopped);
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct EquipmentState {
     bout_on_board: bool,
@@ -123,6 +157,8 @@ pub(crate) struct EquipmentState {
     hardware_link: Option<LinkLine>,
     /// An input-only reader while no mat needs the port or has a bout on the board.
     probe: Option<RachokDevice>,
+    /// Readers stopped under the lock, closed once it is released (`EquipmentGuard`).
+    stopped: Vec<RachokDevice>,
 }
 
 impl EquipmentState {
@@ -227,8 +263,10 @@ impl EquipmentState {
         self.lamps.active_at(Instant::now())
     }
 
+    /// The reader is closed when the lock is released, not here.
     pub(crate) fn stop_probe(&mut self) {
-        if self.probe.take().is_some() {
+        if let Some(probe) = self.probe.take() {
+            self.stopped.push(probe);
             self.lamps = JudgeLamps::default();
         }
     }
@@ -259,7 +297,8 @@ mod tests {
     use std::io;
     use std::sync::mpsc::{self, Sender};
 
-    struct ProbePort(Sender<&'static str>);
+    /// Tells when it is opened and closed; with the equipment, whether its lock was free then.
+    struct ProbePort(Sender<&'static str>, Option<SharedEquipment>);
 
     impl Port for ProbePort {
         fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
@@ -274,11 +313,16 @@ mod tests {
 
     impl Drop for ProbePort {
         fn drop(&mut self) {
-            let _ = self.0.send("closed");
+            let held = self.1.as_ref().is_some_and(|e| e.try_lock().is_err());
+            let _ = self.0.send(if held {
+                "closed under the lock"
+            } else {
+                "closed"
+            });
         }
     }
 
-    struct ProbePorts(Sender<&'static str>);
+    struct ProbePorts(Sender<&'static str>, Option<SharedEquipment>);
 
     impl Ports for ProbePorts {
         fn candidates(&self) -> Vec<String> {
@@ -287,26 +331,46 @@ mod tests {
 
         fn open(&self, _: &str) -> io::Result<Box<dyn Port>> {
             self.0.send("opened").unwrap();
-            Ok(Box::new(ProbePort(self.0.clone())))
+            Ok(Box::new(ProbePort(self.0.clone(), self.1.clone())))
         }
     }
 
-    #[test]
-    fn the_mat_releases_the_diagnostic_port_before_claiming_hardware() {
+    /// The equipment with a diagnostic reader listening on its port.
+    fn probing(watch_lock: bool) -> (SharedEquipment, mpsc::Receiver<&'static str>) {
         let (events, observed) = mpsc::channel();
-        let mut equipment = EquipmentState {
-            probe: Some(RachokDevice::start_with(Box::new(ProbePorts(events)), None)),
-            ..EquipmentState::default()
-        };
+        let shared = SharedEquipment::default();
+        let watched = watch_lock.then(|| shared.clone());
+        lock(&shared).probe = Some(RachokDevice::start_with(
+            Box::new(ProbePorts(events, watched)),
+            None,
+        ));
         assert_eq!(
             observed.recv_timeout(Duration::from_secs(2)).unwrap(),
             "opened"
         );
+        (shared, observed)
+    }
 
-        equipment.claim_hardware();
+    #[test]
+    fn the_mat_releases_the_diagnostic_port_before_claiming_hardware() {
+        let (shared, observed) = probing(false);
+        lock(&shared).claim_hardware();
         assert_eq!(observed.try_recv().unwrap(), "closed");
+        let equipment = lock(&shared);
         assert_eq!(equipment.hardware_link(), Some(LinkLine::Searching));
         assert!(equipment.probe.is_none());
+    }
+
+    #[test]
+    fn a_stopped_reader_is_closed_after_the_lock_is_released() {
+        let (shared, observed) = probing(true);
+        lock(&shared).stop_probe();
+        assert_eq!(observed.try_recv().unwrap(), "closed");
+
+        let (shared, observed) = probing(true);
+        // No test picture was on the board.
+        assert!(!lock(&shared).set_bout_on_board(true));
+        assert_eq!(observed.try_recv().unwrap(), "closed");
     }
 
     #[test]

@@ -28,7 +28,7 @@ use tauri::{AppHandle, Emitter};
 
 use crate::board_window::{BOARD_LABEL, MAIN_LABEL};
 use crate::commands::sanitize_ui_message;
-use crate::equipment::SharedEquipment;
+use crate::equipment::{self, SharedEquipment};
 use crate::sound::SoundSlot;
 
 pub const OPERATOR_EVENT: &str = "mat-operator";
@@ -59,10 +59,7 @@ impl JudgingDevice for Rachok {
     fn poll(&mut self) -> Option<DeviceEvent> {
         let event = self.device.poll();
         // An open but silent port updates the adapter's link status without producing a frame.
-        self.equipment
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .observe_hardware(self.link_line(), event.as_ref());
+        equipment::lock(&self.equipment).observe_hardware(self.link_line(), event.as_ref());
         event
     }
 }
@@ -87,10 +84,7 @@ pub fn link_line(status: LinkStatus) -> LinkLine {
 fn rachok_factory(ports: SelectedPorts, equipment: SharedEquipment) -> HardwareFactory {
     Box::new(
         move |journal: Option<&Journal>| -> Box<dyn HardwareDevice> {
-            equipment
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .claim_hardware();
+            equipment::lock(&equipment).claim_hardware();
             let ports = Box::new(ports.clone());
             let device = match journal {
                 Some(journal) => RachokDevice::resume_from(ports, journal),
@@ -323,10 +317,7 @@ impl ViewSink for ShellSink {
             .lock()
             .unwrap_or_else(PoisonError::into_inner) = None;
         {
-            let mut equipment = self
-                .equipment
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
+            let mut equipment = equipment::lock(&self.equipment);
             if v.device.kind != DeviceKind::Hardware {
                 equipment.release_hardware();
             }
@@ -339,10 +330,7 @@ impl ViewSink for ShellSink {
         }
     }
     fn board(&self, v: &BoardView) {
-        let mut equipment = self
-            .equipment
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
+        let mut equipment = equipment::lock(&self.equipment);
         equipment.set_live_board(v);
         if !equipment.has_picture() {
             emit_board(&self.app, v);
@@ -357,10 +345,7 @@ impl ViewSink for ShellSink {
         let text = sanitize_ui_message(text);
         tracing::error!("the mat stopped on a fault and is opened again from its journal: {text}");
         {
-            let mut equipment = self
-                .equipment
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
+            let mut equipment = equipment::lock(&self.equipment);
             equipment.release_hardware();
             if equipment.set_bout_on_board(true) {
                 emit_board(&self.app, equipment.presentation());
