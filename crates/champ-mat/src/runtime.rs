@@ -195,7 +195,7 @@ struct Worker {
 /// One call into the sink; its panic is logged and goes no further.
 fn tell(sink: &dyn ViewSink, what: &str, call: impl FnOnce(&dyn ViewSink)) {
     if let Err(payload) = catch_unwind(AssertUnwindSafe(|| call(sink))) {
-        eprintln!(
+        tracing::warn!(
             "the screens' {what} was lost to a panic: {}",
             panic_text(payload.as_ref())
         );
@@ -256,13 +256,15 @@ impl Worker {
             }
             Ok(Err(e)) => {
                 let text = e.to_string();
-                eprintln!("the mat could not be opened, next try in {FACTORY_RETRY_MS} ms: {text}");
+                tracing::warn!(
+                    "the mat could not be opened, next try in {FACTORY_RETRY_MS} ms: {text}"
+                );
                 tell(self.sink.as_ref(), "notice", |s| s.unavailable(&text));
                 self.retry_later();
             }
             Err(payload) => {
                 let text = panic_text(payload.as_ref());
-                eprintln!(
+                tracing::warn!(
                     "the mat panicked while opening, next try in {FACTORY_RETRY_MS} ms: {text}"
                 );
                 tell(self.sink.as_ref(), "notice", |s| s.panicked(&text));
@@ -366,7 +368,7 @@ impl Worker {
     /// that a fault that comes back at once never reopens the store, journal and port in a loop.
     fn crashed(&mut self, payload: &(dyn std::any::Any + Send)) {
         let text = panic_text(payload);
-        eprintln!("the mat stopped on a panic and is opened again from its journal: {text}");
+        tracing::error!("the mat stopped on a panic and is opened again from its journal: {text}");
         tell(self.sink.as_ref(), "notice", |s| s.panicked(&text));
         let session = self.session.take();
         // A session that panics while it is dropped is gone all the same.

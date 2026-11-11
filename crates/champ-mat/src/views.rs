@@ -1927,7 +1927,7 @@ fn read_for_protocol(path: &std::path::Path) -> (Option<Journal>, ProtocolStatus
             return (None, ProtocolStatus::Missing)
         }
         Err(e) => {
-            eprintln!("the journal {} could not be read: {e}", path.display());
+            tracing::warn!("the journal {} could not be read: {e}", path.display());
             return (None, ProtocolStatus::Unreadable);
         }
     };

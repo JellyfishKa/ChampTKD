@@ -606,7 +606,7 @@ impl MatSession {
         match ViewData::load(&self.store) {
             Ok(data) => self.view_data = data,
             Err(e) => {
-                eprintln!("the screens keep their last data: the store could not be read: {e}")
+                tracing::warn!("the screens keep their last data: the store could not be read: {e}")
             }
         }
     }
@@ -1207,7 +1207,7 @@ impl MatSession {
         for row in recovery::cancelled_journals(&outbox) {
             let path = self.journal_path_of(row);
             if let Err(e) = recovery::complete_cancellation(&path, now) {
-                eprintln!(
+                tracing::warn!(
                     "the journal {} lacks its cancellation and cannot be written now: {e}",
                     path.display()
                 );
@@ -1221,7 +1221,7 @@ impl MatSession {
             let Err((journal, e)) = recovery::complete_confirmation(&path, outcome, now) else {
                 continue;
             };
-            eprintln!(
+            tracing::warn!(
                 "the journal {} lacks its confirmation and cannot be written now: {e}",
                 path.display()
             );
