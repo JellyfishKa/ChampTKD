@@ -8,6 +8,7 @@ vi.mock("../api");
 beforeEach(() => {
   vi.clearAllMocks();
   vi.mocked(api.getSettings).mockResolvedValue({ schema: 1, language: "en" } as api.Settings);
+  vi.mocked(api.getBoardSettings).mockResolvedValue({ language: "en", animations: true });
   vi.mocked(api.appVersion).mockResolvedValue("0.1.0");
   vi.mocked(api.tournamentOpen).mockResolvedValue({ open: true, notice: null, trainingExists: false });
   vi.mocked(api.onMatPanic).mockResolvedValue(() => {});
@@ -15,6 +16,7 @@ beforeEach(() => {
   vi.mocked(api.onMatUnavailable).mockResolvedValue(() => {});
   vi.mocked(api.onOperatorView).mockResolvedValue(() => {});
   vi.mocked(api.onBoardView).mockResolvedValue(() => {});
+  vi.mocked(api.onBoardSettings).mockResolvedValue(() => {});
   vi.mocked(api.getBoardView).mockReturnValue(new Promise(() => {}));
   vi.mocked(api.getEquipmentStatus).mockReturnValue(new Promise(() => {}));
   vi.mocked(api.finishEquipmentCheck).mockResolvedValue(undefined);

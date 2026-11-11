@@ -28,8 +28,8 @@ use tauri::{AppHandle, Emitter};
 
 use crate::board_window::{BOARD_LABEL, MAIN_LABEL};
 use crate::commands::sanitize_ui_message;
-use crate::equipment::SharedEquipment;
-use crate::sound::SoundPlayer;
+use crate::equipment::{self, SharedEquipment};
+use crate::sound::SoundSlot;
 
 pub const OPERATOR_EVENT: &str = "mat-operator";
 pub const BOARD_EVENT: &str = "mat-board";
@@ -59,10 +59,7 @@ impl JudgingDevice for Rachok {
     fn poll(&mut self) -> Option<DeviceEvent> {
         let event = self.device.poll();
         // An open but silent port updates the adapter's link status without producing a frame.
-        self.equipment
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .observe_hardware(self.link_line(), event.as_ref());
+        equipment::lock(&self.equipment).observe_hardware(self.link_line(), event.as_ref());
         event
     }
 }
@@ -87,10 +84,7 @@ pub fn link_line(status: LinkStatus) -> LinkLine {
 fn rachok_factory(ports: SelectedPorts, equipment: SharedEquipment) -> HardwareFactory {
     Box::new(
         move |journal: Option<&Journal>| -> Box<dyn HardwareDevice> {
-            equipment
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .claim_hardware();
+            equipment::lock(&equipment).claim_hardware();
             let ports = Box::new(ports.clone());
             let device = match journal {
                 Some(journal) => RachokDevice::resume_from(ports, journal),
@@ -308,7 +302,8 @@ pub struct MatUnavailable {
 /// operator. Nothing here waits.
 pub struct ShellSink {
     app: AppHandle,
-    sound: Arc<SoundPlayer>,
+    /// Empty until the player has started: the mat does not wait for it.
+    sound: SoundSlot,
     fault: LastFault,
     equipment: SharedEquipment,
     /// The last reason the mat could not be opened, so the log gets it once and not every try.
@@ -322,10 +317,7 @@ impl ViewSink for ShellSink {
             .lock()
             .unwrap_or_else(PoisonError::into_inner) = None;
         {
-            let mut equipment = self
-                .equipment
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
+            let mut equipment = equipment::lock(&self.equipment);
             if v.device.kind != DeviceKind::Hardware {
                 equipment.release_hardware();
             }
@@ -338,26 +330,22 @@ impl ViewSink for ShellSink {
         }
     }
     fn board(&self, v: &BoardView) {
-        let mut equipment = self
-            .equipment
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
+        let mut equipment = equipment::lock(&self.equipment);
         equipment.set_live_board(v);
         if !equipment.has_picture() {
             emit_board(&self.app, v);
         }
     }
     fn sound(&self, c: SoundCue) {
-        self.sound.play(c);
+        if let Some(player) = self.sound.get() {
+            player.play(c);
+        }
     }
     fn panicked(&self, text: &str) {
         let text = sanitize_ui_message(text);
         tracing::error!("the mat stopped on a fault and is opened again from its journal: {text}");
         {
-            let mut equipment = self
-                .equipment
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
+            let mut equipment = equipment::lock(&self.equipment);
             equipment.release_hardware();
             if equipment.set_bout_on_board(true) {
                 emit_board(&self.app, equipment.presentation());
@@ -410,6 +398,30 @@ pub fn file_stamp(db: &Path) -> Vec<Option<(SystemTime, u64)>> {
 /// The longest a dropped mat waits for a command that holds its worker.
 const DROP_WAIT_MS: u64 = 2 * champ_mat::COMMAND_TIMEOUT_MS;
 
+/// The longest the program waits at exit for the mat to close: a dropped mat waits up to
+/// `DROP_WAIT_MS` for a running command, then joins its worker.
+pub const EXIT_WAIT: Duration = Duration::from_millis(DROP_WAIT_MS + 1_000);
+
+/// Drops `value` on a thread of its own and waits for it at most `wait`; true when it is gone in
+/// time. At exit the main thread, which runs the windows, must not hang on a mat that does not
+/// close.
+pub fn drop_within<T: Send + 'static>(value: T, wait: Duration) -> bool {
+    let (done, closed) = mpsc::channel::<()>();
+    let spawned = std::thread::Builder::new()
+        .name("close-mat".into())
+        .spawn(move || {
+            drop(value);
+            let _ = done.send(());
+        });
+    match spawned {
+        Ok(_) => closed.recv_timeout(wait).is_ok(),
+        Err(e) => {
+            tracing::warn!("cannot close the mat on a thread of its own: {e}");
+            false
+        }
+    }
+}
+
 /// The mat that is open: its worker and the watch on its file. Dropped, the watch stops first,
 /// then the worker is stopped and joined, which releases the box's port.
 pub struct OpenMat {
@@ -422,7 +434,7 @@ pub struct OpenMat {
 impl OpenMat {
     pub(crate) fn open(
         app: AppHandle,
-        sound: Arc<SoundPlayer>,
+        sound: SoundSlot,
         place: MatPlace,
         ports: SelectedPorts,
         equipment: SharedEquipment,
@@ -517,6 +529,23 @@ impl Drop for OpenMat {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_value_dropped_off_the_thread_is_waited_for_a_bounded_time() {
+        struct Slow(Duration);
+        impl Drop for Slow {
+            fn drop(&mut self) {
+                std::thread::sleep(self.0);
+            }
+        }
+        assert!(drop_within(Slow(Duration::ZERO), Duration::from_secs(2)));
+        let began = Instant::now();
+        assert!(!drop_within(
+            Slow(Duration::from_secs(5)),
+            Duration::from_millis(100)
+        ));
+        assert!(began.elapsed() < Duration::from_secs(2));
+    }
 
     #[test]
     fn manual_edit_refusal_has_specific_kind() {

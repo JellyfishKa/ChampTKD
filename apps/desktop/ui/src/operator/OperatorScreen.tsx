@@ -1,4 +1,4 @@
-import { useCallback, useRef, useState } from "react";
+import { useCallback, useRef, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { isCommandError, logUiError, needsConfirmation, sendCommand } from "../api";
 import { useOperatorView } from "../lib/useView";
@@ -45,12 +45,28 @@ const TOLD: string[] = [
  */
 export const AFTER_DIALOG_MS = 400;
 
+/** What the window puts on the operator's screen, which covers it: notices on top, a bottom line. */
+export interface ScreenFrame {
+  /** The shell's word about the mat itself, over the banner. */
+  notices?: ReactNode;
+  /** The language switch and the version. */
+  footer?: ReactNode;
+}
+
 /** The operator's screen: the mat's view, kept up to date, and its commands. */
-export default function OperatorScreen() {
+export default function OperatorScreen({ notices, footer }: ScreenFrame) {
   const { t } = useTranslation();
   const { view, error } = useOperatorView();
-  if (!view) return <div className="op-screen op-no-view">{error ? t("operator.noView") : ""}</div>;
-  return <OperatorPanels view={view} send={sendCommand} />;
+  if (!view) {
+    return (
+      <div className="op-screen">
+        <div className="op-notices">{notices}</div>
+        <div className="op-no-view">{error ? t("operator.noView") : ""}</div>
+        <div className="op-footer">{footer}</div>
+      </div>
+    );
+  }
+  return <OperatorPanels view={view} send={sendCommand} notices={notices} footer={footer} />;
 }
 
 /**
@@ -59,7 +75,7 @@ export default function OperatorScreen() {
  * then sent again with the confirmation. One command at a time: clicks while one is on its way
  * do nothing.
  */
-export function OperatorPanels({ view, send }: { view: OperatorView; send: Send }) {
+export function OperatorPanels({ view, send, notices, footer }: { view: OperatorView; send: Send } & ScreenFrame) {
   const { t } = useTranslation();
   const stageText = useStageText();
   const [asking, setAsking] = useState<MatCommand | null>(null);
@@ -73,7 +89,10 @@ export function OperatorPanels({ view, send }: { view: OperatorView; send: Send 
   const dialogClosedAt = useRef(-Infinity);
 
   /** Clicks right after a dialog closed, or while a command is on its way, are dropped. */
-  const ready = () => !inFlight.current && performance.now() - dialogClosedAt.current >= AFTER_DIALOG_MS;
+  const ready = useCallback(
+    () => !inFlight.current && performance.now() - dialogClosedAt.current >= AFTER_DIALOG_MS,
+    [],
+  );
   const closeDialog = useCallback(() => {
     dialogClosedAt.current = performance.now();
     setAsking(null);
@@ -146,16 +165,24 @@ export function OperatorPanels({ view, send }: { view: OperatorView; send: Send 
       { SelectDivision: { division: r.id, confirmed: true } },
     );
   };
-  const pickBout = (cell: BracketCell) => {
-    if (!division || !ready()) return;
-    void run(
-      { SelectBout: { division: division.id, key: cell.key, confirmed: false } },
-      { SelectBout: { division: division.id, key: cell.key, confirmed: true } },
-    );
-  };
-  const openDetails = (cell: BracketCell) => {
-    if (ready()) setDetailsKey(cell.key);
-  };
+  // Stable while the division is the same: the bracket is drawn again only when it changes.
+  const divisionId = division?.id ?? null;
+  const pickBout = useCallback(
+    (cell: BracketCell) => {
+      if (divisionId === null || !ready()) return;
+      void run(
+        { SelectBout: { division: divisionId, key: cell.key, confirmed: false } },
+        { SelectBout: { division: divisionId, key: cell.key, confirmed: true } },
+      );
+    },
+    [divisionId, ready, run],
+  );
+  const openDetails = useCallback(
+    (cell: BracketCell) => {
+      if (ready()) setDetailsKey(cell.key);
+    },
+    [ready],
+  );
 
   const cells = bracket ? [...bracket.rounds.flat(), ...(bracket.thirdPlace ? [bracket.thirdPlace] : [])] : [];
   // The details follow the view: a result undone elsewhere closes them.
@@ -179,6 +206,7 @@ export function OperatorPanels({ view, send }: { view: OperatorView; send: Send 
 
   return (
     <div className="op-screen">
+      <div className="op-notices">{notices}</div>
       {view.banner && (
         <Banner
           banner={view.banner}
@@ -197,7 +225,16 @@ export function OperatorPanels({ view, send }: { view: OperatorView; send: Send 
           <div className="pr-tools">
             <CallSheetButton />
             {division && bracket && <PrintBracketButton label={division.label} bracket={bracket} />}
-            <a className="op-equipment-link" href="#/equipment">{t("route.equipment")}</a>
+            {/* The check takes the box and the board: not while a bout runs. */}
+            {inProgress ? (
+              <a className="op-equipment-link" aria-disabled="true" title={t("operator.equipmentBetweenBouts")}>
+                {t("route.equipment")}
+              </a>
+            ) : (
+              <a className="op-equipment-link" href="#/equipment">
+                {t("route.equipment")}
+              </a>
+            )}
           </div>
           {division ? (
             <>
@@ -281,6 +318,7 @@ export function OperatorPanels({ view, send }: { view: OperatorView; send: Send 
           )}
         </aside>
       </div>
+      <div className="op-footer">{footer}</div>
 
       {asking && (
         <Dialog
@@ -313,7 +351,8 @@ export function OperatorPanels({ view, send }: { view: OperatorView; send: Send 
               : [
                   {
                     label: t("operator.details.reopen"),
-                    tone: "main" as const,
+                    // It takes a result back, as the undo does.
+                    tone: "danger" as const,
                     onClick: () => {
                       closeDialog();
                       // The dialog itself is the confirmation: it says what the correction does.

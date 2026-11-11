@@ -150,7 +150,11 @@ test("played_opens_details", () => {
 test("a_played_bout_reopens_from_its_details", () => {
   const send = renderPanels(withBracket);
   fireEvent.click(pairOf(2));
-  fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Открыть для правки" }));
+  const reopen = within(screen.getByRole("dialog")).getByRole("button", { name: "Открыть для правки" });
+  // It loses a result, as the undo does: red, not the main blue.
+  expect(reopen).toHaveClass("op-button-danger");
+  expect(reopen).not.toHaveClass("op-button-main");
+  fireEvent.click(reopen);
   expect(send).toHaveBeenCalledWith({ ReopenBout: { key: { Main: { round: 3, pair: 2 } }, confirmed: true } });
 });
 
@@ -321,19 +325,22 @@ function bracketOf(entrants: number): BracketView {
   return { rounds, thirdPlace: null, places: [] };
 }
 
-test("sixty_four_entrants_render", () => {
-  const bracket = bracketOf(64);
-  // A first render warms up the modules; then the best of five is measured, so a busy machine
-  // (another build, a throttled CPU) does not fail the budget by itself.
-  const warm = render(<Bracket bracket={bracket} onSelect={() => {}} onOpen={() => {}} />);
-  warm.unmount();
+/** The best of five renders of a bracket of `entrants`, after a first one warms up the modules. */
+function renderTime(entrants: number): number {
+  const bracket = bracketOf(entrants);
+  render(<Bracket bracket={bracket} onSelect={() => {}} onOpen={() => {}} />).unmount();
   let took = Infinity;
   for (let i = 0; i < 5; i++) {
     const start = performance.now();
     const run = render(<Bracket bracket={bracket} onSelect={() => {}} onOpen={() => {}} />);
     took = Math.min(took, performance.now() - start);
-    if (i < 4) run.unmount();
+    run.unmount();
   }
+  return took;
+}
+
+test("sixty_four_entrants_render", () => {
+  render(<Bracket bracket={bracketOf(64)} onSelect={() => {}} onOpen={() => {}} />);
   expect(screen.getAllByTestId("pair")).toHaveLength(63);
   expect(screen.getAllByTestId("round").map((r) => r.firstChild?.textContent)).toEqual([
     "1/32 финала",
@@ -343,7 +350,19 @@ test("sixty_four_entrants_render", () => {
     "Полуфинал",
     "Финал",
   ]);
-  expect(took).toBeLessThan(100);
+});
+
+test("a_bracket_renders_in_time_that_grows_with_its_pairs", () => {
+  // Nine times the pairs: the time grows about as much, never as their square. A ratio is
+  // steady on a busy machine, where a budget in milliseconds is not.
+  const eight = renderTime(8);
+  const sixtyFour = renderTime(64);
+  expect(sixtyFour / eight).toBeLessThan(16);
+});
+
+// The absolute budget, on a quiet machine only: `PERF=1 npm test`.
+test.runIf(process.env.PERF === "1")("sixty_four_entrants_render_within_the_budget", () => {
+  expect(renderTime(64)).toBeLessThan(100);
 });
 
 test("division_list_shows_states", () => {
@@ -419,4 +438,16 @@ test("the_bracket_header_counts_entrants_and_bouts", () => {
   renderPanels(withBracket);
   expect(screen.getByTestId("bracket-title")).toHaveTextContent("Мужчины, 14-15 лет, Спарринг");
   expect(screen.getByTestId("bracket-sub")).toHaveTextContent("Участников: 6 · сыграно 2 из 6");
+});
+
+test("the_equipment_check_waits_for_the_bout_to_end", () => {
+  const { unmount } = render(<OperatorPanels view={running} send={vi.fn()} />);
+  expect(screen.queryByRole("link", { name: "Проверка оборудования" })).toBeNull();
+  const off = screen.getByText("Проверка оборудования");
+  expect(off).toHaveAttribute("aria-disabled", "true");
+  expect(off).not.toHaveAttribute("href");
+  expect(off).toHaveAttribute("title", "Проверка оборудования — между боями");
+  unmount();
+  render(<OperatorPanels view={withBracket} send={vi.fn()} />);
+  expect(screen.getByRole("link", { name: "Проверка оборудования" })).toHaveAttribute("href", "#/equipment");
 });

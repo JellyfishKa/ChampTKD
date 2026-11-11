@@ -2,17 +2,19 @@ import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
   appVersion,
+  getBoardSettings,
   getSettings,
   logUiError,
+  onBoardSettings,
   onOperatorView,
   onTournamentStatus,
   tournamentOpen,
-  type Settings,
+  type BoardSettings,
   type TournamentStatus,
 } from "./api";
-import { initI18n } from "./i18n";
+import i18n, { initI18n } from "./i18n";
 import LanguageSwitch from "./components/LanguageSwitch";
-import MatNotices from "./components/MatNotices";
+import MatNotices, { useMatNotices } from "./components/MatNotices";
 import StartScreen from "./components/StartScreen";
 import OperatorScreen from "./operator/OperatorScreen";
 import { BoardWindow } from "./board/Board";
@@ -27,8 +29,12 @@ export default function App() {
   const [animations, setAnimations] = useState(true);
   /** `null` until the shell has said whether a tournament is open. */
   const [status, setStatus] = useState<TournamentStatus | null>(null);
+  // An open mat stays the same state: every view of the mat says it is open, and a new object
+  // each time would render the whole window again.
   const opened = () =>
-    setStatus((s) => ({ notice: null, trainingExists: s?.trainingExists ?? false, open: true }));
+    setStatus((s) =>
+      s?.open && s.notice === null ? s : { notice: null, trainingExists: s?.trainingExists ?? false, open: true },
+    );
 
   useEffect(() => {
     const onHashChange = () => setHash(window.location.hash);
@@ -36,12 +42,22 @@ export default function App() {
     return () => window.removeEventListener("hashchange", onHashChange);
   }, []);
 
+  // The hall's window never listens to the operator's feed nor to the mat's notices.
+  const hall = routeOf(window.location.hash) === "board";
+  const notices = useMatNotices(!hall);
+  const { matBack } = notices;
+
   // The mat's first view means a tournament is open, even when the shell said otherwise because
-  // it was still opening the last one.
+  // it was still opening the last one; and the mat is back when it could not be opened.
   useEffect(() => {
+    if (hall) return;
     let active = true;
     let stop: (() => void) | undefined;
-    onOperatorView(() => active && opened()).then(
+    onOperatorView(() => {
+      if (!active) return;
+      opened();
+      matBack();
+    }).then(
       (s) => (active ? (stop = s) : s()),
       (e) => logUiError(`Failed to listen to the mat: ${String(e)}`),
     );
@@ -49,15 +65,16 @@ export default function App() {
       active = false;
       stop?.();
     };
-  }, []);
+  }, [hall, matBack]);
 
   useEffect(() => {
     let cancelled = false;
     (async () => {
       // Settings failure falls back to the defaults: Russian, animations on.
-      let settings: Pick<Settings, "language" | "animations"> = { language: "ru", animations: true };
+      // The hall's board reads only its language and animations.
+      let settings: BoardSettings = { language: "ru", animations: true };
       try {
-        settings = await getSettings();
+        settings = hall ? await getBoardSettings() : await getSettings();
       } catch (e) {
         console.error("Failed to load settings", e);
         logUiError(`Failed to load settings: ${String(e)}`);
@@ -72,9 +89,24 @@ export default function App() {
       // Always render: the user must never see an empty window.
       if (!cancelled) setReady(true);
     })();
-    // The board's window may read only its view and the settings.
-    let stopStatus: (() => void) | undefined;
-    if (routeOf(window.location.hash) !== "board") {
+    // The board's window may read only its view and its own settings.
+    let stopListening: (() => void) | undefined;
+    const keep = (listening: Promise<() => void>, what: string) =>
+      listening.then(
+        (stop) => (cancelled ? stop() : (stopListening = stop)),
+        (e) => logUiError(`Failed to listen to ${what}: ${String(e)}`),
+      );
+    if (hall) {
+      // The operator changed the language: the hall's board takes it at once, and the animations.
+      void keep(
+        onBoardSettings((next) => {
+          if (cancelled) return;
+          setAnimations(next.animations !== false);
+          i18n.changeLanguage(next.language).catch((e) => logUiError(`Failed to change the language: ${String(e)}`));
+        }),
+        "the settings",
+      );
+    } else {
       appVersion()
         .then((v) => !cancelled && setVersion(v))
         .catch(() => !cancelled && setVersion(""));
@@ -86,28 +118,47 @@ export default function App() {
             if (!cancelled) setStatus({ open: false, notice: null, trainingExists: false });
           });
       // A slow startup answers once it is done.
-      onTournamentStatus(() => void ask()).then(
-        (s) => (cancelled ? s() : (stopStatus = s)),
-        (e) => logUiError(`Failed to listen to the startup: ${String(e)}`),
+      void keep(
+        onTournamentStatus(() => void ask()),
+        "the startup",
       );
       void ask();
     }
     return () => {
       cancelled = true;
-      stopStatus?.();
+      stopListening?.();
     };
-  }, []);
+  }, [hall]);
 
   if (!ready) return null;
   const route = routeOf(hash);
   if (route === "board") return <BoardWindow animations={animations} />;
   if (route === "equipment") return <EquipmentScreen />;
+  const matNotices = <MatNotices {...notices.state} onDismiss={notices.dismiss} />;
+  const versionLine = version && <p className="app-version">{t("app.version", { version })}</p>;
+  if (status?.open === true) {
+    // The operator's screen fills the window: the mat's notices go over its banner, and the
+    // language and the version on its bottom line.
+    return (
+      <main data-route="operator">
+        <OperatorScreen
+          notices={matNotices}
+          footer={
+            <>
+              <LanguageSwitch />
+              {versionLine}
+            </>
+          }
+        />
+      </main>
+    );
+  }
   return (
     <main data-route="operator">
       <h1>{t("app.title")}</h1>
-      {version && <p>{t("app.version", { version })}</p>}
+      {versionLine}
       <LanguageSwitch />
-      <MatNotices />
+      {matNotices}
       {status?.open === false && (
         <>
           <StartScreen
@@ -118,7 +169,6 @@ export default function App() {
           <a href="#/equipment">{t("route.equipment")}</a>
         </>
       )}
-      {status?.open === true && <OperatorScreen />}
     </main>
   );
 }

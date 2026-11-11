@@ -3,7 +3,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use champ_bout::{DeviceKind, JudgeId, SoundCue};
@@ -15,11 +15,11 @@ use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager};
 
 use crate::board_window::{self, BoardControl, MonitorInfo, BOARD_LABEL, MAIN_LABEL};
-use crate::equipment::{EquipmentStatus, PortInventory, PresentedBoard, SharedEquipment};
+use crate::equipment::{self, EquipmentStatus, PortInventory, PresentedBoard, SharedEquipment};
 use crate::mat::{self, CommandError, MatPlace, OpenMat, StartupNotice};
 use crate::paths;
-use crate::settings::{self, Language, Settings};
-use crate::sound::SoundPlayer;
+use crate::settings::{self, BoardSettings, Language, Settings};
+use crate::sound::{SoundPlayer, SoundSlot};
 
 /// Longest UI-supplied log message, in characters.
 pub const UI_LOG_MAX_CHARS: usize = 2000;
@@ -27,11 +27,14 @@ pub const UI_LOG_MAX_CHARS: usize = 2000;
 const STARTUP_WAIT_MS: u64 = 10_000;
 /// The startup's work is done: `tournament_open` has its final answer.
 pub const STATUS_EVENT: &str = "tournament-status";
+/// The language or the animations changed: the hall's board takes them at once.
+pub const BOARD_SETTINGS_EVENT: &str = "board-settings";
 
 /// Every command the shell answers, as `build.rs` declares them to the app manifest. A test holds
 /// this, `build.rs`, `main.rs` and the capabilities to one another.
 pub const COMMANDS: &[&str] = &[
     "get_settings",
+    "get_board_settings",
     "set_language",
     "log_ui_error",
     "app_version",
@@ -53,6 +56,9 @@ pub const COMMANDS: &[&str] = &[
     "test_sound",
 ];
 
+/// Commands for the hall's board only: the operator's window has their wider forms.
+pub const BOARD_ONLY: &[&str] = &["get_board_settings"];
+
 /// Shared application state: the settings, the open mat, the sound player and the board.
 pub struct AppState {
     dir: PathBuf,
@@ -61,7 +67,8 @@ pub struct AppState {
     mat: Mutex<Option<OpenMat>>,
     /// Why the last tournament was not opened at startup.
     notice: Mutex<Option<StartupNotice>>,
-    sound: OnceLock<Arc<SoundPlayer>>,
+    /// Started after the last tournament is opened: the mat never waits on the audio output.
+    sound: SoundSlot,
     board: Arc<BoardControl>,
     equipment: SharedEquipment,
     /// The port or test picture cannot be changed in the middle of a mat command.
@@ -104,16 +111,15 @@ impl AppState {
             settings: Mutex::new(settings),
             mat: Mutex::new(None),
             notice: Mutex::new(None),
-            sound: OnceLock::new(),
+            sound: SoundSlot::default(),
             started: (Mutex::new(false), Condvar::new()),
             asking_to_close: AtomicBool::new(false),
         }
     }
 
-    /// The startup's work: the sound player, then the last tournament when it can be opened.
-    /// Not on the main thread.
+    /// The startup's work: the last tournament when it can be opened, then the sound player,
+    /// which may wait on the audio output (`sound::OPEN_WAIT`). Not on the main thread.
     pub fn start(&self, app: AppHandle) {
-        self.start_sound();
         if let Some(db) = self.current().last_tournament {
             match mat::probe(&db) {
                 Ok(()) => self.open_in(&mut lock(&self.mat), app.clone(), db),
@@ -126,6 +132,7 @@ impl AppState {
         if let Err(e) = app.emit_to(MAIN_LABEL, STATUS_EVENT, ()) {
             tracing::warn!("the start screen was not told the startup is done: {e}");
         }
+        self.start_sound();
     }
 
     /// Waits a while for `start`, so a window that has just loaded does not take a tournament
@@ -189,8 +196,8 @@ impl AppState {
         self.sound.get().cloned()
     }
 
-    /// The player, started on first use. Opening the audio device may take a while: never call
-    /// this on the main thread.
+    /// The player, started on first use. Opening the audio device may take up to
+    /// `sound::OPEN_WAIT`: never call this on the main thread nor under the mat's lock.
     pub fn start_sound(&self) -> Arc<SoundPlayer> {
         self.sound
             .get_or_init(|| Arc::new(SoundPlayer::start(paths::sounds_dir(&self.dir))))
@@ -215,18 +222,17 @@ impl AppState {
             device: self.current().device,
             db,
         };
-        let sound = self.start_sound();
         // The old mat goes first: it holds the box's port.
         drop(slot.take());
         {
-            let mut equipment = lock(&self.equipment);
+            let mut equipment = equipment::lock(&self.equipment);
             if equipment.opening_mat() {
                 mat::emit_board(&app, equipment.presentation());
             }
         }
         *slot = Some(OpenMat::open(
             app,
-            sound,
+            self.sound.clone(),
             place,
             self.ports.clone(),
             self.equipment.clone(),
@@ -311,11 +317,25 @@ pub fn get_settings(state: tauri::State<AppState>) -> Settings {
     state.current()
 }
 
+/// The hall's board reads its language and animations, and nothing else of the settings.
 #[tauri::command(async)]
-pub fn set_language(state: tauri::State<AppState>, language: Language) -> Result<Settings, String> {
-    clean(state.set_language(language).inspect_err(|e| {
+pub fn get_board_settings(state: tauri::State<AppState>) -> BoardSettings {
+    BoardSettings::of(&state.current())
+}
+
+#[tauri::command(async)]
+pub fn set_language(
+    app: AppHandle,
+    state: tauri::State<AppState>,
+    language: Language,
+) -> Result<Settings, String> {
+    let saved = clean(state.set_language(language).inspect_err(|e| {
         tracing::warn!("cannot save language: {e}");
-    }))
+    }))?;
+    if let Err(e) = app.emit_to(BOARD_LABEL, BOARD_SETTINGS_EVENT, BoardSettings::of(&saved)) {
+        tracing::warn!("the board was not told the new language: {e}");
+    }
+    Ok(saved)
 }
 
 /// Lets the UI put its errors into the log file.
@@ -371,12 +391,12 @@ pub fn mat_command(
             )
         )
     {
-        lock(&state.equipment).stop_probe();
+        equipment::lock(&state.equipment).stop_probe();
     }
     handle.command(cmd)?;
     if placing_bout {
         // The command may return before the coalesced operator event is sent.
-        let mut equipment = lock(&state.equipment);
+        let mut equipment = equipment::lock(&state.equipment);
         if equipment.set_bout_on_board(true) {
             mat::emit_board(&app, equipment.presentation());
         }
@@ -417,7 +437,7 @@ pub fn get_bout_protocol(
 
 #[tauri::command(async)]
 pub fn get_board_view(state: tauri::State<AppState>) -> Result<PresentedBoard, String> {
-    lock(&state.equipment)
+    equipment::lock(&state.equipment)
         .presentation()
         .ok_or_else(|| "the mat is not open yet".to_string())
 }
@@ -471,15 +491,17 @@ pub fn equipment_status(app: AppHandle, state: tauri::State<AppState>) -> Equipm
         // Serialize probe admission with ShowOnBoard, SwitchDevice, and opening a tournament.
         // The worker query sees commands that completed without a new operator view yet.
         let _action = lock(&state.mat_actions);
-        let mat = lock(&state.mat);
-        let may_probe = lock(&state.equipment).may_probe();
+        // The worker is asked without the mat's lock, which every command wants meanwhile. A mat
+        // opened after this look stops the reader itself: `input_link` asks `may_probe` again.
+        let mat = lock(&state.mat).as_ref().map(OpenMat::handle);
+        let may_probe = equipment::lock(&state.equipment).may_probe();
         let idle = may_probe
-            && mat.as_ref().is_none_or(|open| {
-                open.handle()
+            && mat.is_none_or(|handle| {
+                handle
                     .and_then(|handle| handle.idle_without_hardware().ok())
                     .unwrap_or(false)
             });
-        let mut equipment = lock(&state.equipment);
+        let mut equipment = equipment::lock(&state.equipment);
         let link = equipment.input_link(&state.ports, idle);
         (
             link,
@@ -512,7 +534,7 @@ pub fn set_equipment_picture(
     on: bool,
 ) -> Result<(), CommandError> {
     let _action = lock(&state.mat_actions);
-    let mut equipment = lock(&state.equipment);
+    let mut equipment = equipment::lock(&state.equipment);
     equipment.set_picture(on)?;
     mat::emit_board(&app, equipment.presentation());
     Ok(())
@@ -526,7 +548,7 @@ pub fn simulate_handset(
     judge: JudgeId,
 ) -> Result<(), CommandError> {
     let _action = lock(&state.mat_actions);
-    let mut equipment = lock(&state.equipment);
+    let mut equipment = equipment::lock(&state.equipment);
     equipment.simulate(judge)?;
     mat::emit_board(&app, equipment.presentation());
     Ok(())
@@ -539,7 +561,7 @@ pub fn set_port_override(
 ) -> Result<(), CommandError> {
     let available = port.as_ref().is_none_or(|name| port_names().contains(name));
     let _action = lock(&state.mat_actions);
-    lock(&state.equipment).require_idle()?;
+    equipment::lock(&state.equipment).require_idle()?;
     if state.current().port_override != port {
         if !available {
             return Err(CommandError::new(
@@ -553,7 +575,7 @@ pub fn set_port_override(
         state.ports.select(port);
     }
     // Retrying the saved selection still reopens the reader.
-    lock(&state.equipment).stop_probe();
+    equipment::lock(&state.equipment).stop_probe();
     let hardware = state.mat_handle().ok().filter(|handle| {
         handle
             .operator_view()
@@ -570,7 +592,7 @@ pub fn set_port_override(
 #[tauri::command(async)]
 pub fn finish_equipment_check(app: AppHandle, state: tauri::State<AppState>) {
     let _action = lock(&state.mat_actions);
-    let mut equipment = lock(&state.equipment);
+    let mut equipment = equipment::lock(&state.equipment);
     equipment.stop_probe();
     if equipment.has_picture() {
         // Turning off a picture is also safe after a bout starts.
@@ -699,7 +721,7 @@ mod tests {
             "core:event:allow-listen".to_string(),
             "core:event:allow-unlisten".to_string(),
             allow("get_board_view"),
-            allow("get_settings"),
+            allow("get_board_settings"),
             allow("log_ui_error"),
         ];
         let mut got = permissions.clone();
@@ -707,13 +729,37 @@ mod tests {
         got.sort();
         assert_eq!(got, expected);
         assert!(!permissions.contains(&allow("mat_command")));
+        assert!(!permissions.contains(&allow("get_settings")));
+    }
+    #[test]
+    fn the_board_listens_for_its_settings_by_name() {
+        let api = include_str!("../../ui/src/api.ts");
+        assert!(api.contains(&format!("listen<BoardSettings>(\"{BOARD_SETTINGS_EVENT}\"")));
+    }
+    #[test]
+    fn the_board_reads_only_its_language_and_animations() {
+        let settings = Settings {
+            language: Language::En,
+            animations: false,
+            board_monitor: Some("DISPLAY2".into()),
+            port_override: Some("COM3".into()),
+            last_tournament: Some(PathBuf::from("C:/t.champ")),
+            ..Settings::default()
+        };
+        assert_eq!(
+            serde_json::to_value(BoardSettings::of(&settings)).unwrap(),
+            serde_json::json!({"language": "en", "animations": false})
+        );
     }
     #[test]
     fn the_main_window_has_every_command() {
         let (windows, permissions) = capability(include_str!("../capabilities/main.json"));
         assert_eq!(windows, ["main"]);
-        for command in COMMANDS {
+        for command in COMMANDS.iter().filter(|c| !BOARD_ONLY.contains(c)) {
             assert!(permissions.contains(&allow(command)), "{command}");
+        }
+        for command in BOARD_ONLY {
+            assert!(!permissions.contains(&allow(command)), "{command}");
         }
     }
 }

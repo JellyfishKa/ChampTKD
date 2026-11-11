@@ -48,7 +48,12 @@ export function Banner({
     tone = "calm";
     title = t("operator.banner.Resumed.title");
     const damaged = banner.Resumed.damaged;
-    text = damaged ? t("operator.banner.Resumed.damaged", { kept: damaged.kept }) : t("operator.banner.Resumed.text");
+    // A journal not found at all (`lost_from` 0) was not kept apart: there was nothing to keep.
+    text = !damaged
+      ? t("operator.banner.Resumed.text")
+      : damaged.lost_from === 0
+        ? t("operator.banner.Resumed.missing")
+        : t("operator.banner.Resumed.damaged", { kept: damaged.kept });
   } else {
     tone = "warn";
     title = t("operator.banner.JournalDamaged.title");
