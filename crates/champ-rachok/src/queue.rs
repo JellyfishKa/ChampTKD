@@ -4,7 +4,7 @@ use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use champ_bout::{DeviceEvent, DeviceRaw, LinkEvent};
+use champ_bout::{tul_stage, BoutState, ClockTime, DeviceEvent, DeviceRaw, LinkEvent, Mode};
 
 use crate::link::{LineClock, SystemLineClock};
 
@@ -109,11 +109,11 @@ impl EventQueue {
         }
     }
 
-    /// Never blocks. When full: drops the oldest `State`; failing that the oldest `Raw`; `Link` and
-    /// `Sound` stay, even past the capacity, and so does a `State` when no other is left to drop: the
-    /// newest board is never lost, and it is the one the next state replaces. Frames are totals, so a
-    /// later state holds what an earlier one said. The next push after a drop adds
-    /// `Raw(EventsDropped { count })`.
+    /// Never blocks. When full: drops the oldest `State` a later one holds (`is_droppable_state`);
+    /// failing that the oldest `Raw`; `Link` and `Sound` stay, even past the capacity, and so does a
+    /// `State` when no other is left to drop: the newest board is never lost, and it is the one the
+    /// next state replaces. Frames are totals, so a later state holds what an earlier one said. The
+    /// next push after a drop adds `Raw(EventsDropped { count })`.
     pub fn push(&self, event: DeviceEvent) {
         self.push_read_at(event, self.clock.now_ms());
     }
@@ -175,10 +175,21 @@ impl Inner {
         true
     }
 
-    /// A `State`, unless it is the last board before a `Restarted`: that one is what the journal's
-    /// `state_before_restart` takes over from, and no later state holds it.
+    /// A `State`, unless no later state holds what it says:
+    /// - the last board before a `Restarted`, which the journal's `state_before_restart` takes
+    ///   over from;
+    /// - the last board of a tul stage, whose cards `rules::staged_attempts` reads;
+    /// - the traditional all-zero board at 0:00, through which `rules::ends_a_run` reads a stop
+    ///   (05-trad 250.602).
     fn is_droppable_state(&self, at: usize) -> bool {
-        if !matches!(self.events[at].1, DeviceEvent::State(_)) {
+        let DeviceEvent::State(state) = &self.events[at].1 else {
+            return false;
+        };
+        if state.mode == Mode::TraditionalSparring
+            && state.timer == ClockTime::ZERO
+            && state.red.points == [0; 5]
+            && state.blue.points == [0; 5]
+        {
             return false;
         }
         let next = self.events.iter().skip(at + 1).map(|(_, e)| e).find(|e| {
@@ -187,7 +198,14 @@ impl Inner {
                 DeviceEvent::State(_) | DeviceEvent::Link(LinkEvent::Restarted)
             )
         });
-        !matches!(next, Some(DeviceEvent::Link(LinkEvent::Restarted)))
+        match next {
+            Some(DeviceEvent::Link(LinkEvent::Restarted)) => false,
+            Some(DeviceEvent::State(next)) if matches!(state.mode, Mode::Tul | Mode::TeamTul) => {
+                let stage = |s: &BoutState| (s.mode, s.round, tul_stage(s.timer));
+                stage(state) == stage(next)
+            }
+            _ => true,
+        }
     }
 
     /// Adds to a notice still in the queue, so that notices never crowd out events or each other.
@@ -216,7 +234,7 @@ fn is_droppable_raw(event: &DeviceEvent) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use champ_bout::{BoutState, LinkEvent, Mode, SoundCue};
+    use champ_bout::SoundCue;
 
     fn state(second: u8) -> DeviceEvent {
         let mut s = BoutState::blank(Mode::Sparring);
@@ -340,6 +358,47 @@ mod tests {
         assert_eq!(all[restart - 1], state(41), "{all:?}");
         assert!(!all.contains(&state(40)));
         assert!(all.contains(&state(9)), "the newest stays too");
+    }
+
+    fn board(mode: Mode, seconds: u8, cards: u8) -> DeviceEvent {
+        let mut s = BoutState::blank(mode);
+        s.timer.seconds = seconds;
+        s.round = 1;
+        s.red.points = [cards; 5];
+        s.blue.points = [cards; 5];
+        DeviceEvent::State(s)
+    }
+
+    #[test]
+    fn the_last_board_of_a_tul_stage_is_never_dropped() {
+        // `rules::staged_attempts` reads each stage's cards from its last board.
+        let q = EventQueue::new(4);
+        q.push(board(Mode::Tul, 1, 100));
+        q.push(board(Mode::Tul, 1, 97));
+        for cards in 90..100 {
+            q.push(board(Mode::Tul, 2, cards));
+        }
+        let all = drain(&q);
+        assert!(all.contains(&board(Mode::Tul, 1, 97)), "{all:?}");
+        assert!(!all.contains(&board(Mode::Tul, 1, 100)));
+        assert!(
+            all.contains(&board(Mode::Tul, 2, 99)),
+            "the newest stays too"
+        );
+    }
+
+    #[test]
+    fn the_traditional_zero_board_is_never_dropped() {
+        // `rules::ends_a_run` reads a stop through the all-zero board at 0:00 (05-trad 250.602).
+        let q = EventQueue::new(4);
+        q.push(board(Mode::TraditionalSparring, 65, 98));
+        q.push(board(Mode::TraditionalSparring, 0, 0));
+        for _ in 0..10 {
+            q.push(board(Mode::TraditionalSparring, 0, 98));
+        }
+        let all = drain(&q);
+        let zero = board(Mode::TraditionalSparring, 0, 0);
+        assert!(all.contains(&zero), "{all:?}");
     }
 
     #[test]
