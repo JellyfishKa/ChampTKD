@@ -329,7 +329,11 @@ fn show_on_board_writes_setup_first() {
     let state = mat.session.store().load_mat_state().unwrap().unwrap();
     assert!(state.on_board);
     assert_eq!(state.division, DivisionId(2));
-    assert_eq!(state.journal_path, files[0]);
+    // Relative to the journals folder, which moves with the tournament.
+    assert_eq!(
+        state.journal_path,
+        files[0].strip_prefix(mat.dir.path()).unwrap()
+    );
     assert_eq!(mat.session.journal_path(), Some(files[0].as_path()));
 }
 
@@ -1706,6 +1710,56 @@ fn replayed(path: &Path) -> Journal {
 }
 
 #[test]
+fn a_moved_tournament_resumes_its_bout_from_the_journal() {
+    let (crash, session) = crashable_mid_bout();
+    let on_board = session.on_board().unwrap();
+    let name = session
+        .journal_path()
+        .unwrap()
+        .file_name()
+        .unwrap()
+        .to_owned();
+    drop(session);
+    // The tournament folder goes to another laptop: everything under a new root.
+    let moved = Crashable {
+        fake: crash.fake.clone(),
+        dir: tempfile::tempdir().unwrap(),
+    };
+    for entry in walk(crash.dir.path()) {
+        let to = moved
+            .dir
+            .path()
+            .join(entry.strip_prefix(crash.dir.path()).unwrap());
+        std::fs::create_dir_all(to.parent().unwrap()).unwrap();
+        std::fs::copy(&entry, &to).unwrap();
+    }
+    drop(crash);
+
+    let session = moved.reopen(at(1_000));
+    assert_eq!(session.on_board(), Some(on_board));
+    assert_eq!(session.banner(), Some(Banner::Resumed { damaged: None }));
+    let path = session.journal_path().unwrap();
+    assert!(path.starts_with(moved.dir.path()), "{}", path.display());
+    assert_eq!(path.file_name().unwrap(), name);
+    let last = session.journal().unwrap().last_state().unwrap().clone();
+    assert_eq!(last.red.points[..2], [1, 1]);
+}
+
+/// Every file under `dir`.
+fn walk(dir: &Path) -> Vec<PathBuf> {
+    let mut files = Vec::new();
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            files.extend(walk(&path));
+        } else {
+            files.push(path);
+        }
+    }
+    files
+}
+
+#[test]
 fn restart_mid_bout_continues_the_journal() {
     let (crash, session) = crashable_mid_bout();
     let on_board = session.on_board().unwrap();
@@ -1813,6 +1867,8 @@ fn corrupt_journal_is_kept_and_bout_goes_on() {
             .unwrap()
             .journal_path,
         fresh
+            .strip_prefix(crash.dir.path().join("journals"))
+            .unwrap()
     );
     assert_eq!(records(&fresh), good);
     // They hold a snapshot, so the gate is open: the next frame is journaled at once.
@@ -1838,7 +1894,16 @@ fn a_missing_journal_keeps_the_gate_shut() {
 
     let mut session = crash.reopen(at(1_000));
     assert_eq!(session.on_board(), on_board);
-    assert_eq!(session.banner(), Some(Banner::Resumed { damaged: None }));
+    // Said in the banner: nothing of it was read.
+    assert_eq!(
+        session.banner(),
+        Some(Banner::Resumed {
+            damaged: Some(DamagedJournal {
+                kept: path.clone(),
+                lost_from: Some(0)
+            })
+        })
+    );
     // Nothing tells the box shows this bout: only an idle board opens the gate.
     assert!(session.hints().contains(&Hint::StaleBoard));
     crash.pump(&mut session, board([1, 1, 1, 0], [0; 4], true), 1_100);

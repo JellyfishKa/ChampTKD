@@ -1128,6 +1128,12 @@ impl MatSession {
         key: BoutKey,
         journal_path: PathBuf,
     ) -> Result<(), MatError> {
+        // Relative to the journals folder, so that a tournament moved to another laptop resumes
+        // (spec 4.4); absolute only for a journal outside it.
+        let journal_path = journal_path
+            .strip_prefix(&self.journals)
+            .map(Path::to_path_buf)
+            .unwrap_or(journal_path);
         self.store.save_mat_state(Some(&MatState {
             division,
             bout: key,
@@ -1135,6 +1141,22 @@ impl MatSession {
             on_board: true,
         }))?;
         Ok(())
+    }
+
+    /// The journal a stored `MatState` names: relative to the journals folder; an absolute one
+    /// that is not there (stored before paths were relative, the folder since moved) is looked
+    /// for by its name in the division's folder.
+    fn stored_journal(&self, division: DivisionId, stored: &Path) -> PathBuf {
+        if stored.is_relative() {
+            return self.journals.join(stored);
+        }
+        let in_folder = stored
+            .file_name()
+            .map(|name| self.journals.join(division.0.to_string()).join(name));
+        match in_folder {
+            Some(path) if !stored.exists() && path.exists() => path,
+            _ => stored.to_path_buf(),
+        }
     }
 
     // ---- after a restart of the program ----
@@ -1209,7 +1231,8 @@ impl MatSession {
     ///   the good records before the damage. The gate stays as those records leave it.
     fn resume(&mut self, state: MatState, now: UnixMillis) -> Result<(), MatError> {
         let (division, key) = (state.division, state.bout);
-        let name = journal_name(&state.journal_path);
+        let path = self.stored_journal(division, &state.journal_path);
+        let name = journal_name(&path);
         let saved = self
             .store
             .load_outbox()?
@@ -1220,7 +1243,7 @@ impl MatSession {
             self.store.save_mat_state(None)?;
             return self.select_next();
         }
-        let found = recovery::find_journal(&state.journal_path);
+        let found = recovery::find_journal(&path);
         let cancelled = match &found {
             Found::Read { journal, .. } | Found::Damaged { journal, .. } => {
                 recovery::last_word(journal) == Some(None)
@@ -1237,7 +1260,13 @@ impl MatSession {
             Found::Damaged { journal, damaged } => {
                 return self.resume_anew(division, key, journal, Some(damaged), now)
             }
-            Found::Missing => return self.resume_anew(division, key, Journal::new(), None, now),
+            Found::Missing => {
+                let missing = DamagedJournal {
+                    kept: path,
+                    lost_from: Some(0),
+                };
+                return self.resume_anew(division, key, Journal::new(), Some(missing), now);
+            }
         };
         let Some(setup) = journal.setup().cloned() else {
             return self.resume_anew(division, key, Journal::new(), None, now);
@@ -1250,7 +1279,7 @@ impl MatSession {
             division,
             key,
             setup,
-            path: state.journal_path,
+            path,
             gate_open: journal.last_state().is_some(),
             extra_fighters: named_extra_fighters(&journal),
             journal,

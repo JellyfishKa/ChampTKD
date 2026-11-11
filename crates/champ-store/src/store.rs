@@ -601,6 +601,7 @@ impl OutboxItem {
 pub struct MatState {
     pub division: DivisionId,
     pub bout: BoutKey,
+    /// Relative to the mat's journals folder; absolute only for a journal outside it.
     pub journal_path: PathBuf,
     pub on_board: bool,
 }

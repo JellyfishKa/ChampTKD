@@ -40,6 +40,7 @@ pub struct DamagedJournal {
     /// Its new name; its own name when the rename failed.
     pub kept: PathBuf,
     /// The `seq` of the first record the new journal does not hold, `None` when it holds them all.
+    /// `Some(0)` for a journal that was not there at all: `kept` is where it was looked for.
     pub lost_from: Option<u64>,
 }
 
