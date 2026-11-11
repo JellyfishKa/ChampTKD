@@ -325,19 +325,22 @@ function bracketOf(entrants: number): BracketView {
   return { rounds, thirdPlace: null, places: [] };
 }
 
-test("sixty_four_entrants_render", () => {
-  const bracket = bracketOf(64);
-  // A first render warms up the modules; then the best of five is measured, so a busy machine
-  // (another build, a throttled CPU) does not fail the budget by itself.
-  const warm = render(<Bracket bracket={bracket} onSelect={() => {}} onOpen={() => {}} />);
-  warm.unmount();
+/** The best of five renders of a bracket of `entrants`, after a first one warms up the modules. */
+function renderTime(entrants: number): number {
+  const bracket = bracketOf(entrants);
+  render(<Bracket bracket={bracket} onSelect={() => {}} onOpen={() => {}} />).unmount();
   let took = Infinity;
   for (let i = 0; i < 5; i++) {
     const start = performance.now();
     const run = render(<Bracket bracket={bracket} onSelect={() => {}} onOpen={() => {}} />);
     took = Math.min(took, performance.now() - start);
-    if (i < 4) run.unmount();
+    run.unmount();
   }
+  return took;
+}
+
+test("sixty_four_entrants_render", () => {
+  render(<Bracket bracket={bracketOf(64)} onSelect={() => {}} onOpen={() => {}} />);
   expect(screen.getAllByTestId("pair")).toHaveLength(63);
   expect(screen.getAllByTestId("round").map((r) => r.firstChild?.textContent)).toEqual([
     "1/32 финала",
@@ -347,7 +350,19 @@ test("sixty_four_entrants_render", () => {
     "Полуфинал",
     "Финал",
   ]);
-  expect(took).toBeLessThan(100);
+});
+
+test("a_bracket_renders_in_time_that_grows_with_its_pairs", () => {
+  // Nine times the pairs: the time grows about as much, never as their square. A ratio is
+  // steady on a busy machine, where a budget in milliseconds is not.
+  const eight = renderTime(8);
+  const sixtyFour = renderTime(64);
+  expect(sixtyFour / eight).toBeLessThan(16);
+});
+
+// The absolute budget, on a quiet machine only: `PERF=1 npm test`.
+test.runIf(process.env.PERF === "1")("sixty_four_entrants_render_within_the_budget", () => {
+  expect(renderTime(64)).toBeLessThan(100);
 });
 
 test("division_list_shows_states", () => {
