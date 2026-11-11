@@ -1885,8 +1885,15 @@ impl MatSession {
             paths.extend(path);
         }
         self.save_cancellations(&d, &b, &items)?;
+        // The rows are saved: a journal that cannot be written now gets its `ResultCancelled` on
+        // the next open (`complete_journals`), and the reopen goes on.
         for path in &paths {
-            self.cancel_in_journal(path, now)?;
+            if let Err(e) = self.cancel_in_journal(path, now) {
+                tracing::warn!(
+                    "the journal {} lacks its cancellation and cannot be written now: {e}",
+                    path.display()
+                );
+            }
         }
         self.leave_board()?;
         if self

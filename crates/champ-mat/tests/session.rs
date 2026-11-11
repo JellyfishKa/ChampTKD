@@ -1419,9 +1419,8 @@ fn a_second_undo_of_a_decided_tul_bout_leaves_no_winner() {
     assert!(bout.attempts.is_empty(), "{:?}", bout.attempts);
 }
 
-#[test]
-fn reopening_a_semifinal_takes_back_the_final_it_carried() {
-    let mut mat = open(two_divisions());
+/// Both semifinals and the final of division 2 confirmed, red winning each; their journals.
+fn semis_and_final(mat: &mut Mat) -> Vec<(BoutKey, PathBuf)> {
     let mut journals = Vec::new();
     for start in [1_000, 2_000, 3_000] {
         mat.session
@@ -1438,6 +1437,59 @@ fn reopening_a_semifinal_takes_back_the_final_it_carried() {
     }
     let keys: Vec<BoutKey> = journals.iter().map(|(k, _)| *k).collect();
     assert_eq!(keys, [SEMI_0, SEMI_1, FINAL]);
+    journals
+}
+
+#[test]
+fn a_reopen_completes_when_a_cascaded_journal_cannot_be_written() {
+    let mut mat = open(two_divisions());
+    let journals = semis_and_final(&mut mat);
+    let final_journal = &journals[2].1;
+    let set_readonly = |readonly: bool| {
+        let mut permissions = std::fs::metadata(final_journal).unwrap().permissions();
+        permissions.set_readonly(readonly);
+        std::fs::set_permissions(final_journal, permissions).unwrap();
+    };
+    set_readonly(true);
+    mat.session
+        .handle(
+            MatCommand::SelectDivision {
+                division: DivisionId(2),
+                confirmed: false,
+            },
+            at(3_500),
+        )
+        .unwrap();
+    let reopened = mat.session.handle(
+        MatCommand::ReopenBout {
+            key: SEMI_0,
+            confirmed: true,
+        },
+        at(4_000),
+    );
+    set_readonly(false);
+    reopened.unwrap();
+    assert_eq!(
+        bracket_of(&mat.session, 2).bout(FINAL).unwrap().winner,
+        None
+    );
+    assert_eq!(mat.session.selected(), Some((DivisionId(2), Some(SEMI_0))));
+    assert!(matches!(
+        mat.session
+            .handle(MatCommand::UndoResult { confirmed: true }, at(5_000)),
+        Err(MatError::NothingToConfirm)
+    ));
+    // The semifinal's own journal was written all the same.
+    assert!(matches!(
+        records(&journals[0].1).last(),
+        Some(RecordBody::Operator(OperatorAction::ResultCancelled))
+    ));
+}
+
+#[test]
+fn reopening_a_semifinal_takes_back_the_final_it_carried() {
+    let mut mat = open(two_divisions());
+    let journals = semis_and_final(&mut mat);
     mat.session
         .handle(
             MatCommand::SelectDivision {
@@ -1757,6 +1809,43 @@ fn walk(dir: &Path) -> Vec<PathBuf> {
         }
     }
     files
+}
+
+#[test]
+fn an_old_absolute_journal_path_in_a_moved_folder_is_found_by_name() {
+    let (crash, session) = crashable_mid_bout();
+    let on_board = session.on_board().unwrap();
+    let old_path = session.journal_path().unwrap().to_path_buf();
+    drop(session);
+    let moved = Crashable {
+        fake: crash.fake.clone(),
+        dir: tempfile::tempdir().unwrap(),
+    };
+    for entry in walk(crash.dir.path()) {
+        let to = moved
+            .dir
+            .path()
+            .join(entry.strip_prefix(crash.dir.path()).unwrap());
+        std::fs::create_dir_all(to.parent().unwrap()).unwrap();
+        std::fs::copy(&entry, &to).unwrap();
+    }
+    drop(crash);
+    assert!(!old_path.exists());
+    // Saved before paths were relative: the old laptop's absolute path.
+    let mut store = moved.store();
+    let mut state = store.load_mat_state().unwrap().unwrap();
+    state.journal_path = old_path.clone();
+    store.save_mat_state(Some(&state)).unwrap();
+    drop(store);
+
+    let session = moved.reopen(at(1_000));
+    assert_eq!(session.on_board(), Some(on_board));
+    assert_eq!(session.banner(), Some(Banner::Resumed { damaged: None }));
+    let path = session.journal_path().unwrap();
+    assert!(path.starts_with(moved.dir.path()), "{}", path.display());
+    assert_eq!(path.file_name(), old_path.file_name());
+    let last = session.journal().unwrap().last_state().unwrap().clone();
+    assert_eq!(last.red.points[..2], [1, 1]);
 }
 
 #[test]
