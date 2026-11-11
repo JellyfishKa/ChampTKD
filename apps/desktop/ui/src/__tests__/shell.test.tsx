@@ -17,7 +17,7 @@ vi.mock("../board/Board", () => ({
 }));
 
 vi.mock("../operator/OperatorScreen", () => ({
-  default: () => <div data-testid="operator-screen" />,
+  default: ({ notices }: { notices?: React.ReactNode }) => <div data-testid="operator-screen">{notices}</div>,
 }));
 
 const settings: api.Settings = {

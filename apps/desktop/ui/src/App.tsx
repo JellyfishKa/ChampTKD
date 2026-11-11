@@ -12,7 +12,7 @@ import {
 } from "./api";
 import { initI18n } from "./i18n";
 import LanguageSwitch from "./components/LanguageSwitch";
-import MatNotices from "./components/MatNotices";
+import MatNotices, { useMatNotices } from "./components/MatNotices";
 import StartScreen from "./components/StartScreen";
 import OperatorScreen from "./operator/OperatorScreen";
 import { BoardWindow } from "./board/Board";
@@ -40,13 +40,23 @@ export default function App() {
     return () => window.removeEventListener("hashchange", onHashChange);
   }, []);
 
+  // The hall's window never listens to the operator's feed nor to the mat's notices.
+  const hall = routeOf(window.location.hash) === "board";
+  const notices = useMatNotices(!hall);
+  const { matBack } = notices;
+
   // The mat's first view means a tournament is open, even when the shell said otherwise because
-  // it was still opening the last one. The hall's window never listens to the operator's feed.
+  // it was still opening the last one; and the mat is back when it could not be opened.
+
   useEffect(() => {
-    if (routeOf(window.location.hash) === "board") return;
+    if (hall) return;
     let active = true;
     let stop: (() => void) | undefined;
-    onOperatorView(() => active && opened()).then(
+    onOperatorView(() => {
+      if (!active) return;
+      opened();
+      matBack();
+    }).then(
       (s) => (active ? (stop = s) : s()),
       (e) => logUiError(`Failed to listen to the mat: ${String(e)}`),
     );
@@ -54,7 +64,7 @@ export default function App() {
       active = false;
       stop?.();
     };
-  }, []);
+  }, [hall, matBack]);
 
   useEffect(() => {
     let cancelled = false;
@@ -107,12 +117,31 @@ export default function App() {
   const route = routeOf(hash);
   if (route === "board") return <BoardWindow animations={animations} />;
   if (route === "equipment") return <EquipmentScreen />;
+  const matNotices = <MatNotices {...notices.state} onDismiss={notices.dismiss} />;
+  const versionLine = version && <p className="app-version">{t("app.version", { version })}</p>;
+  if (status?.open === true) {
+    // The operator's screen fills the window: the mat's notices go over its banner, and the
+    // language and the version on its bottom line.
+    return (
+      <main data-route="operator">
+        <OperatorScreen
+          notices={matNotices}
+          footer={
+            <>
+              <LanguageSwitch />
+              {versionLine}
+            </>
+          }
+        />
+      </main>
+    );
+  }
   return (
     <main data-route="operator">
       <h1>{t("app.title")}</h1>
-      {version && <p>{t("app.version", { version })}</p>}
+      {versionLine}
       <LanguageSwitch />
-      <MatNotices />
+      {matNotices}
       {status?.open === false && (
         <>
           <StartScreen
@@ -123,7 +152,6 @@ export default function App() {
           <a href="#/equipment">{t("route.equipment")}</a>
         </>
       )}
-      {status?.open === true && <OperatorScreen />}
     </main>
   );
 }

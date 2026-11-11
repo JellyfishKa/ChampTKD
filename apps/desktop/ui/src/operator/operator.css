@@ -50,10 +50,80 @@
 }
 
 .op-no-view {
+  flex: 1;
+  display: flex;
   align-items: center;
   justify-content: center;
   font-size: 20px;
   color: var(--op-muted);
+}
+
+/* The shell's word about the mat, over the banner: it must be read, so it is large and red. */
+.op-notices {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.op-notices:empty,
+.op-footer:empty {
+  display: none;
+}
+
+.mat-notice {
+  margin: 0;
+  padding: 10px 14px;
+  border-radius: 8px;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  background: var(--op-alert-bg, #fbe3e1);
+  color: var(--op-alert-ink, #8c1d18);
+  font-size: 17px;
+  font-weight: 600;
+}
+
+.mat-notice button {
+  margin-left: auto;
+  padding: 6px 16px;
+  border: 1px solid currentColor;
+  border-radius: 6px;
+  background: #ffffff;
+  cursor: pointer;
+}
+
+/* The bottom line: the language switch and the version, out of the way but at hand. */
+.op-footer {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 16px;
+  font-size: 13px;
+  color: var(--op-muted);
+}
+
+.op-footer [role="group"] {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.op-footer button {
+  padding: 2px 10px;
+  border: 1px solid var(--op-line);
+  border-radius: 6px;
+  background: var(--op-panel);
+  cursor: pointer;
+}
+
+.op-footer button[aria-pressed="true"] {
+  border-color: var(--op-blue-ui);
+  color: var(--op-blue-ui);
+  font-weight: 600;
+}
+
+.op-footer .app-version {
+  margin: 0;
 }
 
 .op-columns {

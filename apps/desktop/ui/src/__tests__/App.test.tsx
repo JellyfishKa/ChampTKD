@@ -92,3 +92,42 @@ test("a view of an open mat does not render the main window again", async () => 
   act(() => handlers.forEach((h) => h(running)));
   expect(switchRenders()).toBe(afterFirst);
 });
+
+test("the mat's notices, the language and the version are on the operator's screen", async () => {
+  getSettings.mockResolvedValue({ schema: 1, language: "ru", animations: true } as api.Settings);
+  const views: ((view: OperatorView) => void)[] = [];
+  vi.mocked(api.onOperatorView).mockImplementation(async (handler) => {
+    views.push(handler);
+    return () => {};
+  });
+  vi.mocked(api.getOperatorView).mockReturnValue(new Promise(() => {}));
+  let unavailable: ((u: api.MatUnavailable) => void) | undefined;
+  vi.mocked(api.onMatUnavailable).mockImplementation(async (handler) => {
+    unavailable = handler;
+    return () => {};
+  });
+  let panicked: (() => void) | undefined;
+  vi.mocked(api.onMatPanic).mockImplementation(async (handler) => {
+    panicked = handler;
+    return () => {};
+  });
+  const { container } = render(<App />);
+  await waitFor(() => expect(unavailable && panicked && container.querySelector(".op-screen")).toBeTruthy());
+  const onScreen = (e: HTMLElement) => expect(e.closest(".op-screen")).not.toBeNull();
+
+  // No view yet: the mat cannot be opened, and the screen says so above its empty middle.
+  act(() => unavailable!({ kind: "Store" }));
+  onScreen(screen.getByRole("alert"));
+  expect(screen.getByRole("alert")).toHaveTextContent("Файл турнира не открывается");
+  onScreen(screen.getByText("Язык"));
+  onScreen(await screen.findByText("Версия 0.1.0"));
+
+  // A view: the mat is back; a fault it recovered from stays until read.
+  act(() => views.forEach((h) => h(running)));
+  act(() => panicked!());
+  const alert = screen.getByText(/В работе ковра был сбой/);
+  onScreen(alert);
+  expect(alert.closest(".op-notices")).not.toBeNull();
+  onScreen(screen.getByText("Язык"));
+  onScreen(screen.getByText("Версия 0.1.0"));
+});

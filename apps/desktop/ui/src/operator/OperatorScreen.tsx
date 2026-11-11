@@ -1,4 +1,4 @@
-import { useCallback, useRef, useState } from "react";
+import { useCallback, useRef, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { isCommandError, logUiError, needsConfirmation, sendCommand } from "../api";
 import { useOperatorView } from "../lib/useView";
@@ -45,12 +45,28 @@ const TOLD: string[] = [
  */
 export const AFTER_DIALOG_MS = 400;
 
+/** What the window puts on the operator's screen, which covers it: notices on top, a bottom line. */
+export interface ScreenFrame {
+  /** The shell's word about the mat itself, over the banner. */
+  notices?: ReactNode;
+  /** The language switch and the version. */
+  footer?: ReactNode;
+}
+
 /** The operator's screen: the mat's view, kept up to date, and its commands. */
-export default function OperatorScreen() {
+export default function OperatorScreen({ notices, footer }: ScreenFrame) {
   const { t } = useTranslation();
   const { view, error } = useOperatorView();
-  if (!view) return <div className="op-screen op-no-view">{error ? t("operator.noView") : ""}</div>;
-  return <OperatorPanels view={view} send={sendCommand} />;
+  if (!view) {
+    return (
+      <div className="op-screen">
+        <div className="op-notices">{notices}</div>
+        <div className="op-no-view">{error ? t("operator.noView") : ""}</div>
+        <div className="op-footer">{footer}</div>
+      </div>
+    );
+  }
+  return <OperatorPanels view={view} send={sendCommand} notices={notices} footer={footer} />;
 }
 
 /**
@@ -59,7 +75,7 @@ export default function OperatorScreen() {
  * then sent again with the confirmation. One command at a time: clicks while one is on its way
  * do nothing.
  */
-export function OperatorPanels({ view, send }: { view: OperatorView; send: Send }) {
+export function OperatorPanels({ view, send, notices, footer }: { view: OperatorView; send: Send } & ScreenFrame) {
   const { t } = useTranslation();
   const stageText = useStageText();
   const [asking, setAsking] = useState<MatCommand | null>(null);
@@ -179,6 +195,7 @@ export function OperatorPanels({ view, send }: { view: OperatorView; send: Send 
 
   return (
     <div className="op-screen">
+      <div className="op-notices">{notices}</div>
       {view.banner && (
         <Banner
           banner={view.banner}
@@ -281,6 +298,7 @@ export function OperatorPanels({ view, send }: { view: OperatorView; send: Send 
           )}
         </aside>
       </div>
+      <div className="op-footer">{footer}</div>
 
       {asking && (
         <Dialog
