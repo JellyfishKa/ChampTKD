@@ -225,7 +225,16 @@ export function OperatorPanels({ view, send, notices, footer }: { view: Operator
           <div className="pr-tools">
             <CallSheetButton />
             {division && bracket && <PrintBracketButton label={division.label} bracket={bracket} />}
-            <a className="op-equipment-link" href="#/equipment">{t("route.equipment")}</a>
+            {/* The check takes the box and the board: not while a bout runs. */}
+            {inProgress ? (
+              <a className="op-equipment-link" aria-disabled="true" title={t("operator.equipmentBetweenBouts")}>
+                {t("route.equipment")}
+              </a>
+            ) : (
+              <a className="op-equipment-link" href="#/equipment">
+                {t("route.equipment")}
+              </a>
+            )}
           </div>
           {division ? (
             <>

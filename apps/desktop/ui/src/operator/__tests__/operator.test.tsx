@@ -424,3 +424,15 @@ test("the_bracket_header_counts_entrants_and_bouts", () => {
   expect(screen.getByTestId("bracket-title")).toHaveTextContent("Мужчины, 14-15 лет, Спарринг");
   expect(screen.getByTestId("bracket-sub")).toHaveTextContent("Участников: 6 · сыграно 2 из 6");
 });
+
+test("the_equipment_check_waits_for_the_bout_to_end", () => {
+  const { unmount } = render(<OperatorPanels view={running} send={vi.fn()} />);
+  expect(screen.queryByRole("link", { name: "Проверка оборудования" })).toBeNull();
+  const off = screen.getByText("Проверка оборудования");
+  expect(off).toHaveAttribute("aria-disabled", "true");
+  expect(off).not.toHaveAttribute("href");
+  expect(off).toHaveAttribute("title", "Проверка оборудования — между боями");
+  unmount();
+  render(<OperatorPanels view={withBracket} send={vi.fn()} />);
+  expect(screen.getByRole("link", { name: "Проверка оборудования" })).toHaveAttribute("href", "#/equipment");
+});

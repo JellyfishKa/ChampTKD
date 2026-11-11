@@ -287,6 +287,7 @@
       "none": "No bout chosen"
     },
     "openBracket": "Open the bracket",
+    "equipmentBetweenBouts": "Equipment check — between bouts",
     "bout": {
       "primary": {
         "showOnBoard": "Show on the board",

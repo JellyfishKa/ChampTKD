@@ -157,6 +157,12 @@
   white-space: nowrap;
 }
 
+.op-equipment-link[aria-disabled="true"] {
+  color: var(--op-faint);
+  text-decoration: none;
+  cursor: not-allowed;
+}
+
 .op-empty {
   padding: 16px 10px;
   font-size: 16px;

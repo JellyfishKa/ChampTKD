@@ -287,6 +287,7 @@
       "none": "Бой не выбран"
     },
     "openBracket": "Открыть сетку",
+    "equipmentBetweenBouts": "Проверка оборудования — между боями",
     "bout": {
       "primary": {
         "showOnBoard": "Вывести на табло",
