@@ -398,6 +398,30 @@ pub fn file_stamp(db: &Path) -> Vec<Option<(SystemTime, u64)>> {
 /// The longest a dropped mat waits for a command that holds its worker.
 const DROP_WAIT_MS: u64 = 2 * champ_mat::COMMAND_TIMEOUT_MS;
 
+/// The longest the program waits at exit for the mat to close: a dropped mat waits up to
+/// `DROP_WAIT_MS` for a running command, then joins its worker.
+pub const EXIT_WAIT: Duration = Duration::from_millis(DROP_WAIT_MS + 1_000);
+
+/// Drops `value` on a thread of its own and waits for it at most `wait`; true when it is gone in
+/// time. At exit the main thread, which runs the windows, must not hang on a mat that does not
+/// close.
+pub fn drop_within<T: Send + 'static>(value: T, wait: Duration) -> bool {
+    let (done, closed) = mpsc::channel::<()>();
+    let spawned = std::thread::Builder::new()
+        .name("close-mat".into())
+        .spawn(move || {
+            drop(value);
+            let _ = done.send(());
+        });
+    match spawned {
+        Ok(_) => closed.recv_timeout(wait).is_ok(),
+        Err(e) => {
+            tracing::warn!("cannot close the mat on a thread of its own: {e}");
+            false
+        }
+    }
+}
+
 /// The mat that is open: its worker and the watch on its file. Dropped, the watch stops first,
 /// then the worker is stopped and joined, which releases the box's port.
 pub struct OpenMat {
@@ -505,6 +529,23 @@ impl Drop for OpenMat {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_value_dropped_off_the_thread_is_waited_for_a_bounded_time() {
+        struct Slow(Duration);
+        impl Drop for Slow {
+            fn drop(&mut self) {
+                std::thread::sleep(self.0);
+            }
+        }
+        assert!(drop_within(Slow(Duration::ZERO), Duration::from_secs(2)));
+        let began = Instant::now();
+        assert!(!drop_within(
+            Slow(Duration::from_secs(5)),
+            Duration::from_millis(100)
+        ));
+        assert!(began.elapsed() < Duration::from_secs(2));
+    }
 
     #[test]
     fn manual_edit_refusal_has_specific_kind() {

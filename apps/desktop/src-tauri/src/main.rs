@@ -2,7 +2,7 @@
 
 use champtkd_desktop::board_window::{self, BOARD_LABEL, MAIN_LABEL};
 use champtkd_desktop::commands::{self, AppState};
-use champtkd_desktop::{logging, paths, settings, startup};
+use champtkd_desktop::{logging, mat, paths, settings, startup};
 use tauri::{AppHandle, Manager, RunEvent, WindowEvent};
 
 /// Closing the main window ends the program. While a bout is on the board the operator is asked
@@ -184,8 +184,13 @@ fn main() {
     app.run(move |app, event| {
         if let RunEvent::Exit = event {
             tracing::info!("exiting");
-            // The mat goes first: its worker holds the box's port.
-            drop(app.state::<AppState>().take_mat());
+            // The mat goes first: its worker holds the box's port. It is closed off the main
+            // thread, and the program does not wait for it longer than `mat::EXIT_WAIT`.
+            if let Some(open) = app.state::<AppState>().take_mat() {
+                if !mat::drop_within(open, mat::EXIT_WAIT) {
+                    tracing::warn!("the mat did not close in time, the program exits anyway");
+                }
+            }
             guard.take();
         }
     });
