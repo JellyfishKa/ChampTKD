@@ -327,7 +327,8 @@ impl Store {
         })
     }
 
-    /// Loads the list, applies the core operation and saves, in one transaction.
+    /// Loads the list, applies the core operation and saves, in one transaction with `row`, the
+    /// outbox row of the result (as `save_bout_result` writes it).
     pub fn set_strike(
         &mut self,
         id: DivisionId,
@@ -335,28 +336,35 @@ impl Store {
         round_no: u16,
         strike_no: u8,
         r: StrikeResult,
+        row: Option<&OutboxItem>,
     ) -> Result<(), StoreError> {
         self.write(|c| {
             let mut list = mapping::read_scored(c, id)?
                 .ok_or_else(|| StoreError::NotFound(format!("scored list of division {}", id.0)))?;
             list.set_strike(entrant, round_no, strike_no, r)?;
-            mapping::write_scored(c, id, Some(&list))
+            mapping::write_scored(c, id, Some(&list))?;
+            row.map_or(Ok(false), |row| insert_outbox_row(c, row))
+                .map(|_| ())
         })
     }
 
-    /// Opens the next round using the current standings, within the same transaction as the save.
+    /// Opens the next round using the current standings, within the same transaction as the save
+    /// and `row`, as in `set_strike`.
     pub fn open_scored_reround(
         &mut self,
         id: DivisionId,
         contested_place: u16,
         basis: ReroundBasis,
         target_boards: Option<u8>,
+        row: Option<&OutboxItem>,
     ) -> Result<(), StoreError> {
         self.write(|c| {
             let mut list = mapping::read_scored(c, id)?
                 .ok_or_else(|| StoreError::NotFound(format!("scored list of division {}", id.0)))?;
             list.open_reround(contested_place, basis, target_boards)?;
-            mapping::write_scored(c, id, Some(&list))
+            mapping::write_scored(c, id, Some(&list))?;
+            row.map_or(Ok(false), |row| insert_outbox_row(c, row))
+                .map(|_| ())
         })
     }
 
@@ -625,30 +633,11 @@ impl Store {
             if known == 0 {
                 return Err(division_not_found(d.id));
             }
-            let mut fresh = 0;
+            let mut fresh = false;
             for item in items {
-                match read_outbox_item(c, &item.id)? {
-                    Some(stored) if stored.same_row(item) => continue,
-                    Some(_) => return Err(StoreError::DuplicateOutboxId(item.id.clone())),
-                    None => {}
-                }
-                c.execute(
-                    "INSERT INTO mat_outbox (id, \"at\", division_id, bout, attempt_seq, journal,
-                         payload_json)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-                    rusqlite::params![
-                        item.id,
-                        item.at.0,
-                        item.division.0,
-                        mapping::format_bout_key(item.bout),
-                        item.attempt_seq,
-                        item.journal,
-                        item.payload_json,
-                    ],
-                )?;
-                fresh += 1;
+                fresh |= insert_outbox_row(c, item)?;
             }
-            if fresh > 0 {
+            if fresh {
                 mapping::write_bracket(c, d.id, Some(b))?;
             }
             Ok(())
@@ -724,6 +713,30 @@ fn outbox_item(row: &rusqlite::Row) -> Result<OutboxItem, StoreError> {
         journal: row.get("journal")?,
         payload_json: row.get("payload_json")?,
     })
+}
+
+/// Writes `item` unless it is stored already; true when written. A stored id with other content
+/// (`at` aside) is `DuplicateOutboxId`.
+fn insert_outbox_row(c: &Connection, item: &OutboxItem) -> Result<bool, StoreError> {
+    match read_outbox_item(c, &item.id)? {
+        Some(stored) if stored.same_row(item) => return Ok(false),
+        Some(_) => return Err(StoreError::DuplicateOutboxId(item.id.clone())),
+        None => {}
+    }
+    c.execute(
+        "INSERT INTO mat_outbox (id, \"at\", division_id, bout, attempt_seq, journal, payload_json)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        rusqlite::params![
+            item.id,
+            item.at.0,
+            item.division.0,
+            mapping::format_bout_key(item.bout),
+            item.attempt_seq,
+            item.journal,
+            item.payload_json,
+        ],
+    )?;
+    Ok(true)
 }
 
 fn read_outbox_item(c: &Connection, id: &str) -> Result<Option<OutboxItem>, StoreError> {

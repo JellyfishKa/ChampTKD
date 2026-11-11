@@ -6,9 +6,9 @@ use champ_bout::{
     TEAM_EXTRA_BOUT_ROUND,
 };
 use champ_core::{
-    Attempt, AttemptOutcome, AttemptScores, BoutKey, Bracket, BracketError, Division, EntryId,
-    TeamBout, TeamExtraBout, TeamMatchStatus, TulMeetingStatus, TulName, TulPass, TulSelection,
-    TulsPerMeeting, WinMethod,
+    Attempt, AttemptOutcome, AttemptScores, BoutKey, Bracket, BracketError, Division,
+    DivisionEntryId, EntryId, ReroundBasis, StrikeResult, TeamBout, TeamExtraBout, TeamMatchStatus,
+    TulMeetingStatus, TulName, TulPass, TulSelection, TulsPerMeeting, WinMethod,
 };
 use champ_store::StoreError;
 use serde::Serialize;
@@ -47,7 +47,26 @@ pub(crate) enum Payload<'a> {
     Cancelled {
         cancels: &'a [String],
     },
+    /// A scored event's strike, as `SetStrike` gave it.
+    Strike {
+        entrant: DivisionEntryId,
+        round_no: u16,
+        strike_no: u8,
+        result: &'a StrikeResult,
+    },
+    /// A scored event's re-round, as `OpenReround` opened it.
+    Reround {
+        contested_place: u16,
+        basis: &'a ReroundBasis,
+        target_boards: Option<u8>,
+    },
 }
+
+/// The kinds of the rows a scored event writes: no bout's result.
+pub(crate) const SCORED_KINDS: [&str; 2] = ["strike", "reround"];
+
+/// A scored event has no bouts: its rows stand on round 0, which no bracket has.
+pub(crate) const SCORED_BOUT: BoutKey = BoutKey::Main { round: 0, pair: 0 };
 
 impl Payload<'_> {
     pub(crate) fn json(&self) -> Result<String, MatError> {

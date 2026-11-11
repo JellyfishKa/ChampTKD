@@ -718,8 +718,24 @@ impl MatSession {
                 strike_no,
                 result,
             } => {
-                self.store
-                    .set_strike(division, entrant, round_no, strike_no, result)?;
+                let payload = Payload::Strike {
+                    entrant,
+                    round_no,
+                    strike_no,
+                    result: &result,
+                }
+                .json()?;
+                let prefix = format!("{}-strike-{round_no}-{}-{strike_no}", division.0, entrant.0);
+                let id = self.scored_row_id(&prefix, &payload)?;
+                let row = scored_row(id, division, strike_no, payload, now);
+                self.store.set_strike(
+                    division,
+                    entrant,
+                    round_no,
+                    strike_no,
+                    result,
+                    Some(&row),
+                )?;
                 Ok(())
             }
             MatCommand::OpenReround {
@@ -728,8 +744,22 @@ impl MatSession {
                 basis,
                 target_boards,
             } => {
-                self.store
-                    .open_scored_reround(division, contested_place, basis, target_boards)?;
+                let payload = Payload::Reround {
+                    contested_place,
+                    basis: &basis,
+                    target_boards,
+                }
+                .json()?;
+                let prefix = format!("{}-reround-{contested_place}", division.0);
+                let id = self.scored_row_id(&prefix, &payload)?;
+                let row = scored_row(id, division, 0, payload, now);
+                self.store.open_scored_reround(
+                    division,
+                    contested_place,
+                    basis,
+                    target_boards,
+                    Some(&row),
+                )?;
                 Ok(())
             }
             MatCommand::ShowLeaders { division } => {
@@ -1654,6 +1684,26 @@ impl MatSession {
             .unwrap_or(0))
     }
 
+    /// `{prefix}-{n}`, n counting the rows of this strike or re-round from 1: a strike set again
+    /// gets a row of its own, while the same payload as the last row repeats its id (a replay).
+    fn scored_row_id(&self, prefix: &str, payload: &str) -> Result<String, MatError> {
+        let head = format!("{prefix}-");
+        let rows: Vec<OutboxItem> = self
+            .store
+            .load_outbox()?
+            .into_iter()
+            .filter(|row| {
+                row.id
+                    .strip_prefix(&head)
+                    .is_some_and(|n| n.parse::<u32>().is_ok())
+            })
+            .collect();
+        Ok(match rows.last() {
+            Some(last) if last.payload_json == payload => last.id.clone(),
+            _ => format!("{head}{}", rows.len() + 1),
+        })
+    }
+
     /// A row that takes back `rows` of this bout, saved with the bracket after the change. With
     /// nothing to take back only the bracket is saved.
     fn save_cancellation(
@@ -1837,6 +1887,26 @@ impl MatSession {
         }
         self.set_selected(division, Some(key));
         Ok(())
+    }
+}
+
+/// The outbox row of a scored event's result (spec 8b.5: every result goes into the outbox with
+/// the change it records). It names no journal.
+fn scored_row(
+    id: String,
+    division: DivisionId,
+    seq: u8,
+    payload_json: String,
+    now: UnixMillis,
+) -> OutboxItem {
+    OutboxItem {
+        id,
+        at: now,
+        division,
+        bout: crate::results::SCORED_BOUT,
+        attempt_seq: seq,
+        journal: String::new(),
+        payload_json,
     }
 }
 

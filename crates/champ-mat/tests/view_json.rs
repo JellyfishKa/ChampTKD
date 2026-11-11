@@ -243,6 +243,52 @@ fn reround_is_offered() {
 }
 
 #[test]
+fn scored_results_write_outbox_rows() {
+    let mut mat = Mat::open(scored_store());
+    mat.cmd(MatCommand::SelectDivision {
+        division: DivisionId(8),
+        confirmed: false,
+    });
+    for (id, points) in [(801, 10), (802, 10), (803, 4), (804, 1)] {
+        for strike_no in 1..=3 {
+            mat.cmd(MatCommand::SetStrike {
+                division: DivisionId(8),
+                entrant: DivisionEntryId(id),
+                round_no: 1,
+                strike_no,
+                result: StrikeResult::Points(points),
+            });
+        }
+    }
+    mat.cmd(serde_json::from_value(serde_json::json!({
+        "OpenReround": {"division": 8, "contested_place": 1, "basis": {"DrawnStrike": 2}, "target_boards": null}
+    })).unwrap());
+    let outbox = mat.session.store().load_outbox().unwrap();
+    let kinds: Vec<String> = outbox
+        .iter()
+        .map(|row| {
+            let payload: Value = serde_json::from_str(&row.payload_json).unwrap();
+            payload["kind"].as_str().unwrap().to_string()
+        })
+        .collect();
+    assert_eq!(kinds.len(), 13, "{kinds:?}");
+    assert!(kinds[..12].iter().all(|k| k == "strike"));
+    assert_eq!(kinds[12], "reround");
+    assert!(outbox.iter().all(|row| row.division == DivisionId(8)));
+    let ids: std::collections::BTreeSet<&String> = outbox.iter().map(|row| &row.id).collect();
+    assert_eq!(ids.len(), 13, "every row its own id");
+    let first: Value = serde_json::from_str(&outbox[0].payload_json).unwrap();
+    assert_eq!(first["entrant"], 801);
+    assert_eq!(first["result"], serde_json::json!({"Points": 10}));
+    // A scored row is no bout result: nothing to undo.
+    assert!(matches!(
+        mat.session
+            .handle(MatCommand::UndoResult { confirmed: true }, at(mat.now + 10)),
+        Err(champ_mat::MatError::NothingToConfirm)
+    ));
+}
+
+#[test]
 fn a_saved_chair_choice_retains_the_limb_and_target_boards() {
     let mut store = scored_store();
     let (division, _, list) = store.load_division(DivisionId(8)).unwrap();

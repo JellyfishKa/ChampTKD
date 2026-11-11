@@ -1151,20 +1151,20 @@ fn set_strike_is_transactional() {
     let mut store = mem();
     store.save_division(&d, None, Some(&l)).unwrap();
     store
-        .set_strike(d.id, e(2), 1, 1, StrikeResult::Void)
+        .set_strike(d.id, e(2), 1, 1, StrikeResult::Void, None)
         .unwrap();
     l.set_strike(e(2), 1, 1, StrikeResult::Void).unwrap();
     assert_eq!(store.load_division(d.id).unwrap().2.unwrap(), l);
     assert!(matches!(
         store
-            .set_strike(d.id, e(4), 1, 1, StrikeResult::Points(1))
+            .set_strike(d.id, e(4), 1, 1, StrikeResult::Points(1), None)
             .unwrap_err(),
         StoreError::Scored(ScoredError::Withdrawn(_))
     ));
     assert_eq!(store.load_division(d.id).unwrap().2.unwrap(), l);
     assert!(matches!(
         store
-            .set_strike(DivisionId(77), e(1), 1, 1, StrikeResult::Void)
+            .set_strike(DivisionId(77), e(1), 1, 1, StrikeResult::Void, None)
             .unwrap_err(),
         StoreError::NotFound(_)
     ));

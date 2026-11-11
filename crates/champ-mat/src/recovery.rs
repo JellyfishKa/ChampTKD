@@ -208,7 +208,7 @@ pub(crate) fn standing_results(outbox: &[OutboxItem]) -> Vec<&OutboxItem> {
         .flatten()
         .collect();
     let mut rows: Vec<&OutboxItem> = Vec::new();
-    for item in outbox {
+    for item in outbox.iter().filter(|i| !scored(&i.payload_json)) {
         let standing = cancelled_ids(&item.payload_json).is_none() && !cancelled.contains(&item.id);
         let seen = rows
             .iter()
@@ -274,8 +274,16 @@ pub(crate) fn last_result(outbox: &[OutboxItem]) -> Option<&OutboxItem> {
     outbox
         .iter()
         .rev()
-        .find(|i| cancelled_ids(&i.payload_json).is_none())
+        .find(|i| cancelled_ids(&i.payload_json).is_none() && !scored(&i.payload_json))
         .filter(|i| !cancelled.contains(&i.id))
+}
+
+/// A scored event's row, which is no bout's result.
+fn scored(payload: &str) -> bool {
+    serde_json::from_str::<serde_json::Value>(payload)
+        .ok()
+        .and_then(|value| value["kind"].as_str().map(str::to_string))
+        .is_some_and(|kind| crate::results::SCORED_KINDS.contains(&kind.as_str()))
 }
 
 /// The bout goes on on this board: the timer runs or something is on the cards.

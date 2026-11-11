@@ -516,16 +516,24 @@ fn whole_tournament_on_the_emulator() {
             );
         }
     }
-    let results = store
+    let kinds: Vec<String> = store
         .load_outbox()
         .unwrap()
         .into_iter()
-        .filter(|row| {
+        .map(|row| {
             let payload: serde_json::Value = serde_json::from_str(&row.payload_json).unwrap();
-            payload["kind"] != "cancelled"
+            payload["kind"].as_str().unwrap_or_default().to_string()
         })
+        .collect();
+    let results = kinds
+        .iter()
+        .filter(|k| !["cancelled", "strike", "reround"].contains(&k.as_str()))
         .count();
     assert_eq!(results, attempts, "one outbox row per recorded attempt");
+    assert!(
+        kinds.iter().any(|k| k == "strike"),
+        "the scored events' strikes have rows too"
+    );
 
     // Killed after the third bout and the tenth, and in the middle of the sixth (bout 5 from 0).
     let killed = whole_run(&[3, 10], Some(5));
