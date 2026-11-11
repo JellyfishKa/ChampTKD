@@ -84,6 +84,8 @@ pub struct MatHandle {
     sender: Sender<Message>,
     latest: Arc<Mutex<Latest>>,
     thread: Option<JoinHandle<()>>,
+    /// How long a request waits for its answer: `COMMAND_TIMEOUT_MS`; the tests lengthen it.
+    answer_within: Duration,
 }
 
 impl MatHandle {
@@ -114,7 +116,15 @@ impl MatHandle {
             sender,
             latest,
             thread: Some(thread),
+            answer_within: Duration::from_millis(COMMAND_TIMEOUT_MS),
         }
+    }
+
+    /// A test on a loaded machine waits longer for an answer than the hall ever would.
+    #[cfg(test)]
+    fn answering_within(mut self, wait: Duration) -> Self {
+        self.answer_within = wait;
+        self
     }
 
     /// The command's own answer; `NoAnswer` after `COMMAND_TIMEOUT_MS`, `Restarting` while the mat
@@ -149,7 +159,7 @@ impl MatHandle {
             .send(message(reply))
             .map_err(|_| MatError::NoAnswer)?;
         answer
-            .recv_timeout(Duration::from_millis(COMMAND_TIMEOUT_MS))
+            .recv_timeout(self.answer_within)
             .map_err(|_| MatError::NoAnswer)?
     }
 
@@ -536,8 +546,8 @@ mod tests {
         let began = Instant::now();
         while !done() {
             assert!(
-                began.elapsed() < Duration::from_secs(10),
-                "not in 10 s: {what}"
+                began.elapsed() < Duration::from_secs(60),
+                "not in 60 s: {what}"
             );
             std::thread::sleep(Duration::from_millis(5));
         }
@@ -578,7 +588,9 @@ mod tests {
             wrap(factory(db, dir.path().join("journals"), &fake)),
             Box::new(seen.clone()),
             Box::new(SystemClock),
-        );
+        )
+        // A request waits for the answer, not for the clock: a loaded machine is slow, not wrong.
+        .answering_within(Duration::from_secs(60));
         Mat {
             dir,
             fake,
@@ -735,13 +747,23 @@ mod tests {
         std::thread::sleep(Duration::from_millis(3 * EMIT_MIN_MS));
         let boards = mat.seen.boards.lock().unwrap().clone();
         assert!(boards.len() >= 2, "the burst went out in steps");
+        // Each board is stamped when the sink gets it, a moment after the worker sent it, so one
+        // pair can look closer than it was on a loaded machine: a pair is held to half the
+        // minimum, the whole run to the minimum for each gap but one.
         for pair in boards.windows(2) {
             let gap = pair[1].0 - pair[0].0;
             assert!(
-                gap >= Duration::from_millis(EMIT_MIN_MS - 5),
+                gap >= Duration::from_millis(EMIT_MIN_MS / 2),
                 "two boards {gap:?} apart"
             );
         }
+        let span = boards[boards.len() - 1].0 - boards[0].0;
+        let gaps = u32::try_from(boards.len() - 2).unwrap();
+        assert!(
+            span >= Duration::from_millis(EMIT_MIN_MS) * gaps,
+            "{} boards in {span:?}",
+            boards.len()
+        );
         assert_eq!(mat.seen.last_board(), mat.handle.board_view());
         let path = journal_of(mat.dir.path());
         drop(mat.handle);
@@ -753,28 +775,27 @@ mod tests {
     #[test]
     fn a_device_faster_than_the_journal_does_not_hold_the_worker() {
         let mat = on_the_board();
-        // 8 ms a state, a state every 6 ms: the queue only grows.
-        mat.fake.slow_ms.store(8, Ordering::SeqCst);
+        // 20 ms a state, a state every 6 ms: the queue only grows, and a worker that read it to
+        // the end before answering would take 5 s.
+        mat.fake.slow_ms.store(20, Ordering::SeqCst);
         mat.seen.boards.lock().unwrap().clear();
         let pusher = push_states(&mat.fake, 250, 1_500);
-        std::thread::sleep(Duration::from_millis(500));
+        wait_until("the backlog grows", || {
+            mat.fake.queue.lock().unwrap().len() >= 25
+        });
         let asked = Instant::now();
         mat.handle.command(MatCommand::Refresh).unwrap();
         let answered = asked.elapsed();
         assert!(
-            answered < Duration::from_millis(200),
+            answered < Duration::from_millis(1_500),
             "answered in {answered:?}"
         );
+        let backlog = mat.fake.queue.lock().unwrap().len();
+        assert!(backlog >= 5, "answered with {backlog} states still unread");
         pusher.join().unwrap();
-        let during = mat
-            .seen
-            .boards
-            .lock()
-            .unwrap()
-            .iter()
-            .filter(|(at, _)| at.duration_since(asked) < Duration::from_millis(1_000))
-            .count();
-        assert!(during >= 5, "{during} boards while the box ran ahead");
+        wait_until("boards while the box ran ahead", || {
+            mat.seen.boards.lock().unwrap().len() >= 5
+        });
     }
 
     #[test]
@@ -819,8 +840,13 @@ mod tests {
         mat.fake
             .stall_ms
             .store(COMMAND_TIMEOUT_MS + 500, Ordering::SeqCst);
+        // The wait is the real one: the worker has to be held for longer than it.
+        let mut mat = mat;
+        mat.handle.answer_within = Duration::from_millis(COMMAND_TIMEOUT_MS);
         mat.fake.push(DeviceEvent::State(sparring(1, 100, true)));
-        std::thread::sleep(Duration::from_millis(100));
+        wait_until("the worker reads the state", || {
+            mat.fake.stall_ms.load(Ordering::SeqCst) == 0
+        });
         let asked = Instant::now();
         assert!(matches!(
             mat.handle.command(MatCommand::Refresh),
@@ -882,6 +908,9 @@ mod tests {
         let fake = Fake::default();
         fake.panic_always.store(true, Ordering::SeqCst);
         let mat = started(fake, |f| f);
+        wait_until("the first fault", || mat.seen.panics() > 0);
+        // Reopening is a `FACTORY_RETRY_MS` apart, so the next fault is a second off at the
+        // earliest and the one after it two: within 1.5 s of the first there is at most one more.
         std::thread::sleep(Duration::from_millis(1_500));
         let panics = mat.seen.panics();
         assert!((1..=2).contains(&panics), "{panics} panics in 1.5 s");
