@@ -491,11 +491,13 @@ pub fn equipment_status(app: AppHandle, state: tauri::State<AppState>) -> Equipm
         // Serialize probe admission with ShowOnBoard, SwitchDevice, and opening a tournament.
         // The worker query sees commands that completed without a new operator view yet.
         let _action = lock(&state.mat_actions);
-        let mat = lock(&state.mat);
+        // The worker is asked without the mat's lock, which every command wants meanwhile. A mat
+        // opened after this look stops the reader itself: `input_link` asks `may_probe` again.
+        let mat = lock(&state.mat).as_ref().map(OpenMat::handle);
         let may_probe = equipment::lock(&state.equipment).may_probe();
         let idle = may_probe
-            && mat.as_ref().is_none_or(|open| {
-                open.handle()
+            && mat.is_none_or(|handle| {
+                handle
                     .and_then(|handle| handle.idle_without_hardware().ok())
                     .unwrap_or(false)
             });
