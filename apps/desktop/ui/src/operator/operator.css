@@ -570,6 +570,11 @@ button.op-pair {
   font-size: max(12px, calc(28 * var(--u)));
 }
 
+.op-mini-board .board-compact .board-match-score,
+.op-mini-board .board-compact .board-match-sep {
+  font-size: max(12px, calc(46 * var(--u)));
+}
+
 .op-mini-board .board-compact .sb-names-centre > .sb-stage {
   font-size: max(12px, calc(30 * var(--u)));
 }
