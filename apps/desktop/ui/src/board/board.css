@@ -288,6 +288,43 @@
   background: var(--blue);
 }
 
+/* The match's own score: the fights each side has won, above the fight numbers. */
+.board-fights-total {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: calc(8 * var(--u));
+  width: 100%;
+  min-width: 0;
+}
+
+.board-match {
+  display: flex;
+  align-items: baseline;
+  justify-content: center;
+  gap: calc(10 * var(--u));
+  line-height: 1;
+}
+
+.board-match-score {
+  font-size: calc(46 * var(--u));
+  font-variant-numeric: tabular-nums;
+}
+
+.board-match-Red {
+  color: #ff5a4e;
+}
+
+.board-match-Blue {
+  color: #6f8cff;
+}
+
+.board-match-sep {
+  color: #c2c5cc;
+  font-size: calc(38 * var(--u));
+}
+
 /* ---- the winner, over the lower part ---- */
 
 .board-win {

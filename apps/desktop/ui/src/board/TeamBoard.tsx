@@ -1,7 +1,7 @@
 import type { CSSProperties } from "react";
 import { useTranslation } from "react-i18next";
 import type { BoardView, Side } from "../lib/view";
-import { DuelBoard, type Perspective } from "./BoardParts";
+import { DuelBoard, sidesInOrder, type Perspective } from "./BoardParts";
 
 type Team = Extract<BoardView, { screen: "teamSparring" }>;
 
@@ -10,7 +10,8 @@ const EXTRA_FIGHT = 6;
 
 /**
  * A team match: the current fight's points as in sparring, the closed fights' differences in
- * the middle of each judge's row, one column a fight, and the sums of votes as the totals.
+ * the middle of each judge's row, one column a fight. Below them the fights each side has won,
+ * and the sums of votes as the totals.
  */
 export default function TeamBoard({
   view,
@@ -59,7 +60,7 @@ export default function TeamBoard({
 
   const fightNumbers = (
     <div className="board-fights board-fight-numbers" style={columns}>
-      <span className="board-fights-label">{fights.length ? t("board.fights") : ""}</span>
+      <span className="board-fights-label" />
       {fights.map((f) => (
         <span
           key={f.fight}
@@ -70,6 +71,22 @@ export default function TeamBoard({
           {f.fight}
         </span>
       ))}
+    </div>
+  );
+
+  // The match's own score beside the votes that decide it: the fights each side has won.
+  const wonBy = (side: Side) => fights.reduce((n, f) => n + (f.winner === side ? 1 : 0), 0);
+  const order = sidesInOrder(perspective);
+  const fightScore = (
+    <div className="board-match" data-testid="match">
+      <span className="board-fights-label">{fights.length ? t("board.fights") : ""}</span>
+      <span className={`board-match-score board-match-${order[0]}`} data-side={order[0]}>
+        {wonBy(order[0])}
+      </span>
+      <span className="board-match-sep">:</span>
+      <span className={`board-match-score board-match-${order[1]}`} data-side={order[1]}>
+        {wonBy(order[1])}
+      </span>
     </div>
   );
 
@@ -86,7 +103,17 @@ export default function TeamBoard({
       winner={view.winner}
       score={score}
       middle={middle}
-      totals={{ testId: "tally", blue: tally.blue, middle: fightNumbers, red: tally.red }}
+      totals={{
+        testId: "tally",
+        blue: tally.blue,
+        middle: (
+          <div className="board-fights-total">
+            {fightScore}
+            {fightNumbers}
+          </div>
+        ),
+        red: tally.red,
+      }}
       animations={animations}
       perspective={perspective}
     />

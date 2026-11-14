@@ -116,6 +116,26 @@ test("team_shows_tally_and_differences", () => {
   ]);
 });
 
+test("team_shows_the_fights_score", () => {
+  const { unmount } = render(<Board view={team} />);
+  const match = screen.getByTestId("match");
+  // A fight each: red won the first, blue the second. The hall sees blue on the left.
+  const score = (node: HTMLElement) =>
+    [...node.querySelectorAll("[data-side]")].map((e) => [e.getAttribute("data-side"), e.textContent]);
+  expect(within(match).getByText("БОИ")).toBeInTheDocument();
+  expect(score(match)).toEqual([
+    ["Blue", "1"],
+    ["Red", "1"],
+  ]);
+  // The judges' side of the mat reads red first, as its points do.
+  unmount();
+  render(<Board view={team} perspective="operator" />);
+  expect(score(screen.getByTestId("match"))).toEqual([
+    ["Red", "1"],
+    ["Blue", "1"],
+  ]);
+});
+
 test("waiting_shows_next_pair", () => {
   const { rerender } = render(<Board view={waiting} />);
   expect(screen.getByText("Кубок Вымышленного края")).toBeInTheDocument();
