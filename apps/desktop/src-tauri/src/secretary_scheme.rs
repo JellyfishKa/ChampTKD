@@ -13,6 +13,7 @@ pub(super) fn custom_scheme(text: &str) -> Result<CategoryScheme, String> {
     }
     let mut groups = Vec::new();
     let mut next_category = 1;
+    let mut first_row = true;
     for (line, row) in text
         .lines()
         .enumerate()
@@ -20,9 +21,17 @@ pub(super) fn custom_scheme(text: &str) -> Result<CategoryScheme, String> {
     {
         let error = || format!("secretary.errors.rowScheme:{}", line + 1);
         let fields: Vec<_> = row.split('\t').map(str::trim).collect();
-        if fields
-            .first()
-            .is_some_and(|field| matches!(*field, "Название" | "Name"))
+        let header_allowed = first_row;
+        first_row = false;
+        if header_allowed
+            && fields.len() >= 9
+            && matches!(fields[0], "Название" | "Name")
+            && matches!(fields[1].to_lowercase().as_str(), "вид" | "тип" | "mode")
+            && matches!(fields[2].to_lowercase().as_str(), "пол" | "sex")
+            && matches!(
+                fields[7].to_lowercase().as_str(),
+                "дисциплина" | "discipline"
+            )
         {
             continue;
         }
@@ -179,6 +188,25 @@ pub(super) fn custom_scheme(text: &str) -> Result<CategoryScheme, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn category_names_matching_header_are_not_discarded() {
+        let rows =
+            "Name\tindividual\tM\t8\t10\t\t\tТуль\t\nНазвание\tindividual\tF\t8\t10\t\t\tТуль\t";
+        let scheme = custom_scheme(rows).unwrap();
+        assert_eq!(scheme.age_groups.len(), 2);
+        assert_eq!(scheme.age_groups[0].name, "Name");
+        assert_eq!(scheme.age_groups[1].name, "Название");
+        let header = "Name\tmode\tsex\tage from\tto\tgrade from\tto\tdiscipline\tweights";
+        assert_eq!(
+            custom_scheme(&format!("{header}\n{rows}"))
+                .unwrap()
+                .age_groups
+                .len(),
+            2
+        );
+        assert!(custom_scheme(&format!("{rows}\n{header}")).is_err());
+    }
 
     #[test]
     fn optional_tul_and_scored_formats_reach_categories() {

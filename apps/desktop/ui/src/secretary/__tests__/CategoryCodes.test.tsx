@@ -59,6 +59,14 @@ test("changing day and manually editing codes stay visible, including errors", (
   expect(screen.queryByRole("alert")).not.toBeInTheDocument();
 });
 
+test("assigning two categories to the same day and mat chooses distinct codes", () => {
+  render(<Editor />);
+  fireEvent.change(screen.getByLabelText("Day for Junior boys"), { target: { value: "2" } });
+  fireEvent.change(screen.getByLabelText("Day for Senior boys"), { target: { value: "2" } });
+  expect(screen.getByLabelText("Code for Junior boys")).toHaveValue("20101");
+  expect(screen.getByLabelText("Code for Senior boys")).toHaveValue("20102");
+});
+
 test("numbering existing codes requires explicit replacement and cancellation preserves them", () => {
   render(<Editor initial={{ a: "20142" }} />);
   fireEvent.click(screen.getByRole("button", { name: "Assign codes in plan order" }));

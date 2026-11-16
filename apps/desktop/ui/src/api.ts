@@ -208,6 +208,8 @@ export interface SecretaryDayPlan {
 }
 
 export interface SecretarySummary {
+  autoPlaced?: { participant: SecretaryParticipant; name: string; chosen: string; candidates: { id: string; name: string }[] }[];
+  groupingWarnings?: { kind: "singleEntrant" | "possibleDuplicate"; names: string[]; category: string | null }[];
   pairWarnings?: { region: string; category: string; count: number; limit: number }[];
   unassigned?: { participant: SecretaryParticipant; name: string; reason: string }[];
   teamWarnings?: { region: string; discipline: string; count: number }[];
@@ -217,6 +219,7 @@ export interface SecretarySummary {
   boutCount: number;
   athletes?: SecretaryAthlete[];
   divisions: {
+    compatibleGroupIds?: string[];
     code?: string | null;
     entrants?: { id: number; participant: SecretaryParticipant; name: string }[];
     canRegister?: boolean;
@@ -277,8 +280,8 @@ export function openSecretaryTournament(): Promise<SecretaryWorkspace | null> {
 }
 
 export function saveSecretaryPlan(input: SecretaryInput): Promise<SecretaryWorkspace> {
-  const { dayPlan, matByDivision, orderByDivision, reportingByDivision } = input;
-  return invoke<SecretaryWorkspace>("secretary_save_plan", { plan: { dayPlan, matByDivision, orderByDivision, reportingByDivision } });
+  const { dayPlan, matByDivision, orderByDivision, reportingByDivision, categoryCodes } = input;
+  return invoke<SecretaryWorkspace>("secretary_save_plan", { plan: { dayPlan, matByDivision, orderByDivision, reportingByDivision, categoryCodes } });
 }
 
 export function applySecretaryMandate(rows: string): Promise<SecretaryWorkspace> {

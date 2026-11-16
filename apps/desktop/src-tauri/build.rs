@@ -5,6 +5,7 @@ const COMMANDS: &[&str] = &[
     "get_board_settings",
     "set_language",
     "log_ui_error",
+    "set_secretary_unsaved",
     "app_version",
     "tournament_open",
     "start_training_tournament",

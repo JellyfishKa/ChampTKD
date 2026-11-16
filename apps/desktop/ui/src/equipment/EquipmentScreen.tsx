@@ -154,6 +154,8 @@ export function EquipmentPanel({
 }
 
 const POLL_MS = 400;
+let checkGeneration = 0;
+let closingCheck: Promise<unknown> = Promise.resolve();
 
 /** Refusals told in their own words, by kind, as the operator's screen does; others in general words. */
 const REFUSALS = ["BoutRunning", "PortUnavailable", "PortReconnectFailed", "SettingsNotSaved"];
@@ -177,6 +179,7 @@ export default function EquipmentScreen() {
 
   useEffect(() => {
     active.current = true;
+    const generation = ++checkGeneration;
     let stopped = false;
     let timer: ReturnType<typeof setTimeout>;
     let pending: Promise<void>;
@@ -184,6 +187,8 @@ export default function EquipmentScreen() {
       const started = revision.current;
       try {
         if (!inFlight.current) {
+          await closingCheck;
+          if (stopped) return;
           const next = await getEquipmentStatus();
           if (!stopped && started === revision.current) {
             setStatus(next);
@@ -203,7 +208,12 @@ export default function EquipmentScreen() {
       clearTimeout(timer);
       void Promise.allSettled([pending, inFlight.current])
         .then(() => {
-          if (!active.current) return finishEquipmentCheck();
+          if (!active.current && generation === checkGeneration) {
+            closingCheck = finishEquipmentCheck().catch((error) => {
+              logUiError(`Closing equipment check: ${String(error)}`);
+            });
+            return closingCheck;
+          }
         })
         .catch((error) => logUiError(`Closing equipment check: ${String(error)}`));
     };

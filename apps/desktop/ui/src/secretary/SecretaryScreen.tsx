@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type ChangeEvent, type FormEvent } from "react";
+import { invoke, isTauri } from "@tauri-apps/api/core";
 import { useTranslation } from "react-i18next";
 import {
   isCommandError,
@@ -65,6 +66,17 @@ export default function SecretaryScreen({ onOpened }: { onOpened: () => void }) 
   const [planDirty, setPlanDirty] = useState(false);
   const [draftDirty, setDraftDirty] = useState(false);
   const [editorDirty, setEditorDirty] = useState(false);
+  const [draftRevision, setDraftRevision] = useState(0);
+  const unsaved = draftDirty || planDirty || editorDirty;
+  useEffect(() => {
+    if (typeof isTauri !== "function" || !isTauri()) return;
+    void invoke("set_secretary_unsaved", { dirty: unsaved }).catch(console.error);
+  }, [unsaved]);
+  useEffect(() => () => {
+    if (typeof isTauri !== "function" || !isTauri()) return;
+    void invoke("set_secretary_unsaved", { dirty: false }).catch(console.error);
+  }, []);
+  const [matDrafts, setMatDrafts] = useState<Record<string, string>>({});
   const [pendingTransition, setPendingTransition] = useState<(() => void) | null>(null);
   const [mat, setMat] = useState(1);
   const [practice, setPractice] = useState(true);
@@ -114,6 +126,7 @@ export default function SecretaryScreen({ onOpened }: { onOpened: () => void }) 
     setPlanDirty(keepPlan);
     setDraftDirty(false);
     setEditorDirty(false);
+    if (!keepPlan) setMatDrafts({});
     setTab("groups");
     setMat(workspace.preview.divisions[0]?.mat ?? 1);
   }
@@ -125,6 +138,7 @@ export default function SecretaryScreen({ onOpened }: { onOpened: () => void }) 
     setSaved(false);
     setDraftDirty(true);
     setPlanDirty(false);
+    setMatDrafts({});
     setError(null);
     setInitialLoadFailed(false);
   }
@@ -149,6 +163,7 @@ export default function SecretaryScreen({ onOpened }: { onOpened: () => void }) 
   }
 
   function clearDraft() {
+    setDraftRevision((revision) => revision + 1);
     editDraft({ name: "", signups: "" });
     setDraftDirty(false);
     setEditorDirty(false);
@@ -194,10 +209,10 @@ export default function SecretaryScreen({ onOpened }: { onOpened: () => void }) 
   }
 
   function assignMat(id: string, value: string) {
+    setMatDrafts((draft) => ({ ...draft, [id]: value }));
     setInput((draft) => {
       const matByDivision = { ...draft.matByDivision };
-      if (!/^\d+$/.test(value) || Number(value) < 1 || Number(value) > 50) delete matByDivision[id];
-      else matByDivision[id] = Number(value);
+      if (/^\d+$/.test(value) && Number(value) >= 1 && Number(value) <= 50) matByDivision[id] = Number(value);
       return { ...draft, matByDivision };
     });
     setPlanDirty(true);
@@ -210,7 +225,10 @@ export default function SecretaryScreen({ onOpened }: { onOpened: () => void }) 
     if (!file) return;
     void run(async () => {
       if (file.size > 1024 * 1024) throw t("secretary.errors.tooLong");
-      editRoster({ signups: (await file.text()).replace(/^\uFEFF/, "") });
+      const signups = (await file.text()).replace(/^\uFEFF/, "");
+      const replace = () => { setDraftRevision((revision) => revision + 1); setEditorDirty(false); editRoster({ signups }); };
+      if (input.signups || draftDirty || planDirty || editorDirty) setPendingTransition(() => replace);
+      else replace();
     });
   }
 
@@ -247,6 +265,7 @@ export default function SecretaryScreen({ onOpened }: { onOpened: () => void }) 
   const sortedDivisions = [...(summary?.divisions ?? [])].sort((a, b) => orderOf(a) - orderOf(b));
   const codeDivisions = sortedDivisions.map((division) => ({ ...division, mat: input.matByDivision?.[division.id] ?? division.mat }));
   const codeErrors = validateCategoryCodes(codeDivisions, input.categoryCodes ?? {});
+  const invalidMats = Object.entries(matDrafts).filter(([, value]) => !/^\d+$/.test(value) || Number(value) < 1 || Number(value) > 50);
   const mats = [...new Set(sortedDivisions.filter((division) => division.boutCount || division.performanceCount)
     .map((division) => input.matByDivision?.[division.id] ?? division.mat))].sort((a, b) => a - b);
   const selectedMat = mats.includes(mat) ? mat : mats[0] ?? 1;
@@ -315,11 +334,11 @@ export default function SecretaryScreen({ onOpened }: { onOpened: () => void }) 
         <section className="secretary-panel" aria-labelledby="secretary-signups">
           <div className="secretary-panel-header">
             <h2 id="secretary-signups">{t("secretary.signups")}</h2>
-            <button type="button" className="secretary-button" disabled={busy} onClick={() => transition(() => editDraft({
+            <button type="button" className="secretary-button" disabled={busy} onClick={() => transition(() => { setDraftRevision((revision) => revision + 1); setEditorDirty(false); editDraft({
               name: t("secretary.sampleName"),
               date: { year: 2026, month: 11, day: 14 },
               signups: t("secretary.sampleSignups"),
-            }))}>
+            }); })}>
               {t("secretary.sample")}
             </button>
           </div>
@@ -367,8 +386,8 @@ export default function SecretaryScreen({ onOpened }: { onOpened: () => void }) 
               {t("secretary.file")}
               <input type="file" accept=".tsv,text/tab-separated-values" disabled={busy} onChange={importSignups} />
             </label>
-            <GroupSettings input={input} busy={busy} onChange={editDraft} />
-            <button className="secretary-button secretary-primary" disabled={busy}>{t("secretary.preview")}</button>
+            <GroupSettings key={draftRevision} input={input} busy={busy} onChange={editDraft} onDirtyChange={setEditorDirty} />
+            <button className="secretary-button secretary-primary" disabled={busy || editorDirty}>{t("secretary.preview")}</button>
           </form>
         </section>
         <Workbooks busy={busy} signups={input.signupRows ?? []} ldjFiles={ldjFiles} onImport={(kind) => void loadWorkbook(kind)}
@@ -406,6 +425,8 @@ export default function SecretaryScreen({ onOpened }: { onOpened: () => void }) 
           <h2 id="secretary-groups" tabIndex={-1} ref={summaryHeading}>{t(tab === "plan" ? "secretary.tabs.plan" : "secretary.groups")}</h2>
           {summary ? (
             <>
+              {summary.autoPlaced?.map((item, index) => <p key={`auto-${index}`} role="status" className="secretary-muted">{t("categoryScheme.autoPlaced", { name: item.name, category: item.candidates.find((candidate) => candidate.id === item.chosen)?.name ?? item.chosen, choices: item.candidates.map((candidate) => candidate.name).join(", ") })}</p>)}
+              {summary.groupingWarnings?.map((item, index) => <p key={`group-warning-${index}`} role="status" className="secretary-muted">{t(`categoryScheme.${item.kind}`, { names: item.names.join(", "), category: item.category ?? "" })}</p>)}
               {summary.pairWarnings?.map((warning, index) => <p role="status" key={`pair-${index}`} className="secretary-muted">{t("secretary.teams.pairWarning", { ...warning, region: warning.region || t("secretary.teams.unknownRegion") })}</p>)}
               {summary.teamWarnings?.map((warning, index) => <p role="status" key={index} className="secretary-muted">
                 {t(warning.region ? "secretary.teams.quotaWarning" : "secretary.teams.regionMissing", { ...warning, discipline: t(`secretary.discipline.${warning.discipline}`) })}
@@ -453,7 +474,8 @@ export default function SecretaryScreen({ onOpened }: { onOpened: () => void }) 
                         step={1}
                         disabled={busy}
                         aria-label={t("secretary.matFor", { name: division.name })}
-                        value={input.matByDivision?.[division.id] ?? division.mat}
+                        value={matDrafts[division.id] ?? input.matByDivision?.[division.id] ?? division.mat}
+                        aria-invalid={invalidMats.some(([id]) => id === division.id)}
                         onChange={(event) => assignMat(division.id, event.target.value)}
                       /></td>
                       {tab === "plan" && <td><input type="checkbox" checked={reporting(division)} disabled={busy}
@@ -517,7 +539,7 @@ export default function SecretaryScreen({ onOpened }: { onOpened: () => void }) 
               <div className="secretary-actions">
                 {saved ? (
                   <>
-                    {planDirty ? <button type="button" className="secretary-button secretary-primary" disabled={busy || codeErrors.length > 0} onClick={() => void run(async () => {
+                    {planDirty ? <button type="button" className="secretary-button secretary-primary" disabled={busy || codeErrors.length > 0 || invalidMats.length > 0} onClick={() => void run(async () => {
                       startWorkspace(await saveSecretaryPlan(input));
                       setTab(tab);
                     })}>{t("secretary.savePlan")}</button> : <>
@@ -535,12 +557,17 @@ export default function SecretaryScreen({ onOpened }: { onOpened: () => void }) 
                     </>}
                   </>
                 ) : (
-                  <button type="button" className="secretary-button secretary-primary" disabled={busy || codeErrors.length > 0 || !summary.divisionCount || Boolean(summary.unassigned?.length)} onClick={() => void run(async () => {
+                  <button type="button" className="secretary-button secretary-primary" disabled={busy || codeErrors.length > 0 || invalidMats.length > 0 || !summary.divisionCount || Boolean(summary.unassigned?.length)} onClick={() => void run(async () => {
                     const prepared = { ...input, dayPlan: input.dayPlan ?? defaultDayPlan };
                     startWorkspace({ input: prepared, preview: await prepareSecretaryTournament(prepared) });
                   })}>{t("secretary.prepare")}</button>
                 )}
               </div>
+              {invalidMats.length > 0 && <p role="alert" className="secretary-error">{t("secretary.errors.invalidMat")}</p>}
+              {tab === "groups" && codeErrors.length > 0 && <div role="alert" className="secretary-error">
+                <p>{t("categoryCodes.fixErrors")}</p>
+                <button type="button" className="secretary-button" onClick={() => changeTab("plan")}>{t("secretary.tabs.plan")}</button>
+              </div>}
             </>
           ) : <p className="secretary-muted">{t("secretary.noPreview")}</p>}
         </section>
@@ -549,7 +576,7 @@ export default function SecretaryScreen({ onOpened }: { onOpened: () => void }) 
       {workbookMapping && <WorkbookMapping {...workbookMapping} busy={busy} error={error} onClose={() => setWorkbookMapping(null)} onImport={(action) => void run(async () => {
         const workbook = await action();
         const next = changedRoster(input, {
-          ...(workbook.kind === "ldj" ? { ldjFiles: [...(input.ldjFiles ?? []), workbook.data] } : { signupRows: [...(input.signupRows ?? []), ...workbook.data] }),
+          ...(workbook.kind === "ldj" ? { ldjFiles: [...(input.ldjFiles ?? []), { ...workbook.data, id: Math.max(0, ...(input.ldjFiles ?? []).map((file) => file.id)) + 1 }] } : { signupRows: [...(input.signupRows ?? []), ...workbook.data] }),
         });
         await previewSecretaryTournament({ ...next, name: next.name.trim() || workbookMapping.workbook.sourceName, date: next.date ?? dateOf(new Date()) });
         editDraft(next);

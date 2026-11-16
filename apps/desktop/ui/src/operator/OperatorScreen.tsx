@@ -102,26 +102,28 @@ export function OperatorPanels({ view, send, notices, footer }: { view: Operator
 
   const run = useCallback(
     async (cmd: MatCommand, confirmed?: MatCommand, where: Where = "bracket") => {
-      if (inFlight.current) return;
+      if (inFlight.current) return false;
       inFlight.current = true;
       setBusy(true);
       setNotice(null);
       try {
         await send(cmd);
+        return true;
       } catch (e) {
         if (confirmed && needsConfirmation(e)) {
           setAsking(confirmed);
-          return;
+          return false;
         }
         // The result is saved and the next bout selected: only its journal is behind.
         if (isCommandError(e) && e.kind === "JournalBehind") {
           setNotice({ where, tone: "warning", text: t("operator.bout.notice.JournalBehind") });
-          return;
+          return true;
         }
         console.error("The mat refused a command", e);
         logUiError(`The mat refused ${JSON.stringify(cmd)}: ${isCommandError(e) ? `${e.kind}: ${e.message}` : String(e)}`);
         const kind = isCommandError(e) && TOLD.includes(e.kind) ? e.kind : null;
         setNotice({ where, tone: "error", text: kind ? t(`operator.bout.notice.${kind}`) : t("operator.failed") });
+        return false;
       } finally {
         inFlight.current = false;
         setBusy(false);

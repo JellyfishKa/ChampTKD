@@ -41,13 +41,14 @@ export function Mandate({ athletes, corrections = [], busy, onApply, onExport, o
           <option value="">{t("secretary.mandate.all")}</option>
           {values.map((name) => <option key={name}>{name}</option>)}
         </select></label>
-        <button className="secretary-button" type="button" onClick={() => onExport(visible)} disabled={!visible.length || busy}>
+        <button className="secretary-button" type="button" onClick={() => onExport(visible)} disabled={!visible.length || busy || dirty}>
           {t("secretary.mandate.export")}
         </button>
-        <button className="secretary-button" type="button" onClick={() => setPrinting(true)} disabled={!visible.length || busy}>
+        <button className="secretary-button" type="button" onClick={() => setPrinting(true)} disabled={!visible.length || busy || dirty}>
           {t("secretary.mandate.print")}
         </button>
       </div>
+      {dirty && <p role="status">{t("secretaryUx.applyBeforeExport")}</p>}
       {athletes.filter((athlete) => !athlete.admitted && corrections.some((record) => record.athleteId === athlete.id && record.checkCategory)).map((athlete) =>
         <p role="alert" key={athlete.id}>{t("secretary.mandate.removeFromDraw", { name: athlete.name })}</p>)}
       {athletes.length > 0 ? (

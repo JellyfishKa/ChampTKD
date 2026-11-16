@@ -39,6 +39,7 @@ pub const COMMANDS: &[&str] = &[
     "get_board_settings",
     "set_language",
     "log_ui_error",
+    "set_secretary_unsaved",
     "app_version",
     "tournament_open",
     "start_training_tournament",
@@ -102,6 +103,7 @@ pub struct AppState {
     started: (Mutex<bool>, Condvar),
     /// The question before closing is on screen.
     asking_to_close: AtomicBool,
+    secretary_unsaved: AtomicBool,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -136,6 +138,7 @@ impl AppState {
             sound: SoundSlot::default(),
             started: (Mutex::new(false), Condvar::new()),
             asking_to_close: AtomicBool::new(false),
+            secretary_unsaved: AtomicBool::new(false),
         }
     }
 
@@ -177,6 +180,10 @@ impl AppState {
     }
 
     /// True when the question before closing may be asked; false while it is on screen already.
+    pub fn secretary_unsaved(&self) -> bool {
+        self.secretary_unsaved.load(Ordering::Acquire)
+    }
+
     pub fn begin_close(&self) -> bool {
         !self.asking_to_close.swap(true, Ordering::SeqCst)
     }
@@ -550,6 +557,11 @@ pub fn set_language(
         tracing::warn!("the board was not told the new language: {e}");
     }
     Ok(saved)
+}
+
+#[tauri::command]
+pub fn set_secretary_unsaved(state: tauri::State<'_, AppState>, dirty: bool) {
+    state.secretary_unsaved.store(dirty, Ordering::Release);
 }
 
 /// Lets the UI put its errors into the log file.

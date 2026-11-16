@@ -17,7 +17,8 @@ export function GroupEditor({ summary, saved, busy, onGroup, onBracket, onRegist
   const [add, setAdd] = useState("");
   const [pending, setPending] = useState<SecretaryBracketEdit | null>(null);
   const group = summary.divisions.find((d) => d.id === source) ?? summary.divisions[0];
-  const others = summary.divisions.filter((d) => d.id !== group?.id);
+  const others = summary.divisions.filter((d) => d.id !== group?.id && (group?.compatibleGroupIds !== undefined
+    ? group.compatibleGroupIds.includes(d.id) : !group?.discipline || !d.discipline || group.discipline === d.discipline));
   const destination = others.find((d) => d.id === target) ?? others[0];
   const entrants = group?.entrants ?? [];
   const checked = selected.filter((id) => entrants.some((e) => e.id === id));
@@ -47,6 +48,7 @@ export function GroupEditor({ summary, saved, busy, onGroup, onBracket, onRegist
       </fieldset>
       {!saved && <>
         <p>{t("secretary.groupEditor.redraw")}</p>
+        {!destination && <p role="status">{t("secretaryUx.noCompatibleGroup")}</p>}
         {destination && <label>{t("secretary.groupEditor.target")}{" "}<select value={destination.id} disabled={busy} onChange={(e) => setTarget(e.target.value)}>
           {others.map((d) => <option key={d.id} value={d.id}>{d.name}</option>)}
         </select></label>}

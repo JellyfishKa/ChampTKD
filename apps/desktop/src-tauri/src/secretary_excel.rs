@@ -319,24 +319,24 @@ pub fn import_mapped(
         })
         .collect();
     rows.insert(header_row, header);
-    // Preserve the selected worksheet's row numbers. Region is a mapped data column
-    // when the header starts at row zero, otherwise a preamble row is available.
+    // Preserve worksheet row numbers. Signup consumes region from each data row;
+    // LDJ can instead consume a preamble when there is room above the header.
     if !region.trim().is_empty() {
-        if header_row > 0 {
+        if header_row > 0 && matches!(kind, WorkbookKind::Ldj) {
             rows.insert(
                 header_row - 1,
                 BTreeMap::from([(0, "Регион".into()), (1, region)]),
             );
         } else {
             let col = rows
-                .get(&0)
+                .get(&header_row)
                 .and_then(|header| column(header, "Регион"))
                 .or_else(|| (0..128).find(|column| !columns.contains(column)))
                 .ok_or(HEADERS)?;
-            rows.get_mut(&0)
+            rows.get_mut(&header_row)
                 .ok_or(HEADERS)?
                 .insert(col, "Регион".into());
-            for (_, row) in rows.range_mut(1..) {
+            for (_, row) in rows.range_mut((header_row + 1)..) {
                 row.insert(col, region.clone());
             }
         }
@@ -703,6 +703,67 @@ fn write_row<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn audit_mapped_region(header: u32) -> Vec<SignupRow> {
+        let book = WorkbookPreview {
+            source_name: "audit.xlsx".into(),
+            sheets: vec![WorkbookSheet {
+                name: "Entries".into(),
+                rows: BTreeMap::from([
+                    (
+                        header,
+                        BTreeMap::from([
+                            (0, "Name".into()),
+                            (1, "DOB".into()),
+                            (2, "Events".into()),
+                        ]),
+                    ),
+                    (
+                        header + 1,
+                        BTreeMap::from([
+                            (0, "Audit Athlete".into()),
+                            (1, "01.01.2010".into()),
+                            (2, "Туль".into()),
+                        ]),
+                    ),
+                ]),
+            }],
+        };
+        let mapping = BTreeMap::from([
+            ("ФИО".into(), 0),
+            ("Дата рождения".into(), 1),
+            ("Дисциплины".into(), 2),
+        ]);
+        let WorkbookImport::Signup(rows) = import_mapped(
+            book,
+            0,
+            header,
+            mapping,
+            "Audit Region".into(),
+            WorkbookKind::Signup,
+            1,
+        )
+        .unwrap() else {
+            panic!("signup expected")
+        };
+        rows
+    }
+
+    #[test]
+    fn integration_audit_mapped_region_first_row() {
+        let rows = audit_mapped_region(0);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].region, "Audit Region");
+        assert_eq!(rows[0].row_no, 2);
+    }
+
+    #[test]
+    fn integration_audit_mapped_region_second_row() {
+        let rows = audit_mapped_region(1);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].region, "Audit Region");
+        assert_eq!(rows[0].row_no, 3);
+    }
 
     #[test]
     fn mapping_selects_sheet_and_keeps_original_row_numbers() {

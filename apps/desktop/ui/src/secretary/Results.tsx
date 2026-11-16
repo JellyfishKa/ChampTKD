@@ -87,7 +87,7 @@ export function Results() {
     </div>
     {loading && <p role="status">{t("results.loading")}</p>}
     {failed && <p className="secretary-error" role="alert">{t("results.failed")}</p>}
-    {paper && <div className="results-preview">{paper}</div>}
+    {paper && <div className="results-preview" tabIndex={0} role="region" aria-label={t("results.title")}>{paper}</div>}
     {printing && paper && <Printout onDone={() => setPrinting(false)}>{paper}</Printout>}
   </section>;
 }

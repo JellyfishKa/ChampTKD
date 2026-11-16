@@ -86,8 +86,15 @@ export function CategoryCodes({ divisions, codes = {}, onChange, busy }: {
         const errorId = `category-code-error-${division.id}`;
         return <tr key={division.id}><th scope="row">{division.name}</th><td>
           <select aria-label={t("categoryCodes.dayFor", { name: division.name })} disabled={busy} value={/^[1-9]/.test(code) ? code[0] : "1"} onChange={(event) => {
-            const sequence = codePattern.test(code) ? code.slice(3) : "01";
-            update(division.id, event.target.value + String(division.mat).padStart(2, "0") + sequence);
+            const prefix = event.target.value + String(division.mat).padStart(2, "0");
+            const occupied = new Set(divisions.filter((other) => other.id !== division.id).map((other) => codeFor(other, codes)));
+            const preferred = prefix + (codePattern.test(code) ? code.slice(3) : "01");
+            if (!occupied.has(preferred)) { update(division.id, preferred); return; }
+            for (let number = 1; number <= 99; number += 1) {
+              const candidate = prefix + String(number).padStart(2, "0");
+              if (!occupied.has(candidate)) { update(division.id, candidate); return; }
+            }
+            setNumberIssues([{ id: division.id, kind: "overflow" }]);
           }}>{Array.from({ length: 9 }, (_, index) => <option key={index + 1} value={index + 1}>{index + 1}</option>)}</select>
         </td><td>{division.mat}</td><td>
           <input type="text" inputMode="numeric" aria-label={t("categoryCodes.codeFor", { name: division.name })} disabled={busy}

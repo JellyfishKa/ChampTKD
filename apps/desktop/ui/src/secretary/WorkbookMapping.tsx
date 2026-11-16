@@ -39,6 +39,7 @@ export function WorkbookMapping({ workbook, kind, busy, error, onClose, onImport
   const failedRow = failedLine ? rows[Number(failedLine) - 1] : undefined;
   const required = kind === "signup" ? workbookFields.requiredSignup : workbookFields.requiredLdj;
   const values = Object.values(mapping);
+  const missing = required.filter((field) => mapping[field] === undefined && !(field === workbookFields.requiredSignup[2] && kind === "signup" && workbookFields.programmes.some((name) => mapping[name] !== undefined)));
   const ready = required.every((field) => mapping[field] !== undefined || (field === workbookFields.requiredSignup[2] && kind === "signup" && workbookFields.programmes.some((name) => mapping[name] !== undefined))) && new Set(values).size === values.length;
   return <Dialog title={t("secretary.mapping.title")} onClose={busy ? () => {} : onClose} actions={[
     { label: t("secretary.mapping.cancel"), onClick: onClose, disabled: busy },
@@ -47,6 +48,7 @@ export function WorkbookMapping({ workbook, kind, busy, error, onClose, onImport
     <p>{workbook.sourceName} · {t("secretary.mapping.help")}</p>
     {error && <p role="alert" className="secretary-error">{error}</p>}
     {failedRow && <p className="secretary-error">{failedLine}: {Object.values(failedRow).join(" · ")}</p>}
+    {missing.length > 0 && <p role="status">{t("secretaryUx.mappingMissing", { fields: missing.join(", ") })}</p>}
     <fieldset disabled={busy}>
       <label>{t("secretary.mapping.sheet")}<select value={sheet} onChange={(e) => {
         const next = Number(e.target.value); const header = suggested(workbook.sheets[next].rows);
@@ -58,7 +60,7 @@ export function WorkbookMapping({ workbook, kind, busy, error, onClose, onImport
       {kind === "ldj" && <label>{t("secretary.mapping.region")}<input value={region} onChange={(e) => setRegion(e.target.value)} /></label>}
       <div className="secretary-table-wrap"><table className="secretary-table"><thead><tr><th>{t("secretary.mapping.field")}</th><th>{t("secretary.mapping.column")}</th><th>{t("secretary.mapping.example")}</th></tr></thead><tbody>
         {fields.map((field) => <tr key={field}><th><label htmlFor={`map-${field}`}>{field}{required.includes(field) ? " *" : ""}</label></th><td>
-          <select id={`map-${field}`} value={mapping[field] ?? ""} onChange={(e) => { const next = { ...mapping }; if (e.target.value === "") delete next[field]; else next[field] = Number(e.target.value); setMapping(next); }}>
+          <select id={`map-${field}`} aria-required={required.includes(field)} value={mapping[field] ?? ""} onChange={(e) => { const next = { ...mapping }; if (e.target.value === "") delete next[field]; else next[field] = Number(e.target.value); setMapping(next); }}>
             <option value="">{t("secretary.mapping.skip")}</option>
             {columns.map((column) => <option key={column} value={column} disabled={values.includes(column) && mapping[field] !== column}>{column + 1}: {rows[headerRow]?.[column] ?? "—"}</option>)}
           </select></td><td>{mapping[field] === undefined ? "—" : sample.map(([, row]) => row[mapping[field]]).filter(Boolean).slice(0, 2).join("; ") || "—"}</td></tr>)}

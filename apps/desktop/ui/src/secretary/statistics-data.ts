@@ -29,7 +29,7 @@ function matchesRow(row: StatisticsRow, filters: StatisticsFilters): boolean {
 export function filterStatistics(report: SecretaryStatistics, filters: StatisticsFilters): StatisticsCategory[] {
   const filteringRows = Boolean(filters.belt || filters.qualification || filters.sportRank || filters.federation || filters.region || filters.club);
   return report.categories.filter((category) =>
-    (!filters.day || category.code?.[0] === filters.day) &&
+    (!filters.day || (category.code?.[0] ?? "1") === filters.day) &&
     (!filters.mat || (category.mat !== null && String(category.mat) === filters.mat)) &&
     (!filters.discipline || category.discipline === filters.discipline) &&
     (!filters.state || category.state === filters.state))

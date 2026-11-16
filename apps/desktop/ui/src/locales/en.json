@@ -180,6 +180,36 @@
     "equipment": "Equipment check",
     "secretary": "Tournament desk"
   },
+  "categoryScheme": {
+    "hint": "Add one rule per age group and discipline. Changes remain in this editor until you apply them. Create groups afterwards to check the result against the entries.",
+    "row": "Rule {{number}}",
+    "name": "Category name", "mode": "Entry type", "sex": "Sex", "ageFrom": "Age from", "ageTo": "Age to (blank: no limit)",
+    "qualFrom": "Minimum grade", "qualTo": "Maximum grade", "discipline": "Discipline", "weights": "Weight limits, kg (separate with ;)",
+    "format": "Tul format", "tuls": "Tuls per meeting", "attempts": "Scored attempts",
+    "individual": "Individual", "team": "Team", "pair": "Pair", "male": "Male", "female": "Female", "open": "No limit",
+    "standard": "Standard", "festival": "Festival", "add": "Add category rule", "remove": "Remove rule {{number}}",
+    "advanced": "Advanced: paste or edit Excel rows", "apply": "Apply category rules", "cancel": "Undo editor changes",
+    "pending": "Unsaved editor: {{count}} rules. Apply them before creating groups.", "current": "Applied scheme: {{count}} rules. An empty scheme uses standard categories.",
+    "invalid": "Check the highlighted field before applying the scheme.", "invalidColumns": "Each row needs 9–12 tab-separated columns. Correct the advanced text to open the structured editor.",
+    "weightHint": "Limits: {{limits}} kg. The grouping preview also includes the category above the final limit.",
+    "autoPlaced": "{{name}} matches several categories ({{choices}}). Automatically assigned to {{category}}. Check the choice in the group editor.",
+    "singleEntrant": "Only one entrant in {{category}}: {{names}}. Check this category before drawing.",
+    "possibleDuplicate": "Possible duplicate entries: {{names}}. Check the imported athlete details."
+  },
+  "secretaryUx": {
+    "noCompatibleGroup": "No compatible destination group. Merging and moving require the same discipline and entry type.",
+    "mappingMissing": "To import, match these required columns: {{fields}}.",
+    "applyBeforeExport": "Save corrections before printing or exporting. The documents use saved values.",
+    "removeImport": "Remove imported entries?",
+    "removeImportHint": "This removes the selected import from the draft and resets its group, bracket and mat adjustments. The source file remains unchanged.",
+    "remove": "Remove",
+    "resetSettings": "Apply changed category settings?",
+    "resetHint": "Existing group edits, bracket changes, mat assignments, category codes and order will be reset. Cancel to keep them.",
+    "apply": "Apply settings",
+    "customActive": "Own category scheme",
+    "replaceRules": "Replace the existing category scheme?",
+    "replaceRulesHint": "The current custom rules will be replaced. Cancel to keep them."
+  },
   "secretary": {
     "unsaved": {
       "title": "Unsaved changes",
@@ -998,6 +1028,8 @@
     }
   },
   "close": {
+    "draftTitle": "Unsaved changes",
+    "draftBody": "Close ChampTKD and discard unsaved secretary changes?",
     "boutTitle": "A bout is on the board",
     "boutBody": "A bout is on the board and its result is not confirmed yet. If you close the program, the bout goes on from the same place the next time it starts.\n\nClose the program?"
   },

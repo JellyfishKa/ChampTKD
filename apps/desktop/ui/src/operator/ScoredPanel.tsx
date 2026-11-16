@@ -141,14 +141,19 @@ export function ScoredPanel({
   const [cell, setCell] = useState<StrikeCell | null>(null);
   const [place, setPlace] = useState<number | null>(null);
   const close = () => {
+    setFailed(false);
     setCell(null);
     setPlace(null);
     commands.dialogClosed();
   };
+  const [failed, setFailed] = useState(false);
   const submit = (cmd: MatCommand) => {
     if (!commands.ready()) return;
-    close();
-    void commands.run(cmd);
+    setFailed(false);
+    void commands.run(cmd).then((saved) => {
+      if (saved === false) setFailed(true);
+      else close();
+    });
   };
   const cancel = [{ label: t("operator.events.close"), onClick: close }];
   return (
@@ -178,20 +183,22 @@ export function ScoredPanel({
           actions={cancel}
           focusInput
         >
-          <StrikeEditor
+          {failed && <p role="alert">{t("operator.failed")}</p>}
+          <fieldset disabled={commands.busy} style={{ border: 0, padding: 0 }}><StrikeEditor
             cell={cell}
             save={(result) => submit({
               SetStrike: { division, entrant: cell.entrant, round_no: cell.roundNo, strike_no: cell.strikeNo, result },
             })}
-          />
+          /></fieldset>
         </Dialog>
       )}
       {place !== null && (
         <Dialog title={t("operator.scored.reround", { place })} onClose={close} actions={cancel}>
-          <ReroundEditor
+          {failed && <p role="alert">{t("operator.failed")}</p>}
+          <fieldset disabled={commands.busy} style={{ border: 0, padding: 0 }}><ReroundEditor
             strikes={scored.rounds[0]?.strikeLabels ?? []}
             save={(basis, target_boards) => submit({ OpenReround: { division, contested_place: place, basis, target_boards } })}
-          />
+          /></fieldset>
         </Dialog>
       )}
     </section>

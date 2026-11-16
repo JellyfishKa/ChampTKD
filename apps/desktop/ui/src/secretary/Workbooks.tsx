@@ -1,4 +1,6 @@
 import { useTranslation } from "react-i18next";
+import { useState } from "react";
+import { Dialog } from "../operator/Dialog";
 import type { SecretarySignupRow, SecretaryWorkbook, SecretaryWorkbookImport } from "../api";
 
 export type LdjWorkbook = Extract<SecretaryWorkbook, { kind: "ldj" }>;
@@ -13,6 +15,7 @@ export function Workbooks({ busy, signups, ldjFiles, onImport, onExport, onClear
   onRemoveLdj: (index: number) => void;
 }) {
   const { t } = useTranslation();
+  const [remove, setRemove] = useState<(() => void) | null>(null);
   const blankLdj: LdjWorkbook = { kind: "ldj", data: { id: 0, source_name: "", region: "", rows: [] } };
   return (
     <section className="secretary-panel" aria-labelledby="secretary-workbooks">
@@ -29,7 +32,7 @@ export function Workbooks({ busy, signups, ldjFiles, onImport, onExport, onClear
       {signups.length > 0 && <>
         <div className="secretary-actions">
           <p role="status">{t("secretary.workbooks.signupCount", { count: signups.length })}</p>
-          <button type="button" className="secretary-button" disabled={busy} onClick={onClearSignups}>{t("secretary.workbooks.clearSignup")}</button>
+          <button type="button" className="secretary-button" disabled={busy} onClick={() => setRemove(() => onClearSignups)}>{t("secretary.workbooks.clearSignup")}</button>
         </div>
         <div className="secretary-import-table">
           <table className="secretary-table">
@@ -43,8 +46,12 @@ export function Workbooks({ busy, signups, ldjFiles, onImport, onExport, onClear
       {ldjFiles.map((file, index) => <div className="secretary-actions" key={`${file.source_name}-${index}`}>
         <span>{file.source_name || file.region} · {t("secretary.workbooks.ldjCount", { count: file.rows.length })}</span>
         <button type="button" className="secretary-button" disabled={busy} onClick={() => onExport({ kind: "ldj", data: file })}>{t("secretary.workbooks.exportLdj")}</button>
-        <button type="button" className="secretary-button" disabled={busy} onClick={() => onRemoveLdj(index)}>{t("secretary.workbooks.removeLdj")}</button>
+        <button type="button" className="secretary-button" disabled={busy} onClick={() => setRemove(() => () => onRemoveLdj(index))}>{t("secretary.workbooks.removeLdj")}</button>
       </div>)}
+      {remove && <Dialog title={t("secretaryUx.removeImport")} onClose={() => setRemove(null)} actions={[
+        { label: t("secretary.privateExport.cancel"), onClick: () => setRemove(null) },
+        { label: t("secretaryUx.remove"), tone: "danger", onClick: () => { remove(); setRemove(null); } },
+      ]}><p>{t("secretaryUx.removeImportHint")}</p></Dialog>}
     </section>
   );
 }

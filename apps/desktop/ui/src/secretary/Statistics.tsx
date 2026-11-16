@@ -21,7 +21,9 @@ export function Statistics() {
   const qualificationText = (value: number) => t(value < 10 ? "statistics.gup" : "statistics.dan", { number: value < 10 ? 10 - value : value - 9 });
   const select = (key: keyof StatisticsFilters, values: { value: string; label: string }[]) => <label key={key}>{t(`statistics.filters.${key}`)}
     <select value={filters[key]} disabled={!data} onChange={(event) => setFilters((current) => ({ ...current, [key]: event.target.value }))}>
-      <option value="">{t("statistics.all")}</option>{values.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
+      <option value="">{t("statistics.all")}</option>
+      {filters[key] && !values.some((option) => option.value === filters[key]) && <option value={filters[key]}>{key === "qualification" ? qualificationText(Number(filters[key])) : key === "discipline" ? t(`statistics.discipline.${filters[key]}`) : filters[key]}</option>}
+      {values.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
     </select></label>;
   const options = (values: string[]) => distinct(values).map((value) => ({ value, label: value }));
   const affiliationOptions = (values: string[]) => {
@@ -38,7 +40,7 @@ export function Statistics() {
     </header>
     <p className="secretary-muted">{t("statistics.description")}</p>
     <div className="statistics-filters">
-      {select("day", options(allCategories.flatMap((category) => category.code ? [category.code[0]] : [])))}
+      {select("day", options(allCategories.map((category) => category.code?.[0] ?? "1")))}
       {select("mat", options(allCategories.flatMap((category) => category.mat === null ? [] : [String(category.mat)])))}
       {select("discipline", distinct(allCategories.map((category) => category.discipline)).map((value) => ({ value, label: t(`statistics.discipline.${value}`) })))}
       {select("state", ["Draft", "Drawn", "Running", "Finished"].map((value) => ({ value, label: t(`results.state.${value}`) })))}
@@ -71,13 +73,13 @@ export function Statistics() {
             </select></label></div>
           <p className="secretary-muted">{t("statistics.leaderRule")}</p>
           {grouping === "athlete" && <p className="secretary-muted">{t("statistics.individualOnly")}</p>}
-          {leaders.length ? <div className="secretary-table-wrap"><table className="secretary-table"><thead><tr><th scope="col">{t(`statistics.group.${grouping}`)}</th>
+          {leaders.length ? <div className="secretary-table-wrap" tabIndex={0} role="region" aria-labelledby="statistics-leaders-title"><table className="secretary-table"><thead><tr><th scope="col">{t(`statistics.group.${grouping}`)}</th>
             <th scope="col">{t("results.gold")}</th><th scope="col">{t("results.silver")}</th><th scope="col">{t("results.bronze")}</th><th scope="col">{t("results.festival")}</th>
           </tr></thead><tbody>{leaders.map((row) => <tr key={row.id}><th scope="row">{row.name || t("results.unspecified")}</th>
             <td>{row.gold}</td><td>{row.silver}</td><td>{row.bronze}</td><td>{row.festival}</td></tr>)}</tbody></table></div> : <p>{t("statistics.noMedals")}</p>}
         </section>
         <section aria-labelledby="statistics-categories-title"><h3 id="statistics-categories-title">{t("statistics.categoryList")}</h3>
-          <div className="secretary-table-wrap"><table className="secretary-table"><thead><tr><th scope="col">{t("categoryCodes.code")}</th><th scope="col">{t("results.category")}</th>
+          <div className="secretary-table-wrap" tabIndex={0} role="region" aria-labelledby="statistics-categories-title"><table className="secretary-table"><thead><tr><th scope="col">{t("categoryCodes.code")}</th><th scope="col">{t("results.category")}</th>
             <th scope="col">{t("statistics.filters.state")}</th><th scope="col">{t("statistics.participations")}</th><th scope="col">{t("statistics.medals")}</th></tr></thead>
             <tbody>{categories.map((category) => <tr key={category.id}><td>{category.code || "—"}</td><th scope="row">{category.label}</th><td>{t(`results.state.${category.state}`)}</td>
               <td>{category.rows.length}</td><td>{category.rows.filter((row) => row.medal !== null).length}</td></tr>)}</tbody></table></div>

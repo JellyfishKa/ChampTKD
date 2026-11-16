@@ -24,7 +24,7 @@ import { useHotkeys } from "./useHotkeys";
 /** The operator screen's way to the mat: one command at a time, and the pause after a dialog. */
 export interface Commands {
   /** Sends `cmd`; when the mat asks for a confirmation, it asks in plain words and sends `confirmed`. */
-  run: (cmd: MatCommand, confirmed?: MatCommand) => Promise<void>;
+  run: (cmd: MatCommand, confirmed?: MatCommand) => Promise<boolean | void>;
   /** A command is on its way. */
   busy: boolean;
   /** False while a command is on its way or just after a dialog closed. */
@@ -269,8 +269,7 @@ export function BoutPanel({ view, commands, notice }: { view: OperatorView; comm
   const askToUndo = () => {
     if (view.canUndo && ready()) setAskUndo(true);
   };
-  // Enter is always the main button's, even when it has nothing to do: a focused cell of the
-  // bracket is never chosen by it.
+  // Enter on the page triggers the primary action; focused controls keep native activation.
   useHotkeys({ Enter: act, "Ctrl+Z": askToUndo });
 
   const closeUndo = () => {

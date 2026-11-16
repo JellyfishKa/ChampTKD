@@ -1,14 +1,32 @@
 import { useTranslation } from "react-i18next";
+import { useCallback, useState } from "react";
 import type { SecretaryInput } from "../api";
+import { Dialog } from "../operator/Dialog";
+import { CategorySchemeEditor } from "./CategorySchemeEditor";
 
-export function GroupSettings({ input, busy, onChange }: {
+export function GroupSettings({ input, busy, onChange, onDirtyChange }: {
   input: SecretaryInput;
   busy: boolean;
   onChange: (input: SecretaryInput) => void;
+  onDirtyChange?: (dirty: boolean) => void;
 }) {
   const { t } = useTranslation();
-  function change(fields: Partial<SecretaryInput>) {
-    onChange({ ...input, ...fields, groupEdits: undefined, bracketEdits: undefined, matByDivision: undefined, orderByDivision: undefined, reportingByDivision: undefined, categoryCodes: undefined });
+  const [pending, setPending] = useState<SecretaryInput | null>(null);
+  const [showCustom, setShowCustom] = useState(Boolean(input.categoryRules));
+  const [editorDirty, setEditorDirty] = useState(false);
+  const [revision, setRevision] = useState(0);
+  const editorChanged = useCallback((dirty: boolean) => { setEditorDirty(dirty); onDirtyChange?.(dirty); }, [onDirtyChange]);
+  function change(fields: Partial<SecretaryInput>, fromEditor = false) {
+    const drawOnly = Object.keys(fields).every((key) => key === "drawMode" || key === "separation");
+    const next = drawOnly ? { ...input, ...fields, bracketEdits: undefined }
+      : { ...input, ...fields, groupEdits: undefined, bracketEdits: undefined, matByDivision: undefined, orderByDivision: undefined, reportingByDivision: undefined, categoryCodes: undefined };
+    const hasAdjustments = input.bracketEdits?.length || (!drawOnly && (input.groupEdits?.length || Object.keys(input.matByDivision ?? {}).length || Object.keys(input.categoryCodes ?? {}).length || Object.keys(input.orderByDivision ?? {}).length || Object.keys(input.reportingByDivision ?? {}).length));
+    const replacesRules = input.categoryRules?.trim() && fields.categoryRules !== undefined && fields.categoryRules !== input.categoryRules;
+    if (hasAdjustments || replacesRules || (editorDirty && !fromEditor)) setPending(next);
+    else commit(next);
+  }
+  function commit(next: SecretaryInput) {
+    onChange(next); setShowCustom(Boolean(next.categoryRules)); setPending(null); setRevision((value) => value + 1); editorChanged(false);
   }
   return <fieldset disabled={busy} className="secretary-day">
     <legend>{t("secretary.groupSettings.title")}</legend>
@@ -33,14 +51,21 @@ export function GroupSettings({ input, busy, onChange }: {
       const [year, month, day] = e.target.value.split("-").map(Number);
       change({ endDate: year && month && day ? { year, month, day } : undefined });
     }} /></label>
-    <label>{t("secretary.groupSettings.template")}<select value={input.legacySchemeId ?? 0} onChange={(e) => change({ legacySchemeId: Number(e.target.value) || undefined, categoryRules: "" })}>
+    <label>{t("secretary.groupSettings.template")}<select value={showCustom || input.categoryRules ? "custom" : input.legacySchemeId ?? 0} onChange={(e) => {
+      if (e.target.value === "custom") setShowCustom(true);
+      else change({ legacySchemeId: Number(e.target.value) || undefined, categoryRules: "" });
+    }}>
       {[0, 20, 2201, 2129, 3256].map((id) => <option key={id} value={id}>{t(`secretary.groupSettings.templates.${id}`)}</option>)}
+      <option value="custom">{t("secretaryUx.customActive")}</option>
     </select></label>
-    <details><summary>{t("secretary.groupSettings.custom")}</summary>
-      <p>{t("secretary.groupSettings.help")}</p>
-      <label>{t("secretary.groupSettings.columns")}<textarea rows={5} value={input.categoryRules ?? ""} onChange={(e) => change({ categoryRules: e.target.value, legacySchemeId: undefined })} /></label>
+    <details open={showCustom || Boolean(input.categoryRules)} onToggle={(event) => setShowCustom(event.currentTarget.open)}><summary>{t("secretary.groupSettings.custom")}</summary>
+      <CategorySchemeEditor key={`${revision}:${input.categoryRules ?? ""}`} value={input.categoryRules ?? ""} busy={busy} onDirtyChange={editorChanged} onApply={(categoryRules) => change({ categoryRules, legacySchemeId: undefined }, true)} />
       <button type="button" className="secretary-button" onClick={() => change({ categoryRules: t("secretary.groupSettings.exampleRows"), legacySchemeId: undefined })}>{t("secretary.groupSettings.example")}</button>
       <button type="button" className="secretary-button" onClick={() => change({ categoryRules: "", legacySchemeId: undefined })}>{t("secretary.groupSettings.standard")}</button>
     </details>
+    {pending && <Dialog title={t("secretaryUx.resetSettings")} onClose={() => setPending(null)} actions={[
+      { label: t("secretary.privateExport.cancel"), onClick: () => setPending(null) },
+      { label: t("secretaryUx.apply"), onClick: () => commit(pending) },
+    ]}><p>{t("secretaryUx.resetHint")}</p>{input.categoryRules && <p>{t("secretaryUx.replaceRulesHint")}</p>}</Dialog>}
   </fieldset>;
 }

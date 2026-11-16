@@ -54,7 +54,7 @@ function useView<T>(
       );
     };
 
-    subscribe((next) => {
+    const connect = () => { subscribe((next) => {
       if (!active) return;
       eventSeen = true;
       clearTimeout(timer);
@@ -70,8 +70,12 @@ function useView<T>(
       })
       .catch((e) => {
         fail("Failed to subscribe to", e);
-        if (active) setState((s) => ({ ...s, error: true }));
-      });
+        if (active) {
+          setState((s) => ({ ...s, error: true }));
+          timer = setTimeout(connect, FETCH_RETRY_DELAY_MS);
+        }
+      }); };
+    connect();
 
     return () => {
       active = false;

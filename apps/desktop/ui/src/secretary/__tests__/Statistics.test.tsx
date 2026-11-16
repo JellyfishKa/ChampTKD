@@ -36,6 +36,12 @@ test("filters combine category dates/mats/disciplines and actual affiliation", (
   expect(filterStatistics(report, { ...emptyStatisticsFilters, state: "Drawn" })).toEqual([]);
 });
 
+test("the first day includes unnumbered categories, as in the day plan", () => {
+  const unnumbered = { ...report.categories[2], code: null };
+  const withUnnumbered = { ...report, categories: [...report.categories.slice(0, 2), unnumbered] };
+  expect(filterStatistics(withUnnumbered, { ...emptyStatisticsFilters, day: "1" })).toHaveLength(3);
+});
+
 test("a team matches a member qualification but contradictory belt and qualification do not match", () => {
   const filtered = filterStatistics(report, { ...emptyStatisticsFilters, belt: "gup", qualification: "5" });
   expect(filtered.flatMap((category) => category.rows.map((row) => row.id))).toEqual(["athlete:2", "team:1"]);

@@ -65,6 +65,8 @@ mod tests {
                 "startup.failedBody",
                 "close.boutTitle",
                 "close.boutBody",
+                "close.draftTitle",
+                "close.draftBody",
             ] {
                 assert!(lookup(json, key).is_some_and(|s| !s.is_empty()), "{key}");
             }

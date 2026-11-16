@@ -5,37 +5,45 @@ use champtkd_desktop::commands::{self, AppState};
 use champtkd_desktop::{logging, mat, paths, settings, startup};
 use tauri::{AppHandle, Manager, RunEvent, WindowEvent};
 
-/// Closing the main window ends the program. While a bout is on the board the operator is asked
-/// first, on a thread of its own, so the windows keep working while the question is open.
+/// When closing would interrupt a bout or discard secretary edits, ask on a separate
+/// thread so both windows keep working while the question is open.
 fn close_main(app: AppHandle) {
     if !app.state::<AppState>().begin_close() {
         return;
     }
+    let app_for_close = app.clone();
     let spawned = std::thread::Builder::new()
         .name("close".into())
         .spawn(move || {
+            let app = app_for_close;
             let state = app.state::<AppState>();
-            if !state.bout_on_board() || ask_to_close(&app, state.current().language) {
+            let language = state.current().language;
+            let can_close = (!state.bout_on_board()
+                || ask_to_close(&app, language, "close.boutTitle", "close.boutBody"))
+                && (!state.secretary_unsaved()
+                    || ask_to_close(&app, language, "close.draftTitle", "close.draftBody"));
+            if can_close {
                 app.exit(0);
             } else {
                 state.close_cancelled();
             }
         });
     if let Err(e) = spawned {
+        app.state::<AppState>().close_cancelled();
         tracing::error!("cannot ask before closing, the program stays open: {e}");
     }
 }
 
 /// The question has the main window for its parent, so it stays above it and is not lost.
-fn ask_to_close(app: &AppHandle, language: settings::Language) -> bool {
+fn ask_to_close(app: &AppHandle, language: settings::Language, title: &str, body: &str) -> bool {
     let mut dialog = rfd::MessageDialog::new();
     if let Some(main) = app.get_webview_window(MAIN_LABEL) {
         dialog = dialog.set_parent(&main);
     }
     let answer = dialog
         .set_level(rfd::MessageLevel::Warning)
-        .set_title(startup::text(language, "close.boutTitle"))
-        .set_description(startup::text(language, "close.boutBody"))
+        .set_title(startup::text(language, title))
+        .set_description(startup::text(language, body))
         .set_buttons(rfd::MessageButtons::YesNo)
         .show();
     answer == rfd::MessageDialogResult::Yes
@@ -153,6 +161,7 @@ fn main() {
             commands::get_board_settings,
             commands::set_language,
             commands::log_ui_error,
+            commands::set_secretary_unsaved,
             commands::app_version,
             commands::tournament_open,
             commands::start_training_tournament,

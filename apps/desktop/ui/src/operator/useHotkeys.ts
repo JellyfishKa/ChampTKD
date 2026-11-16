@@ -27,8 +27,8 @@ function hotkeyOf(e: KeyboardEvent): Hotkey | null {
 /**
  * Listens for the operator's keys on the window. A held key repeats nothing (`event.repeat` is
  * ignored), and none of them acts while a dialog is open or a field has the focus. Enter is the
- * screen's main action even when a button has the focus: its own click is prevented, so a key
- * never acts twice.
+ * main action when the page background has focus. Native buttons and links retain their own
+ * Enter activation, so navigation never confirms a bout.
  */
 export function useHotkeys(handlers: Partial<Record<Hotkey, () => void>>) {
   const current = useRef(handlers);
@@ -43,6 +43,7 @@ export function useHotkeys(handlers: Partial<Record<Hotkey, () => void>>) {
       const handler = current.current[key];
       if (!handler) return;
       if (dialogOpen() || inField(document.activeElement) || inField(e.target as Element | null)) return;
+      if (key === "Enter" && e.target instanceof Element && e.target.closest("a[href], button")) return;
       e.preventDefault();
       if (e.repeat) return;
       handler();

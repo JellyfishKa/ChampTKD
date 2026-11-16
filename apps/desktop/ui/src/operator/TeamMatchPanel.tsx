@@ -94,13 +94,18 @@ export function TeamMatchPanel({
   const { t } = useTranslation();
   const [dialog, setDialog] = useState<"setup" | "extra" | null>(null);
   const close = () => {
+    setFailed(false);
     setDialog(null);
     commands.dialogClosed();
   };
+  const [failed, setFailed] = useState(false);
   const submit = (cmd: MatCommand) => {
     if (!commands.ready()) return;
-    close();
-    void commands.run(cmd);
+    setFailed(false);
+    void commands.run(cmd).then((saved) => {
+      if (saved === false) setFailed(true);
+      else close();
+    });
   };
   const fights = Array.from({ length: match.regularFights + Number(match.extraDue) }, (_, index) => index + 1);
   const results = [...match.fights].reverse();
@@ -143,7 +148,8 @@ export function TeamMatchPanel({
           onClose={close}
           actions={[{ label: t("operator.events.close"), onClick: close }]}
         >
-          {dialog === "setup" ? <MatchSetup match={match} onSubmit={submit} /> : <ExtraFighters match={match} onSubmit={submit} />}
+          {failed && <p role="alert">{t("operator.failed")}</p>}
+          <fieldset disabled={commands.busy} style={{ border: 0, padding: 0 }}>{dialog === "setup" ? <MatchSetup match={match} onSubmit={submit} /> : <ExtraFighters match={match} onSubmit={submit} />}</fieldset>
         </Dialog>
       )}
     </section>

@@ -186,6 +186,10 @@ pub struct SecretaryPlan {
 #[serde(rename_all = "camelCase")]
 pub struct SecretaryPreview {
     #[serde(default)]
+    pub auto_placed: Vec<SecretaryAutoPlacement>,
+    #[serde(default)]
+    pub grouping_warnings: Vec<SecretaryGroupingWarning>,
+    #[serde(default)]
     pub pair_warnings: Vec<PairWarning>,
     #[serde(default)]
     pub team_warnings: Vec<TeamWarning>,
@@ -198,6 +202,27 @@ pub struct SecretaryPreview {
     pub divisions: Vec<SecretaryDivision>,
     #[serde(default)]
     pub athletes: Vec<SecretaryAthlete>,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+pub struct SecretaryCategoryChoice {
+    pub id: String,
+    pub name: String,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+pub struct SecretaryAutoPlacement {
+    pub participant: Participant,
+    pub name: String,
+    pub chosen: String,
+    pub candidates: Vec<SecretaryCategoryChoice>,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+pub struct SecretaryGroupingWarning {
+    pub kind: String,
+    pub names: Vec<String>,
+    pub category: Option<String>,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -246,6 +271,8 @@ pub struct SecretaryAthlete {
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SecretaryDivision {
+    #[serde(default)]
+    pub compatible_group_ids: Vec<String>,
     #[serde(default)]
     pub code: Option<String>,
     #[serde(default)]
@@ -1075,6 +1102,64 @@ fn draft(input: SecretaryInput) -> Result<Draft, String> {
             reason: unassigned_reason(&item.reason),
         })
         .collect();
+    let auto_placed = grouping
+        .auto_placed
+        .iter()
+        .filter(|item| {
+            grouping.divisions.iter().any(|division| {
+                division.source_category == Some(item.chosen)
+                    && division
+                        .entrants
+                        .iter()
+                        .any(|entry| entry.participant == item.participant)
+            })
+        })
+        .map(|item| SecretaryAutoPlacement {
+            participant: item.participant,
+            name: names
+                .get(&item.participant)
+                .copied()
+                .unwrap_or("—")
+                .to_owned(),
+            chosen: item.chosen.0.to_string(),
+            candidates: item
+                .candidates
+                .iter()
+                .filter_map(|id| {
+                    scheme
+                        .category(*id)
+                        .map(|(group, _)| SecretaryCategoryChoice {
+                            id: id.0.to_string(),
+                            name: group.name.clone(),
+                        })
+                })
+                .collect(),
+        })
+        .collect();
+    let mut grouping_warnings: Vec<_> = grouping
+        .warnings
+        .iter()
+        .filter_map(|warning| {
+            if let champ_core::DivisionWarning::PossibleDuplicate { a, b } = warning {
+                Some(SecretaryGroupingWarning {
+                    kind: "possibleDuplicate".into(),
+                    names: [*a, *b]
+                        .iter()
+                        .map(|id| {
+                            names
+                                .get(&Participant::Athlete(*id))
+                                .copied()
+                                .unwrap_or("—")
+                                .to_owned()
+                        })
+                        .collect(),
+                    category: None,
+                })
+            } else {
+                None
+            }
+        })
+        .collect();
     let mut next_entry = grouping
         .divisions
         .iter()
@@ -1085,6 +1170,16 @@ fn draft(input: SecretaryInput) -> Result<Draft, String> {
         + 1;
     let mut drawn = Vec::with_capacity(grouping.divisions.len());
     let mut divisions = Vec::with_capacity(grouping.divisions.len());
+    let compatible_groups: BTreeMap<_, _> = grouping
+        .divisions
+        .iter()
+        .map(|division| {
+            (
+                crate::secretary_groups::key(division),
+                compatible_group_ids(division, &grouping.divisions),
+            )
+        })
+        .collect();
     let mut grouped = grouping.divisions;
     grouped.sort_by_key(|division| {
         let order = division
@@ -1128,6 +1223,7 @@ fn draft(input: SecretaryInput) -> Result<Draft, String> {
             let list =
                 champ_core::ScoredList::new(format, settings.tied_third, &ids, category.0 as u64);
             divisions.push(SecretaryDivision {
+                compatible_group_ids: compatible_groups.get(&id).cloned().unwrap_or_default(),
                 code: division.code.clone(),
                 can_register: division.mode == Mode::Individual,
                 third_place_match: division.third_place_match,
@@ -1202,6 +1298,7 @@ fn draft(input: SecretaryInput) -> Result<Draft, String> {
             .collect();
         matches.sort_by_key(|bout| bout.number);
         divisions.push(SecretaryDivision {
+            compatible_group_ids: compatible_groups.get(&id).cloned().unwrap_or_default(),
             code: division.code.clone(),
             can_register: division.mode == Mode::Individual,
             third_place_match: division.third_place_match,
@@ -1256,6 +1353,30 @@ fn draft(input: SecretaryInput) -> Result<Draft, String> {
         })
         .unwrap_or_default();
     let preview = SecretaryPreview {
+        auto_placed,
+        grouping_warnings: {
+            grouping_warnings.extend(
+                drawn
+                    .iter()
+                    .filter(|(division, _, _)| division.entrants.len() == 1)
+                    .map(|(division, _, _)| SecretaryGroupingWarning {
+                        kind: "singleEntrant".into(),
+                        names: division
+                            .entrants
+                            .iter()
+                            .map(|entry| {
+                                names
+                                    .get(&entry.participant)
+                                    .copied()
+                                    .unwrap_or("—")
+                                    .to_owned()
+                            })
+                            .collect(),
+                        category: Some(champ_mat::category_label(division, champ_mat::Lang::Ru)),
+                    }),
+            );
+            grouping_warnings
+        },
         pair_warnings,
         unassigned,
         team_warnings: if input.regional_team_quota {
@@ -1280,6 +1401,20 @@ fn draft(input: SecretaryInput) -> Result<Draft, String> {
         drawn,
         preview,
     })
+}
+
+/// Type compatibility shared by core merge/move; concrete participant conflicts remain
+/// authoritative in those commands, since a target may accept only some selected entrants.
+fn compatible_group_ids(source: &Division, divisions: &[Division]) -> Vec<String> {
+    divisions
+        .iter()
+        .filter(|target| {
+            target.id != source.id
+                && target.mode == source.mode
+                && target.discipline == source.discipline
+        })
+        .map(crate::secretary_groups::key)
+        .collect()
 }
 
 fn validate_plan(input: &SecretaryInput) -> Result<(), String> {
@@ -2204,6 +2339,210 @@ mod tests {
             load(&path).unwrap().input.category_codes[&plan.divisions[0].id],
             "10102"
         );
+        let report = crate::secretary_reports::load(&path, champ_mat::Lang::En).unwrap();
+        assert_eq!(report.divisions[0].code.as_deref(), Some("10102"));
+        assert_eq!(report.divisions[1].code.as_deref(), Some("10101"));
+        assert!(report.provisional);
+    }
+
+    #[test]
+    fn integration_audit_clear_codes_persists_without_redraw() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("clear.champ");
+        let mut data = input(SIGNUPS);
+        let preview = preview(data.clone()).unwrap();
+        data.category_codes
+            .insert(preview.divisions[0].id.clone(), "10101".into());
+        prepare(&path, data).unwrap();
+        let before = Store::open(&path).unwrap().load_results_snapshot().unwrap();
+        let document = load(&path).unwrap();
+        save_plan(
+            &path,
+            SecretaryPlan {
+                category_codes: BTreeMap::new(),
+                mat_by_division: document.input.mat_by_division,
+                order_by_division: document.input.order_by_division,
+                reporting_by_division: document.input.reporting_by_division,
+                day_plan: document.input.day_plan,
+            },
+        )
+        .unwrap();
+        assert!(load(&path).unwrap().input.category_codes.is_empty());
+        let after = Store::open(&path).unwrap().load_results_snapshot().unwrap();
+        for (before, after) in before.divisions.iter().zip(&after.divisions) {
+            assert_eq!(before.bracket, after.bracket);
+            assert_eq!(before.division.id, after.division.id);
+            assert!(after.division.code.is_none());
+        }
+    }
+
+    #[test]
+    fn ambiguous_categories_and_grouping_warnings_survive_save_and_reopen() {
+        let mut data = input("Audit Athlete\tClub\t2016\tM\t30");
+        data.date = Date::new(2026, 11, 16);
+        data.category_rules = "First\tindividual\tM\t8\t10\t\t\tСпарринг\t\nSecond\tindividual\tM\t10\t12\t\t\tСпарринг\t".into();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("warnings.champ");
+        prepare(&path, data.clone()).unwrap();
+        let document = load(&path).unwrap();
+        assert_eq!(document.preview.auto_placed.len(), 1);
+        let placement = &document.preview.auto_placed[0];
+        assert_eq!(placement.name, "Audit Athlete");
+        assert_eq!(placement.chosen, "1");
+        assert_eq!(
+            placement
+                .candidates
+                .iter()
+                .map(|c| c.name.as_str())
+                .collect::<Vec<_>>(),
+            ["First", "Second"]
+        );
+        assert_eq!(document.preview.grouping_warnings[0].kind, "singleEntrant");
+        let mut legacy = serde_json::to_value(&document.preview).unwrap();
+        legacy.as_object_mut().unwrap().remove("autoPlaced");
+        legacy.as_object_mut().unwrap().remove("groupingWarnings");
+        let old: SecretaryPreview = serde_json::from_value(legacy).unwrap();
+        assert!(old.auto_placed.is_empty() && old.grouping_warnings.is_empty());
+        let crate::secretary_excel::WorkbookImport::Signup(mut rows) =
+            registered_workbooks(&path, crate::secretary_excel::WorkbookKind::Signup)
+                .unwrap()
+                .remove(0)
+        else {
+            panic!("signup expected")
+        };
+        let mut duplicate = rows[0].clone();
+        duplicate.row_no = 2;
+        duplicate.sex = "Ж".into();
+        rows.push(duplicate);
+        data.signups.clear();
+        data.signup_rows = rows;
+        data.category_rules
+            .push_str("\nFemale\tindividual\tF\t8\t12\t\t\tСпарринг\t");
+        let duplicates = preview(data).unwrap();
+        assert!(duplicates
+            .grouping_warnings
+            .iter()
+            .any(|w| w.kind == "possibleDuplicate" && w.names.len() == 2));
+        assert_eq!(
+            duplicates
+                .grouping_warnings
+                .iter()
+                .filter(|w| w.kind == "singleEntrant")
+                .count(),
+            2
+        );
+    }
+
+    #[test]
+    fn compatible_group_destinations_use_exact_mode_and_discipline() {
+        let data = draft(input(SIGNUPS)).unwrap();
+        let mut groups: Vec<_> = data
+            .drawn
+            .into_iter()
+            .map(|(division, _, _)| division)
+            .collect();
+        assert_eq!(
+            data.preview.divisions[0].compatible_group_ids,
+            [data.preview.divisions[1].id.clone()]
+        );
+        for (number, mode, discipline) in [
+            (3, Mode::Team, SPARRING),
+            (4, Mode::Individual, Discipline::Tul),
+            (
+                5,
+                Mode::Individual,
+                Discipline::Sparring(SparringVariant::FullLight),
+            ),
+        ] {
+            let mut other = groups[0].clone();
+            other.id = champ_core::DivisionId(number);
+            other.source_category = Some(CategoryId(number));
+            other.mode = mode;
+            other.discipline = discipline;
+            groups.push(other);
+        }
+        assert_eq!(
+            compatible_group_ids(&groups[0], &groups),
+            [crate::secretary_groups::key(&groups[1])]
+        );
+        assert!(compatible_group_ids(&groups[2], &groups).is_empty());
+    }
+
+    #[test]
+    fn integration_audit_invalid_plan_is_atomic_after_reopen() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("atomic.champ");
+        prepare(&path, input(SIGNUPS)).unwrap();
+        let initial = load(&path).unwrap();
+        let before = serde_json::to_value(&initial).unwrap();
+        let report = serde_json::to_value(
+            crate::secretary_reports::load(&path, champ_mat::Lang::En).unwrap(),
+        )
+        .unwrap();
+        for codes in [
+            BTreeMap::from([(initial.preview.divisions[0].id.clone(), "10201".into())]),
+            initial
+                .preview
+                .divisions
+                .iter()
+                .map(|d| (d.id.clone(), "10101".into()))
+                .collect(),
+        ] {
+            assert!(save_plan(
+                &path,
+                SecretaryPlan {
+                    category_codes: codes,
+                    mat_by_division: initial.input.mat_by_division.clone(),
+                    order_by_division: initial.input.order_by_division.clone(),
+                    reporting_by_division: initial.input.reporting_by_division.clone(),
+                    day_plan: initial.input.day_plan.clone(),
+                }
+            )
+            .is_err());
+            assert_eq!(serde_json::to_value(load(&path).unwrap()).unwrap(), before);
+            assert_eq!(
+                serde_json::to_value(
+                    crate::secretary_reports::load(&path, champ_mat::Lang::En).unwrap()
+                )
+                .unwrap(),
+                report
+            );
+        }
+    }
+
+    #[test]
+    fn integration_audit_registered_excel_reimport_preserves_results_roster() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("source.champ");
+        let target = dir.path().join("target.champ");
+        prepare(&source, input(SIGNUPS)).unwrap();
+        let workbook = registered_workbooks(&source, crate::secretary_excel::WorkbookKind::Signup)
+            .unwrap()
+            .remove(0);
+        let excel = dir.path().join("entries.xlsx");
+        crate::secretary_excel::export(&excel, &workbook).unwrap();
+        let crate::secretary_excel::WorkbookImport::Signup(rows) =
+            crate::secretary_excel::import(&excel, crate::secretary_excel::WorkbookKind::Signup, 1)
+                .unwrap()
+        else {
+            panic!("signup expected")
+        };
+        let mut imported = input("");
+        imported.signup_rows = rows;
+        prepare(&target, imported).unwrap();
+        let names = |path: &Path| {
+            let mut names: Vec<_> = crate::secretary_reports::load(path, champ_mat::Lang::En)
+                .unwrap()
+                .divisions
+                .into_iter()
+                .flat_map(|d| d.rows)
+                .map(|r| (r.name, r.club, r.region))
+                .collect();
+            names.sort();
+            names
+        };
+        assert_eq!(names(&source), names(&target));
+        assert!(!names(&target).is_empty());
     }
 
     #[test]

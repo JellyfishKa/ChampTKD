@@ -15,12 +15,15 @@ export function ApplicantEditor({ input, busy, onChange }: {
   input: SecretaryInput; busy: boolean; onChange: (patch: Partial<SecretaryInput>) => void;
 }) {
   const { t } = useTranslation();
-  const [source, setSource] = useState("signup");
+  const [sourceKey, setSourceKey] = useState("signup");
   const [rowIndex, setRowIndex] = useState(0);
   const [defaults, setDefaults] = useState<Record<AffiliationField, string>>({ region: "", district: "", department: "", federation: "", club: "", coach: "" });
   const [overwrite, setOverwrite] = useState(false);
   const signups = input.signupRows ?? [];
   const files = input.ldjFiles ?? [];
+  const keyOf = (file: typeof files[number]) => JSON.stringify([file.id, file.source_name]);
+  const selectedFileIndex = files.findIndex((item) => keyOf(item) === sourceKey);
+  const source = selectedFileIndex < 0 ? "signup" : String(selectedFileIndex);
   const fileIndex = Number(source);
   const file = source === "signup" ? undefined : files[fileIndex];
   const rows = source === "signup" ? signups : file?.rows ?? [];
@@ -49,7 +52,7 @@ export function ApplicantEditor({ input, busy, onChange }: {
   };
   return <section className="secretary-panel" aria-labelledby="applicant-title">
     <h3 id="applicant-title">{t("secretary.applicant.title")}</h3>
-    <label>{t("secretary.applicant.source")} <select value={source} disabled={busy} onChange={(e) => { setSource(e.target.value); setRowIndex(0); }}>
+    <label>{t("secretary.applicant.source")} <select value={source} disabled={busy} onChange={(e) => { setSourceKey(e.target.value === "signup" ? "signup" : keyOf(files[Number(e.target.value)])); setRowIndex(0); }}>
       <option value="signup">{t("secretary.applicant.signups", { count: signups.length })}</option>
       {files.map((item, index) => <option key={index} value={index}>{item.source_name || item.region} ({item.rows.length})</option>)}
     </select></label>
