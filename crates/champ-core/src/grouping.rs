@@ -222,12 +222,18 @@ fn team_categories(
     } else {
         t.disciplines.iter().copied().collect()
     };
-    let (Some(sex), Some(age), Some(qual)) = (t.sex, t.age, t.qual) else {
+    let (Some(age), Some(qual)) = (t.age, t.qual) else {
         return disciplines
             .into_iter()
             .map(|d| (d, Err(UnassignedReason::TeamMissingAttributes)))
             .collect();
     };
+    if t.mode != Mode::Pair && t.sex.is_none() {
+        return disciplines
+            .into_iter()
+            .map(|d| (d, Err(UnassignedReason::TeamMissingAttributes)))
+            .collect();
+    }
     disciplines
         .into_iter()
         .map(|d| {
@@ -235,7 +241,11 @@ fn team_categories(
                 .scheme
                 .age_groups
                 .iter()
-                .filter(|g| g.mode == t.mode && g.sex == sex && age_range_covers(&g.age, &age))
+                .filter(|g| {
+                    g.mode == t.mode
+                        && (t.mode == Mode::Pair || Some(g.sex) == t.sex)
+                        && age_range_covers(&g.age, &age)
+                })
                 .flat_map(|g| g.categories.iter())
                 .filter(|c| {
                     c.discipline == d
@@ -381,7 +391,11 @@ fn build_divisions(
                 source_category: Some(c.id),
                 mode: g.mode,
                 discipline: c.discipline,
-                sex: Some(g.sex),
+                sex: if g.mode == Mode::Pair {
+                    None
+                } else {
+                    Some(g.sex)
+                },
                 age: Some(g.age),
                 qual: Some(c.qual),
                 weight: c.weight,

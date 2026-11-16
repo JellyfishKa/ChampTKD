@@ -127,7 +127,7 @@ function build() {
   ];
   const mpl = new Map();
   const rust = rustLicenses()
-    .map((l) => ({ ...l, text: lf(l.text).trim() }))
+    .map((l) => ({ ...l, text: lf(l.text).replace(/[\t ]+$/gm, "").trim() }))
     .sort((a, b) => a.id.localeCompare(b.id) || a.text.localeCompare(b.text));
   for (const l of rust) {
     const crates = l.used_by

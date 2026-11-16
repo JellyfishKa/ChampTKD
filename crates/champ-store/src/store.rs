@@ -230,6 +230,22 @@ impl Store {
         self.write(|c| mapping::write_entries(c, e))
     }
 
+    /// Save secretary corrections and their displayed audit history together.
+    pub fn save_entries_with_secretary_document(
+        &mut self,
+        entries: &[AthleteEntry],
+        document: &str,
+    ) -> Result<(), StoreError> {
+        self.write(|connection| {
+            mapping::write_entries(connection, entries)?;
+            connection.execute(
+                "UPDATE secretary_document SET json = ?1 WHERE id = 1",
+                [document],
+            )?;
+            Ok(())
+        })
+    }
+
     pub fn load_entries(&self) -> Result<Vec<AthleteEntry>, StoreError> {
         self.read(mapping::read_entries)
     }
@@ -280,8 +296,39 @@ impl Store {
         })
     }
 
+    /// Publish a secretary bracket edit and its displayed document in the same transaction.
+    pub fn save_division_with_secretary_document(
+        &mut self,
+        division: &Division,
+        bracket: &Bracket,
+        document: &str,
+        entries: &[AthleteEntry],
+        delegations: &[Delegation],
+    ) -> Result<(), StoreError> {
+        self.write(|connection| {
+            mapping::write_delegations(connection, delegations)?;
+            mapping::write_entries(connection, entries)?;
+            mapping::write_division(connection, division)?;
+            mapping::write_bracket(connection, division.id, Some(bracket))?;
+            connection.execute(
+                "UPDATE secretary_document SET json = ?1 WHERE id = 1",
+                [document],
+            )?;
+            Ok(())
+        })
+    }
+
     pub fn list_divisions(&self) -> Result<Vec<DivisionId>, StoreError> {
         self.read(mapping::read_division_ids)
+    }
+
+    pub fn list_divisions_on_mat(&self, mat: u16) -> Result<Vec<DivisionId>, StoreError> {
+        self.read(|c| {
+            let mut query =
+                c.prepare("SELECT id FROM division WHERE mat_id = ?1 ORDER BY seq, id")?;
+            let ids = query.query_map([mat], |row| row.get(0).map(DivisionId))?;
+            Ok(ids.collect::<Result<_, _>>()?)
+        })
     }
 
     pub fn delete_division(&mut self, id: DivisionId) -> Result<(), StoreError> {

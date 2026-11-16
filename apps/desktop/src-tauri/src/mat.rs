@@ -237,6 +237,7 @@ pub fn probe(db: &Path) -> Result<(), StartupNotice> {
 #[derive(Debug, Clone)]
 pub struct MatPlace {
     pub db: PathBuf,
+    pub queue_mat: Option<u16>,
     pub training: bool,
     pub device: DeviceChoice,
 }
@@ -266,12 +267,13 @@ fn open_session(
         }
         DeviceKind::Manual => DeviceSlot::Manual(ManualDevice::new(setup).map_err(setup_error)?),
     };
-    MatSession::open(
+    MatSession::open_on_mat(
         store,
         journals.to_path_buf(),
         slot,
         hardware,
         SystemClock.now(),
+        place.queue_mat,
     )
 }
 

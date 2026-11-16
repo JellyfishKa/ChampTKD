@@ -42,36 +42,115 @@ fn drawn_tul_reaches_the_board() {
 }
 
 #[test]
-fn two_tul_meeting_keeps_consecutive_choices_through_two_tie_breaks() {
-    let mut mat = Mat::open(tul_store(TulsPerMeeting::Two));
+fn exhausted_tul_pool_does_not_offer_or_accept_a_repeat() {
+    let mut mat = Mat::open(tul_store(TulsPerMeeting::One));
+    mat.cmd(MatCommand::DrawTul {
+        pass_no: 1,
+        seed: 15,
+    });
+    let chosen = mat.operator_json()["tulPicker"][0]["chosen"]
+        .as_str()
+        .unwrap()
+        .to_owned();
     mat.cmd(MatCommand::ShowOnBoard);
-    let mut show = |round, stage, cards| {
+    mat.frame(tul_board(1, [100; 5], [100; 5]));
+    mat.frame(tul_board(
+        3,
+        [100, 100, 100, 100, 0],
+        [100, 100, 100, 100, 0],
+    ));
+
+    let pick = &mat.operator_json()["tulPicker"][0];
+    assert_eq!(pick["passNo"], 2);
+    assert_eq!(pick["tieBreak"], true);
+    assert_eq!(pick["available"], serde_json::json!([]));
+    for command in [
+        MatCommand::DrawTul {
+            pass_no: 2,
+            seed: 16,
+        },
+        MatCommand::ChooseTul {
+            pass_no: 2,
+            tul: champ_core::TulName(chosen),
+            selection: champ_core::TulSelection::Manual,
+        },
+    ] {
+        assert!(matches!(
+            mat.session.handle(command, at(100)),
+            Err(champ_mat::MatError::TulUnavailable)
+        ));
+    }
+}
+
+#[test]
+fn a_saved_duplicate_tul_plan_is_only_carried_onto_the_board_once() {
+    let mut store = tul_store(TulsPerMeeting::Two);
+    let (division, bracket, _) = store.load_division(DivisionId(5)).unwrap();
+    let mut bracket = bracket.unwrap();
+    let key = bracket.pending_bouts()[0];
+    for pass_no in 1..=2 {
+        bracket
+            .plan_tul(
+                key,
+                champ_core::PlannedTul {
+                    pass_no,
+                    tul: champ_core::TulName("Са Джу Джириги".into()),
+                    selection: champ_core::TulSelection::Manual,
+                },
+            )
+            .unwrap();
+    }
+    store
+        .save_division(&division, Some(&bracket), None)
+        .unwrap();
+    let mut mat = Mat::open(store);
+    mat.cmd(MatCommand::ShowOnBoard);
+    assert_eq!(
+        mat.operator_json()["tulPicker"][0]["chosen"],
+        "Са Джу Джириги"
+    );
+    assert!(mat.operator_json()["tulPicker"][1]["chosen"].is_null());
+}
+
+#[test]
+fn two_tul_meeting_keeps_consecutive_choices_through_two_tie_breaks() {
+    let mut store = tul_store(TulsPerMeeting::Two);
+    let mut entries = store.load_entries().unwrap();
+    for entry in &mut entries {
+        entry.tul_qual = champ_core::Qualification::gup(6);
+    }
+    store.save_entries(&entries).unwrap();
+    let mut mat = Mat::open(store);
+    mat.cmd(MatCommand::ShowOnBoard);
+    let show = |mat: &mut Mat, round, stage, cards| {
         let mut state = tul_board(stage, cards, cards);
         state.round = round;
         mat.frame(state);
     };
-    show(1, 1, [100; 5]);
-    show(2, 2, [100; 5]);
-    show(2, 3, [200, 200, 200, 200, 0]);
+    show(&mut mat, 1, 1, [100; 5]);
+    show(&mut mat, 1, 2, [100; 5]);
+    show(&mut mat, 1, 3, [200, 200, 200, 200, 0]);
 
-    for (pass, round, attempt, name) in [(3, 3, 2, "Дан-Гун"), (4, 4, 3, "До-Сан")] {
+    for (pass, attempt, name) in [(3, 2, "Дан-Гун"), (4, 3, "До-Сан")] {
         assert_eq!(mat.operator_json()["tulPicker"][0]["passNo"], pass);
         mat.cmd(MatCommand::ChooseTul {
             pass_no: pass,
             tul: champ_core::TulName(name.into()),
             selection: champ_core::TulSelection::Manual,
         });
-        let mut state = tul_board(1, [100; 5], [100; 5]);
-        state.round = round;
-        mat.frame(state);
+        if pass == 3 {
+            show(&mut mat, 2, 1, [100; 5]);
+        }
         let board = mat.board_json();
         assert_eq!(board["stage"]["attempt"], attempt);
         assert_eq!(board["tulName"], name);
 
-        let mut result = tul_board(3, [100, 100, 100, 100, 0], [100, 100, 100, 100, 0]);
-        result.round = round;
-        mat.frame(result);
+        if pass == 3 {
+            show(&mut mat, 2, 2, [100; 5]);
+        }
     }
+    show(&mut mat, 2, 3, [200, 200, 200, 200, 0]);
+    assert_eq!(mat.operator_json()["tulPicker"][0]["passNo"], 5);
 }
 
 #[test]
@@ -79,14 +158,14 @@ fn manual_tul_is_recorded() {
     let mut mat = Mat::open(tul_store(TulsPerMeeting::One));
     mat.cmd(MatCommand::ChooseTul {
         pass_no: 1,
-        tul: champ_core::TulName("Чон-Джи".into()),
+        tul: champ_core::TulName("Са Джу Джириги".into()),
         selection: champ_core::TulSelection::Manual,
     });
     let (d, b, _) = mat.session.store().load_division(DivisionId(5)).unwrap();
     let b = b.unwrap();
     let key = b.pending_bouts()[0];
     let plan = &b.bout(key).unwrap().planned_tuls;
-    assert_eq!(plan[0].tul.0, "Чон-Джи");
+    assert_eq!(plan[0].tul.0, "Са Джу Джириги");
     assert_eq!(plan[0].selection, champ_core::TulSelection::Manual);
     assert_eq!(d.discipline, Discipline::Tul);
     mat.cmd(MatCommand::ShowOnBoard);
@@ -100,7 +179,7 @@ fn manual_tul_is_recorded() {
             &r.body,
             champ_bout::RecordBody::Operator(champ_bout::OperatorAction::TulChosen {
                 number: 1, name, selection: champ_bout::TulChoice::Manual,
-            }) if name == "Чон-Джи"
+            }) if name == "Са Джу Джириги"
         )));
 }
 
@@ -1471,15 +1550,25 @@ fn fixtures() -> Vec<(&'static str, Value)> {
     mat.frame(idle());
     out.push(("operator-restarted", mat.operator_json()));
 
-    let mut mat = Mat::open(tul_store(TulsPerMeeting::Two));
+    let mut store = tul_store(TulsPerMeeting::Two);
+    let (mut division, bracket, _) = store.load_division(DivisionId(5)).unwrap();
+    let grade = champ_core::Qualification::gup(4);
+    division.qual = Some(champ_core::QualRange {
+        from: grade,
+        to: grade,
+    });
+    store
+        .save_division(&division, bracket.as_ref(), None)
+        .unwrap();
+    let mut mat = Mat::open(store);
     mat.cmd(MatCommand::ChooseTul {
         pass_no: 1,
-        tul: champ_core::TulName("До-сан".into()),
+        tul: champ_core::TulName("До-Сан".into()),
         selection: champ_core::TulSelection::Manual,
     });
     mat.cmd(MatCommand::ChooseTul {
         pass_no: 2,
-        tul: champ_core::TulName("Вон-хё".into()),
+        tul: champ_core::TulName("Вон-Хё".into()),
         selection: champ_core::TulSelection::Manual,
     });
     mat.cmd(MatCommand::ShowOnBoard);

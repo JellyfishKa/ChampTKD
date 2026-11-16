@@ -1,7 +1,9 @@
 import { useId, type ReactNode } from "react";
 import { useModalFocus } from "./useModalFocus";
+import "./dialog.css";
 
 export interface DialogAction {
+  disabled?: boolean;
   label: string;
   onClick: () => void;
   /** The main choice: blue; a choice that loses something: red. */
@@ -45,6 +47,7 @@ export function Dialog({
               key={a.label}
               ref={i === 0 ? first : undefined}
               type="button"
+              disabled={a.disabled}
               className={`op-button${a.tone ? ` op-button-${a.tone}` : ""}`}
               onClick={a.onClick}
             >

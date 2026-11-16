@@ -86,6 +86,222 @@ export function startTrainingTournament(fresh: boolean): Promise<void> {
   return invoke<void>("start_training_tournament", { fresh });
 }
 
+export interface SecretaryInput {
+  groupEdits?: SecretaryGroupEdit[];
+  bracketEdits?: SecretaryBracketEdit[];
+  name: string;
+  signups: string;
+  date?: { year: number; month: number; day: number };
+  endDate?: { year: number; month: number; day: number };
+  drawMode?: "Spread" | "Legacy";
+  separation?: "None" | "Club" | "Region" | "ClubAndRegion" | "Department" | "District" | "Coach";
+  ageRule?: "ByYear" | "FullYearsOnDate" | "ItfMinusOne";
+  tiedThird?: "ShareTwoBronzes" | "Reround";
+  pairQuota?: "one" | "two" | "russiancup";
+  categoryRules?: string;
+  legacySchemeId?: number;
+  discipline?: "sparring" | "tul" | "both" | "scored";
+  matByDivision?: Record<string, number>;
+  orderByDivision?: Record<string, number>;
+  reportingByDivision?: Record<string, boolean>;
+  dayPlan?: SecretaryDayPlan;
+  signupRows?: SecretarySignupRow[];
+  lateSignupRows?: SecretarySignupRow[];
+  ldjFiles?: Extract<SecretaryWorkbook, { kind: "ldj" }>["data"][];
+  teams?: SecretaryTeam[];
+  worldCupTeams?: boolean;
+  regionalTeamQuota?: boolean;
+  correctionLog?: SecretaryCorrection[];
+  entryOverrides?: Record<string, unknown>;
+  mandateByAthlete?: Record<string, unknown>;
+}
+
+export interface SecretaryCorrection {
+  fields?: string[];
+  athleteId: number; name: string; at: number; source: string; paid: boolean; before: string[]; after: string[]; checkCategory: boolean;
+}
+
+export interface SecretaryTeam {
+  name: string;
+  memberIds: number[];
+  discipline: "sparring" | "tul" | "traditional";
+}
+
+export interface SecretarySignupRow {
+  programmesSpecified?: boolean;
+  legacyTeamFlags?: string[];
+  tulQual?: string;
+  rowNo: number;
+  fullName: string;
+  birthDate: string;
+  sex: string;
+  sportQual: string;
+  techQual: string;
+  weight: string;
+  disciplines: string;
+  city: string;
+  region: string;
+  district: string;
+  department: string;
+  club: string;
+  coach: string;
+  medical: string;
+}
+
+export type SecretaryLdjDiscipline = { Sparring: "Standard" | "FullLight" | "LightLow" } | "Tul" | "Traditional" | "Breaking" | "PowerMeter" | "ChildPower" | "SpecialTechnique";
+
+export interface SecretaryLdjRow {
+  row_no: number;
+  document: string;
+  full_name: string;
+  sex: string;
+  birth_date: string;
+  sport_qual: string;
+  tech_qual: string;
+  weight: string;
+  disciplines: [SecretaryLdjDiscipline, boolean][];
+  department: string;
+  club: string;
+  coach: string;
+}
+
+export type SecretaryWorkbook =
+  | { kind: "signup"; data: SecretarySignupRow[] }
+  | { kind: "ldj"; data: { id: number; source_name: string; region: string; rows: SecretaryLdjRow[] } }
+  | { kind: "mandate"; data: SecretaryAthlete[] };
+
+export type SecretaryWorkbookImport = Exclude<SecretaryWorkbook, { kind: "mandate" }>;
+
+export interface SecretaryEntryCorrection {
+  entryId: number; row: SecretarySignupRow; document: string; source: "mandate" | "email"; paid: boolean;
+}
+
+export function correctSecretaryEntry(payload: SecretaryEntryCorrection): Promise<SecretaryWorkspace> {
+  return invoke<SecretaryWorkspace>("secretary_correct_entry", { payload });
+}
+
+export function registeredSecretaryWorkbooks(kind: SecretaryWorkbookImport["kind"]): Promise<SecretaryWorkbookImport[]> {
+  return invoke<SecretaryWorkbookImport[]>("secretary_registered_workbooks", { kind });
+}
+
+export function importSecretaryWorkbook(kind: SecretaryWorkbookImport["kind"]): Promise<SecretaryWorkbookImport | null> {
+  return invoke<SecretaryWorkbookImport | null>("secretary_import_xlsx", { kind });
+}
+
+export function exportSecretaryWorkbook(workbook: SecretaryWorkbook, confirmed = false): Promise<boolean> {
+  return invoke<boolean>("secretary_export_xlsx", { workbook, confirmed });
+}
+
+export function exportSecretaryTournament(confirmed: boolean): Promise<boolean> {
+  return invoke<boolean>("secretary_export_tournament", { confirmed });
+}
+
+export interface SecretaryDayPlan {
+  start: string;
+  end: string;
+  breakMinutes: number;
+  minutesPerBout: number;
+  minutesPerTul: number;
+  openingMinutes: number;
+}
+
+export interface SecretarySummary {
+  pairWarnings?: { region: string; category: string; count: number; limit: number }[];
+  unassigned?: { participant: SecretaryParticipant; name: string; reason: string }[];
+  teamWarnings?: { region: string; discipline: string; count: number }[];
+  athleteCount: number;
+  clubCount: number;
+  divisionCount: number;
+  boutCount: number;
+  athletes?: SecretaryAthlete[];
+  divisions: {
+    entrants?: { id: number; participant: SecretaryParticipant; name: string }[];
+    canRegister?: boolean;
+    thirdPlaceMatch?: boolean;
+    lateEntries?: { id: number; participant: SecretaryParticipant; name: string }[];
+    id: string;
+    name: string;
+    athleteCount: number;
+    boutCount: number;
+    mat: number;
+    discipline?: "sparring" | "tul" | "scored";
+    performanceCount?: number;
+    order?: number;
+    reporting?: boolean;
+    blackBelt?: boolean;
+    matches?: { number: number; round: number; red: string | null; blue: string | null }[];
+  }[];
+}
+
+export interface SecretaryAthlete {
+  id: number;
+  name: string;
+  club: string;
+  region?: string;
+  coach?: string;
+  applicant?: string;
+  weightGrams: number | null;
+  admitted: boolean;
+  qualification?: string;
+  documentNote?: string;
+}
+
+export interface SecretaryWorkspace {
+  input: SecretaryInput;
+  preview: SecretarySummary;
+}
+
+export interface SecretaryWorkbookPreview {
+  sourceName: string;
+  sheets: { name: string; rows: Record<string, Record<string, string>> }[];
+}
+
+export function previewSecretaryWorkbook(): Promise<SecretaryWorkbookPreview | null> {
+  return invoke("preview_secretary_workbook");
+}
+
+export function importMappedSecretaryWorkbook(preview: SecretaryWorkbookPreview, sheet: number, headerRow: number,
+  mapping: Record<string, number>, region: string, kind: "signup" | "ldj"): Promise<SecretaryWorkbookImport> {
+  return invoke("import_mapped_secretary_workbook", { preview, sheet, headerRow, mapping, region, kind });
+}
+
+export function loadSecretaryTournament(): Promise<SecretaryWorkspace | null> {
+  return invoke<SecretaryWorkspace | null>("secretary_load");
+}
+
+export function openSecretaryTournament(): Promise<SecretaryWorkspace | null> {
+  return invoke<SecretaryWorkspace | null>("secretary_open_tournament");
+}
+
+export function saveSecretaryPlan(input: SecretaryInput): Promise<SecretaryWorkspace> {
+  const { dayPlan, matByDivision, orderByDivision, reportingByDivision } = input;
+  return invoke<SecretaryWorkspace>("secretary_save_plan", { plan: { dayPlan, matByDivision, orderByDivision, reportingByDivision } });
+}
+
+export function applySecretaryMandate(rows: string): Promise<SecretaryWorkspace> {
+  return invoke<SecretaryWorkspace>("secretary_mandate", { rows });
+}
+
+export function previewSecretaryTournament(input: SecretaryInput): Promise<SecretarySummary> {
+  return invoke<SecretarySummary>("secretary_preview", { input });
+}
+
+export function prepareSecretaryTournament(input: SecretaryInput): Promise<SecretarySummary> {
+  return invoke<SecretarySummary>("secretary_prepare", { input });
+}
+
+export function openSecretaryMat(mat?: number, practice = true): Promise<void> {
+  return invoke<void>("secretary_open_mat", { mat, practice });
+}
+
+export function getSecretaryCallSheet(mat: number, limit: number | null): Promise<CallSheetView> {
+  return invoke<CallSheetView>("secretary_call_sheet", { mat, limit });
+}
+
+export function hasPreparedSecretaryTournament(): Promise<boolean> {
+  return invoke<boolean>("secretary_has_prepared");
+}
+
 /**
  * How `sendCommand` rejects. `kind` is the mat's error by name (`NeedsConfirmation`,
  * `JournalBehind`: a warning, the result is saved; `BoutRunning`, ...), or the shell's own
@@ -190,4 +406,23 @@ export function setPortOverride(port: string | null): Promise<void> {
 
 export function finishEquipmentCheck(): Promise<void> {
   return invoke("finish_equipment_check");
+}
+
+export type SecretaryParticipant = { Athlete: number } | { Team: number };
+export type SecretaryGroupEdit =
+  | { kind: "merge"; source: string; target: string }
+  | { kind: "split"; source: string; entrants: number[] }
+  | { kind: "move"; source: string; target: string; entrant: number }
+  | { kind: "place"; participant: SecretaryParticipant; target: string };
+export type SecretaryBracketEdit =
+  | { kind: "thirdPlace"; group: string; enabled: boolean }
+  | { kind: "swap"; group: string; first: number; second: number }
+  | { kind: "remove"; group: string; entrant: number }
+  | { kind: "add"; group: string; participant: SecretaryParticipant };
+export function editSecretaryBracket(edit: SecretaryBracketEdit, confirmed: boolean): Promise<SecretaryWorkspace> {
+  return invoke<SecretaryWorkspace>("secretary_edit_bracket", { edit, confirmed });
+}
+
+export function registerSecretaryLateEntry(group: string, row: SecretarySignupRow, confirmed: boolean): Promise<SecretaryWorkspace> {
+  return invoke<SecretaryWorkspace>("secretary_register_late_entry", { group, row, confirmed });
 }

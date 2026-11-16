@@ -8,6 +8,24 @@ const COMMANDS: &[&str] = &[
     "app_version",
     "tournament_open",
     "start_training_tournament",
+    "secretary_preview",
+    "secretary_prepare",
+    "secretary_has_prepared",
+    "secretary_open_mat",
+    "secretary_load",
+    "secretary_open_tournament",
+    "secretary_save_plan",
+    "secretary_edit_bracket",
+    "secretary_register_late_entry",
+    "secretary_mandate",
+    "secretary_correct_entry",
+    "secretary_import_xlsx",
+    "preview_secretary_workbook",
+    "import_mapped_secretary_workbook",
+    "secretary_export_xlsx",
+    "secretary_registered_workbooks",
+    "secretary_call_sheet",
+    "secretary_export_tournament",
     "mat_command",
     "get_operator_view",
     "get_call_sheet",
@@ -25,6 +43,8 @@ const COMMANDS: &[&str] = &[
 ];
 
 fn main() {
+    // Windows embeds icon.ico into resource.lib; Tauri does not track icon changes here.
+    println!("cargo:rerun-if-changed=icons");
     tauri_build::try_build(
         tauri_build::Attributes::new()
             .app_manifest(tauri_build::AppManifest::new().commands(COMMANDS)),

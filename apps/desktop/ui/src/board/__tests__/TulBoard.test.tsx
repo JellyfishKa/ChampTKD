@@ -78,7 +78,7 @@ test("tie_break_tul_counts_alone", () => {
   expect(total(container, "red")).toBe("48.4");
   expect(total(container, "blue")).toBe("50.0");
 
-  // On a two-tul setup the box may run a second stage inside the tie-break: still one tul.
+  // A second hardware stage is shown as an extra tul, using its logical attempt number.
   rerender(<TulBoard view={{ ...tieBreak, stage: { ...tieBreak.stage, stage: "secondTul" } }} />);
   expect(stageLine(container)).toContain("ДОПОЛНИТЕЛЬНЫЙ ТУЛЬ");
   expect(stageLine(container)).not.toContain("2-Й ТУЛЬ");
@@ -105,7 +105,7 @@ test("tie_break_tul_counts_alone", () => {
 test("tul_stage_is_shown_in_words", () => {
   const { container, rerender } = render(<TulBoard view={tul} />);
   expect(stageLine(container)).toBe("1-Й ТУЛЬ");
-  expect(screen.getByText("До-сан")).toBeInTheDocument();
+  expect(screen.getByText("До-Сан")).toBeInTheDocument();
 
   const at = (stage: TulView["stage"]["stage"], tuls: number): TulView => ({
     ...tul,

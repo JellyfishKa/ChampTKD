@@ -1,0 +1,965 @@
+//! Excel forms used by the secretary. No formulas are written or evaluated.
+
+#[path = "secretary_csv.rs"]
+mod legacy_csv;
+use legacy_csv::{legacy_csv_preview, LEGACY_TEAM_FIELDS};
+
+use std::collections::BTreeMap;
+use std::path::Path;
+
+use calamine::{open_workbook, Data, DataRef, DataType, Reader, Xlsx};
+use champ_core::{Discipline, LdjFile, LdjFileId, LdjRow, SparringVariant};
+use rust_xlsxwriter::{Format, Workbook, Worksheet, XlsxError};
+use serde::{Deserialize, Serialize};
+
+const ERROR: &str = "secretary.errors.workbook";
+const HEADERS: &str = "secretary.errors.workbookHeaders";
+const REGION: &str = "secretary.errors.workbookRegion";
+const MAX_ROWS: usize = 2_000;
+const MAX_BYTES: u64 = 8 * 1024 * 1024;
+
+#[derive(Debug, Clone, Copy, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum WorkbookKind {
+    Signup,
+    Ldj,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(tag = "kind", content = "data", rename_all = "lowercase")]
+pub enum WorkbookImport {
+    Signup(Vec<SignupRow>),
+    Ldj(LdjFile),
+    Mandate(Vec<MandateRow>),
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MandateRow {
+    pub id: i64,
+    pub name: String,
+    pub club: String,
+    pub weight_grams: Option<u32>,
+    pub admitted: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SignupRow {
+    #[serde(default)]
+    pub programmes_specified: bool,
+    #[serde(default)]
+    pub legacy_team_flags: Vec<String>,
+    #[serde(default)]
+    pub tul_qual: String,
+    pub row_no: u32,
+    pub full_name: String,
+    pub birth_date: String,
+    pub sex: String,
+    pub sport_qual: String,
+    pub tech_qual: String,
+    pub weight: String,
+    pub disciplines: String,
+    pub city: String,
+    pub region: String,
+    pub district: String,
+    pub department: String,
+    pub club: String,
+    pub coach: String,
+    pub medical: String,
+}
+
+const SIGNUP: [&str; 15] = [
+    "№ п/п",
+    "ФИО",
+    "Дата рождения",
+    "Пол",
+    "Разряд или звание",
+    "Техническая квалификация",
+    "Вес, кг",
+    "Дисциплины",
+    "Город",
+    "Регион",
+    "Федеральный округ",
+    "СамФСО",
+    "ДЮСШ, клуб",
+    "ФИО тренера",
+    "Виза врача",
+];
+const LDJ: [&str; 10] = [
+    "Паспорт спортсмена или дан-карта",
+    "ФИО",
+    "Пол",
+    "Дата рождения",
+    "Спортивная квалификация",
+    "Техническая квалификация",
+    "Вес, кг",
+    "СамФСО",
+    "ДЮСШ, клуб",
+    "ФИО тренера",
+];
+const PROGRAMMES: [(&str, Discipline); 9] = [
+    ("Спарринг", Discipline::Sparring(SparringVariant::Standard)),
+    ("Фул-лайт", Discipline::Sparring(SparringVariant::FullLight)),
+    ("Лайт-лоу", Discipline::Sparring(SparringVariant::LightLow)),
+    ("Туль", Discipline::Tul),
+    ("Традиционный спарринг", Discipline::Traditional),
+    ("Разбивание досок", Discipline::Breaking),
+    ("Силомер", Discipline::PowerMeter),
+    ("Детский силовой тест", Discipline::ChildPower),
+    ("Спецтехника", Discipline::SpecialTechnique),
+];
+
+pub fn discipline_named(name: &str) -> Option<Discipline> {
+    let name = normalize(name);
+    PROGRAMMES
+        .iter()
+        .find_map(|(label, discipline)| (normalize(label) == name).then_some(*discipline))
+}
+
+type SheetRow = BTreeMap<u32, String>;
+
+fn cell(row: &SheetRow, column: u32) -> &str {
+    row.get(&column).map_or("", String::as_str)
+}
+
+fn normalize(s: &str) -> String {
+    s.split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase()
+        .replace('ё', "е")
+}
+
+fn matches_header(value: &str, label: &str) -> bool {
+    let value = normalize(value);
+    let label = normalize(label);
+    value == label
+        || match label.as_str() {
+            "фио" => matches!(
+                value.as_str(),
+                "ф.и.о." | "фамилия имя отчество" | "фио спортсмена" | "имя"
+            ),
+            "паспорт спортсмена или дан-карта" => matches!(
+                value.as_str(),
+                "паспорт спортсмена" | "дан-карта" | "номер паспорта спортсмена"
+            ),
+            "разряд или звание" | "спортивная квалификация" => {
+                matches!(
+                    value.as_str(),
+                    "разряд" | "разряд, звание" | "спортивная квалификация"
+                )
+            }
+            "техническая квалификация" => {
+                matches!(value.as_str(), "гуп/дан" | "гуп или дан")
+            }
+            "вес, кг" => matches!(value.as_str(), "вес" | "вес (кг)"),
+            "самфсо" => matches!(
+                value.as_str(),
+                "самфсо или командирующая организация" | "ведомство"
+            ),
+            "дюсш, клуб" => matches!(value.as_str(), "дюсш" | "клуб"),
+            "фио тренера" => matches!(value.as_str(), "тренер" | "ф.и.о. тренера"),
+            "дисциплины" => value == "спортивные дисциплины",
+            "регион" => value == "регион заявителя",
+            _ => false,
+        }
+}
+
+fn column(row: &SheetRow, label: &str) -> Option<u32> {
+    row.iter()
+        .find_map(|(col, value)| matches_header(value, label).then_some(*col))
+}
+
+fn read_sheet(path: &Path) -> Result<BTreeMap<u32, SheetRow>, String> {
+    Ok(preview(path)?.sheets.into_iter().next().ok_or(ERROR)?.rows)
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkbookPreview {
+    pub source_name: String,
+    pub sheets: Vec<WorkbookSheet>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct WorkbookSheet {
+    pub name: String,
+    pub rows: BTreeMap<u32, SheetRow>,
+}
+
+pub fn preview(path: &Path) -> Result<WorkbookPreview, String> {
+    if path
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("csv"))
+    {
+        return legacy_csv_preview(path);
+    }
+    if std::fs::metadata(path).map_err(|_| ERROR)?.len() > MAX_BYTES {
+        return Err("secretary.errors.tooLong".into());
+    }
+    let mut workbook: Xlsx<_> = open_workbook(path).map_err(|_| ERROR)?;
+    let names = workbook.sheet_names();
+    if names.is_empty() || names.len() > 32 {
+        return Err("secretary.errors.tooLong".into());
+    }
+    let mut sheets = Vec::new();
+    let mut total_bytes = 0usize;
+    for name in names {
+        let mut reader = workbook.worksheet_cells_reader(&name).map_err(|_| ERROR)?;
+        let mut rows = BTreeMap::<u32, SheetRow>::new();
+        while let Some(item) = reader.next_cell().map_err(|_| ERROR)? {
+            let (row, col) = item.get_position();
+            if item.get_value().is_empty() {
+                continue;
+            }
+            let value = match item.get_value() {
+                DataRef::DateTime(date) => {
+                    let iso = date.as_datetime().ok_or(ERROR)?.date().to_string();
+                    iso_date_as_text(&iso)
+                }
+                DataRef::DateTimeIso(value) => {
+                    iso_date_as_text(value.split('T').next().unwrap_or(value))
+                }
+                value => Data::from(value.clone()).to_string(),
+            };
+            let value = value.trim();
+            if value.is_empty() {
+                continue;
+            }
+            total_bytes += value.len();
+            if total_bytes > MAX_BYTES as usize
+                || col >= 128
+                || row > 10_000
+                || value.len() > 4096
+                || (rows.len() >= MAX_ROWS + 40 && !rows.contains_key(&row))
+            {
+                return Err("secretary.errors.tooLong".into());
+            }
+            rows.entry(row).or_default().insert(col, value.to_owned());
+        }
+        sheets.push(WorkbookSheet { name, rows });
+    }
+    Ok(WorkbookPreview {
+        source_name: path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("Заявки.xlsx")
+            .into(),
+        sheets,
+    })
+}
+
+fn iso_date_as_text(value: &str) -> String {
+    let parts: Vec<_> = value.split('-').collect();
+    match parts.as_slice() {
+        [year, month, day] => format!("{day}.{month}.{year}"),
+        _ => value.to_owned(),
+    }
+}
+
+pub fn import(path: &Path, kind: WorkbookKind, file_id: i64) -> Result<WorkbookImport, String> {
+    let rows = read_sheet(path)?;
+    import_rows(rows, path, kind, file_id)
+}
+
+pub fn import_mapped(
+    preview: WorkbookPreview,
+    sheet: usize,
+    header_row: u32,
+    mapping: BTreeMap<String, u32>,
+    region: String,
+    kind: WorkbookKind,
+    file_id: i64,
+) -> Result<WorkbookImport, String> {
+    let selected = preview.sheets.into_iter().nth(sheet).ok_or(HEADERS)?;
+    if selected.rows.len() > MAX_ROWS + 40
+        || header_row > 10_000
+        || region.len() > 500
+        || preview.source_name.len() > 500
+    {
+        return Err("secretary.errors.tooLong".into());
+    }
+    let mut bytes = 0usize;
+    for (&row_no, row) in &selected.rows {
+        for (&col, value) in row {
+            bytes += value.len();
+            if row_no > 10_000 || col >= 128 || value.len() > 4096 || bytes > MAX_BYTES as usize {
+                return Err("secretary.errors.tooLong".into());
+            }
+        }
+    }
+    if mapping.is_empty() || mapping.len() > 30 || !selected.rows.contains_key(&header_row) {
+        return Err(HEADERS.into());
+    }
+    let mut columns = std::collections::BTreeSet::new();
+    let mut header = BTreeMap::new();
+    for (label, column) in mapping {
+        if column >= 128
+            || !columns.insert(column)
+            || !(LEGACY_TEAM_FIELDS.contains(&label.as_str())
+                || label == "Квалификация туля"
+                || SIGNUP.contains(&label.as_str())
+                || LDJ.contains(&label.as_str())
+                || discipline_named(&label).is_some())
+        {
+            return Err(HEADERS.into());
+        }
+        header.insert(column, label);
+    }
+    let mut rows: BTreeMap<_, _> = selected
+        .rows
+        .into_iter()
+        .filter(|(index, row)| {
+            *index > header_row || (*index < header_row && column(row, "Регион").is_some())
+        })
+        .collect();
+    rows.insert(header_row, header);
+    // Preserve the selected worksheet's row numbers. Region is a mapped data column
+    // when the header starts at row zero, otherwise a preamble row is available.
+    if !region.trim().is_empty() {
+        if header_row > 0 {
+            rows.insert(
+                header_row - 1,
+                BTreeMap::from([(0, "Регион".into()), (1, region)]),
+            );
+        } else {
+            let col = rows
+                .get(&0)
+                .and_then(|header| column(header, "Регион"))
+                .or_else(|| (0..128).find(|column| !columns.contains(column)))
+                .ok_or(HEADERS)?;
+            rows.get_mut(&0)
+                .ok_or(HEADERS)?
+                .insert(col, "Регион".into());
+            for (_, row) in rows.range_mut(1..) {
+                row.insert(col, region.clone());
+            }
+        }
+    }
+    import_rows(rows, Path::new(&preview.source_name), kind, file_id)
+}
+
+fn import_rows(
+    rows: BTreeMap<u32, SheetRow>,
+    path: &Path,
+    kind: WorkbookKind,
+    file_id: i64,
+) -> Result<WorkbookImport, String> {
+    let required = match kind {
+        WorkbookKind::Signup => &["ФИО", "Дата рождения"][..],
+        WorkbookKind::Ldj => &[
+            "ФИО",
+            "Дата рождения",
+            "Пол",
+            "Паспорт спортсмена или дан-карта",
+            "Техническая квалификация",
+        ][..],
+    };
+    let (&header_no, header) = rows
+        .iter()
+        .take(40)
+        .find(|(_, row)| required.iter().all(|label| column(row, label).is_some()))
+        .ok_or(HEADERS)?;
+    let data = rows.range((header_no + 1)..);
+    let name_column = column(header, "ФИО").ok_or(HEADERS)?;
+    match kind {
+        WorkbookKind::Signup => {
+            let columns = SIGNUP.map(|label| column(header, label));
+            let flag_columns: Vec<_> = header
+                .iter()
+                .filter_map(|(&col, label)| discipline_named(label).map(|_| (col, label.clone())))
+                .collect();
+            if columns[7].is_none() && flag_columns.is_empty() {
+                return Err(HEADERS.into());
+            }
+            let mut signups = Vec::new();
+            for (&row_no, row) in data {
+                let get =
+                    |i: usize| -> String { columns[i].map_or("", |col| cell(row, col)).to_owned() };
+                if cell(row, name_column).is_empty() && (2..SIGNUP.len()).all(|i| get(i).is_empty())
+                {
+                    continue;
+                }
+                for label in LEGACY_TEAM_FIELDS {
+                    if let Some(col) = column(header, label) {
+                        if !matches!(cell(row, col), "+" | "" | "-" | "−") {
+                            return Err(format!("secretary.errors.workbookFlag:{}", row_no + 1));
+                        }
+                    }
+                }
+                signups.push(SignupRow {
+                    programmes_specified: true,
+                    legacy_team_flags: LEGACY_TEAM_FIELDS
+                        .iter()
+                        .filter_map(|label| {
+                            column(header, label)
+                                .filter(|&col| cell(row, col) == "+")
+                                .map(|_| (*label).into())
+                        })
+                        .collect(),
+                    tul_qual: column(header, "Квалификация туля")
+                        .map_or("", |col| cell(row, col))
+                        .into(),
+                    row_no: row_no + 1,
+                    full_name: get(1),
+                    birth_date: get(2),
+                    sex: get(3),
+                    sport_qual: get(4),
+                    tech_qual: get(5),
+                    weight: get(6),
+                    disciplines: if columns[7].is_some() {
+                        get(7)
+                    } else {
+                        let mut programmes = Vec::new();
+                        for (col, label) in &flag_columns {
+                            match cell(row, *col) {
+                                "+" => programmes.push(label.clone()),
+                                "" | "-" | "−" => {}
+                                _ => {
+                                    return Err(format!(
+                                        "secretary.errors.workbookFlag:{}",
+                                        row_no + 1
+                                    ))
+                                }
+                            }
+                        }
+                        programmes.join(", ")
+                    },
+                    city: get(8),
+                    region: get(9),
+                    district: get(10),
+                    department: get(11),
+                    club: get(12),
+                    coach: get(13),
+                    medical: get(14),
+                });
+            }
+            Ok(WorkbookImport::Signup(signups))
+        }
+        WorkbookKind::Ldj => {
+            let fixed = LDJ.map(|label| column(header, label));
+            let programme_columns: Vec<_> = header
+                .iter()
+                .filter_map(|(&col, text)| {
+                    discipline_named(text).map(|discipline| (col, discipline))
+                })
+                .collect();
+            if programme_columns.is_empty() {
+                return Err(HEADERS.into());
+            }
+            let mut region = rows
+                .range(..header_no)
+                .find_map(|(_, row)| {
+                    let key = column(row, "Регион")?;
+                    row.range((key + 1)..)
+                        .next()
+                        .map(|(_, value)| value.clone())
+                })
+                .unwrap_or_default();
+            let region_column = column(header, "Регион");
+            let mut entries = Vec::new();
+            for (&row_no, row) in data {
+                let get =
+                    |i: usize| -> String { fixed[i].map_or("", |col| cell(row, col)).to_owned() };
+                if (0..LDJ.len()).all(|i| get(i).is_empty())
+                    && programme_columns
+                        .iter()
+                        .all(|&(col, _)| cell(row, col).is_empty())
+                {
+                    continue;
+                }
+                if let Some(col) = region_column {
+                    let place = cell(row, col);
+                    if region.is_empty() {
+                        region = place.to_owned();
+                    } else if !place.is_empty() && normalize(place) != normalize(&region) {
+                        return Err(REGION.into());
+                    }
+                }
+                let disciplines = programme_columns
+                    .iter()
+                    .map(|&(col, discipline)| match cell(row, col) {
+                        "+" => Ok((discipline, true)),
+                        "" | "-" | "−" => Ok((discipline, false)),
+                        _ => Err(format!("secretary.errors.workbookFlag:{}", row_no + 1)),
+                    })
+                    .collect::<Result<_, _>>()?;
+                entries.push(LdjRow {
+                    row_no: row_no + 1,
+                    document: get(0),
+                    full_name: get(1),
+                    sex: get(2),
+                    birth_date: get(3),
+                    sport_qual: get(4),
+                    tech_qual: get(5),
+                    weight: get(6),
+                    department: get(7),
+                    club: get(8),
+                    coach: get(9),
+                    disciplines,
+                });
+            }
+            if !entries.is_empty() && region.is_empty() {
+                return Err(REGION.into());
+            }
+            let source_name = path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .unwrap_or("ЛДЖ.xlsx");
+            Ok(WorkbookImport::Ldj(LdjFile {
+                id: LdjFileId(file_id),
+                source_name: source_name.to_owned(),
+                region,
+                rows: entries,
+            }))
+        }
+    }
+}
+
+pub fn export(path: &Path, form: &WorkbookImport) -> Result<(), String> {
+    let directory = path
+        .parent()
+        .filter(|dir| !dir.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let mut temporary = tempfile::NamedTempFile::new_in(directory).map_err(|_| ERROR)?;
+    create_workbook(form)
+        .and_then(|mut book| book.save_to_writer(temporary.as_file_mut()))
+        .map_err(|_| ERROR)?;
+    temporary.as_file().sync_all().map_err(|_| ERROR)?;
+    temporary.persist(path).map_err(|_| ERROR)?;
+    Ok(())
+}
+
+fn create_workbook(form: &WorkbookImport) -> Result<Workbook, XlsxError> {
+    let mut book = Workbook::new();
+    let sheet = book.add_worksheet();
+    sheet.set_landscape().set_print_fit_to_pages(1, 0);
+    match form {
+        WorkbookImport::Signup(entries) => {
+            sheet.set_name("Заявки")?;
+            write_header(
+                sheet,
+                0,
+                SIGNUP
+                    .into_iter()
+                    .chain(std::iter::once("Квалификация туля"))
+                    .chain(LEGACY_TEAM_FIELDS),
+            )?;
+            for (i, entry) in entries.iter().enumerate() {
+                let row = 1 + i as u32;
+                sheet.write_string(row, 15, &entry.tul_qual)?;
+                for (position, label) in LEGACY_TEAM_FIELDS.iter().enumerate() {
+                    sheet.write_string(
+                        row,
+                        16 + position as u16,
+                        if entry.legacy_team_flags.iter().any(|value| value == label) {
+                            "+"
+                        } else {
+                            ""
+                        },
+                    )?;
+                }
+                sheet.write_number(row, 0, row)?;
+                write_row(
+                    sheet,
+                    row,
+                    1,
+                    [
+                        &entry.full_name,
+                        &entry.birth_date,
+                        &entry.sex,
+                        &entry.sport_qual,
+                        &entry.tech_qual,
+                        &entry.weight,
+                        &entry.disciplines,
+                        &entry.city,
+                        &entry.region,
+                        &entry.district,
+                        &entry.department,
+                        &entry.club,
+                        &entry.coach,
+                        &entry.medical,
+                    ],
+                )?;
+            }
+        }
+        WorkbookImport::Ldj(file) => {
+            sheet.set_name("ЛДЖ")?;
+            sheet
+                .write_string(0, 0, "Регион")?
+                .write_string(0, 1, &file.region)?;
+            write_header(
+                sheet,
+                2,
+                LDJ.into_iter().chain(PROGRAMMES.map(|(name, _)| name)),
+            )?;
+            for (i, entry) in file.rows.iter().enumerate() {
+                let row = 3 + i as u32;
+                write_row(
+                    sheet,
+                    row,
+                    0,
+                    [
+                        &entry.document,
+                        &entry.full_name,
+                        &entry.sex,
+                        &entry.birth_date,
+                        &entry.sport_qual,
+                        &entry.tech_qual,
+                        &entry.weight,
+                        &entry.department,
+                        &entry.club,
+                        &entry.coach,
+                    ],
+                )?;
+                for (column, (_, discipline)) in PROGRAMMES.iter().enumerate() {
+                    let value = if entry.disciplines.contains(&(*discipline, true)) {
+                        "+"
+                    } else {
+                        "-"
+                    };
+                    sheet.write_string(row, (LDJ.len() + column) as u16, value)?;
+                }
+            }
+        }
+        WorkbookImport::Mandate(entries) => {
+            sheet.set_name("Мандатная комиссия")?;
+            write_header(
+                sheet,
+                0,
+                [
+                    "№ записи",
+                    "ФИО",
+                    "Клуб",
+                    "Вес по заявке, кг",
+                    "Вес на взвешивании, кг",
+                    "Допуск",
+                    "Решение комиссии",
+                ],
+            )?;
+            for (index, entry) in entries.iter().enumerate() {
+                let row = 1 + index as u32;
+                sheet.write_number(row, 0, entry.id as f64)?;
+                sheet.write_string(row, 1, &entry.name)?;
+                sheet.write_string(row, 2, &entry.club)?;
+                if let Some(grams) = entry.weight_grams {
+                    sheet.write_number(row, 3, f64::from(grams) / 1000.0)?;
+                }
+                sheet.write_string(row, 5, if entry.admitted { "Да" } else { "Нет" })?;
+            }
+        }
+    }
+    Ok(book)
+}
+
+fn write_header<'a>(
+    sheet: &mut Worksheet,
+    row: u32,
+    values: impl IntoIterator<Item = &'a str>,
+) -> Result<(), XlsxError> {
+    let style = Format::new().set_bold().set_background_color("D6E8F8");
+    let text = Format::new().set_num_format("@");
+    for (col, value) in values.into_iter().enumerate() {
+        let col = col as u16;
+        let width = match value {
+            "ФИО" | "ФИО тренера" | "Дисциплины" => 34.0,
+            "№ п/п" | "Пол" => 8.0,
+            _ => (value.chars().count() + 3).max(15) as f64,
+        };
+        sheet
+            .set_column_width(col, width)?
+            .set_column_format(col, &text)?;
+        sheet.write_string_with_format(row, col, value, &style)?;
+    }
+    sheet.set_freeze_panes(row + 1, 0)?;
+    sheet.set_repeat_rows(0, row)?;
+    Ok(())
+}
+
+fn write_row<'a>(
+    sheet: &mut Worksheet,
+    row: u32,
+    start_col: u16,
+    values: impl IntoIterator<Item = &'a String>,
+) -> Result<(), XlsxError> {
+    for (offset, value) in values.into_iter().enumerate() {
+        if !value.is_empty() {
+            sheet.write_string(row, start_col + offset as u16, value)?;
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mapping_selects_sheet_and_keeps_original_row_numbers() {
+        let book = WorkbookPreview {
+            source_name: "sample.xlsx".into(),
+            sheets: vec![
+                WorkbookSheet {
+                    name: "Notes".into(),
+                    rows: BTreeMap::new(),
+                },
+                WorkbookSheet {
+                    name: "Entries".into(),
+                    rows: BTreeMap::from([
+                        (
+                            10,
+                            BTreeMap::from([
+                                (0, "Programme".into()),
+                                (2, "Competitor".into()),
+                                (5, "DOB".into()),
+                            ]),
+                        ),
+                        (
+                            11,
+                            BTreeMap::from([
+                                (0, "Туль".into()),
+                                (2, "Иванов Иван".into()),
+                                (5, "01.01.2010".into()),
+                            ]),
+                        ),
+                    ]),
+                },
+            ],
+        };
+        let mapping = BTreeMap::from([
+            ("Дисциплины".into(), 0),
+            ("ФИО".into(), 2),
+            ("Дата рождения".into(), 5),
+        ]);
+        let result = import_mapped(
+            book.clone(),
+            1,
+            10,
+            mapping.clone(),
+            String::new(),
+            WorkbookKind::Signup,
+            1,
+        )
+        .unwrap();
+        let WorkbookImport::Signup(entries) = result else {
+            panic!()
+        };
+        assert_eq!(entries[0].full_name, "Иванов Иван");
+        assert_eq!(entries[0].row_no, 12);
+        let mut duplicate = mapping.clone();
+        duplicate.insert("Пол".into(), 2);
+        assert!(import_mapped(
+            book.clone(),
+            1,
+            10,
+            duplicate,
+            String::new(),
+            WorkbookKind::Signup,
+            1
+        )
+        .is_err());
+        let mut unknown = mapping.clone();
+        unknown.insert("Unrecognized".into(), 3);
+        assert!(import_mapped(
+            book.clone(),
+            1,
+            10,
+            unknown,
+            String::new(),
+            WorkbookKind::Signup,
+            1
+        )
+        .is_err());
+        assert!(
+            import_mapped(book, 9, 10, mapping, String::new(), WorkbookKind::Signup, 1).is_err()
+        );
+    }
+    use champ_core::{validate_ldj, LdjIssueKind};
+
+    #[test]
+    fn exports_and_reopens_blank_and_filled_signup_forms() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("Заявка.xlsx");
+        export(&path, &WorkbookImport::Signup(Vec::new())).unwrap();
+        assert!(matches!(import(&path, WorkbookKind::Signup, 0).unwrap(),
+            WorkbookImport::Signup(rows) if rows.is_empty()));
+        let entry = SignupRow {
+            programmes_specified: true,
+            legacy_team_flags: vec![],
+            tul_qual: String::new(),
+            row_no: 2,
+            full_name: "Алёна Ветрова".into(),
+            birth_date: "15.02.2010".into(),
+            sex: "Ж".into(),
+            sport_qual: "КМС".into(),
+            tech_qual: "4 гуп".into(),
+            weight: "52,5".into(),
+            disciplines: "Спарринг, Туль".into(),
+            city: "Северный".into(),
+            region: "Северная область".into(),
+            district: "СФО".into(),
+            department: "Федерация".into(),
+            club: "Молния".into(),
+            coach: "Тренер Учебный".into(),
+            medical: "Допущена".into(),
+        };
+        export(&path, &WorkbookImport::Signup(vec![entry.clone()])).unwrap();
+        let WorkbookImport::Signup(rows) = import(&path, WorkbookKind::Signup, 0).unwrap() else {
+            panic!("expected signup workbook")
+        };
+        assert_eq!(rows.as_slice(), std::slice::from_ref(&entry));
+        let book = preview(&path).unwrap();
+        let mapping = SIGNUP
+            .iter()
+            .enumerate()
+            .map(|(i, label)| (label.to_string(), i as u32))
+            .collect();
+        let WorkbookImport::Signup(mapped) =
+            import_mapped(book, 0, 0, mapping, String::new(), WorkbookKind::Signup, 1).unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(mapped, [entry]);
+    }
+
+    #[test]
+    fn ldj_preserves_region_and_programmes_for_core_validation() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("ЛДЖ.xlsx");
+        let entry = LdjRow {
+            row_no: 4,
+            document: "на оформлении".into(),
+            full_name: "Даниил Ветров".into(),
+            sex: "М".into(),
+            birth_date: "01.11.2010".into(),
+            sport_qual: "НЕТ".into(),
+            tech_qual: "3 гуп".into(),
+            weight: "61".into(),
+            disciplines: vec![
+                (Discipline::Sparring(SparringVariant::Standard), true),
+                (Discipline::Tul, true),
+            ],
+            department: "Федерация".into(),
+            club: "Рассвет".into(),
+            coach: "Тренер Учебный".into(),
+        };
+        let file = LdjFile {
+            id: LdjFileId(100),
+            source_name: "иной.xlsx".into(),
+            region: "Северная область".into(),
+            rows: vec![entry.clone()],
+        };
+        export(&path, &WorkbookImport::Ldj(file)).unwrap();
+        let WorkbookImport::Ldj(imported) = import(&path, WorkbookKind::Ldj, 250).unwrap() else {
+            panic!("expected LDJ workbook")
+        };
+        assert_eq!(imported.id, LdjFileId(250));
+        assert_eq!(imported.source_name, "ЛДЖ.xlsx");
+        assert_eq!(imported.region, "Северная область");
+        assert_eq!(imported.rows[0].document, entry.document);
+        assert_eq!(
+            imported.rows[0]
+                .disciplines
+                .iter()
+                .filter(|(_, on)| *on)
+                .cloned()
+                .collect::<Vec<_>>(),
+            entry.disciplines
+        );
+        assert!(validate_ldj(std::slice::from_ref(&imported)).is_empty());
+        let book = preview(&path).unwrap();
+        let (&header_no, header) = book.sheets[0]
+            .rows
+            .iter()
+            .find(|(_, row)| column(row, "ФИО").is_some())
+            .unwrap();
+        let mapping = header
+            .iter()
+            .map(|(&col, label)| (label.clone(), col))
+            .collect();
+        let WorkbookImport::Ldj(mapped) = import_mapped(
+            book,
+            0,
+            header_no,
+            mapping,
+            String::new(),
+            WorkbookKind::Ldj,
+            250,
+        )
+        .unwrap() else {
+            panic!()
+        };
+        assert_eq!(mapped.region, imported.region);
+        assert_eq!(mapped.rows, imported.rows);
+        let mut malformed = imported;
+        malformed.rows[0].weight = "45,5".into();
+        let issues = validate_ldj(&[malformed]);
+        assert_eq!(issues[0].row, Some(4));
+        assert_eq!(issues[0].kind, LdjIssueKind::BadWeight);
+    }
+
+    #[test]
+    fn imports_native_excel_dates_and_reports_the_actual_sheet_row() {
+        use rust_xlsxwriter::ExcelDateTime;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("Даты.xlsx");
+        let mut book = Workbook::new();
+        let sheet = book.add_worksheet();
+        write_header(sheet, 5, SIGNUP).unwrap();
+        sheet.write_string(8, 1, "Семён Зорин").unwrap();
+        let date = ExcelDateTime::from_ymd(2009, 9, 15).unwrap();
+        let style = Format::new().set_num_format("dd.mm.yyyy");
+        sheet
+            .write_datetime_with_format(8, 2, &date, &style)
+            .unwrap();
+        book.save(&path).unwrap();
+
+        let WorkbookImport::Signup(entries) = import(&path, WorkbookKind::Signup, 0).unwrap()
+        else {
+            panic!("expected signup workbook")
+        };
+        assert_eq!(entries[0].birth_date, "15.09.2009");
+        assert_eq!(entries[0].row_no, 9);
+    }
+
+    #[test]
+    fn mandate_sheet_uses_kilograms_and_leaves_room_for_the_commission() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("Комиссия.xlsx");
+        export(
+            &path,
+            &WorkbookImport::Mandate(vec![MandateRow {
+                id: 42,
+                name: "Алёна Ветрова".into(),
+                club: "Молния".into(),
+                weight_grams: Some(52_500),
+                admitted: true,
+            }]),
+        )
+        .unwrap();
+        let rows = read_sheet(&path).unwrap();
+        assert_eq!(cell(&rows[&0], 4), "Вес на взвешивании, кг");
+        assert_eq!(cell(&rows[&1], 0), "42");
+        assert_eq!(cell(&rows[&1], 3), "52.5");
+        assert_eq!(cell(&rows[&1], 4), "");
+        assert_eq!(cell(&rows[&1], 5), "Да");
+        assert_eq!(cell(&rows[&1], 6), "");
+    }
+
+    #[test]
+    fn export_failure_preserves_a_previously_saved_workbook() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("Заявка.xlsx");
+        export(&path, &WorkbookImport::Signup(Vec::new())).unwrap();
+        let original = std::fs::read(&path).unwrap();
+        let oversized = SignupRow {
+            full_name: "А".repeat(32_768),
+            ..SignupRow::default()
+        };
+        assert!(export(&path, &WorkbookImport::Signup(vec![oversized])).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), original);
+    }
+}

@@ -1,0 +1,152 @@
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import * as api from "../../api";
+import { initI18n } from "../../i18n";
+import SecretaryScreen from "../SecretaryScreen";
+
+vi.mock("../../api");
+
+test("a new draft cannot silently replace a saved tournament", async () => {
+  vi.mocked(api.loadSecretaryTournament).mockResolvedValue({ input: { name: "Saved", signups: "" }, preview: summary });
+  vi.mocked(api.registeredSecretaryWorkbooks).mockResolvedValue([]);
+  render(<SecretaryScreen onOpened={vi.fn()} />);
+  await screen.findByRole("rowheader", { name: "Junior girls" });
+  fireEvent.click(screen.getByRole("button", { name: "Entries" }));
+  expect(screen.queryByRole("button", { name: "Create groups" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Load sample entries" })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "New tournament" }));
+  const dialog = screen.getByRole("dialog");
+  expect(dialog).toHaveTextContent("results will remain in the saved file");
+  fireEvent.click(within(dialog).getByRole("button", { name: "New tournament" }));
+  expect(screen.getByRole("button", { name: "Create groups" })).toBeEnabled();
+  expect(api.prepareSecretaryTournament).not.toHaveBeenCalled();
+});
+
+const summary: api.SecretarySummary = {
+  athleteCount: 8,
+  clubCount: 3,
+  divisionCount: 2,
+  boutCount: 6,
+  divisions: [
+    { id: "1", name: "Junior boys", athleteCount: 4, boutCount: 3, mat: 1 },
+    { id: "2", name: "Junior girls", athleteCount: 4, boutCount: 3, mat: 1 },
+  ],
+};
+
+beforeEach(async () => {
+  vi.resetAllMocks();
+  await initI18n("en");
+  vi.mocked(api.loadSecretaryTournament).mockResolvedValue(null);
+  vi.mocked(api.previewSecretaryTournament).mockResolvedValue(summary);
+  vi.mocked(api.prepareSecretaryTournament).mockResolvedValue(summary);
+  vi.mocked(api.openSecretaryMat).mockResolvedValue(undefined);
+});
+
+test("sample entries go from group preview and mat assignment to a saved draw and training mat", async () => {
+  const opened = vi.fn();
+  render(<SecretaryScreen onOpened={opened} />);
+  expect(screen.queryByRole("button", { name: "Open the training mat" })).toBeNull();
+  fireEvent.click(await screen.findByRole("button", { name: "Load sample entries" }));
+  fireEvent.click(screen.getByRole("button", { name: "Create groups" }));
+  await screen.findByRole("rowheader", { name: "Junior girls" });
+  expect(api.previewSecretaryTournament).toHaveBeenCalledWith({
+    name: "City Cup training tournament",
+    date: { year: 2026, month: 11, day: 14 },
+    signups: expect.stringContaining("Alisa Leskova\tOlympus\t2010\tF\t51.6"),
+  });
+
+  fireEvent.click(screen.getByRole("button", { name: "Mats and day plan" }));
+  const mat = screen.getByRole("spinbutton", { name: "Mat for Junior girls" });
+  fireEvent.change(mat, { target: { value: "2" } });
+  fireEvent.change(screen.getByLabelText("End"), { target: { value: "10:40" } });
+  expect(screen.getByText("Runs over time.")).toBeInTheDocument();
+  expect(screen.getByText("Mat 2: 15 min")).toBeInTheDocument();
+
+  fireEvent.click(screen.getByRole("button", { name: "Draw brackets and save" }));
+  expect(api.prepareSecretaryTournament).toHaveBeenCalledWith(expect.objectContaining({ matByDivision: { "2": 2 } }));
+  fireEvent.click(await screen.findByRole("button", { name: "Open the training mat" }));
+  await screen.findByText("Tournament saved. Brackets are ready.");
+  expect(api.openSecretaryMat).toHaveBeenCalledOnce();
+  await vi.waitFor(() => expect(opened).toHaveBeenCalledOnce());
+});
+
+test("a row error is localized and a saved tournament can be reopened", async () => {
+  vi.mocked(api.loadSecretaryTournament).mockResolvedValue({ input: { name: "Saved", signups: "" }, preview: summary });
+  vi.mocked(api.previewSecretaryTournament).mockRejectedValue("secretary.errors.rowWeight:4");
+  render(<SecretaryScreen onOpened={vi.fn()} />);
+  expect(await screen.findByRole("button", { name: "Open the training mat" })).toBeEnabled();
+  fireEvent.click(screen.getByRole("button", { name: "New tournament" }));
+  fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "New tournament" }));
+  expect(screen.getByRole("button", { name: "Open last prepared tournament" })).toBeEnabled();
+  fireEvent.click(await screen.findByRole("button", { name: "Load sample entries" }));
+  fireEvent.click(screen.getByRole("button", { name: "Create groups" }));
+  expect(await screen.findByRole("alert")).toHaveTextContent("Check the weight in row 4.");
+  expect(screen.queryByRole("button", { name: "Draw brackets and save" })).toBeNull();
+});
+
+test("an existing tournament saves day and reporting changes without drawing again", async () => {
+  const input = { name: "Saved", signups: "demo" };
+  vi.mocked(api.openSecretaryTournament).mockResolvedValue({ input, preview: summary });
+  vi.mocked(api.saveSecretaryPlan).mockImplementation(async (next) => ({ input: next, preview: summary }));
+  render(<SecretaryScreen onOpened={vi.fn()} />);
+  fireEvent.click(await screen.findByRole("button", { name: "Open tournament" }));
+  await screen.findByRole("rowheader", { name: "Junior girls" });
+  fireEvent.click(screen.getByRole("button", { name: "Mats and day plan" }));
+  fireEvent.click(screen.getByRole("button", { name: "Move Junior girls up" }));
+  fireEvent.click(screen.getByRole("checkbox", { name: "Reportable category Junior girls" }));
+  fireEvent.change(screen.getByLabelText("Opening, min"), { target: { value: "20" } });
+  fireEvent.click(screen.getByRole("button", { name: "Save day plan" }));
+  expect(api.saveSecretaryPlan).toHaveBeenCalledWith(expect.objectContaining({
+    orderByDivision: { "1": 2, "2": 1 }, reportingByDivision: { "2": true }, dayPlan: expect.objectContaining({ openingMinutes: 20 }),
+  }));
+  expect(api.prepareSecretaryTournament).not.toHaveBeenCalled();
+  expect(await screen.findByRole("button", { name: "Open the training mat" })).toBeEnabled();
+});
+
+test("a tournament database export requires visible confirmation", async () => {
+  vi.mocked(api.loadSecretaryTournament).mockResolvedValue({ input: { name: "Saved", signups: "" }, preview: summary });
+  vi.mocked(api.exportSecretaryTournament).mockResolvedValue(true);
+  render(<SecretaryScreen onOpened={vi.fn()} />);
+  fireEvent.click(await screen.findByRole("button", { name: "Database copy" }));
+  expect(api.exportSecretaryTournament).not.toHaveBeenCalled();
+  expect(screen.getByRole("dialog")).toHaveTextContent("Bout journals are stored separately");
+  fireEvent.click(screen.getByRole("button", { name: "Export" }));
+  expect(api.exportSecretaryTournament).toHaveBeenCalledWith(true);
+  expect(await screen.findByText("File saved.")).toBeInTheDocument();
+});
+
+test("accreditation edits are submitted together and refresh the saved workspace", async () => {
+  const input = { name: "Saved", signups: "" };
+  const preview = { ...summary, athletes: [{ id: 4, name: "Alex", club: "North", weightGrams: 58200, admitted: true }] };
+  vi.mocked(api.loadSecretaryTournament).mockResolvedValue({ input, preview });
+  vi.mocked(api.applySecretaryMandate).mockResolvedValue({ input, preview });
+  render(<SecretaryScreen onOpened={vi.fn()} />);
+  await screen.findByRole("rowheader", { name: "Junior girls" });
+  fireEvent.click(screen.getByRole("button", { name: "Accreditation" }));
+  fireEvent.change(screen.getByRole("spinbutton", { name: "Weight for Alex" }), { target: { value: "59.5" } });
+  fireEvent.change(screen.getByRole("textbox", { name: "Qualification for Alex" }), { target: { value: "1 dan" } });
+  fireEvent.change(screen.getByRole("textbox", { name: "Document note for Alex" }), { target: { value: "Checked" } });
+  fireEvent.click(screen.getByRole("button", { name: "Save corrections" }));
+  expect(api.applySecretaryMandate).toHaveBeenCalledWith("4\t59.5\tyes\t1 dan\tChecked\tmandate\tyes");
+  expect(await screen.findByText("Accreditation changes saved.")).toBeInTheDocument();
+});
+
+
+test("initial workspace loading does not expose an editable draft", async () => {
+  let resolve!: (workspace: api.SecretaryWorkspace | null) => void;
+  vi.mocked(api.loadSecretaryTournament).mockReturnValue(new Promise((done) => { resolve = done; }));
+  render(<SecretaryScreen onOpened={vi.fn()} />);
+  expect(screen.getByRole("status")).toHaveTextContent("Loading");
+  expect(screen.queryByRole("button", { name: "Load sample entries" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "New tournament" })).toBeNull();
+  await act(async () => resolve({ input: { name: "Saved", signups: "" }, preview: summary }));
+  expect(await screen.findByRole("rowheader", { name: "Junior girls" })).toBeInTheDocument();
+  expect(screen.queryByText("Loading")).toBeNull();
+});
+
+test("initial workspace failure is visible and leaves a usable new draft", async () => {
+  vi.mocked(api.loadSecretaryTournament).mockRejectedValue(new Error("unavailable"));
+  render(<SecretaryScreen onOpened={vi.fn()} />);
+  expect(await screen.findByRole("alert")).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Load sample entries" })).toBeEnabled();
+  expect(screen.getByRole("button", { name: "Open tournament" })).toBeEnabled();
+});

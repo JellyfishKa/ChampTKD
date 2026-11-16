@@ -17,7 +17,7 @@
         "warnings": 0
       },
       "header": {
-        "category": "Мужчины, 14-15 лет",
+        "category": "Мужчины, 14-15 лет, 4 гып",
         "mat": 3,
         "position": {
           "count": 1,
@@ -49,7 +49,7 @@
         "tuls": 2
       },
       "team": false,
-      "tulName": "Вон-хё",
+      "tulName": "Вон-Хё",
       "votes": {
         "blue": 4,
         "draw": 0,
@@ -81,7 +81,7 @@
     {
       "bouts": 1,
       "id": 5,
-      "label": "Мужчины, 14-15 лет, Туль",
+      "label": "Мужчины, 14-15 лет, 4 гып, Туль",
       "onBoard": true,
       "played": 0,
       "scored": false,
@@ -146,7 +146,7 @@
       "thirdPlace": null
     },
     "id": 5,
-    "label": "Мужчины, 14-15 лет, Туль",
+    "label": "Мужчины, 14-15 лет, 4 гып, Туль",
     "scored": null
   }
 }

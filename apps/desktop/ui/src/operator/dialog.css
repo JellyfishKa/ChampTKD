@@ -1,0 +1,15 @@
+/* Shared modal layout must load with Dialog, including on a direct secretary visit. */
+.op-dialog-shade { position: fixed; z-index: 30; inset: 0; display: flex; align-items: center; justify-content: center; padding: 24px; box-sizing: border-box; background: rgba(22,24,29,.45); }
+.op-dialog-shade .op-dialog { width: min(600px, 100%); max-height: 100%; box-sizing: border-box; padding: 22px; border-radius: 10px; background: var(--op-panel, #fff); color: var(--op-ink, #18283d); display: flex; flex-direction: column; gap: 14px; font-family: "Segoe UI", Arial, sans-serif; }
+.op-dialog-title { font-size: 21px; font-weight: 600; line-height: 1.25; }
+.op-dialog-body { overflow: auto; min-height: 0; font-size: 16px; line-height: 1.45; }
+.op-dialog-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 10px; margin-top: 4px; }
+.op-dialog .op-button { min-height: 44px; padding: 10px 20px; border: 1px solid #bcc8d7; border-radius: 5px; background: var(--op-cell, #edf1f6); color: var(--op-ink, #18283d); font: 500 16px/1.4 "Segoe UI", Arial, sans-serif; cursor: pointer; }
+.op-dialog .op-button:hover { background: #dfe7f2; }
+.op-dialog .op-button-main { background: var(--op-blue-ui, #1f5fbf); border-color: #1f5fbf; color: #fff; }
+.op-dialog .op-button-main:hover { background: var(--op-blue-ui-dark, #184e9e); }
+.op-dialog .op-button-danger { background: var(--op-danger, #b3261e); border-color: #b3261e; color: #fff; }
+.op-dialog .op-button-danger:hover { background: #951f18; }
+.op-dialog .op-button:disabled { opacity: .5; cursor: not-allowed; }
+.op-dialog .op-button:focus-visible { outline: 3px solid #1f5fbf; outline-offset: 3px; }
+.op-dialog .op-key { margin-left: 8px; font-size: 12px; opacity: .8; }

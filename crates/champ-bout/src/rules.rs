@@ -128,9 +128,42 @@ pub struct TulAttempt {
     pub concluded: bool,
 }
 
+impl TulAttempt {
+    /// Later hardware attempts can contain two stages. Only ties lead to another extra tul.
+    pub fn scored_performances(&self, tie_break: bool) -> &[TulCards] {
+        let completed = if self.concluded {
+            &self.performances[..]
+        } else if tie_break && self.performances.len() > 1 {
+            // Moving to stage 2 closes the cards of stage 1.
+            &self.performances[..1]
+        } else {
+            &[]
+        };
+        if tie_break {
+            if let Some(index) = decisive_tie_break(completed) {
+                return &completed[..=index];
+            }
+        }
+        completed
+    }
+
+    /// The cells that count towards the result. Regular tuls are summed per judge.
+    pub fn result_cells(&self, tie_break: bool) -> [[u16; JUDGE_COUNT]; 2] {
+        if tie_break {
+            return self
+                .scored_performances(true)
+                .last()
+                .map_or([[0; JUDGE_COUNT]; 2], |cards| {
+                    [cards.red.map(u16::from), cards.blue.map(u16::from)]
+                });
+        }
+        self.sums
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TulMeeting {
-    /// The meeting on the board: each attempt counts alone, the last one decides.
+    /// The hardware attempts on the board. The first contains the regular performances.
     pub attempts: Vec<TulAttempt>,
     pub winner: Option<Side>,
     pub another_tul_due: bool,
@@ -138,6 +171,25 @@ pub struct TulMeeting {
     /// Traditional: the runs of the last attempt that went the distance and ended, so a bout whose
     /// board reads idle between the runs is still in progress. 0 in the other modes.
     pub runs_ended: u8,
+}
+
+impl TulMeeting {
+    /// Which attempt closed the meeting. A device may start another attempt on a tied total even
+    /// when the standalone vote on an earlier extra tul already decided the match.
+    pub fn decisive_attempt(&self) -> Option<(usize, Side)> {
+        decisive_tul_attempt(&self.attempts)
+    }
+}
+
+fn decisive_tul_attempt(attempts: &[TulAttempt]) -> Option<(usize, Side)> {
+    attempts.iter().enumerate().find_map(|(index, attempt)| {
+        let tie_break = index > 0;
+        if !attempt.scored_performances(tie_break).is_empty() {
+            let [red, blue] = attempt.result_cells(tie_break);
+            return decide_tul(&red, &blue).map(|side| (index, side));
+        }
+        None
+    })
 }
 
 const NO_VOTES: Votes = Votes {
@@ -640,6 +692,13 @@ pub fn tul_attempt_result(performances: &[TulCards]) -> Option<Side> {
     decide_tul(&red, &blue)
 }
 
+/// The first extra tul with a winner on its own cards.
+pub fn decisive_tie_break(performances: &[TulCards]) -> Option<usize> {
+    performances
+        .iter()
+        .position(|cards| tul_attempt_result(std::slice::from_ref(cards)).is_some())
+}
+
 fn tul_attempt(number: u8, performances: Vec<TulCards>, concluded: bool) -> TulAttempt {
     let sums = tul_sums(&performances);
     TulAttempt {
@@ -948,9 +1007,15 @@ pub fn derive_tul(setup: &BoutSetup, states: &[BoutState]) -> TulMeeting {
         }
         _ => Vec::new(),
     };
-    let result = attempts.last().filter(|attempt| attempt.concluded);
-    let decided = result.and_then(|attempt| tul_attempt_result(&attempt.performances));
-    let another_tul_due = result.is_some() && decided.is_none();
+    let decided = if setup.mode == Mode::TraditionalSparring {
+        attempts
+            .last()
+            .filter(|a| a.concluded)
+            .and_then(|a| tul_attempt_result(&a.performances))
+    } else {
+        decisive_tul_attempt(&attempts).map(|(_, side)| side)
+    };
+    let another_tul_due = attempts.last().is_some_and(|a| a.concluded) && decided.is_none();
     if let Some(winner) = decided.filter(|_| winner_held) {
         prompts.push(Prompt::TraditionalWinnerHeld { winner });
     }
@@ -2199,6 +2264,41 @@ mod tests {
         let m = derive_tul(&tul_setup(), &more);
         assert_eq!(m.winner, Some(Side::Red));
         assert_eq!(m.attempts.len(), 2);
+    }
+
+    #[test]
+    fn the_first_decisive_tie_break_performance_wins() {
+        let states = [
+            board(1, 1, [100; 5], [100; 5]),
+            board(2, 1, [100; 5], [100; 5]),
+            board(3, 1, [200, 200, 200, 200, 0], [200, 200, 200, 200, 0]),
+            board(1, 2, [100; 5], [90; 5]),
+            board(2, 2, [80; 5], [100; 5]),
+            board(3, 2, [180, 180, 180, 180, 0], [190, 190, 190, 190, 0]),
+        ];
+        let at_stage_change = derive_tul(&tul_setup(), &states[..5]);
+        assert_eq!(at_stage_change.winner, Some(Side::Red));
+        let meeting = derive_tul(&tul_setup(), &states);
+        assert_eq!(meeting.winner, Some(Side::Red));
+        assert!(!meeting.another_tul_due);
+        assert!(meeting.prompts.is_empty());
+    }
+
+    #[test]
+    fn two_tied_extra_tuls_still_tie_when_their_sum_has_a_winner() {
+        let total = [200, 200, 200, 200, 0];
+        let states = [
+            board(1, 1, [100; 5], [100; 5]),
+            board(2, 1, [100; 5], [100; 5]),
+            board(3, 1, total, total),
+            board(1, 2, [100, 100, 95, 95, 100], [90, 90, 100, 100, 100]),
+            board(2, 2, [95, 95, 100, 100, 100], [100, 100, 90, 90, 100]),
+            board(3, 2, [195, 195, 195, 195, 0], [190, 190, 190, 190, 0]),
+        ];
+        let meeting = derive_tul(&tul_setup(), &states);
+        assert_eq!(meeting.winner, None);
+        assert!(meeting.another_tul_due);
+        assert!(meeting.prompts.is_empty());
     }
 
     #[test]

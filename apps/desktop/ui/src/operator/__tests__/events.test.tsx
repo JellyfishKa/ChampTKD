@@ -28,6 +28,18 @@ test("an operator chooses the tul manually from the eligible list", async () => 
   expect(send).toHaveBeenCalledWith({ ChooseTul: { pass_no: 2, tul: "Dan-Gun", selection: "Manual" } });
 });
 
+test("the extra tul dialog explains when every eligible pattern has been used", () => {
+  panels({
+    ...tul,
+    tulPicker: [{ passNo: 2, tieBreak: true, chosen: null, available: [] }],
+  });
+  fireEvent.click(screen.getByRole("button", { name: /tie-break tul/i }));
+  const dialog = within(screen.getByRole("dialog"));
+  expect(dialog.getByText("No patterns available")).toBeInTheDocument();
+  expect(dialog.getByRole("button", { name: "Draw at random" })).toBeDisabled();
+  expect(dialog.getByRole("button", { name: "Use tul" })).toBeDisabled();
+});
+
 test("an operator names the extra-bout fighters from their respective teams", async () => {
   const send = panels({
     ...team,

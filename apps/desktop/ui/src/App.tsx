@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { lazy, Suspense, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
   appVersion,
@@ -16,13 +16,34 @@ import i18n, { initI18n } from "./i18n";
 import LanguageSwitch from "./components/LanguageSwitch";
 import MatNotices, { useMatNotices } from "./components/MatNotices";
 import StartScreen from "./components/StartScreen";
-import OperatorScreen from "./operator/OperatorScreen";
-import { BoardWindow } from "./board/Board";
-import EquipmentScreen from "./equipment/EquipmentScreen";
+import "./shell.css";
 import { routeOf } from "./lib/route";
+import ru from "./locales/ru.json";
+import en from "./locales/en.json";
+
+const OperatorScreen = lazy(() => import("./operator/OperatorScreen"));
+const BoardWindow = lazy(() => import("./board/Board").then((module) => ({ default: module.BoardWindow })));
+const EquipmentScreen = lazy(() => import("./equipment/EquipmentScreen"));
+const SecretaryScreen = lazy(() => import("./secretary/SecretaryScreen"));
+
+function LoadingScreen() {
+  // This screen can render before i18n has initialised.
+  const copy = (i18n.language === "en" ? en : ru).home;
+  return <div className="shell-loading" role="progressbar" aria-label="ChampTKD" aria-valuetext={copy.loading}>
+    <img src="/champtkd-mark.svg" width="56" height="56" alt="" />
+    <strong>ChampTKD</strong>
+    <span>{copy.preparing}</span>
+  </div>;
+}
 
 export default function App() {
   const { t } = useTranslation();
+  useEffect(() => {
+    const updateLanguage = () => { document.documentElement.lang = i18n.language || "ru"; };
+    updateLanguage();
+    i18n.on("languageChanged", updateLanguage);
+    return () => { i18n.off("languageChanged", updateLanguage); };
+  }, []);
   const [ready, setReady] = useState(false);
   const [version, setVersion] = useState("");
   const [hash, setHash] = useState(window.location.hash);
@@ -130,10 +151,16 @@ export default function App() {
     };
   }, [hall]);
 
-  if (!ready) return null;
+  if (!ready) return <LoadingScreen />;
   const route = routeOf(hash);
-  if (route === "board") return <BoardWindow animations={animations} />;
-  if (route === "equipment") return <EquipmentScreen />;
+  if (route === "board") return <Suspense fallback={<LoadingScreen />}><BoardWindow animations={animations} /></Suspense>;
+  if (route === "equipment") return <Suspense fallback={<LoadingScreen />}><EquipmentScreen /></Suspense>;
+  if (route === "secretary") {
+    return <Suspense fallback={<LoadingScreen />}><SecretaryScreen onOpened={() => {
+      opened();
+      window.location.hash = "#/";
+    }} /></Suspense>;
+  }
   const matNotices = <MatNotices {...notices.state} onDismiss={notices.dismiss} />;
   const versionLine = version && <p className="app-version">{t("app.version", { version })}</p>;
   if (status?.open === true) {
@@ -141,34 +168,35 @@ export default function App() {
     // language and the version on its bottom line.
     return (
       <main data-route="operator">
-        <OperatorScreen
+        <Suspense fallback={<LoadingScreen />}><OperatorScreen
           notices={matNotices}
           footer={
             <>
               <LanguageSwitch />
+              <a className="shell-nav-button" href="#/secretary">{t("route.secretary")}</a>
               {versionLine}
             </>
           }
-        />
+        /></Suspense>
       </main>
     );
   }
   return (
-    <main data-route="operator">
-      <h1>{t("app.title")}</h1>
-      {versionLine}
-      <LanguageSwitch />
-      {matNotices}
-      {status?.open === false && (
-        <>
-          <StartScreen
-            notice={status.notice}
-            trainingExists={status.trainingExists}
-            onStarted={opened}
-          />
-          <a href="#/equipment">{t("route.equipment")}</a>
-        </>
-      )}
+    <main className="app-home" data-route="operator">
+      <div className="home-workspace">
+        <header className="home-header">
+          <div className="home-brand">
+            <img src="/champtkd-mark.svg" width="56" height="56" alt="" />
+            <div><h1>{t("app.title")}</h1><p>{t("home.subtitle")}</p></div>
+          </div>
+          <LanguageSwitch />
+        </header>
+        {matNotices}
+        {status?.open === false ? (
+          <StartScreen notice={status.notice} trainingExists={status.trainingExists} onStarted={opened} />
+        ) : <LoadingScreen />}
+        <footer className="home-footer"><span>{t("home.offline")}</span>{versionLine}</footer>
+      </div>
     </main>
   );
 }

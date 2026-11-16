@@ -28,6 +28,10 @@ pub fn is_training(data_dir: &Path, db: &Path) -> bool {
     db.parent() == Some(training_dir(data_dir).as_path())
 }
 
+pub fn secretary_dir(data_dir: &Path) -> PathBuf {
+    data_dir.join("secretary-demo")
+}
+
 /// Sounds that replace the bundled ones, by the cue's file name.
 pub fn sounds_dir(config_dir: &Path) -> PathBuf {
     config_dir.join("sounds")

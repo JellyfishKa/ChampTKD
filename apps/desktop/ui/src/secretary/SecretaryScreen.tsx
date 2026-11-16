@@ -1,0 +1,524 @@
+import { useEffect, useRef, useState, type ChangeEvent, type FormEvent } from "react";
+import { useTranslation } from "react-i18next";
+import {
+  isCommandError,
+  editSecretaryBracket,
+  correctSecretaryEntry,
+  registerSecretaryLateEntry,
+  applySecretaryMandate,
+  exportSecretaryTournament,
+  exportSecretaryWorkbook,
+  getSecretaryCallSheet,
+  previewSecretaryWorkbook,
+  loadSecretaryTournament,
+  openSecretaryMat,
+  openSecretaryTournament,
+  prepareSecretaryTournament,
+  previewSecretaryTournament,
+  saveSecretaryPlan,
+  type SecretaryInput,
+  type SecretarySummary,
+  type SecretaryWorkbook,
+  type SecretaryWorkbookImport,
+  type SecretaryWorkbookPreview,
+  type SecretaryWorkspace,
+} from "../api";
+import LanguageSwitch from "../components/LanguageSwitch";
+import { Dialog } from "../operator/Dialog";
+import { CallSheetButton } from "../print/CallSheet";
+import { DayEstimate, defaultDayPlan } from "./DayEstimate";
+import { Mandate } from "./Mandate";
+import { GroupEditor } from "./GroupEditor";
+import { SavedEntryEditor } from "./SavedEntryEditor";
+import { RegisteredForms } from "./RegisteredForms";
+import { ApplicantEditor } from "./ApplicantEditor";
+import { Teams } from "./Teams";
+import { GroupSettings } from "./GroupSettings";
+import { Workbooks } from "./Workbooks";
+import { WorkbookMapping } from "./WorkbookMapping";
+import { changedRoster } from "./roster";
+import "./secretary.css";
+
+const errorKinds = new Set([
+  "missingName", "tooLong", "noEntries", "rowColumns", "rowRequired", "rowYear", "rowSex",
+  "rowWeight", "duplicateEntry", "invalidMat", "noBouts", "failed", "exists", "invalidDate", "invalidPlan",
+  "alreadyStarted", "rowAthlete", "rowAdmission", "workbook", "workbookHeaders", "workbookRegion", "workbookFlag",
+  "invalidLdj", "rowQual", "rowDiscipline", "duplicateAthlete",
+  "legacyFormat", "workbookExtension",
+  "invalidTeam", "unassigned", "noChanges", "groupEdit", "boutOnBoard", "rowScheme",
+  "activeBoutExport", "confirmDocuments", "conflictingAthlete",
+]);
+const tabs = ["entries", "groups", "plan", "mandate"] as const;
+type Tab = typeof tabs[number];
+
+export default function SecretaryScreen({ onOpened }: { onOpened: () => void }) {
+  const { t } = useTranslation();
+  const [input, setInput] = useState<SecretaryInput>({ name: "", signups: "" });
+  const [summary, setSummary] = useState<SecretarySummary | null>(null);
+  const [saved, setSaved] = useState(false);
+  const [tab, setTab] = useState<Tab>("entries");
+  const [hasWorkspace, setHasWorkspace] = useState(false);
+  const [planDirty, setPlanDirty] = useState(false);
+  const [mat, setMat] = useState(1);
+  const [practice, setPractice] = useState(true);
+  const [sortBy, setSortBy] = useState<"tul" | "sparring" | "blackBelt" | "reporting">("tul");
+  const [privateExport, setPrivateExport] = useState<"tournament" | SecretaryWorkbook | null>(null);
+  const [workbookMapping, setWorkbookMapping] = useState<{ workbook: SecretaryWorkbookPreview; kind: "signup" | "ldj" } | null>(null);
+  const [drawDivision, setDrawDivision] = useState("");
+  const [notice, setNotice] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [initialLoading, setInitialLoading] = useState(true);
+  const [initialLoadFailed, setInitialLoadFailed] = useState(false);
+  const [confirmNew, setConfirmNew] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const inFlight = useRef(false);
+  const edited = useRef(false);
+  const summaryHeading = useRef<HTMLHeadingElement>(null);
+
+  useEffect(() => {
+    let active = true;
+    void loadSecretaryTournament().then((workspace) => {
+      if (active && workspace && !edited.current && !inFlight.current) startWorkspace(workspace);
+    }, () => { if (active) setInitialLoadFailed(true); })
+      .finally(() => { if (active) setInitialLoading(false); });
+    return () => { active = false; };
+  }, []);
+
+  function startWorkspace(workspace: SecretaryWorkspace) {
+    setInput(workspace.input);
+    setSummary(workspace.preview);
+    setSaved(true);
+    setHasWorkspace(true);
+    setPlanDirty(false);
+    setTab("groups");
+    setMat(workspace.preview.divisions[0]?.mat ?? 1);
+  }
+
+  function editDraft(next: SecretaryInput) {
+    edited.current = true;
+    setInput(next);
+    setSummary(null);
+    setSaved(false);
+    setPlanDirty(false);
+    setError(null);
+    setInitialLoadFailed(false);
+  }
+
+  function editRoster(next: Partial<SecretaryInput>) {
+    editDraft(changedRoster(input, next));
+  }
+
+  async function run(action: () => Promise<void>): Promise<boolean> {
+    if (inFlight.current) return false;
+    inFlight.current = true;
+    setBusy(true);
+    setError(null);
+    setInitialLoadFailed(false);
+    setNotice("");
+    try {
+      await action();
+      return true;
+    } catch (error) {
+      const message = isCommandError(error) ? error.message : typeof error === "string" ? error : "";
+      const match = /^secretary\.errors\.(\w+)(?::(\d+))?$/.exec(message);
+      if (isCommandError(error) && (error.kind === "SecretaryBoutOnBoard" || error.kind === "SecretaryEmptyMat")) {
+        setError(t(error.kind === "SecretaryEmptyMat" ? "secretary.errors.emptyMat" : "secretary.errors.boutOnBoard"));
+      } else {
+        const key = match?.[1];
+        setError(key && errorKinds.has(key) ? t(`secretary.errors.${key}`, { line: match?.[2] ?? "—" }) : message);
+      }
+      return false;
+    } finally {
+      inFlight.current = false;
+      setBusy(false);
+    }
+  }
+
+  function preview(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    void run(async () => {
+      const next = { ...input, date: currentDate };
+      setSummary(await previewSecretaryTournament(next));
+      setInput(next);
+      setSaved(false);
+      setTab("groups");
+      requestAnimationFrame(() => summaryHeading.current?.focus());
+    });
+  }
+
+  function assignMat(id: string, value: string) {
+    setInput((draft) => {
+      const matByDivision = { ...draft.matByDivision };
+      if (!/^\d+$/.test(value) || Number(value) < 1 || Number(value) > 50) delete matByDivision[id];
+      else matByDivision[id] = Number(value);
+      return { ...draft, matByDivision };
+    });
+    setPlanDirty(true);
+    setError(null);
+  }
+
+  function importSignups(event: ChangeEvent<HTMLInputElement>) {
+    const file = event.target.files?.[0];
+    event.target.value = "";
+    if (!file) return;
+    void run(async () => {
+      if (file.size > 1024 * 1024) throw t("secretary.errors.tooLong");
+      editRoster({ signups: (await file.text()).replace(/^\uFEFF/, "") });
+    });
+  }
+
+  function openMat() {
+    return run(async () => {
+      await openSecretaryMat(selectedMat, practice);
+      onOpened();
+    });
+  }
+
+  function moveDivision(id: string, offset: number) {
+    if (!summary) return;
+    const ids = sortedDivisions.map((division) => division.id);
+    const index = ids.indexOf(id);
+    const next = index + offset;
+    if (next < 0 || next >= ids.length) return;
+    [ids[index], ids[next]] = [ids[next], ids[index]];
+    setDivisionOrder(ids);
+  }
+
+  function setDivisionOrder(ids: string[]) {
+    setInput({ ...input, orderByDivision: Object.fromEntries(ids.map((division, order) => [division, order + 1])) });
+    setPlanDirty(true);
+  }
+
+  function loadWorkbook(kind: SecretaryWorkbookImport["kind"]) {
+    return run(async () => {
+      const workbook = await previewSecretaryWorkbook();
+      if (workbook) setWorkbookMapping({ workbook, kind });
+    });
+  }
+
+  const orderOf = (division: SecretarySummary["divisions"][number]) => input.orderByDivision?.[division.id] ?? division.order ?? 0;
+  const sortedDivisions = [...(summary?.divisions ?? [])].sort((a, b) => orderOf(a) - orderOf(b));
+  const mats = [...new Set(sortedDivisions.filter((division) => division.boutCount || division.performanceCount)
+    .map((division) => input.matByDivision?.[division.id] ?? division.mat))].sort((a, b) => a - b);
+  const selectedMat = mats.includes(mat) ? mat : mats[0] ?? 1;
+  const drawnDivisions = sortedDivisions.filter((division) => division.matches?.length);
+  const drawn = drawnDivisions.find((division) => division.id === drawDivision) ?? drawnDivisions[0];
+  const ldjFiles = input.ldjFiles ?? [];
+  const dateOf = (value: Date) => ({ year: value.getFullYear(), month: value.getMonth() + 1, day: value.getDate() });
+  const currentDate = input.date ?? dateOf(new Date());
+  const date = `${currentDate.year}-${String(currentDate.month).padStart(2, "0")}-${String(currentDate.day).padStart(2, "0")}`;
+  const reporting = (division: SecretarySummary["divisions"][number]) => input.reportingByDivision?.[division.id] ?? division.reporting ?? false;
+  function sortDivisions() {
+    const matches = (division: SecretarySummary["divisions"][number]) => {
+      if (sortBy === "blackBelt") return Boolean(division.blackBelt);
+      if (sortBy === "reporting") return reporting(division);
+      return division.discipline === sortBy;
+    };
+    setDivisionOrder([...sortedDivisions].sort((a, b) => Number(matches(b)) - Number(matches(a))).map((division) => division.id));
+  }
+
+  if (initialLoading) return (
+    <main className="secretary" data-route="secretary" aria-busy="true">
+      <header className="secretary-header">
+        <div className="secretary-identity"><h1>{t("route.secretary")}</h1></div>
+        <a className="secretary-button" href="#/">{t("secretary.back")}</a>
+      </header>
+      <section className="secretary-loading secretary-panel" role="status">{t("home.loading")}</section>
+    </main>
+  );
+
+  return (
+    <main className="secretary" data-route="secretary" aria-busy={busy}>
+      <header className="secretary-header">
+        <div className="secretary-identity"><h1>{t("route.secretary")}</h1>{input.name && <p>{input.name}</p>}</div>
+        <LanguageSwitch />
+        <button type="button" className="secretary-button" disabled={busy} onClick={() => {
+          if (input.name || input.signups || input.signupRows?.length || input.ldjFiles?.length) setConfirmNew(true);
+          else { editDraft({ name: "", signups: "" }); setTab("entries"); }
+        }}>{t("secretary.new")}</button>
+        <button type="button" className="secretary-button" disabled={busy} onClick={() => void run(async () => {
+          const workspace = await openSecretaryTournament();
+          if (workspace) startWorkspace(workspace);
+        })}>{t("secretary.open")}</button>
+        {hasWorkspace && !saved && <button type="button" className="secretary-button" disabled={busy} onClick={() => void run(async () => {
+          const workspace = await loadSecretaryTournament();
+          if (workspace) startWorkspace(workspace);
+        })}>{t("secretary.reopen")}</button>}
+        {saved && <button type="button" className="secretary-button" disabled={busy} onClick={() => setPrivateExport("tournament")}>
+          {t("secretary.backup")}
+        </button>}
+        <a className="secretary-button" href="#/">{t("secretary.back")}</a>
+      </header>
+      <nav className="secretary-tabs" aria-label={t("route.secretary")}>
+        {tabs.map((step) => <button type="button" key={step} className="secretary-button" disabled={busy}
+          aria-current={tab === step ? "step" : undefined} onClick={() => setTab(step)}>{t(`secretary.tabs.${step}`)}</button>)}
+      </nav>
+      {initialLoadFailed && <p className="secretary-error" role="alert">{t("secretary.errors.failed")}</p>}
+      {notice && <p className="secretary-notice" role="status">{notice}</p>}
+      {error !== null && (
+        <div className="secretary-error" role="alert">
+          <strong>{t("secretary.error")}</strong>{error && <p>{error}</p>}
+        </div>
+      )}
+      <div className="secretary-columns" data-step={tab} data-saved={saved}>
+        {tab === "entries" && <>
+        {!saved && <>
+        <section className="secretary-panel" aria-labelledby="secretary-signups">
+          <div className="secretary-panel-header">
+            <h2 id="secretary-signups">{t("secretary.signups")}</h2>
+            <button type="button" className="secretary-button" disabled={busy} onClick={() => editDraft({
+              name: t("secretary.sampleName"),
+              date: { year: 2026, month: 11, day: 14 },
+              signups: t("secretary.sampleSignups"),
+            })}>
+              {t("secretary.sample")}
+            </button>
+          </div>
+          <form className="secretary-form" onSubmit={preview}>
+            <label>
+              {t("secretary.name")}
+              <input required disabled={busy} value={input.name} onChange={(event) => editDraft({
+                ...input, name: event.target.value,
+              })} />
+            </label>
+            <div className="secretary-form-row">
+              <label>{t("secretary.date")}
+                <input type="date" required disabled={busy} value={date} onChange={(event) => {
+                  if (!event.target.value) return;
+                  const [year, month, day] = event.target.value.split("-").map(Number);
+                  editDraft({ ...input, date: { year, month, day }, matByDivision: undefined, orderByDivision: undefined });
+                }} />
+              </label>
+              <label>{t("secretary.discipline.title")}
+                <select disabled={busy} value={input.discipline ?? "sparring"} onChange={(event) => editDraft({
+                  ...input, discipline: event.target.value as SecretaryInput["discipline"], matByDivision: undefined, orderByDivision: undefined,
+                })}>
+                  <option value="sparring">{t("secretary.discipline.sparring")}</option>
+                  <option value="tul">{t("secretary.discipline.tul")}</option>
+                  <option value="both">{t("secretary.discipline.both")}</option>
+                  <option value="scored">{t("secretary.discipline.scored")}</option>
+                </select>
+              </label>
+            </div>
+            <label>
+              {t("secretary.roster")}
+              <textarea
+                required={!input.signupRows?.length && !ldjFiles.length}
+                disabled={busy}
+                value={input.signups}
+                onChange={(event) => editRoster({ signups: event.target.value })}
+                aria-describedby="secretary-format"
+                spellCheck={false}
+                rows={10}
+                wrap="off"
+              />
+            </label>
+            <p id="secretary-format" className="secretary-muted">{t("secretary.format")}</p>
+            <label className="secretary-file">
+              {t("secretary.file")}
+              <input type="file" accept=".tsv,text/tab-separated-values" disabled={busy} onChange={importSignups} />
+            </label>
+            <GroupSettings input={input} busy={busy} onChange={editDraft} />
+            <button className="secretary-button secretary-primary" disabled={busy}>{t("secretary.preview")}</button>
+          </form>
+        </section>
+        <Workbooks busy={busy} signups={input.signupRows ?? []} ldjFiles={ldjFiles} onImport={(kind) => void loadWorkbook(kind)}
+          onClearSignups={() => editRoster({ signupRows: [] })}
+          onRemoveLdj={(index) => editRoster({ ldjFiles: ldjFiles.filter((_, i) => i !== index) })}
+          onExport={(workbook) => {
+            if (workbook.kind === "ldj" && workbook.data.rows.length) setPrivateExport(workbook);
+            else void run(async () => {
+              if (await exportSecretaryWorkbook(workbook)) setNotice(t("secretary.workbooks.saved"));
+            });
+          }} />
+        </>}
+        {saved && <p className="secretary-notice">{t("secretary.savedEntryHint")}</p>}
+        </>}
+        {!saved && ((input.signupRows?.length ?? 0) > 0 || ldjFiles.length > 0) && <ApplicantEditor input={input} busy={busy} onChange={editRoster} />}
+        {saved && tab === "entries" && <SavedEntryEditor key={JSON.stringify(input.correctionLog)} busy={busy} onSave={(payload) => run(async () => {
+          startWorkspace(await correctSecretaryEntry(payload));
+          setTab("mandate");
+          setNotice(t("secretary.mandate.applied"));
+        })} />}
+        {saved && tab === "entries" && <RegisteredForms key={JSON.stringify(input.correctionLog)} busy={busy} onExport={(form) => setPrivateExport(form)} />}
+        {tab === "mandate" && <Mandate key={input.name} corrections={input.correctionLog} athletes={saved ? summary?.athletes ?? [] : []} busy={busy}
+          onApply={(rows) => run(async () => {
+            startWorkspace(await applySecretaryMandate(rows));
+            setTab("mandate");
+            setNotice(t("secretary.mandate.applied"));
+          })}
+          onExport={(athletes) => void run(async () => {
+            if (await exportSecretaryWorkbook({ kind: "mandate", data: athletes })) setNotice(t("secretary.workbooks.saved"));
+          })} />}
+        {(tab === "groups" || tab === "plan") && (
+        <section className="secretary-panel" aria-labelledby="secretary-groups">
+          <h2 id="secretary-groups" tabIndex={-1} ref={summaryHeading}>{t(tab === "plan" ? "secretary.tabs.plan" : "secretary.groups")}</h2>
+          {summary ? (
+            <>
+              {summary.pairWarnings?.map((warning, index) => <p role="status" key={`pair-${index}`} className="secretary-muted">{t("secretary.teams.pairWarning", { ...warning, region: warning.region || t("secretary.teams.unknownRegion") })}</p>)}
+              {summary.teamWarnings?.map((warning, index) => <p role="status" key={index} className="secretary-muted">
+                {t(warning.region ? "secretary.teams.quotaWarning" : "secretary.teams.regionMissing", { ...warning, discipline: t(`secretary.discipline.${warning.discipline}`) })}
+              </p>)}
+              <dl className="secretary-counts">
+                <div><dt>{t("secretary.athletes")}</dt><dd>{summary.athleteCount}</dd></div>
+                <div><dt>{t("secretary.clubs")}</dt><dd>{summary.clubCount}</dd></div>
+                <div><dt>{t("secretary.categories")}</dt><dd>{summary.divisionCount}</dd></div>
+                <div><dt>{t("secretary.bouts")}</dt><dd>{summary.boutCount}</dd></div>
+              </dl>
+              {tab === "groups" && <GroupEditor summary={summary} saved={saved} busy={busy}
+                onRegister={(group, row) => void run(async () => startWorkspace(await registerSecretaryLateEntry(group, row, true)))}
+                onGroup={(edit) => void run(async () => {
+                  const next = { ...input, groupEdits: [...(input.groupEdits ?? []), edit], bracketEdits: [] };
+                  setSummary(await previewSecretaryTournament(next)); setInput(next);
+                })}
+                onBracket={(edit, confirmed) => void run(async () => {
+                  if (saved) startWorkspace(await editSecretaryBracket(edit, confirmed));
+                  else {
+                    const next = { ...input, bracketEdits: [...(input.bracketEdits ?? []), edit] };
+                    setSummary(await previewSecretaryTournament(next)); setInput(next);
+                  }
+                })} />}
+              <div className="secretary-table-wrap">
+                <table className="secretary-table">
+                  <thead><tr>
+                    <th scope="col">{t("secretary.category")}</th>
+                    <th scope="col">{t("secretary.athletes")}</th>
+                    <th scope="col">{t("secretary.bouts")}</th>
+                    <th scope="col">{t("secretary.mat")}</th>
+                      {tab === "plan" && <th scope="col">{t("secretary.reporting")}</th>}
+                    {tab === "plan" && <th scope="col">{t("secretary.order.title")}</th>}
+                  </tr></thead>
+                  <tbody>{sortedDivisions.map((division, index) => (
+                    <tr key={division.id}>
+                      <th scope="row">{division.name}</th>
+                      <td>{division.athleteCount}</td>
+                      <td>{division.discipline === "scored" ? t("secretary.scoredAttempts", { count: division.performanceCount ?? 0 }) : division.boutCount}</td>
+                      <td><input
+                        type="number"
+                        min={1}
+                        max={50}
+                        step={1}
+                        disabled={busy}
+                        aria-label={t("secretary.matFor", { name: division.name })}
+                        value={input.matByDivision?.[division.id] ?? division.mat}
+                        onChange={(event) => assignMat(division.id, event.target.value)}
+                      /></td>
+                      {tab === "plan" && <td><input type="checkbox" checked={reporting(division)} disabled={busy}
+                        aria-label={t("secretary.reportingFor", { name: division.name })} onChange={(e) => {
+                          setInput({ ...input, reportingByDivision: { ...input.reportingByDivision, [division.id]: e.target.checked } });
+                          setPlanDirty(true);
+                        }} /></td>}
+                      {tab === "plan" && <td className="secretary-order">
+                        <button className="secretary-button" type="button" disabled={busy || index === 0} onClick={() => moveDivision(division.id, -1)}
+                          aria-label={t("secretary.order.up", { name: division.name })}>↑</button>
+                        <button className="secretary-button" type="button" disabled={busy || index === sortedDivisions.length - 1} onClick={() => moveDivision(division.id, 1)}
+                          aria-label={t("secretary.order.down", { name: division.name })}>↓</button>
+                      </td>}
+                    </tr>
+                  ))}</tbody>
+                </table>
+              </div>
+              {tab === "plan" && <div className="secretary-actions">
+                <label>{t("secretary.sort.title")}{" "}<select value={sortBy} disabled={busy}
+                  onChange={(event) => setSortBy(event.target.value as typeof sortBy)}>
+                  <option value="tul">{t("secretary.sort.tul")}</option>
+                  <option value="sparring">{t("secretary.sort.sparring")}</option>
+                  <option value="blackBelt">{t("secretary.sort.blackBelt")}</option>
+                  <option value="reporting">{t("secretary.sort.reporting")}</option>
+                </select></label>
+                <button type="button" className="secretary-button" disabled={busy} onClick={sortDivisions}>{t("secretary.sort.apply")}</button>
+              </div>}
+              {tab === "groups" && !saved && Boolean(summary.athletes?.length) && <Teams
+                worldCup={input.worldCupTeams ?? false} regionalQuota={input.regionalTeamQuota ?? false}
+                onRulesChange={(worldCupTeams, regionalTeamQuota) => void run(async () => {
+                  const next = { ...input, worldCupTeams, regionalTeamQuota };
+                  setSummary(await previewSecretaryTournament(next));
+                  setInput(next);
+                })}
+                athletes={summary.athletes ?? []} teams={input.teams ?? []} busy={busy} onChange={(teams) => void run(async () => {
+                  const next = { ...input, teams };
+                  setSummary(await previewSecretaryTournament(next));
+                  setInput(next);
+                })} />}
+              {tab === "groups" && saved && drawn && (
+                <section className="secretary-day" aria-labelledby="secretary-draw-heading">
+                  <h3 id="secretary-draw-heading">{t("secretary.draw.title")}</h3>
+                  <label>{t("secretary.category")}{" "}<select value={drawn.id} onChange={(e) => setDrawDivision(e.target.value)}>
+                    {drawnDivisions.map((division) => <option key={division.id} value={division.id}>{division.name}</option>)}
+                  </select></label>
+                  <table className="secretary-table">
+                    <thead><tr><th>{t("secretary.draw.bout")}</th><th>{t("secretary.draw.round")}</th><th>{t("secretary.draw.red")}</th><th>{t("secretary.draw.blue")}</th></tr></thead>
+                    <tbody>{drawn.matches?.map((bout, index) => <tr key={`${bout.round}-${bout.number}-${index}`}>
+                      <td>{bout.number || "—"}</td><td>{bout.round}</td><td>{bout.red || "—"}</td><td>{bout.blue || "—"}</td>
+                    </tr>)}</tbody>
+                  </table>
+                </section>
+              )}
+              {tab === "plan" && <DayEstimate divisions={summary.divisions} assignments={input.matByDivision} busy={busy}
+                plan={input.dayPlan ?? defaultDayPlan} onChange={(dayPlan) => {
+                  setInput({ ...input, dayPlan });
+                  setPlanDirty(true);
+                }} />}
+              <div className="secretary-actions">
+                {saved ? (
+                  <>
+                    {planDirty ? <button type="button" className="secretary-button secretary-primary" disabled={busy} onClick={() => void run(async () => {
+                      startWorkspace(await saveSecretaryPlan(input));
+                      setTab(tab);
+                    })}>{t("secretary.savePlan")}</button> : <>
+                      <p role="status">{t("secretary.saved")}</p>
+                      <label>{t("secretary.mat")}{" "}<select value={selectedMat} disabled={busy || !mats.length}
+                        onChange={(e) => setMat(Number(e.target.value))}>
+                        {mats.map((number) => <option key={number} value={number}>{number}</option>)}
+                      </select></label>
+                      <label><input type="checkbox" checked={practice} onChange={(e) => setPractice(e.target.checked)} /> {t("secretary.practice")}</label>
+                      {practice && <span className="secretary-muted">{t("secretary.practiceCopy")}</span>}
+                      {mats.length > 0 && <CallSheetButton load={(limit) => getSecretaryCallSheet(selectedMat, limit)} />}
+                      <button type="button" className="secretary-button secretary-primary" disabled={busy || !mats.length} onClick={() => void openMat()}>
+                        {t(practice ? "secretary.openMat" : "secretary.openLiveMat")}
+                      </button>
+                    </>}
+                  </>
+                ) : (
+                  <button type="button" className="secretary-button secretary-primary" disabled={busy || !summary.divisionCount || Boolean(summary.unassigned?.length)} onClick={() => void run(async () => {
+                    const prepared = { ...input, dayPlan: input.dayPlan ?? defaultDayPlan };
+                    startWorkspace({ input: prepared, preview: await prepareSecretaryTournament(prepared) });
+                  })}>{t("secretary.prepare")}</button>
+                )}
+              </div>
+            </>
+          ) : <p className="secretary-muted">{t("secretary.noPreview")}</p>}
+        </section>
+        )}
+      </div>
+      {workbookMapping && <WorkbookMapping {...workbookMapping} busy={busy} error={error} onClose={() => setWorkbookMapping(null)} onImport={(action) => void run(async () => {
+        const workbook = await action();
+        const next = changedRoster(input, {
+          ...(workbook.kind === "ldj" ? { ldjFiles: [...(input.ldjFiles ?? []), workbook.data] } : { signupRows: [...(input.signupRows ?? []), ...workbook.data] }),
+        });
+        await previewSecretaryTournament({ ...next, name: next.name.trim() || workbookMapping.workbook.sourceName, date: next.date ?? dateOf(new Date()) });
+        editDraft(next);
+        setWorkbookMapping(null);
+      })} />}
+      {confirmNew && <Dialog title={t("secretary.new")} onClose={() => setConfirmNew(false)} actions={[
+        { label: t("secretary.privateExport.cancel"), onClick: () => setConfirmNew(false) },
+        { label: t("secretary.new"), onClick: () => {
+          setConfirmNew(false); editDraft({ name: "", signups: "" }); setTab("entries");
+        } },
+      ]}><p>{t(saved ? "secretary.newSavedHint" : "secretary.newDraftHint")}</p></Dialog>}
+      {privateExport && <Dialog title={t("secretary.privateExport.title")} onClose={() => setPrivateExport(null)} actions={[
+        { label: t("secretary.privateExport.cancel"), onClick: () => setPrivateExport(null) },
+        { label: t("secretary.privateExport.confirm"), onClick: () => {
+          const target = privateExport;
+          setPrivateExport(null);
+          void run(async () => {
+            const exported = target === "tournament" ? await exportSecretaryTournament(true) : await exportSecretaryWorkbook(target, true);
+            if (exported) setNotice(t("secretary.workbooks.saved"));
+          });
+        } },
+      ]}>
+        <p>{t(privateExport === "tournament" ? "secretary.privateExport.database" : "secretary.privateExport.body")}</p>
+      </Dialog>}
+    </main>
+  );
+}

@@ -1,6 +1,7 @@
 //! One mat's work: the bout selected, the bout on the board and its journal, the device's frames,
 //! and the confirmed result written into the bracket with its outbox row.
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use champ_bout::{
@@ -335,6 +336,7 @@ pub struct MatSession {
     behind: Vec<OnBoard>,
     /// The mat's number in the board's header, set by the shell.
     mat: Option<u16>,
+    queue_mat: Option<u16>,
     /// What the views read from the store, read again after the session's own writes. A read
     /// that fails keeps the last good data: the hall's board never changes for it.
     view_data: ViewData,
@@ -354,6 +356,17 @@ impl MatSession {
         slot: DeviceSlot,
         hardware: HardwareFactory,
         now: UnixMillis,
+    ) -> Result<MatSession, MatError> {
+        Self::open_on_mat(store, journals, slot, hardware, now, None)
+    }
+
+    pub fn open_on_mat(
+        store: Store,
+        journals: PathBuf,
+        slot: DeviceSlot,
+        hardware: HardwareFactory,
+        now: UnixMillis,
+        queue_mat: Option<u16>,
     ) -> Result<MatSession, MatError> {
         let (deduction, absent_penalty) = match store.load_settings() {
             Ok(s) => (
@@ -392,7 +405,8 @@ impl MatSession {
             link_lost: false,
             restarted: None,
             behind: Vec::new(),
-            mat: None,
+            mat: queue_mat,
+            queue_mat,
             view_data: ViewData::default(),
             finished_board: None,
             leaders_on_board: None,
@@ -400,7 +414,9 @@ impl MatSession {
         session.complete_journals(now)?;
         session.last_confirmed = session.recover_last_confirmed()?;
         match session.store.load_mat_state()? {
-            Some(state) if state.on_board => session.resume(state, now)?,
+            Some(state) if state.on_board && session.division_ids()?.contains(&state.division) => {
+                session.resume(state, now)?
+            }
             _ => session.select_next()?,
         }
         session.refresh_views();
@@ -603,7 +619,10 @@ impl MatSession {
 
     /// The store as the views read it, again; a failed read keeps the last good data.
     fn refresh_views(&mut self) {
-        match ViewData::load(&self.store) {
+        match self
+            .division_ids()
+            .and_then(|ids| ViewData::load(&self.store, ids))
+        {
             Ok(data) => self.view_data = data,
             Err(e) => {
                 tracing::warn!("the screens keep their last data: the store could not be read: {e}")
@@ -612,6 +631,17 @@ impl MatSession {
     }
 
     fn apply(&mut self, cmd: MatCommand, now: UnixMillis) -> Result<(), MatError> {
+        if let MatCommand::SelectDivision { division, .. }
+        | MatCommand::SelectBout { division, .. }
+        | MatCommand::SetStrike { division, .. }
+        | MatCommand::OpenReround { division, .. } = &cmd
+        {
+            if self.queue_mat.is_some() && !self.division_ids()?.contains(division) {
+                return Err(
+                    StoreError::NotFound(format!("division {} on this mat", division.0)).into(),
+                );
+            }
+        }
         match cmd {
             MatCommand::SelectDivision {
                 division,
@@ -775,6 +805,15 @@ impl MatSession {
             MatCommand::TakeOverManually => self.take_over(now),
             MatCommand::Refresh => {
                 self.refresh_views();
+                if self.queue_mat.is_some() && self.board.is_none() {
+                    let ids = self.division_ids()?;
+                    if self
+                        .selected()
+                        .is_none_or(|(division, _)| !ids.contains(&division))
+                    {
+                        self.select_next()?;
+                    }
+                }
                 Ok(())
             }
             MatCommand::DismissPrompt(id) => {
@@ -897,11 +936,10 @@ impl MatSession {
         let (division, key) = self.selected_bout()?;
         let (d, mut bracket) = self.load_bracket(division)?;
         if d.discipline != Discipline::Tul
-            || tul.0.trim().is_empty()
             || !self
                 .tul_picker()
                 .iter()
-                .any(|choice| choice.pass_no == pass_no)
+                .any(|choice| choice.pass_no == pass_no && choice.available.contains(&tul))
         {
             return Err(MatError::TulUnavailable);
         }
@@ -944,10 +982,17 @@ impl MatSession {
         }))
     }
 
+    fn division_ids(&self) -> Result<Vec<DivisionId>, StoreError> {
+        match self.queue_mat {
+            Some(mat) => self.store.list_divisions_on_mat(mat),
+            None => self.store.list_divisions(),
+        }
+    }
+
     /// The first division by its order that has a bout to play; nothing when all are finished.
     fn select_next(&mut self) -> Result<(), MatError> {
         let mut divisions = Vec::new();
-        for id in self.store.list_divisions()? {
+        for id in self.division_ids()? {
             let (d, _, _) = self.store.load_division(id)?;
             divisions.push((d.seq, id));
         }
@@ -1049,6 +1094,11 @@ impl MatSession {
 
     fn show_on_board(&mut self, now: UnixMillis) -> Result<(), MatError> {
         let (division, key) = self.selected_bout()?;
+        if self.queue_mat.is_some() && !self.division_ids()?.contains(&division) {
+            return Err(
+                StoreError::NotFound(format!("division {} on this mat", division.0)).into(),
+            );
+        }
         if let Some(board) = &self.board {
             if board.division == division && board.key == key {
                 return Ok(());
@@ -1059,10 +1109,12 @@ impl MatSession {
 
         if matches!(setup.mode, Mode::Tul | Mode::TeamTul) {
             let (_, bracket) = self.load_bracket(division)?;
-            self.chosen_tuls = bracket
-                .bout(key)?
-                .planned_tuls
-                .iter()
+            let mut plans: Vec<_> = bracket.bout(key)?.planned_tuls.iter().collect();
+            plans.sort_by_key(|plan| plan.pass_no);
+            let mut reserved = HashSet::new();
+            self.chosen_tuls = plans
+                .into_iter()
+                .filter(|plan| reserved.insert(plan.tul.0.to_lowercase()))
                 .map(|plan| ChosenTul {
                     pass_no: plan.pass_no,
                     tul: plan.tul.clone(),
@@ -1248,7 +1300,11 @@ impl MatSession {
     /// The newest result of the outbox that still stands, with its journal; the winner and ground
     /// from the journal, or from the row when the journal lacks them.
     fn recover_last_confirmed(&self) -> Result<Option<Confirmed>, MatError> {
-        let outbox = self.store.load_outbox()?;
+        let mut outbox = self.store.load_outbox()?;
+        if self.queue_mat.is_some() {
+            let ids = self.division_ids()?;
+            outbox.retain(|row| ids.contains(&row.division));
+        }
         let Some(row) = recovery::last_result(&outbox) else {
             return Ok(None);
         };

@@ -11,6 +11,7 @@ function TulChoice({ pick, commands }: { pick: TulPick; commands: Commands }) {
   const title = pick.tieBreak ? t("operator.tul.extra") : t("operator.tul.choose", { pass: pick.passNo });
   const current = pick.chosen ?? pick.available[0];
   const remaining = pick.available.filter((name) => name !== current);
+  const status = pick.chosen ? "picked" : current ? "pending" : "exhausted";
   const close = () => {
     setOpen(false);
     commands.dialogClosed();
@@ -34,7 +35,7 @@ function TulChoice({ pick, commands }: { pick: TulPick; commands: Commands }) {
       {open && (
         <Dialog title={title} onClose={close} actions={[{ label: t("operator.events.close"), onClick: close }]}>
           <div className="op-tul-reel" aria-live="polite">
-            <small>{t(pick.chosen ? "operator.tul.picked" : "operator.tul.pending")}</small>
+            <small>{t(`operator.tul.${status}`)}</small>
             {remaining.slice(0, 2).map((name) => <span key={name}>{name}</span>)}
             <strong key={pick.chosen} className={pick.chosen ? "op-tul-land" : undefined}>{current}</strong>
             {remaining.slice(2, 4).map((name) => <span key={name}>{name}</span>)}
@@ -55,7 +56,11 @@ function TulChoice({ pick, commands }: { pick: TulPick; commands: Commands }) {
           <div className="op-event-fields">
             <label>
               {t("operator.tul.manual")}
-              <select value={manual} onChange={(event) => setManual(event.target.value)}>
+              <select
+                value={manual}
+                disabled={pick.available.length === 0}
+                onChange={(event) => setManual(event.target.value)}
+              >
                 <option value="">{t("operator.events.choose")}</option>
                 {pick.available.map((name) => <option key={name}>{name}</option>)}
               </select>

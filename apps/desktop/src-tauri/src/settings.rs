@@ -28,6 +28,11 @@ pub struct Settings {
     pub device: DeviceChoice,
     /// The tournament file opened last, opened again at startup.
     pub last_tournament: Option<PathBuf>,
+    /// The most recent demonstration tournament prepared in the secretary workspace.
+    pub secretary_tournament: Option<PathBuf>,
+    pub last_mat: Option<u16>,
+    pub last_mat_practice: Option<bool>,
+    pub practice_source: Option<PathBuf>,
 }
 
 /// What the hall's board reads of the settings: nothing else of them reaches its window.
@@ -63,6 +68,10 @@ impl Default for Settings {
             animations: true,
             device: DeviceChoice::Auto,
             last_tournament: None,
+            secretary_tournament: None,
+            last_mat: None,
+            last_mat_practice: None,
+            practice_source: None,
         }
     }
 }

@@ -6,9 +6,9 @@ use champ_bout::guesses::{
 };
 use champ_bout::setup::EXTRA_ROUND_SECONDS;
 use champ_bout::{
-    decide, time_is_valid, tul_attempt_result, tul_stage, BoutState, ClockTime, DeviceEvent,
-    DeviceRaw, Flags, LinkEvent, Mode, RoundKind, SideState, SoundCue, TeamTally, TulCards,
-    TulMeeting, Votes, TUL_RESULT_STAGE,
+    decide, decisive_tie_break, time_is_valid, tul_attempt_result, tul_stage, BoutState, ClockTime,
+    DeviceEvent, DeviceRaw, Flags, LinkEvent, Mode, RoundKind, SideState, SoundCue, TeamTally,
+    TulCards, TulMeeting, Votes, TUL_RESULT_STAGE,
 };
 
 use crate::frame::{SideCells, StateFrame};
@@ -268,9 +268,11 @@ impl AttemptMemory {
     /// The attempt after a result on the stages kept: a tie makes the next one, a winner makes 1.
     fn after_result(&self) -> u8 {
         let performances: Vec<TulCards> = self.stages.iter().flatten().cloned().collect();
+        let decided = tul_attempt_result(&performances).is_some()
+            && (self.attempt == 1 || decisive_tie_break(&performances).is_some());
         if performances.is_empty() {
             self.attempt
-        } else if tul_attempt_result(&performances).is_some() {
+        } else if decided {
             1
         } else {
             self.attempt.saturating_add(1)
@@ -2186,6 +2188,33 @@ mod tests {
         f.frame(total, 100);
         f.frame(fr(0, 0, 0x37), 100).frame(hundred(1), 100);
         assert_eq!(f.last().round, 2, "a tie makes the next attempt");
+    }
+
+    #[test]
+    fn a_winning_device_total_cannot_end_individually_tied_extra_tuls() {
+        let mut feed = Feed::new();
+        let frame = |stage, a, b| {
+            let mut frame = fr(0, stage, 0x37);
+            frame.a.cells = a;
+            frame.b.cells = b;
+            frame
+        };
+        feed.frame(frame(1, [100; 5], [100; 5]), 0);
+        feed.frame(frame(3, [100; 5], [100; 5]), 100);
+        feed.frame(
+            frame(1, [100, 100, 95, 95, 100], [90, 90, 100, 100, 100]),
+            100,
+        );
+        feed.frame(
+            frame(2, [95, 95, 100, 100, 100], [100, 100, 90, 90, 100]),
+            100,
+        );
+        feed.frame(
+            frame(3, [195, 195, 195, 195, 0], [190, 190, 190, 190, 0]),
+            100,
+        );
+        feed.frame(frame(1, [100; 5], [100; 5]), 100);
+        assert_eq!(feed.last().round, 3);
     }
 
     #[test]

@@ -432,8 +432,8 @@ fn tul_sums_with_judge_five_from_the_journal() {
         })
         .collect();
     let ten = TulScore::Single(champ_core::Tenths::new(100));
-    // The two tuls of the first attempt, the tie-break's first tul.
-    assert_eq!(judge_five, vec![(ten, ten); 3]);
+    // Both regular tuls and both tied extra tuls were recorded.
+    assert_eq!(judge_five, vec![(ten, ten); 4]);
 }
 
 fn team_fights_by_their_votes() {

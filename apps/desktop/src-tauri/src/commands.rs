@@ -18,6 +18,8 @@ use crate::board_window::{self, BoardControl, MonitorInfo, BOARD_LABEL, MAIN_LAB
 use crate::equipment::{self, EquipmentStatus, PortInventory, PresentedBoard, SharedEquipment};
 use crate::mat::{self, CommandError, MatPlace, OpenMat, StartupNotice};
 use crate::paths;
+use crate::secretary::{self, SecretaryDocument, SecretaryInput, SecretaryPlan, SecretaryPreview};
+use crate::secretary_excel::{self, WorkbookImport, WorkbookKind};
 use crate::settings::{self, BoardSettings, Language, Settings};
 use crate::sound::{SoundPlayer, SoundSlot};
 
@@ -40,6 +42,24 @@ pub const COMMANDS: &[&str] = &[
     "app_version",
     "tournament_open",
     "start_training_tournament",
+    "secretary_preview",
+    "secretary_prepare",
+    "secretary_has_prepared",
+    "secretary_open_mat",
+    "secretary_load",
+    "secretary_open_tournament",
+    "secretary_save_plan",
+    "secretary_edit_bracket",
+    "secretary_register_late_entry",
+    "secretary_mandate",
+    "secretary_correct_entry",
+    "secretary_import_xlsx",
+    "preview_secretary_workbook",
+    "import_mapped_secretary_workbook",
+    "secretary_export_xlsx",
+    "secretary_registered_workbooks",
+    "secretary_call_sheet",
+    "secretary_export_tournament",
     "mat_command",
     "get_operator_view",
     "get_call_sheet",
@@ -217,9 +237,18 @@ impl AppState {
 
     /// The mat on the tournament at `db`, in place of the one in `slot`, under the caller's lock.
     fn open_in(&self, slot: &mut Option<OpenMat>, app: AppHandle, db: PathBuf) {
+        let settings = self.current();
+        let demo = settings
+            .last_mat_practice
+            .unwrap_or_else(|| db.parent() == Some(paths::secretary_dir(&self.data_dir).as_path()));
         let place = MatPlace {
-            training: paths::is_training(&self.data_dir, &db),
-            device: self.current().device,
+            queue_mat: settings.last_mat,
+            training: demo || paths::is_training(&self.data_dir, &db),
+            device: if demo {
+                settings::DeviceChoice::Emulator
+            } else {
+                settings.device
+            },
             db,
         };
         // The old mat goes first: it holds the box's port.
@@ -257,6 +286,7 @@ impl AppState {
     /// The training tournament, opened on the mat and remembered for the next start. There is
     /// one: it is made when there is none, and `fresh` makes a new one in place of the old.
     pub fn start_training(&self, app: AppHandle, fresh: bool) -> Result<(), CommandError> {
+        let _actions = lock(&self.mat_actions);
         let mut mat = lock(&self.mat);
         if mat.is_some() {
             return Err(CommandError::new(
@@ -275,10 +305,192 @@ impl AppState {
             let seed = SystemClock.now().0;
             create_training(&db, self.current().language, seed).map_err(failed)?;
         }
-        self.update(|s| s.last_tournament = Some(db.clone()))
-            .map_err(|e| CommandError::new("SettingsNotSaved", &e))?;
+        self.update(|s| {
+            s.last_tournament = Some(db.clone());
+            s.last_mat = None;
+            s.last_mat_practice = None;
+            s.practice_source = None;
+        })
+        .map_err(|e| CommandError::new("SettingsNotSaved", &e))?;
         *lock(&self.notice) = None;
         self.open_in(&mut mat, app, db);
+        Ok(())
+    }
+
+    fn prepare_secretary(&self, input: SecretaryInput) -> Result<SecretaryPreview, String> {
+        let _actions = lock(&self.mat_actions);
+        let db = self.new_secretary_path()?;
+        let preview = secretary::prepare(&db, input)?;
+        self.publish_secretary(db)?;
+        Ok(preview)
+    }
+
+    fn new_secretary_path(&self) -> Result<PathBuf, String> {
+        let dir = paths::secretary_dir(&self.data_dir);
+        std::fs::create_dir_all(&dir).map_err(|error| error.to_string())?;
+        let stamp = SystemClock.now().0;
+        (0..)
+            .map(|index| dir.join(format!("tournament-{stamp}-{index}.champ")))
+            .find(|path| !path.exists() && !mat::journals_dir(path).exists())
+            .ok_or_else(|| "secretary.errors.failed".into())
+    }
+
+    fn publish_secretary(&self, db: PathBuf) -> Result<(), String> {
+        if let Err(error) = self.update(|s| s.secretary_tournament = Some(db.clone())) {
+            tracing::warn!("cannot remember demo tournament: {error}");
+            if let Err(error) = mat::remove_tournament(&db) {
+                tracing::warn!("cannot remove unreferenced demo tournament: {error}");
+            }
+            return Err("secretary.errors.failed".into());
+        }
+        Ok(())
+    }
+
+    fn secretary_path(&self) -> Result<PathBuf, String> {
+        self.current()
+            .secretary_tournament
+            .ok_or_else(|| "secretary.errors.notPrepared".into())
+    }
+
+    /// Pause the local reader while editing its database, then reload even on refusal.
+    /// A bout on the board must be resolved or taken off before structural changes.
+    fn mutate_secretary<T>(
+        &self,
+        app: AppHandle,
+        action: impl FnOnce(&Path) -> Result<T, String>,
+    ) -> Result<T, String> {
+        let _actions = lock(&self.mat_actions);
+        let path = self.secretary_path()?;
+        let same_file = self.current().last_tournament.is_some_and(|open| {
+            open.canonicalize().unwrap_or(open) == path.canonicalize().unwrap_or(path.clone())
+        });
+        let mut slot = lock(&self.mat);
+        if same_file {
+            if let Some(open) = slot.as_ref() {
+                let view = open
+                    .handle()
+                    .and_then(|handle| handle.operator_view())
+                    .ok_or_else(|| "secretary.errors.failed".to_owned())?;
+                if view.bout.is_some_and(|bout| bout.on_board) {
+                    return Err("secretary.errors.boutOnBoard".into());
+                }
+            }
+        }
+        let reopen = same_file && slot.is_some();
+        if reopen {
+            drop(slot.take());
+        }
+        let result = action(&path);
+        if reopen {
+            let next = if result.is_ok() {
+                self.secretary_path().unwrap_or(path.clone())
+            } else {
+                path.clone()
+            };
+            if next != path {
+                if let Err(error) =
+                    self.update(|settings| settings.last_tournament = Some(next.clone()))
+                {
+                    self.open_in(&mut slot, app, path);
+                    return Err(error);
+                }
+            }
+            self.open_in(&mut slot, app, next);
+        }
+        result
+    }
+
+    fn open_secretary_mat(
+        &self,
+        app: AppHandle,
+        queue: Option<u16>,
+        practice: Option<bool>,
+    ) -> Result<(), CommandError> {
+        let _actions = lock(&self.mat_actions);
+        let settings = self.current();
+        let db = settings.secretary_tournament.ok_or_else(|| {
+            CommandError::new("SecretaryNotPrepared", "Prepare a tournament first")
+        })?;
+        let same_source = settings.last_tournament.as_ref() == Some(&db)
+            || settings.practice_source.as_ref() == Some(&db);
+        let queue_mat = queue.or(settings.last_mat.filter(|_| same_source));
+        let practice = practice
+            .or(settings.last_mat_practice.filter(|_| same_source))
+            .unwrap_or(true);
+        if same_source
+            && settings.last_mat == queue_mat
+            && settings.last_mat_practice == Some(practice)
+            && self.mat_is_open()
+        {
+            return Ok(());
+        }
+        if self.bout_on_board() {
+            return Err(CommandError::new(
+                "SecretaryBoutOnBoard",
+                "A bout is still on the board",
+            ));
+        }
+        mat::probe(&db)
+            .map_err(|notice| CommandError::new("SecretaryOpenFailed", &format!("{notice:?}")))?;
+        {
+            let store = champ_store::Store::open(&db)
+                .map_err(|_| CommandError::new("SecretaryOpenFailed", "Cannot open tournament"))?;
+            let active = store.load_mat_state().map_err(|_| {
+                CommandError::new("SecretaryOpenFailed", "Cannot read the active bout")
+            })?;
+            let divisions = match queue_mat {
+                Some(queue) => store.list_divisions_on_mat(queue),
+                None => store.list_divisions(),
+            }
+            .map_err(|_| CommandError::new("SecretaryOpenFailed", "Cannot read mat assignments"))?;
+            if divisions.is_empty() {
+                return Err(CommandError::new(
+                    "SecretaryEmptyMat",
+                    "This mat has no groups",
+                ));
+            }
+            if !practice
+                && active
+                    .is_some_and(|state| state.on_board && !divisions.contains(&state.division))
+            {
+                return Err(CommandError::new(
+                    "SecretaryBoutOnBoard",
+                    "A bout is still on the board",
+                ));
+            }
+        }
+        let path = if practice {
+            let target = self
+                .new_secretary_path()
+                .map_err(|error| CommandError::new("SecretaryOpenFailed", &error))?;
+            let copy = || -> Result<(), String> {
+                copy_tournament(&db, &target)?;
+                copy_journals(&db, &target)?;
+                champ_store::Store::open(&target)
+                    .and_then(|mut store| store.save_mat_state(None))
+                    .map_err(|error| error.to_string())
+            };
+            if let Err(error) = copy() {
+                let _ = mat::remove_tournament(&target);
+                return Err(CommandError::new("SecretaryOpenFailed", &error));
+            }
+            target
+        } else {
+            db.clone()
+        };
+        if let Err(error) = self.update(|s| {
+            s.last_tournament = Some(path.clone());
+            s.last_mat = queue_mat;
+            s.last_mat_practice = Some(practice);
+            s.practice_source = practice.then_some(db);
+        }) {
+            if practice {
+                let _ = mat::remove_tournament(&path);
+            }
+            return Err(CommandError::new("SettingsNotSaved", &error));
+        }
+        *lock(&self.notice) = None;
+        self.open_in(&mut lock(&self.mat), app, path);
         Ok(())
     }
 }
@@ -367,6 +579,321 @@ pub fn start_training_tournament(
     state.start_training(app, fresh).inspect_err(|e| {
         tracing::warn!("cannot start the training tournament: {e:?}");
     })
+}
+
+#[tauri::command(async)]
+pub fn secretary_preview(input: SecretaryInput) -> Result<SecretaryPreview, String> {
+    secretary::preview(input)
+}
+
+#[tauri::command(async)]
+pub fn secretary_prepare(
+    state: tauri::State<AppState>,
+    input: SecretaryInput,
+) -> Result<SecretaryPreview, String> {
+    state.prepare_secretary(input)
+}
+
+#[tauri::command(async)]
+pub fn secretary_has_prepared(state: tauri::State<AppState>) -> bool {
+    state
+        .current()
+        .secretary_tournament
+        .is_some_and(|db| db.is_file())
+}
+
+#[tauri::command(async)]
+pub fn secretary_open_mat(
+    app: AppHandle,
+    state: tauri::State<AppState>,
+    mat: Option<u16>,
+    practice: Option<bool>,
+) -> Result<(), CommandError> {
+    state.wait_started();
+    state.open_secretary_mat(app, mat, practice)
+}
+
+#[tauri::command(async)]
+pub fn secretary_load(state: tauri::State<AppState>) -> Result<Option<SecretaryDocument>, String> {
+    let _actions = lock(&state.mat_actions);
+    state
+        .current()
+        .secretary_tournament
+        .filter(|path| path.is_file())
+        .map(|path| secretary::load(&path))
+        .transpose()
+}
+
+fn file_dialog(app: &AppHandle) -> rfd::FileDialog {
+    let dialog = rfd::FileDialog::new();
+    match app.get_webview_window(MAIN_LABEL) {
+        Some(window) => dialog.set_parent(&window),
+        None => dialog,
+    }
+}
+
+#[tauri::command(async)]
+pub fn secretary_open_tournament(
+    app: AppHandle,
+    state: tauri::State<AppState>,
+) -> Result<Option<SecretaryDocument>, String> {
+    let Some(path) = file_dialog(&app)
+        .add_filter("ChampTKD", &["champ"])
+        .pick_file()
+    else {
+        return Ok(None);
+    };
+    let _actions = lock(&state.mat_actions);
+    let document = secretary::load(&path)?;
+    state.update(|s| s.secretary_tournament = Some(path))?;
+    Ok(Some(document))
+}
+
+#[tauri::command(async)]
+pub fn secretary_save_plan(
+    state: tauri::State<AppState>,
+    plan: SecretaryPlan,
+) -> Result<SecretaryDocument, String> {
+    let _actions = lock(&state.mat_actions);
+    secretary::save_plan(&state.secretary_path()?, plan)
+}
+
+#[tauri::command(async)]
+pub fn secretary_edit_bracket(
+    app: AppHandle,
+    state: tauri::State<AppState>,
+    edit: secretary::BracketEdit,
+    confirmed: bool,
+) -> Result<SecretaryDocument, String> {
+    state.wait_started();
+    state.mutate_secretary(app, |path| secretary::edit_bracket(path, edit, confirmed))
+}
+
+#[tauri::command(async)]
+pub fn secretary_register_late_entry(
+    app: AppHandle,
+    state: tauri::State<AppState>,
+    group: String,
+    row: secretary_excel::SignupRow,
+    confirmed: bool,
+) -> Result<SecretaryDocument, String> {
+    state.wait_started();
+    state.mutate_secretary(app, |path| {
+        secretary::register_late_entry(path, group, row, confirmed)
+    })
+}
+
+#[tauri::command(async)]
+pub fn secretary_mandate(
+    app: AppHandle,
+    state: tauri::State<AppState>,
+    rows: String,
+) -> Result<SecretaryDocument, String> {
+    state.wait_started();
+    state.mutate_secretary(app, |source| {
+        let target = state.new_secretary_path()?;
+        let document = secretary::mandate(source, &target, &rows)?;
+        if let Err(error) = copy_journals(source, &target) {
+            let _ = mat::remove_tournament(&target);
+            return Err(error);
+        }
+        state.publish_secretary(target)?;
+        Ok(document)
+    })
+}
+
+#[tauri::command(async)]
+pub fn secretary_correct_entry(
+    app: AppHandle,
+    state: tauri::State<AppState>,
+    payload: secretary::EntryCorrectionInput,
+) -> Result<SecretaryDocument, String> {
+    state.wait_started();
+    state.mutate_secretary(app, |source| {
+        let target = state.new_secretary_path()?;
+        let document = secretary::correct_entry(source, &target, payload)?;
+        if let Err(error) = copy_journals(source, &target) {
+            let _ = mat::remove_tournament(&target);
+            return Err(error);
+        }
+        state.publish_secretary(target)?;
+        Ok(document)
+    })
+}
+
+#[tauri::command(async)]
+pub fn secretary_import_xlsx(
+    app: AppHandle,
+    kind: WorkbookKind,
+) -> Result<Option<WorkbookImport>, String> {
+    let Some(path) = file_dialog(&app).add_filter("Excel", &["xlsx"]).pick_file() else {
+        return Ok(None);
+    };
+    secretary_excel::import(&path, kind, SystemClock.now().0).map(Some)
+}
+
+#[tauri::command(async)]
+pub fn preview_secretary_workbook(
+    app: AppHandle,
+) -> Result<Option<secretary_excel::WorkbookPreview>, String> {
+    let Some(path) = file_dialog(&app)
+        .add_filter("Excel / CSV", &["xlsx", "csv"])
+        .pick_file()
+    else {
+        return Ok(None);
+    };
+    secretary_excel::preview(&path).map(Some)
+}
+
+#[tauri::command(async)]
+pub fn import_mapped_secretary_workbook(
+    preview: secretary_excel::WorkbookPreview,
+    sheet: usize,
+    header_row: u32,
+    mapping: std::collections::BTreeMap<String, u32>,
+    region: String,
+    kind: WorkbookKind,
+) -> Result<WorkbookImport, String> {
+    secretary_excel::import_mapped(
+        preview,
+        sheet,
+        header_row,
+        mapping,
+        region,
+        kind,
+        SystemClock.now().0,
+    )
+}
+
+#[tauri::command(async)]
+pub fn secretary_export_xlsx(
+    app: AppHandle,
+    workbook: WorkbookImport,
+    confirmed: Option<bool>,
+) -> Result<bool, String> {
+    if matches!(&workbook, WorkbookImport::Ldj(file) if !file.rows.is_empty())
+        && confirmed != Some(true)
+    {
+        return Err("secretary.errors.confirmDocuments".into());
+    }
+    let Some(path) = file_dialog(&app)
+        .add_filter("Excel", &["xlsx"])
+        .set_file_name("ChampTKD.xlsx")
+        .save_file()
+    else {
+        return Ok(false);
+    };
+    if !path
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("xlsx"))
+    {
+        return Err("secretary.errors.workbookExtension".into());
+    }
+    secretary_excel::export(&path, &workbook)?;
+    Ok(true)
+}
+
+#[tauri::command(async)]
+pub fn secretary_registered_workbooks(
+    state: tauri::State<AppState>,
+    kind: WorkbookKind,
+) -> Result<Vec<WorkbookImport>, String> {
+    let _actions = lock(&state.mat_actions);
+    secretary::registered_workbooks(&state.secretary_path()?, kind)
+}
+
+#[tauri::command(async)]
+pub fn secretary_call_sheet(
+    state: tauri::State<AppState>,
+    mat: Option<u16>,
+    limit: Option<usize>,
+) -> Result<CallSheetView, String> {
+    let path = state.secretary_path()?;
+    let store = champ_store::Store::open(&path).map_err(|error| error.to_string())?;
+    let lang = match state.current().language {
+        Language::Ru => Lang::Ru,
+        Language::En => Lang::En,
+    };
+    champ_mat::MatSession::tournament_call_sheet(&store, lang, mat, limit)
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command(async)]
+pub fn secretary_export_tournament(
+    app: AppHandle,
+    state: tauri::State<AppState>,
+    confirmed: bool,
+) -> Result<bool, String> {
+    if !confirmed {
+        return Err("secretary.errors.confirmDocuments".into());
+    }
+    let Some(target) = file_dialog(&app)
+        .add_filter("ChampTKD", &["champ"])
+        .set_file_name("tournament-copy.champ")
+        .save_file()
+    else {
+        return Ok(false);
+    };
+    let target = if target.extension().is_none() {
+        target.with_extension("champ")
+    } else {
+        target
+    };
+    let _actions = lock(&state.mat_actions);
+    let source = state.secretary_path()?;
+    let store = champ_store::Store::open(&source).map_err(|error| error.to_string())?;
+    if store
+        .load_mat_state()
+        .map_err(|error| error.to_string())?
+        .is_some_and(|state| state.on_board)
+    {
+        return Err("secretary.errors.activeBoutExport".into());
+    }
+    copy_tournament(&source, &target)?;
+    Ok(true)
+}
+
+pub(crate) fn copy_tournament(source: &Path, target: &Path) -> Result<(), String> {
+    let connection =
+        rusqlite::Connection::open_with_flags(source, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .map_err(|error| error.to_string())?;
+    if target.exists() {
+        return Err("secretary.errors.exists".into());
+    }
+    let parent = target.parent().ok_or("secretary.errors.failed")?;
+    let temporary = tempfile::NamedTempFile::new_in(parent).map_err(|error| error.to_string())?;
+    let temporary_name = temporary.path().to_str().ok_or("secretary.errors.failed")?;
+    connection
+        .execute("VACUUM INTO ?1", [temporary_name])
+        .map_err(|error| error.to_string())?;
+    temporary
+        .persist_noclobber(target)
+        .map_err(|error| error.to_string())?;
+    Ok(())
+}
+
+fn copy_journals(source: &Path, target: &Path) -> Result<(), String> {
+    fn copy_dir(source: &Path, target: &Path) -> std::io::Result<()> {
+        std::fs::create_dir(target)?;
+        for entry in std::fs::read_dir(source)? {
+            let entry = entry?;
+            let kind = entry.file_type()?;
+            if kind.is_dir() {
+                copy_dir(&entry.path(), &target.join(entry.file_name()))?;
+            } else if kind.is_file() {
+                std::fs::copy(entry.path(), target.join(entry.file_name()))?;
+            } else {
+                return Err(std::io::Error::other("Unsupported journal entry"));
+            }
+        }
+        Ok(())
+    }
+    let source = mat::journals_dir(source);
+    if source.exists() {
+        copy_dir(&source, &mat::journals_dir(target)).map_err(|error| error.to_string())?;
+    }
+    Ok(())
 }
 
 /// `cmd` is read here, so that a bad command is a clean error (`mat::parse_command`). A refusal
@@ -610,7 +1137,42 @@ pub fn test_sound(state: tauri::State<AppState>, cue: SoundCue) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn correction_copy_preserves_nested_journals_without_overwriting() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("source.champ");
+        let target = dir.path().join("corrected.champ");
+        let journal = super::mat::journals_dir(&source).join("17");
+        std::fs::create_dir_all(&journal).unwrap();
+        std::fs::write(journal.join("bout.jsonl"), "recorded bout\n").unwrap();
+        super::copy_journals(&source, &target).unwrap();
+        let copied = super::mat::journals_dir(&target).join("17/bout.jsonl");
+        assert_eq!(std::fs::read_to_string(&copied).unwrap(), "recorded bout\n");
+        std::fs::write(journal.join("bout.jsonl"), "changed source").unwrap();
+        assert!(super::copy_journals(&source, &target).is_err());
+        assert_eq!(std::fs::read_to_string(copied).unwrap(), "recorded bout\n");
+    }
+
     use super::*;
+
+    #[test]
+    fn tournament_copy_includes_the_latest_wal_data_and_never_overwrites() {
+        let directory = tempfile::tempdir().unwrap();
+        let source = directory.path().join("tour.champ");
+        let target = directory.path().join("copy.champ");
+        let connection = rusqlite::Connection::open(&source).unwrap();
+        connection.execute_batch("PRAGMA journal_mode=WAL; CREATE TABLE settings (name TEXT); INSERT INTO settings VALUES ('Original');").unwrap();
+        copy_tournament(&source, &target).unwrap();
+        connection
+            .execute("UPDATE settings SET name = 'Updated'", [])
+            .unwrap();
+        assert!(copy_tournament(&source, &target).is_err());
+        let copy = rusqlite::Connection::open(&target).unwrap();
+        let name: String = copy
+            .query_row("SELECT name FROM settings", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(name, "Original");
+    }
 
     fn state(dir: &std::path::Path, language: Language) -> AppState {
         AppState::new(

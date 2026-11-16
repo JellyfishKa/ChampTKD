@@ -30,6 +30,6 @@ tauri = { version = "2", features = [] }
 tauri-plugin-single-instance = "2"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "std"] }
-
-[dev-dependencies]
+calamine = { version = "0.38", features = ["dates"] }
+rust_xlsxwriter = "0.102"
 tempfile = "3"

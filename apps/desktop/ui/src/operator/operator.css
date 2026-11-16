@@ -102,26 +102,6 @@
   color: var(--op-muted);
 }
 
-.op-footer [role="group"] {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
-
-.op-footer button {
-  padding: 2px 10px;
-  border: 1px solid var(--op-line);
-  border-radius: 6px;
-  background: var(--op-panel);
-  cursor: pointer;
-}
-
-.op-footer button[aria-pressed="true"] {
-  border-color: var(--op-blue-ui);
-  color: var(--op-blue-ui);
-  font-weight: 600;
-}
-
 .op-footer .app-version {
   margin: 0;
 }
@@ -152,9 +132,29 @@
 
 .op-equipment-link {
   align-self: center;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  min-height: 40px;
+  padding: 8px 12px;
+  border: 1px solid #b8c5d6;
+  border-radius: 5px;
+  background: var(--op-panel);
   color: var(--op-blue-ui-dark);
-  padding: 8px;
+  font-weight: 600;
+  text-decoration: none;
   white-space: nowrap;
+}
+
+.op-equipment-link[href]:hover {
+  border-color: var(--op-blue-ui);
+  background: #eaf0fa;
+}
+
+.op-equipment-link[href]:focus-visible {
+  outline: 3px solid var(--op-blue-ui);
+  outline-offset: 3px;
 }
 
 .op-equipment-link[aria-disabled="true"] {
@@ -1175,3 +1175,6 @@ button.op-pair {
     width: 210px;
   }
 }
+
+/* Keep the print and equipment actions inside the centre panel on 1024px screens. */
+.op-centre > .pr-tools { flex-wrap: wrap; }

@@ -6,9 +6,7 @@ import { JudgesTable, ScoreFrame, SideName } from "./ScoreParts";
 export type TulView = Extract<BoardView, { screen: "tul" }>;
 
 /**
- * The stage in words. A tie-break tul counts alone: the box may run two stages inside it on a
- * two-tul setup, but the board never calls it the second tul or the sum of two. Between
- * performances the view's attempt is the one already run, not the next, so «ready» names no tul.
+ * Each extra tul has its own number. Between performances, «ready» names no tul.
  */
 function stageKey(s: TulStageView): { key: string; n?: number } {
   if (s.stage === "ready") return { key: "board.tul.ready" };

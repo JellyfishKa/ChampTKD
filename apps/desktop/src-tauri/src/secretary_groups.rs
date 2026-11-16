@@ -1,0 +1,254 @@
+//! Explicit, replayable secretary edits; original files and results are never overwritten.
+use champ_core::{
+    Bracket, CategoryId, CategoryScheme, Division, DivisionEntryId, DivisionId, Grouping,
+    Participant, SlotRef,
+};
+use serde::{Deserialize, Serialize};
+
+const INVALID: &str = "secretary.errors.groupEdit";
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum GroupEdit {
+    Merge {
+        source: String,
+        target: String,
+    },
+    Split {
+        source: String,
+        entrants: Vec<i64>,
+    },
+    Move {
+        source: String,
+        target: String,
+        entrant: i64,
+    },
+    Place {
+        participant: Participant,
+        target: String,
+    },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum BracketEdit {
+    ThirdPlace {
+        group: String,
+        enabled: bool,
+    },
+    Swap {
+        group: String,
+        first: i64,
+        second: i64,
+    },
+    Remove {
+        group: String,
+        entrant: i64,
+    },
+    Add {
+        group: String,
+        participant: Participant,
+    },
+}
+
+impl BracketEdit {
+    pub fn group(&self) -> &str {
+        match self {
+            Self::ThirdPlace { group, .. }
+            | Self::Swap { group, .. }
+            | Self::Remove { group, .. }
+            | Self::Add { group, .. } => group,
+        }
+    }
+}
+
+pub fn key(division: &Division) -> String {
+    division.source_category.map_or_else(
+        || format!("manual-{}", division.id.0),
+        |id| id.0.to_string(),
+    )
+}
+
+fn index(grouping: &Grouping, id: &str) -> Result<usize, String> {
+    grouping
+        .divisions
+        .iter()
+        .position(|d| key(d) == id)
+        .ok_or_else(|| INVALID.into())
+}
+
+pub fn apply_groups(
+    grouping: &mut Grouping,
+    scheme: &mut CategoryScheme,
+    edits: &[GroupEdit],
+) -> Result<(), String> {
+    if edits.len() > 10_000 {
+        return Err(INVALID.into());
+    }
+    for (step, edit) in edits.iter().enumerate() {
+        let next_entry = DivisionEntryId(
+            grouping
+                .divisions
+                .iter()
+                .flat_map(|d| &d.entrants)
+                .map(|e| e.id.0)
+                .max()
+                .unwrap_or(0)
+                + 1,
+        );
+        match edit {
+            GroupEdit::Merge { source, target } => {
+                let a = index(grouping, source)?;
+                let b = index(grouping, target)?;
+                if a == b {
+                    return Err(INVALID.into());
+                }
+                let mut merged = Division::merge(
+                    &grouping.divisions[b],
+                    &grouping.divisions[a],
+                    grouping.divisions[b].id,
+                )
+                .map_err(|_| INVALID)?;
+                merged.source_category = grouping.divisions[b].source_category;
+                merged.name = Some(format!("Объединённая группа {} + {}", target, source));
+                grouping.divisions[b] = merged;
+                grouping.divisions.remove(a);
+            }
+            GroupEdit::Split { source, entrants } => {
+                let at = index(grouping, source)?;
+                let id =
+                    DivisionId(grouping.divisions.iter().map(|d| d.id.0).max().unwrap_or(0) + 1);
+                let selected: Vec<_> = entrants.iter().map(|&id| DivisionEntryId(id)).collect();
+                let (rest, mut new) = grouping.divisions[at]
+                    .split(&selected, id)
+                    .map_err(|_| INVALID)?;
+                let old_category = new.source_category.ok_or(INVALID)?;
+                let group = scheme
+                    .age_groups
+                    .iter_mut()
+                    .find(|g| g.categories.iter().any(|c| c.id == old_category))
+                    .ok_or(INVALID)?;
+                let mut category = group
+                    .categories
+                    .iter()
+                    .find(|c| c.id == old_category)
+                    .ok_or(INVALID)?
+                    .clone();
+                category.id = CategoryId(-(step as i64 + 1));
+                new.source_category = Some(category.id);
+                new.name = Some(format!("Группа {} — часть 2", source));
+                group.categories.push(category);
+                grouping.divisions[at] = rest;
+                grouping.divisions.push(new);
+            }
+            GroupEdit::Move {
+                source,
+                target,
+                entrant,
+            } => {
+                let a = index(grouping, source)?;
+                let b = index(grouping, target)?;
+                if a == b {
+                    return Err(INVALID.into());
+                }
+                let mut from = grouping.divisions[a].clone();
+                let mut to = grouping.divisions[b].clone();
+                champ_core::move_entrant(&mut from, &mut to, DivisionEntryId(*entrant), next_entry)
+                    .map_err(|_| INVALID)?;
+                grouping.divisions[a] = from;
+                grouping.divisions[b] = to;
+            }
+            GroupEdit::Place {
+                participant,
+                target,
+            } => {
+                let at = index(grouping, target)?;
+                let division = &mut grouping.divisions[at];
+                let unassigned = grouping
+                    .unassigned
+                    .iter()
+                    .position(|u| {
+                        u.participant == *participant
+                            && u.mode == division.mode
+                            && u.discipline == division.discipline
+                    })
+                    .ok_or(INVALID)?;
+                division
+                    .add_participant(*participant, next_entry)
+                    .map_err(|_| INVALID)?;
+                grouping.unassigned.remove(unassigned);
+            }
+        }
+        grouping.divisions.retain(|d| !d.entrants.is_empty());
+    }
+    Ok(())
+}
+
+pub fn apply_bracket(
+    division: &mut Division,
+    bracket: &mut Bracket,
+    edits: &[BracketEdit],
+    allowed: &[Participant],
+    next_entry: &mut i64,
+    confirmed: bool,
+) -> Result<(), String> {
+    let group = key(division);
+    for edit in edits.iter().filter(|e| e.group() == group) {
+        if bracket.has_played_bouts() && !confirmed {
+            return Err("secretary.errors.alreadyStarted".into());
+        }
+        match edit {
+            BracketEdit::ThirdPlace { enabled, .. } => {
+                bracket
+                    .set_third_place_match(*enabled)
+                    .map_err(|_| INVALID)?;
+                division.third_place_match = *enabled;
+            }
+            BracketEdit::Swap { first, second, .. } => {
+                let slot = |id| {
+                    bracket
+                        .slots
+                        .iter()
+                        .enumerate()
+                        .rev()
+                        .find_map(|(round, slots)| {
+                            slots
+                                .iter()
+                                .position(|s| s.entrant == Some(DivisionEntryId(id)))
+                                .map(|position| SlotRef {
+                                    round: round as u8,
+                                    position: position as u32,
+                                })
+                        })
+                        .ok_or(INVALID)
+                };
+                let a = slot(*first)?;
+                let b = slot(*second)?;
+                bracket.swap(a, b, confirmed).map_err(|_| INVALID)?;
+            }
+            BracketEdit::Remove { entrant, .. } => {
+                champ_core::remove_drawn_entrant(
+                    division,
+                    bracket,
+                    DivisionEntryId(*entrant),
+                    confirmed,
+                )
+                .map_err(|_| INVALID)?;
+            }
+            BracketEdit::Add { participant, .. } => {
+                if !allowed.contains(participant) {
+                    return Err(INVALID.into());
+                }
+                champ_core::add_late_entrant(
+                    division,
+                    bracket,
+                    *participant,
+                    DivisionEntryId(*next_entry),
+                )
+                .map_err(|_| INVALID)?;
+                *next_entry += 1;
+            }
+        }
+    }
+    Ok(())
+}

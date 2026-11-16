@@ -8,7 +8,8 @@
 
 .equipment-screen header {
   display: flex;
-  align-items: baseline;
+  align-items: center;
+  flex-wrap: wrap;
   justify-content: space-between;
   gap: 12px;
 }
@@ -31,9 +32,9 @@
 
 .equipment-card {
   padding: 18px;
-  border: 1px solid #d7d7d1;
+  border: 1px solid #d7e0eb;
   border-radius: 10px;
-  background: #f9f9f5;
+  background: #fff;
 }
 
 .equipment-connection {
@@ -133,3 +134,35 @@
     grid-template-columns: 1fr;
   }
 }
+
+.equipment-screen { box-sizing: border-box; min-height: 100vh; background: #eef2f7; max-width: none; padding: 24px max(24px, calc((100vw - 1152px) / 2)); }
+.equipment-screen > header { padding-bottom: 18px; border-bottom: 1px solid #cdd8e6; }
+.equipment-screen h1 { font-size: 1.7rem; color: #173658; }
+.equipment-card h2 { font-size: 1.2rem; color: #173658; }
+.equipment-screen header a, .equipment-card button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 44px;
+  box-sizing: border-box;
+  padding: 9px 14px;
+  border: 1px solid #aab9cc;
+  border-radius: 6px;
+  background: #fff;
+  color: #174c97;
+  text-decoration: none;
+  font: 600 .9375rem/1.3 "Segoe UI", Arial, sans-serif;
+  cursor: pointer;
+}
+.equipment-screen header a:hover, .equipment-card button:not(:disabled):hover { background: #e1ebf8; border-color: #1f5fbf; }
+.equipment-card button:disabled { opacity: .55; cursor: not-allowed; }
+.equipment-screen :is(a, button, select, summary):focus-visible { outline: 3px solid #1f5fbf; outline-offset: 3px; }
+.equipment-card { min-width: 0; }
+.equipment-card select { border: 1px solid #aab9cc; border-radius: 6px; color: #173658; background: #fff; min-width: 0; max-width: 100%; }
+.equipment-field { align-items: flex-start; flex-direction: column; }
+.equipment-field select { width: 100%; }
+.equipment-lamps li { padding: 7px 9px; border: 1px solid #d7e0eb; border-radius: 5px; background: #f3f6fa; gap: 8px; }
+.equipment-lamps li[data-active="true"] { background: #e4f3e8; border-color: #87bc96; }
+.equipment-screen > [role="alert"] { padding: 12px 16px; border: 1px solid #e7be75; border-radius: 6px; background: #fff5df; color: #653f00; }
+.equipment-screen > [role="status"] { padding: 24px; background: #fff; border: 1px solid #d7e0eb; border-radius: 6px; }
+@media (max-width: 600px) { .equipment-screen { padding: 16px; } }

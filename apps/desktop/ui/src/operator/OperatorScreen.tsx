@@ -61,7 +61,7 @@ export default function OperatorScreen({ notices, footer }: ScreenFrame) {
     return (
       <div className="op-screen">
         <div className="op-notices">{notices}</div>
-        <div className="op-no-view">{error ? t("operator.noView") : ""}</div>
+        <div className="op-no-view" role={error ? "alert" : "status"}>{error ? t("operator.noView") : t("home.loadingMat")}</div>
         <div className="op-footer">{footer}</div>
       </div>
     );

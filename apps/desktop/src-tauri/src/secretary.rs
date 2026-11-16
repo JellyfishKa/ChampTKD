@@ -1,0 +1,2987 @@
+//! The secretary's single-computer demonstration, from pasted signups to a playable database.
+
+#[path = "secretary_scheme.rs"]
+mod custom_categories;
+use custom_categories::custom_scheme;
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs::{self, OpenOptions};
+use std::io::ErrorKind;
+use std::path::Path;
+
+use crate::secretary_excel::{discipline_named, SignupRow};
+pub use crate::secretary_groups::BracketEdit;
+use champ_core::{
+    assign, draw_division, separation_key, tidy_name, weight_table_templates, Affiliation,
+    AgeGroup, AgeGroupId, AgeRange, AthleteEntry, Bracket, Category, CategoryId, CategoryScheme,
+    Date, Delegation, DelegationId, Discipline, Division, DrawEntrant, EntryId, GroupingInput, Mat,
+    MatId, MatchKey, Mode, Participant, QualRange, Qualification, Reporting, SchemeId,
+    SeparationLevel, Sex, SparringVariant, TournamentSettings, Weight, WeightAgeGroup,
+};
+use champ_store::Store;
+use serde::{Deserialize, Serialize};
+
+const DEMO_DATE: Date = Date {
+    year: 2026,
+    month: 11,
+    day: 14,
+};
+const SPARRING: Discipline = Discipline::Sparring(SparringVariant::Standard);
+const MAX_SIGNUPS: usize = 2_000;
+const MAX_MATS: u8 = 50;
+const FAILED: &str = "secretary.errors.failed";
+
+#[path = "secretary_corrections.rs"]
+mod corrections;
+pub use corrections::correct_entry;
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SecretaryInput {
+    pub name: String,
+    pub signups: String,
+    #[serde(default)]
+    pub group_edits: Vec<crate::secretary_groups::GroupEdit>,
+    #[serde(default)]
+    pub bracket_edits: Vec<crate::secretary_groups::BracketEdit>,
+    #[serde(default)]
+    pub signup_rows: Vec<SignupRow>,
+    #[serde(default)]
+    pub late_signup_rows: Vec<SignupRow>,
+    #[serde(default)]
+    pub ldj_files: Vec<champ_core::LdjFile>,
+    #[serde(default)]
+    pub teams: Vec<SecretaryTeam>,
+    #[serde(default)]
+    pub world_cup_teams: bool,
+    #[serde(default)]
+    pub regional_team_quota: bool,
+    #[serde(default)]
+    pub correction_log: Vec<SecretaryCorrection>,
+    #[serde(default)]
+    pub entry_overrides: BTreeMap<i64, AthleteEntry>,
+    #[serde(default)]
+    pub entry_form_overrides: BTreeMap<i64, SignupRow>,
+    #[serde(default)]
+    pub mat_by_division: BTreeMap<String, u8>,
+    #[serde(default)]
+    pub order_by_division: BTreeMap<String, u32>,
+    #[serde(default)]
+    pub reporting_by_division: BTreeMap<String, bool>,
+    pub date: Option<Date>,
+    pub end_date: Option<Date>,
+    pub draw_mode: Option<champ_core::DrawMode>,
+    pub separation: Option<SeparationLevel>,
+    pub tied_third: Option<champ_core::TiedThird>,
+    pub pair_quota: Option<PairQuota>,
+    #[serde(default)]
+    pub age_rule: champ_core::AgeRule,
+    #[serde(default)]
+    pub category_rules: String,
+    #[serde(default)]
+    pub legacy_scheme_id: Option<i64>,
+    #[serde(default)]
+    pub discipline: SecretaryDiscipline,
+    pub day_plan: Option<DayPlan>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub mandate_by_athlete: BTreeMap<i64, MandateRow>,
+}
+
+#[derive(Debug, Clone, Copy, Default, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SecretaryDiscipline {
+    #[default]
+    Sparring,
+    Tul,
+    Both,
+    Scored,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SecretaryTeam {
+    name: String,
+    member_ids: Vec<i64>,
+    discipline: TeamDiscipline,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+enum TeamDiscipline {
+    Sparring,
+    Tul,
+    Traditional,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DayPlan {
+    start: String,
+    end: String,
+    break_minutes: u16,
+    minutes_per_bout: u16,
+    minutes_per_tul: u16,
+    #[serde(default)]
+    opening_minutes: u16,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SecretaryCorrection {
+    #[serde(default)]
+    pub fields: Vec<String>,
+    pub athlete_id: i64,
+    pub name: String,
+    pub at: u64,
+    pub source: String,
+    pub paid: bool,
+    pub before: Vec<String>,
+    pub after: Vec<String>,
+    pub check_category: bool,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EntryCorrectionInput {
+    pub entry_id: i64,
+    pub row: SignupRow,
+    pub document: String,
+    pub source: String,
+    pub paid: bool,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MandateRow {
+    weight_grams: Option<u32>,
+    admitted: bool,
+    qualification: Option<Qualification>,
+    document_note: Option<String>,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SecretaryDocument {
+    pub input: SecretaryInput,
+    pub preview: SecretaryPreview,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SecretaryPlan {
+    #[serde(default)]
+    mat_by_division: BTreeMap<String, u8>,
+    #[serde(default)]
+    order_by_division: BTreeMap<String, u32>,
+    #[serde(default)]
+    reporting_by_division: BTreeMap<String, bool>,
+    day_plan: Option<DayPlan>,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SecretaryPreview {
+    #[serde(default)]
+    pub pair_warnings: Vec<PairWarning>,
+    #[serde(default)]
+    pub team_warnings: Vec<TeamWarning>,
+    #[serde(default)]
+    pub unassigned: Vec<SecretaryUnassigned>,
+    pub athlete_count: usize,
+    pub club_count: usize,
+    pub division_count: usize,
+    pub bout_count: usize,
+    pub divisions: Vec<SecretaryDivision>,
+    #[serde(default)]
+    pub athletes: Vec<SecretaryAthlete>,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TeamWarning {
+    pub region: String,
+    pub discipline: String,
+    pub count: usize,
+}
+
+#[derive(Debug, Clone, Copy, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PairQuota {
+    One,
+    Two,
+    RussianCup,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PairWarning {
+    pub region: String,
+    pub category: String,
+    pub count: usize,
+    pub limit: usize,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SecretaryAthlete {
+    id: i64,
+    name: String,
+    club: String,
+    #[serde(default)]
+    region: String,
+    #[serde(default)]
+    coach: String,
+    #[serde(default)]
+    applicant: String,
+    weight_grams: u32,
+    admitted: bool,
+    qualification: Option<String>,
+    document_note: Option<String>,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SecretaryDivision {
+    #[serde(default)]
+    pub can_register: bool,
+    #[serde(default)]
+    pub third_place_match: bool,
+    #[serde(default)]
+    pub late_entries: Vec<SecretaryGroupEntrant>,
+    #[serde(default)]
+    pub entrants: Vec<SecretaryGroupEntrant>,
+    pub id: String,
+    pub name: String,
+    pub athlete_count: usize,
+    pub bout_count: usize,
+    pub mat: u8,
+    #[serde(default)]
+    pub order: u32,
+    #[serde(default)]
+    pub discipline: SecretaryDiscipline,
+    #[serde(default)]
+    pub matches: Vec<SecretaryMatch>,
+    #[serde(default)]
+    pub reporting: bool,
+    #[serde(default)]
+    pub black_belt: bool,
+    #[serde(default)]
+    pub performance_count: usize,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+pub struct SecretaryMatch {
+    number: u32,
+    round: u8,
+    red: Option<String>,
+    blue: Option<String>,
+}
+
+struct Draft {
+    settings: TournamentSettings,
+    scheme: CategoryScheme,
+    delegations: Vec<Delegation>,
+    entries: Vec<AthleteEntry>,
+    ldj_files: Vec<champ_core::LdjFile>,
+    teams: Vec<champ_core::Team>,
+    drawn: Vec<(Division, Option<Bracket>, Option<champ_core::ScoredList>)>,
+    preview: SecretaryPreview,
+}
+
+pub fn preview(input: SecretaryInput) -> Result<SecretaryPreview, String> {
+    Ok(draft(input)?.preview)
+}
+
+/// Fresh forms from registered entries, including later mandate corrections.
+pub fn registered_workbooks(
+    path: &Path,
+    kind: crate::secretary_excel::WorkbookKind,
+) -> Result<Vec<crate::secretary_excel::WorkbookImport>, String> {
+    use crate::secretary_excel::{WorkbookImport, WorkbookKind};
+    let document = load(path)?;
+    let entries = Store::open(path)
+        .map_err(report_failure)?
+        .load_entries()
+        .map_err(report_failure)?;
+    let qual = |value: Option<Qualification>| {
+        value
+            .map(|q| match q.kind() {
+                champ_core::QualKind::Gup(n) => format!("{n} гуп"),
+                champ_core::QualKind::Dan(n) => format!("{n} дан"),
+            })
+            .unwrap_or_default()
+    };
+    let programme = |discipline: Discipline| match discipline {
+        Discipline::Sparring(SparringVariant::Standard) => "Спарринг",
+        Discipline::Sparring(SparringVariant::FullLight) => "Фул-лайт",
+        Discipline::Sparring(SparringVariant::LightLow) => "Лайт-лоу",
+        Discipline::Tul => "Туль",
+        Discipline::Traditional => "Традиционный спарринг",
+        Discipline::Breaking => "Разбивание досок",
+        Discipline::PowerMeter => "Силомер",
+        Discipline::ChildPower => "Детский силовой тест",
+        Discipline::SpecialTechnique => "Спецтехника",
+    };
+    let rows: Vec<_> = entries
+        .iter()
+        .map(|entry| {
+            let original = document
+                .input
+                .entry_form_overrides
+                .get(&entry.id.0)
+                .or_else(|| {
+                    document
+                        .input
+                        .signup_rows
+                        .iter()
+                        .chain(&document.input.late_signup_rows)
+                        .find(|row| {
+                            let born = champ_core::parse_ldj_date(&row.birth_date).or_else(|| {
+                                let (year, rest) = row.birth_date.split_once('-')?;
+                                let (month, day) = rest.split_once('-')?;
+                                Date::new(
+                                    year.parse().ok()?,
+                                    month.parse().ok()?,
+                                    day.parse().ok()?,
+                                )
+                            });
+                            let male = matches!(
+                                row.sex.trim().to_lowercase().as_str(),
+                                "м" | "m" | "мужской"
+                            );
+                            MatchKey::of(&row.full_name) == MatchKey::of(&entry.full_name)
+                                && born == entry.birth_date
+                                && male == (entry.sex == Sex::Male)
+                        })
+                });
+            SignupRow {
+                row_no: entry.id.0 as u32,
+                programmes_specified: true,
+                full_name: entry.full_name.clone(),
+                birth_date: entry
+                    .birth_date
+                    .map(|date| format!("{:02}.{:02}.{:04}", date.day, date.month, date.year))
+                    .unwrap_or_default(),
+                sex: if entry.sex == Sex::Male { "М" } else { "Ж" }.into(),
+                sport_qual: entry.sport_rank.clone().unwrap_or_default(),
+                tech_qual: qual(entry.tech_qual),
+                tul_qual: qual(entry.tul_qual),
+                weight: entry
+                    .weight
+                    .map(|weight| format!("{}", weight.as_grams() as f64 / 1000.0))
+                    .unwrap_or_default(),
+                disciplines: entry
+                    .disciplines
+                    .iter()
+                    .map(|d| programme(*d))
+                    .collect::<Vec<_>>()
+                    .join(", "),
+                city: entry.affiliation.city.clone(),
+                region: entry.affiliation.region.clone(),
+                district: entry.affiliation.district.clone(),
+                department: entry.affiliation.department.clone(),
+                club: entry.affiliation.club.clone(),
+                coach: entry.affiliation.coach.clone(),
+                medical: document
+                    .input
+                    .mandate_by_athlete
+                    .get(&entry.id.0)
+                    .map(|row| {
+                        if row.admitted {
+                            "Допущен"
+                        } else {
+                            "Не допущен"
+                        }
+                        .into()
+                    })
+                    .unwrap_or_else(|| original.map(|row| row.medical.clone()).unwrap_or_default()),
+                legacy_team_flags: original
+                    .map(|row| row.legacy_team_flags.clone())
+                    .unwrap_or_default(),
+            }
+        })
+        .collect();
+    if matches!(kind, WorkbookKind::Signup) {
+        return Ok(vec![WorkbookImport::Signup(rows)]);
+    }
+    let mut regions: BTreeMap<String, Vec<champ_core::LdjRow>> = BTreeMap::new();
+    for (row, entry) in rows.into_iter().zip(&entries) {
+        regions
+            .entry(row.region)
+            .or_default()
+            .push(champ_core::LdjRow {
+                row_no: row.row_no,
+                document: match &entry.document {
+                    Some(champ_core::AthleteDocument::Numbered(number)) => number.clone(),
+                    Some(champ_core::AthleteDocument::Pending) => "на оформлении".into(),
+                    None => String::new(),
+                },
+                full_name: row.full_name,
+                sex: row.sex,
+                birth_date: row.birth_date,
+                sport_qual: row.sport_qual,
+                tech_qual: row.tech_qual,
+                weight: row.weight,
+                disciplines: entry.disciplines.iter().map(|d| (*d, true)).collect(),
+                department: row.department,
+                club: row.club,
+                coach: row.coach,
+            });
+    }
+    let mut files = Vec::new();
+    for (region, rows) in regions {
+        for (part, chunk) in rows.chunks(champ_core::LDJ_MAX_ROWS_PER_FILE).enumerate() {
+            let rows = chunk
+                .iter()
+                .enumerate()
+                .map(|(index, row)| {
+                    let mut row = row.clone();
+                    row.row_no = index as u32 + 1;
+                    row
+                })
+                .collect();
+            files.push(WorkbookImport::Ldj(champ_core::LdjFile {
+                id: champ_core::LdjFileId(files.len() as i64 + 1),
+                source_name: format!("ЛДЖ {region} — {}", part + 1),
+                region: region.clone(),
+                rows,
+            }));
+        }
+    }
+    Ok(files)
+}
+
+pub fn load(path: &Path) -> Result<SecretaryDocument, String> {
+    let connection =
+        rusqlite::Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .map_err(report_failure)?;
+    read_document(&connection)
+}
+
+fn read_document(connection: &rusqlite::Connection) -> Result<SecretaryDocument, String> {
+    let supported: bool = connection.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'secretary_document')",
+        [], |row| row.get(0),
+    ).map_err(report_failure)?;
+    if !supported {
+        return Err("secretary.errors.legacyFormat".into());
+    }
+    let json: String = connection
+        .query_row(
+            "SELECT json FROM secretary_document WHERE id = 1",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(report_failure)?;
+    let (input, preview) = serde_json::from_str(&json).map_err(report_failure)?;
+    Ok(SecretaryDocument { input, preview })
+}
+
+fn write_document(
+    connection: &rusqlite::Connection,
+    input: &SecretaryInput,
+    preview: &SecretaryPreview,
+) -> Result<(), String> {
+    let encoded = serde_json::to_string(&(input, preview)).map_err(report_failure)?;
+    connection
+        .execute(
+            "INSERT OR REPLACE INTO secretary_document VALUES (1, ?1)",
+            [encoded],
+        )
+        .map_err(report_failure)?;
+    Ok(())
+}
+
+pub fn save_plan(path: &Path, plan: SecretaryPlan) -> Result<SecretaryDocument, String> {
+    let mut connection =
+        rusqlite::Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)
+            .map_err(report_failure)?;
+    connection
+        .pragma_update(None, "foreign_keys", true)
+        .map_err(report_failure)?;
+    let transaction = connection
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .map_err(report_failure)?;
+    let mut document = read_document(&transaction)?;
+    let existing = &document.input;
+    let changed = existing.mat_by_division != plan.mat_by_division
+        || existing.order_by_division != plan.order_by_division
+        || existing.reporting_by_division != plan.reporting_by_division;
+    let previous: BTreeMap<_, _> = document
+        .preview
+        .divisions
+        .iter()
+        .map(|division| {
+            (
+                division.id.clone(),
+                (division.mat, division.order, division.reporting),
+            )
+        })
+        .collect();
+    document.input.mat_by_division = plan.mat_by_division;
+    document.input.order_by_division = plan.order_by_division;
+    document.input.reporting_by_division = plan.reporting_by_division;
+    document.input.day_plan = plan.day_plan;
+    validate_plan(&document.input)?;
+    for division in &mut document.preview.divisions {
+        if let Some(&reporting) = document.input.reporting_by_division.get(&division.id) {
+            division.reporting = reporting;
+        }
+        division.mat = document
+            .input
+            .mat_by_division
+            .get(&division.id)
+            .copied()
+            .unwrap_or(1);
+    }
+    document.preview.divisions.sort_by_key(|division| {
+        document
+            .input
+            .order_by_division
+            .get(&division.id)
+            .copied()
+            .unwrap_or(division.order)
+    });
+    if changed {
+        for (index, division) in document.preview.divisions.iter_mut().enumerate() {
+            division.order = index as u32 + 1;
+            if previous.get(&division.id)
+                == Some(&(division.mat, division.order, division.reporting))
+            {
+                continue;
+            }
+            let category: i64 = division.id.parse().map_err(report_failure)?;
+            let started: bool = transaction
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM division d WHERE d.source_category_id = ?1 AND (
+                 EXISTS(SELECT 1 FROM mat_state s WHERE s.division_id = d.id) OR
+                 EXISTS(SELECT 1 FROM mat_outbox o WHERE o.division_id = d.id)))",
+                    [category],
+                    |row| row.get(0),
+                )
+                .map_err(report_failure)?;
+            if started {
+                return Err("secretary.errors.alreadyStarted".into());
+            }
+            upsert_mat(&transaction, division.mat)?;
+            transaction
+                .execute(
+                    "UPDATE division SET mat_id = ?1, seq = ?2, reporting = ?4 WHERE source_category_id = ?3",
+                    (
+                        division.mat,
+                        division.order,
+                        category,
+                        if division.reporting { "reporting" } else { "non_reporting" },
+                    ),
+                )
+                .map_err(report_failure)?;
+        }
+    }
+    write_document(&transaction, &document.input, &document.preview)?;
+    transaction.commit().map_err(report_failure)?;
+    Ok(document)
+}
+
+fn upsert_mat(connection: &rusqlite::Connection, mat: u8) -> Result<(), String> {
+    connection
+        .execute(
+            "INSERT OR IGNORE INTO mat (id, name, seq) VALUES (?1, ?2, ?1)",
+            (mat, format!("Ковёр {mat}")),
+        )
+        .map_err(report_failure)?;
+    Ok(())
+}
+
+pub fn mandate(source: &Path, target: &Path, rows: &str) -> Result<SecretaryDocument, String> {
+    let mut document = load(source)?;
+    let store = Store::open(source).map_err(report_failure)?;
+    let mat_state = store.load_mat_state().map_err(report_failure)?;
+    if mat_state.as_ref().is_some_and(|state| state.on_board) {
+        return Err("secretary.errors.boutOnBoard".into());
+    }
+    let started = mat_state.is_some() || !store.load_outbox().map_err(report_failure)?.is_empty();
+    let mut entries = store.load_entries().map_err(report_failure)?;
+    if rows.len() > 160_000 {
+        return Err("secretary.errors.tooLong".into());
+    }
+    let known: BTreeSet<_> = document
+        .preview
+        .athletes
+        .iter()
+        .map(|athlete| athlete.id)
+        .collect();
+    let mut touched = BTreeSet::new();
+    for (index, row) in rows
+        .lines()
+        .enumerate()
+        .filter(|(_, row)| !row.trim().is_empty())
+    {
+        let error = |key| format!("secretary.errors.{key}:{}", index + 1);
+        let fields: Vec<_> = row.split('\t').map(str::trim).collect();
+        if !(3..=7).contains(&fields.len()) {
+            return Err(error("rowColumns"));
+        }
+        let (id, weight, admitted) = (fields[0], fields[1], fields[2]);
+        let id = id
+            .parse::<i64>()
+            .ok()
+            .filter(|id| known.contains(id) && touched.insert(*id))
+            .ok_or_else(|| error("rowAthlete"))?;
+        let weight_grams = if weight.is_empty() {
+            document
+                .input
+                .mandate_by_athlete
+                .get(&id)
+                .and_then(|row| row.weight_grams)
+        } else {
+            Some(
+                parse_weight(weight)
+                    .ok_or_else(|| error("rowWeight"))?
+                    .as_grams(),
+            )
+        };
+        let admitted = match admitted.to_lowercase().as_str() {
+            "yes" | "да" | "1" => true,
+            "no" | "нет" | "0" => false,
+            _ => return Err(error("rowAdmission")),
+        };
+        let previous = document.input.mandate_by_athlete.get(&id);
+        let qualification = match fields.get(3).copied().filter(|value| !value.is_empty()) {
+            Some(value) => Some(parse_qualification(value).ok_or_else(|| error("rowQual"))?),
+            None => previous.and_then(|row| row.qualification),
+        };
+        let document_note = fields
+            .get(4)
+            .copied()
+            .filter(|value| !value.is_empty())
+            .map(str::to_owned)
+            .or_else(|| previous.and_then(|row| row.document_note.clone()));
+        if document_note
+            .as_ref()
+            .is_some_and(|note| note.chars().count() > 500)
+        {
+            return Err(error("rowRequired"));
+        }
+        let source = fields.get(5).copied().unwrap_or("mandate");
+        if !matches!(source, "mandate" | "email") {
+            return Err(error("rowRequired"));
+        }
+        let paid =
+            match fields
+                .get(6)
+                .copied()
+                .unwrap_or(if source == "mandate" { "yes" } else { "no" })
+            {
+                "yes" => true,
+                "no" => false,
+                _ => return Err(error("rowRequired")),
+            };
+        let athlete = document
+            .preview
+            .athletes
+            .iter_mut()
+            .find(|athlete| athlete.id == id)
+            .ok_or(FAILED)?;
+        let values = |athlete: &SecretaryAthlete| {
+            vec![
+                format!("{}", athlete.weight_grams as f64 / 1000.0),
+                if athlete.admitted {
+                    "yes".into()
+                } else {
+                    "no".into()
+                },
+                athlete.qualification.clone().unwrap_or_default(),
+                athlete.document_note.clone().unwrap_or_default(),
+            ]
+        };
+        let before = values(athlete);
+        if let Some(weight) = weight_grams {
+            athlete.weight_grams = weight;
+        }
+        athlete.admitted = admitted;
+        if let Some(qual) = qualification {
+            athlete.qualification = Some(match qual.kind() {
+                champ_core::QualKind::Gup(n) => format!("{n} гуп"),
+                champ_core::QualKind::Dan(n) => format!("{n} дан"),
+            });
+        }
+        athlete.document_note = document_note.clone();
+        let after = values(athlete);
+        if before != after {
+            document.input.correction_log.push(SecretaryCorrection {
+                fields: vec![],
+                athlete_id: id,
+                name: athlete.name.clone(),
+                at: std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_err(report_failure)?
+                    .as_secs(),
+                source: source.into(),
+                paid,
+                check_category: started && before[..3] != after[..3],
+                before,
+                after,
+            });
+        }
+        if let Some(entry) = entries.iter_mut().find(|entry| entry.id.0 == id) {
+            if let Some(weight) = weight_grams {
+                entry.weight = Some(Weight::grams(weight));
+                entry.weight_text = format!("{}.{:03}", weight / 1000, weight % 1000);
+            }
+            if let Some(qual) = qualification {
+                entry.tech_qual = Some(qual);
+            }
+        }
+        document.input.mandate_by_athlete.insert(
+            id,
+            MandateRow {
+                weight_grams,
+                admitted,
+                qualification,
+                document_note,
+            },
+        );
+    }
+    if touched.is_empty() {
+        return Err("secretary.errors.noEntries".into());
+    }
+    if started {
+        crate::commands::copy_tournament(source, target)?;
+        let update = || -> Result<(), String> {
+            let mut connection = rusqlite::Connection::open(target).map_err(report_failure)?;
+            let transaction = connection.transaction().map_err(report_failure)?;
+            for entry in entries.iter().filter(|entry| touched.contains(&entry.id.0)) {
+                transaction
+                    .execute(
+                        "UPDATE athlete_entry SET weight_g = ?1, tech_qual = ?2, weight_text = ?4 WHERE id = ?3",
+                        (
+                            entry.weight.map(Weight::as_grams),
+                            entry.tech_qual.map(Qualification::index),
+                            entry.id.0,
+                            &entry.weight_text,
+                        ),
+                    )
+                    .map_err(report_failure)?;
+            }
+            write_document(&transaction, &document.input, &document.preview)?;
+            transaction.commit().map_err(report_failure)
+        };
+        if let Err(error) = update() {
+            let _ = fs::remove_file(target);
+            return Err(error);
+        }
+    } else {
+        document.preview = prepare(target, document.input.clone())?;
+    }
+    Ok(document)
+}
+
+/// Write only to a new file. The caller publishes the path after preparation succeeds.
+pub fn prepare(path: &Path, input: SecretaryInput) -> Result<SecretaryPreview, String> {
+    let draft = draft(input.clone())?;
+    if !draft.preview.unassigned.is_empty() {
+        return Err("secretary.errors.unassigned".into());
+    }
+    OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)
+        .map_err(|error| {
+            if error.kind() == ErrorKind::AlreadyExists {
+                "secretary.errors.exists".to_owned()
+            } else {
+                report_failure(error)
+            }
+        })?;
+    if let Err(error) = save(path, &input, &draft) {
+        if let Err(cleanup) = fs::remove_file(path) {
+            tracing::warn!(%cleanup, "could not remove an incomplete secretary demonstration file");
+        }
+        return Err(error);
+    }
+    Ok(draft.preview)
+}
+
+fn save(path: &Path, input: &SecretaryInput, draft: &Draft) -> Result<(), String> {
+    let mut store = Store::open(path).map_err(report_failure)?;
+    store.save_scheme(&draft.scheme).map_err(report_failure)?;
+    store
+        .save_settings(&draft.settings)
+        .map_err(report_failure)?;
+    store
+        .save_delegations(&draft.delegations)
+        .map_err(report_failure)?;
+    store.save_entries(&draft.entries).map_err(report_failure)?;
+    store.save_teams(&draft.teams).map_err(report_failure)?;
+    store
+        .save_ldj_files(&draft.ldj_files)
+        .map_err(report_failure)?;
+    let mats: BTreeSet<_> = draft
+        .preview
+        .divisions
+        .iter()
+        .map(|division| division.mat)
+        .collect();
+    let mats: Vec<_> = mats
+        .into_iter()
+        .map(|num| Mat {
+            id: MatId(i64::from(num)),
+            name: format!("Ковёр {num}"),
+            seq: u32::from(num),
+        })
+        .collect();
+    store.save_mats(&mats).map_err(report_failure)?;
+    for (division, bracket, scored) in &draft.drawn {
+        store
+            .save_division(division, bracket.as_ref(), scored.as_ref())
+            .map_err(report_failure)?;
+    }
+    drop(store);
+
+    // `Division` omits the persisted assignment, so the store leaves it untouched on result edits.
+    let mut connection = rusqlite::Connection::open(path).map_err(report_failure)?;
+    connection
+        .pragma_update(None, "foreign_keys", true)
+        .map_err(report_failure)?;
+    let transaction = connection.transaction().map_err(report_failure)?;
+    transaction.execute(
+        "CREATE TABLE secretary_document (id INTEGER PRIMARY KEY CHECK (id = 1), json TEXT NOT NULL)",
+        [],
+    ).map_err(report_failure)?;
+    write_document(&transaction, input, &draft.preview)?;
+    for ((division, _, _), projected) in draft.drawn.iter().zip(&draft.preview.divisions) {
+        transaction
+            .execute(
+                "UPDATE division SET mat_id = ?1 WHERE id = ?2",
+                (projected.mat, division.id.0),
+            )
+            .map_err(report_failure)?;
+    }
+    transaction.commit().map_err(report_failure)
+}
+
+fn draft(input: SecretaryInput) -> Result<Draft, String> {
+    let name = input.name.trim();
+    if name.is_empty() {
+        return Err("secretary.errors.missingName".into());
+    }
+    if name.chars().count() > 160 || input.signups.len() > 160_000 {
+        return Err("secretary.errors.tooLong".into());
+    }
+    validate_plan(&input)?;
+    let date = input.date.unwrap_or(DEMO_DATE);
+    if let Some(end) = input.end_date {
+        Date::new(end.year, end.month, end.day)
+            .filter(|_| (1900..=2200).contains(&end.year))
+            .ok_or("secretary.errors.invalidDate")?;
+    }
+    Date::new(date.year, date.month, date.day)
+        .filter(|_| (1900..=2200).contains(&date.year))
+        .ok_or("secretary.errors.invalidDate")?;
+    let (mut delegations, mut entries) = parse_signups(&input.signups, date.year)?;
+    let disciplines = match input.discipline {
+        SecretaryDiscipline::Sparring => BTreeSet::from([SPARRING]),
+        SecretaryDiscipline::Tul => BTreeSet::from([Discipline::Tul]),
+        SecretaryDiscipline::Both => BTreeSet::from([Discipline::Tul, SPARRING]),
+        SecretaryDiscipline::Scored => BTreeSet::from([Discipline::SpecialTechnique]),
+    };
+    for entry in &mut entries {
+        entry.disciplines = disciplines.clone();
+    }
+    let mut ldj_files = input.ldj_files.clone();
+    for (index, file) in ldj_files.iter_mut().enumerate() {
+        file.id = champ_core::LdjFileId(index as i64 + 1);
+    }
+    import_workbooks(
+        &input.signup_rows,
+        &ldj_files,
+        &disciplines,
+        &mut delegations,
+        &mut entries,
+    )?;
+    let regular_entry_count = entries.len();
+    import_workbooks(
+        &input.late_signup_rows,
+        &[],
+        &disciplines,
+        &mut delegations,
+        &mut entries,
+    )?;
+    if entries.is_empty() {
+        return Err("secretary.errors.noEntries".into());
+    }
+    if entries.len() > MAX_SIGNUPS {
+        return Err("secretary.errors.tooLong".into());
+    }
+    for entry in &mut entries {
+        if let Some(corrected) = input.entry_overrides.get(&entry.id.0) {
+            *entry = corrected.clone();
+        }
+    }
+    let athletes = entries
+        .iter_mut()
+        .map(|entry| {
+            let update = input.mandate_by_athlete.get(&entry.id.0);
+            if update.is_some_and(|row| !row.admitted) {
+                entry.disciplines.clear();
+            }
+            if let Some(grams) = update.and_then(|row| row.weight_grams) {
+                entry.weight = Some(Weight::grams(grams));
+                entry.weight_text = format!("{}.{:03}", grams / 1000, grams % 1000);
+            }
+            if let Some(qualification) = update.and_then(|row| row.qualification) {
+                entry.tech_qual = Some(qualification);
+            }
+            SecretaryAthlete {
+                id: entry.id.0,
+                name: entry.full_name.clone(),
+                club: entry.affiliation.club.clone(),
+                region: entry.affiliation.region.clone(),
+                coach: entry.affiliation.coach.clone(),
+                applicant: entry.affiliation.department.clone(),
+                weight_grams: entry.weight.map_or(0, Weight::as_grams),
+                admitted: update.is_none_or(|row| row.admitted),
+                qualification: entry.tech_qual.map(|qual| match qual.kind() {
+                    champ_core::QualKind::Gup(number) => format!("{number} гуп"),
+                    champ_core::QualKind::Dan(number) => format!("{number} дан"),
+                }),
+                document_note: update.and_then(|row| row.document_note.clone()),
+            }
+        })
+        .collect();
+    let teams = register_teams(
+        &input.teams,
+        &entries,
+        date,
+        &input.mandate_by_athlete,
+        input.world_cup_teams,
+        input.age_rule,
+    )?;
+    let mut scheme = if input.category_rules.trim().is_empty() {
+        match input.legacy_scheme_id {
+            Some(id) => custom_categories::legacy_scheme(id)?,
+            None => demo_scheme(&entries),
+        }
+    } else {
+        custom_scheme(&input.category_rules)?
+    };
+    let settings = TournamentSettings {
+        name: name.to_owned(),
+        start_date: date,
+        end_date: input.end_date.unwrap_or(date),
+        scheme_id: scheme.id,
+        separation: input.separation.unwrap_or(SeparationLevel::Club),
+        draw_mode: input.draw_mode.unwrap_or(champ_core::DrawMode::Spread),
+        age_rule: input.age_rule,
+        tied_third: input
+            .tied_third
+            .unwrap_or(champ_core::TiedThird::ShareTwoBronzes),
+        ..TournamentSettings::default()
+    };
+    settings
+        .validate()
+        .map_err(|_| "secretary.errors.invalidDate")?;
+    let late_participants: BTreeSet<_> = entries.iter().skip(regular_entry_count).map(|entry| Participant::Athlete(entry.id)).filter(|participant| input.bracket_edits.iter().any(|edit| matches!(edit, BracketEdit::Add { participant: added, .. } if added == participant))).collect();
+    let groupable_entries: Vec<_> = entries
+        .iter()
+        .filter(|entry| !late_participants.contains(&Participant::Athlete(entry.id)))
+        .cloned()
+        .collect();
+    let mut grouping = assign(
+        &GroupingInput {
+            settings: &settings,
+            scheme: &scheme,
+            entries: &groupable_entries,
+            teams: &teams,
+        },
+        1,
+        1,
+    );
+
+    for division in &mut grouping.divisions {
+        division
+            .entrants
+            .retain(|entry| !late_participants.contains(&entry.participant));
+    }
+    grouping
+        .divisions
+        .retain(|division| !division.entrants.is_empty());
+    grouping
+        .unassigned
+        .retain(|entry| !late_participants.contains(&entry.participant));
+    crate::secretary_groups::apply_groups(&mut grouping, &mut scheme, &input.group_edits)?;
+    let keys: BTreeMap<_, _> = entries
+        .iter()
+        .map(|entry| {
+            (
+                Participant::Athlete(entry.id),
+                separation_key(&entry.affiliation, settings.separation),
+            )
+        })
+        .chain(teams.iter().map(|team| {
+            (
+                Participant::Team(team.id),
+                separation_key(&team.affiliation, settings.separation),
+            )
+        }))
+        .collect();
+    let names: BTreeMap<_, _> = entries
+        .iter()
+        .map(|entry| (Participant::Athlete(entry.id), entry.full_name.as_str()))
+        .chain(
+            teams
+                .iter()
+                .map(|team| (Participant::Team(team.id), team.name.as_str())),
+        )
+        .collect();
+    let unassigned = grouping
+        .unassigned
+        .iter()
+        .map(|item| SecretaryUnassigned {
+            participant: item.participant,
+            name: names
+                .get(&item.participant)
+                .copied()
+                .unwrap_or("—")
+                .to_owned(),
+            reason: unassigned_reason(&item.reason),
+        })
+        .collect();
+    let mut next_entry = grouping
+        .divisions
+        .iter()
+        .flat_map(|d| &d.entrants)
+        .map(|e| e.id.0)
+        .max()
+        .unwrap_or(0)
+        + 1;
+    let mut drawn = Vec::with_capacity(grouping.divisions.len());
+    let mut divisions = Vec::with_capacity(grouping.divisions.len());
+    let mut grouped = grouping.divisions;
+    grouped.sort_by_key(|division| {
+        let order = division
+            .source_category
+            .and_then(|category| input.order_by_division.get(&category.0.to_string()));
+        (order.copied().unwrap_or(u32::MAX), division.seq)
+    });
+    for (index, mut division) in grouped.into_iter().enumerate() {
+        division.seq = index as u32 + 1;
+        let category = division.source_category.ok_or(FAILED)?;
+        let id = category.0.to_string();
+        if let Some(&reporting) = input.reporting_by_division.get(&id) {
+            division.reporting = if reporting {
+                Reporting::Reporting
+            } else {
+                Reporting::NonReporting
+            };
+        }
+        let black_belt = division
+            .qual
+            .and_then(|qual| qual.from)
+            .is_some_and(|qual| Qualification::dan(1).is_some_and(|first_dan| qual >= first_dan));
+        let mat = input.mat_by_division.get(&id).copied().unwrap_or(1);
+        let name = division_name(&division, &scheme, category)?;
+        let entrants: Vec<_> = division
+            .entrants
+            .iter()
+            .map(|entrant| DrawEntrant {
+                id: entrant.id,
+                key: keys.get(&entrant.participant).cloned().flatten(),
+                seed: None,
+            })
+            .collect();
+        if let Some(format) = division.scored_format.clone() {
+            let ids: Vec<_> = entrants.iter().map(|entry| entry.id).collect();
+            let list =
+                champ_core::ScoredList::new(format, settings.tied_third, &ids, category.0 as u64);
+            divisions.push(SecretaryDivision {
+                can_register: division.mode == Mode::Individual,
+                third_place_match: division.third_place_match,
+                late_entries: vec![],
+                entrants: group_entrants(&division, &names),
+                id,
+                name,
+                athlete_count: ids.len(),
+                bout_count: 0,
+                mat,
+                order: division.seq,
+                discipline: SecretaryDiscipline::Scored,
+                matches: vec![],
+                reporting: division.reporting == Reporting::Reporting,
+                black_belt,
+                performance_count: ids.len(),
+            });
+            drawn.push((division, None, Some(list)));
+            continue;
+        }
+        let mut draw = draw_division(
+            &division,
+            &entrants,
+            settings.draw_mode,
+            category.0 as u64,
+            None,
+        )
+        .map_err(report_failure)?;
+        let draw_numbers: BTreeMap<_, _> = draw.numbers.into_iter().collect();
+        for entrant in &mut division.entrants {
+            entrant.draw_number = draw_numbers.get(&entrant.id).copied();
+        }
+        let allowed: Vec<_> = names
+            .keys()
+            .copied()
+            .filter(|participant| match participant {
+                Participant::Athlete(_) => division.mode == Mode::Individual,
+                Participant::Team(_) => division.mode != Mode::Individual,
+            })
+            .collect();
+        crate::secretary_groups::apply_bracket(
+            &mut division,
+            &mut draw.bracket,
+            &input.bracket_edits,
+            &allowed,
+            &mut next_entry,
+            false,
+        )?;
+        let athlete_count = division.entrants.len();
+        let entrant_names: BTreeMap<_, _> = division
+            .entrants
+            .iter()
+            .filter_map(|entry| names.get(&entry.participant).map(|name| (entry.id, *name)))
+            .collect();
+        let mut matches: Vec<_> = draw
+            .bracket
+            .bouts
+            .iter()
+            .filter_map(|(&key, bout)| {
+                let champ_core::BoutKey::Main { round, .. } = key else {
+                    return None;
+                };
+                let (red, blue) = draw.bracket.bout_entrants(key).ok()?;
+                let name = |entrant| entrant_names.get(&entrant).map(|name| (*name).to_owned());
+                Some(SecretaryMatch {
+                    number: bout.number,
+                    round,
+                    red: red.and_then(name),
+                    blue: blue.and_then(name),
+                })
+            })
+            .collect();
+        matches.sort_by_key(|bout| bout.number);
+        divisions.push(SecretaryDivision {
+            can_register: division.mode == Mode::Individual,
+            third_place_match: division.third_place_match,
+            late_entries: vec![],
+            entrants: group_entrants(&division, &names),
+            id,
+            name,
+            athlete_count,
+            bout_count: athlete_count.saturating_sub(1)
+                + usize::from(draw.bracket.third_place.is_some()),
+            mat,
+            order: division.seq,
+            discipline: if division.discipline == Discipline::Tul {
+                SecretaryDiscipline::Tul
+            } else {
+                SecretaryDiscipline::Sparring
+            },
+            matches,
+            reporting: division.reporting == Reporting::Reporting,
+            black_belt,
+            performance_count: 0,
+        });
+        drawn.push((division, Some(draw.bracket), None));
+    }
+    for displayed in &mut divisions {
+        let division = &drawn
+            .iter()
+            .find(|(d, _, _)| crate::secretary_groups::key(d) == displayed.id)
+            .ok_or(FAILED)?
+            .0;
+        displayed.late_entries = late_entries(division, &drawn, &entries, &teams, &input, &names);
+    }
+    let mut seen = BTreeSet::new();
+    for (division, _, _) in &drawn {
+        for entry in &division.entrants {
+            if !seen.insert((division.mode, division.discipline, entry.participant)) {
+                return Err("secretary.errors.groupEdit".into());
+            }
+        }
+    }
+    if input.bracket_edits.iter().any(|edit| {
+        !drawn
+            .iter()
+            .any(|(d, _, _)| crate::secretary_groups::key(d) == edit.group())
+    }) {
+        return Err("secretary.errors.groupEdit".into());
+    }
+    let pair_warnings = input
+        .pair_quota
+        .map(|rule| {
+            regional_pair_warnings(&teams, drawn.iter().map(|(division, _, _)| division), rule)
+        })
+        .unwrap_or_default();
+    let preview = SecretaryPreview {
+        pair_warnings,
+        unassigned,
+        team_warnings: if input.regional_team_quota {
+            regional_team_warnings(&teams)
+        } else {
+            vec![]
+        },
+        athlete_count: entries.len(),
+        club_count: delegations.len(),
+        division_count: divisions.len(),
+        bout_count: divisions.iter().map(|division| division.bout_count).sum(),
+        divisions,
+        athletes,
+    };
+    Ok(Draft {
+        settings,
+        scheme,
+        delegations,
+        entries,
+        ldj_files,
+        teams,
+        drawn,
+        preview,
+    })
+}
+
+fn validate_plan(input: &SecretaryInput) -> Result<(), String> {
+    if input
+        .mat_by_division
+        .values()
+        .any(|&mat| !(1..=MAX_MATS).contains(&mat))
+    {
+        return Err("secretary.errors.invalidMat".into());
+    }
+    if let Some(plan) = &input.day_plan {
+        let minutes = |value: &str| {
+            let (hour, minute) = value.split_once(':')?;
+            let (hour, minute) = (hour.parse::<u16>().ok()?, minute.parse::<u16>().ok()?);
+            (hour < 24 && minute < 60).then_some(hour * 60 + minute)
+        };
+        let duration = minutes(&plan.start)
+            .zip(minutes(&plan.end))
+            .and_then(|(start, end)| end.checked_sub(start));
+        if duration.is_none_or(|duration| duration == 0)
+            || plan.minutes_per_bout == 0
+            || plan.minutes_per_tul == 0
+        {
+            return Err("secretary.errors.invalidPlan".into());
+        }
+    }
+    Ok(())
+}
+
+fn parse_signups(
+    signups: &str,
+    event_year: i32,
+) -> Result<(Vec<Delegation>, Vec<AthleteEntry>), String> {
+    let mut club_ids = BTreeMap::new();
+    let mut delegations = Vec::new();
+    let mut entries = Vec::new();
+    let mut seen = BTreeSet::new();
+    for (index, row) in signups.trim_start_matches('\u{feff}').lines().enumerate() {
+        if row.trim().is_empty() {
+            continue;
+        }
+        let fields: Vec<_> = row.split('\t').map(str::trim).collect();
+        if entries.is_empty()
+            && matches!(
+                fields.as_slice(),
+                ["Имя", "Клуб", "Год рождения", "Пол", "Вес, кг"]
+                    | ["Name", "Club", "Birth year", "Sex", "Weight, kg"]
+            )
+        {
+            continue;
+        }
+        let row_error = |key| format!("secretary.errors.{key}:{}", index + 1);
+        let [name, club, year, sex, weight] = fields.as_slice() else {
+            return Err(row_error("rowColumns"));
+        };
+        if name.is_empty()
+            || club.is_empty()
+            || name.chars().count() > 160
+            || club.chars().count() > 160
+        {
+            return Err(row_error("rowRequired"));
+        }
+        if entries.len() >= MAX_SIGNUPS {
+            return Err("secretary.errors.tooLong".into());
+        }
+        let year: i32 = year.parse().map_err(|_| row_error("rowYear"))?;
+        if !(event_year - 120..=event_year).contains(&year) {
+            return Err(row_error("rowYear"));
+        }
+        let sex = match sex.to_lowercase().as_str() {
+            "м" | "m" => Sex::Male,
+            "ж" | "f" => Sex::Female,
+            _ => return Err(row_error("rowSex")),
+        };
+        let measured = parse_weight(weight).ok_or_else(|| row_error("rowWeight"))?;
+        let full_name = tidy_name(name);
+        if !seen.insert((MatchKey::of(&full_name), year, sex)) {
+            return Err(row_error("duplicateEntry"));
+        }
+        let delegation_id = *club_ids.entry(MatchKey::of(club)).or_insert_with(|| {
+            let id = DelegationId(delegations.len() as i64 + 1);
+            delegations.push(Delegation {
+                id,
+                name: (*club).to_owned(),
+                affiliation: Affiliation {
+                    club: (*club).to_owned(),
+                    ..Affiliation::default()
+                },
+            });
+            id
+        });
+        entries.push(AthleteEntry {
+            id: EntryId(entries.len() as i64 + 1),
+            delegation_id,
+            full_name,
+            sex,
+            birth_date: Date::new(year, 1, 1),
+            sport_rank: None,
+            tech_qual: Qualification::gup(4),
+            tul_qual: None,
+            weight: Some(measured),
+            weight_text: (*weight).to_owned(),
+            affiliation: Affiliation {
+                club: (*club).to_owned(),
+                ..Affiliation::default()
+            },
+            is_judge: false,
+            document: None,
+            source_file: None,
+            disciplines: BTreeSet::from([SPARRING]),
+        });
+    }
+    Ok((delegations, entries))
+}
+
+fn import_workbooks(
+    signups: &[SignupRow],
+    files: &[champ_core::LdjFile],
+    defaults: &BTreeSet<Discipline>,
+    delegations: &mut Vec<Delegation>,
+    entries: &mut Vec<AthleteEntry>,
+) -> Result<(), String> {
+    let add_delegation =
+        |delegations: &mut Vec<Delegation>, label: &str, affiliation: Affiliation| {
+            if let Some(item) = delegations.iter().find(|item| item.name == label) {
+                return item.id;
+            }
+            let id = DelegationId(delegations.len() as i64 + 1);
+            delegations.push(Delegation {
+                id,
+                name: label.to_owned(),
+                affiliation,
+            });
+            id
+        };
+    for row in signups {
+        let error = |key| format!("secretary.errors.{key}:{}", row.row_no);
+        let full_name = tidy_name(&row.full_name);
+        if full_name.is_empty() {
+            return Err(error("rowRequired"));
+        }
+        let date = champ_core::parse_ldj_date(&row.birth_date)
+            .or_else(|| {
+                let (year, rest) = row.birth_date.split_once('-')?;
+                let (month, day) = rest.split_once('-')?;
+                Date::new(year.parse().ok()?, month.parse().ok()?, day.parse().ok()?)
+            })
+            .ok_or_else(|| error("rowYear"))?;
+        let sex = match row.sex.trim().to_lowercase().as_str() {
+            "м" | "m" | "мужской" => Sex::Male,
+            "ж" | "f" | "женский" => Sex::Female,
+            _ => return Err(error("rowSex")),
+        };
+        let qual = parse_qualification(&row.tech_qual).ok_or_else(|| error("rowQual"))?;
+        let tul_qual = if row.tul_qual.trim().is_empty() {
+            None
+        } else {
+            Some(parse_qualification(&row.tul_qual).ok_or_else(|| error("rowQual"))?)
+        };
+        let programmes = if row.disciplines.trim().is_empty()
+            && (row.programmes_specified || !row.legacy_team_flags.is_empty())
+        {
+            BTreeSet::new()
+        } else if row.disciplines.trim().is_empty() {
+            defaults.clone()
+        } else {
+            row.disciplines
+                .split(',')
+                .map(|name| discipline_named(name.trim()).ok_or_else(|| error("rowDiscipline")))
+                .collect::<Result<BTreeSet<_>, _>>()?
+        };
+        let weight = if row.weight.trim().is_empty()
+            && !programmes
+                .iter()
+                .any(|discipline| matches!(discipline, Discipline::Sparring(_)))
+        {
+            None
+        } else {
+            Some(parse_weight(row.weight.trim()).ok_or_else(|| error("rowWeight"))?)
+        };
+        let affiliation = Affiliation {
+            district: row.district.clone(),
+            region: row.region.clone(),
+            department: row.department.clone(),
+            club: row.club.clone(),
+            city: row.city.clone(),
+            coach: row.coach.clone(),
+        };
+        let label = if row.club.is_empty() {
+            &row.region
+        } else {
+            &row.club
+        };
+        let delegation_id = add_delegation(delegations, label, affiliation.clone());
+        entries.push(AthleteEntry {
+            id: EntryId(entries.len() as i64 + 1),
+            delegation_id,
+            full_name,
+            sex,
+            birth_date: Some(date),
+            sport_rank: Some(row.sport_qual.clone()).filter(|text| !text.is_empty()),
+            tech_qual: Some(qual),
+            tul_qual,
+            weight,
+            weight_text: row.weight.clone(),
+            affiliation,
+            is_judge: false,
+            document: None,
+            source_file: None,
+            disciplines: programmes,
+        });
+    }
+    let file_delegations = files
+        .iter()
+        .map(|file| {
+            let id = add_delegation(
+                delegations,
+                &file.region,
+                Affiliation {
+                    region: file.region.clone(),
+                    ..Affiliation::default()
+                },
+            );
+            (file.region.clone(), id)
+        })
+        .collect();
+    let (imported, issues) =
+        champ_core::ldj_to_entries(files, entries.len() as i64 + 1, &file_delegations);
+    if let Some(issue) = issues.first() {
+        return Err(issue.row.map_or_else(
+            || "secretary.errors.invalidLdj".to_owned(),
+            |row| format!("secretary.errors.invalidLdj:{row}"),
+        ));
+    }
+    let identity =
+        |entry: &AthleteEntry| (MatchKey::of(&entry.full_name), entry.birth_date, entry.sex);
+    let mut identities = BTreeMap::new();
+    for (index, entry) in entries.iter().enumerate() {
+        if identities.insert(identity(entry), index).is_some() {
+            return Err("secretary.errors.duplicateAthlete".into());
+        }
+    }
+    let mut ldj_identities = BTreeSet::new();
+    for mut record in imported {
+        let key = identity(&record);
+        if !ldj_identities.insert(key.clone()) {
+            return Err("secretary.errors.duplicateAthlete".into());
+        }
+        if let Some(&index) = identities.get(&key) {
+            let athlete = &mut entries[index];
+            if matches!((athlete.tech_qual, record.tech_qual), (Some(left), Some(right)) if left != right)
+                || matches!((athlete.weight, record.weight), (Some(left), Some(right)) if left != right)
+            {
+                return Err("secretary.errors.conflictingAthlete".into());
+            }
+            athlete.document = record.document;
+            athlete.source_file = record.source_file;
+            athlete.disciplines.extend(record.disciplines);
+            athlete.tech_qual = athlete.tech_qual.or(record.tech_qual);
+            if athlete.weight.is_none() {
+                athlete.weight = record.weight;
+                athlete.weight_text = record.weight_text;
+            }
+            for (destination, source) in [
+                (&mut athlete.affiliation.region, record.affiliation.region),
+                (
+                    &mut athlete.affiliation.department,
+                    record.affiliation.department,
+                ),
+                (&mut athlete.affiliation.club, record.affiliation.club),
+                (&mut athlete.affiliation.coach, record.affiliation.coach),
+            ] {
+                if destination.is_empty() {
+                    *destination = source;
+                }
+            }
+        } else {
+            record.id = EntryId(entries.len() as i64 + 1);
+            entries.push(record);
+        }
+    }
+    Ok(())
+}
+
+fn parse_weight(text: &str) -> Option<Weight> {
+    let (whole, fraction) = text.split_once([',', '.']).unwrap_or((text, "0"));
+    if whole.is_empty()
+        || !(1..=3).contains(&fraction.len())
+        || !whole
+            .bytes()
+            .chain(fraction.bytes())
+            .all(|digit| digit.is_ascii_digit())
+    {
+        return None;
+    }
+    let kg = whole.parse::<u32>().ok()?;
+    let grams = kg
+        .checked_mul(1000)?
+        .checked_add(fraction.parse::<u32>().ok()? * 10_u32.pow(3 - fraction.len() as u32))?;
+    (1..=300_000).contains(&grams).then(|| Weight::grams(grams))
+}
+
+fn parse_qualification(text: &str) -> Option<Qualification> {
+    let text = text.to_lowercase().replace("гып", "гуп");
+    let text = text
+        .split_once(' ')
+        .map(|(number, suffix)| {
+            let roman = ["i", "ii", "iii", "iv", "v", "vi", "vii", "viii", "ix", "x"]
+                .iter()
+                .position(|roman| *roman == number);
+            roman.map_or_else(|| text.clone(), |index| format!("{} {suffix}", index + 1))
+        })
+        .unwrap_or(text);
+    champ_core::parse_tech_qual(&text)
+}
+
+fn register_teams(
+    registrations: &[SecretaryTeam],
+    entries: &[AthleteEntry],
+    date: Date,
+    mandate: &BTreeMap<i64, MandateRow>,
+    world_cup: bool,
+    age_rule: champ_core::AgeRule,
+) -> Result<Vec<champ_core::Team>, String> {
+    let invalid = "secretary.errors.invalidTeam";
+    let by_id: BTreeMap<_, _> = entries.iter().map(|entry| (entry.id.0, entry)).collect();
+    let mut registered = BTreeSet::new();
+    let mut teams = Vec::new();
+    for (index, registration) in registrations.iter().enumerate() {
+        let (mode, discipline, expected) = match registration.discipline {
+            TeamDiscipline::Sparring => (Mode::Team, SPARRING, (if world_cup { 3 } else { 5 })..=6),
+            TeamDiscipline::Tul => (Mode::Team, Discipline::Tul, 5..=6),
+            TeamDiscipline::Traditional => (Mode::Pair, Discipline::Traditional, 2..=2),
+        };
+        let name = tidy_name(&registration.name);
+        if name.is_empty()
+            || name.chars().count() > 160
+            || !expected.contains(&registration.member_ids.len())
+        {
+            return Err(invalid.into());
+        }
+        let mut athletes = Vec::with_capacity(registration.member_ids.len());
+        for id in &registration.member_ids {
+            let athlete = *by_id.get(id).ok_or(invalid)?;
+            if !registered.insert((discipline, *id)) {
+                return Err(invalid.into());
+            }
+            athletes.push(athlete);
+        }
+        if athletes
+            .iter()
+            .any(|athlete| mandate.get(&athlete.id.0).is_some_and(|row| !row.admitted))
+        {
+            continue;
+        }
+        let captain = athletes[0];
+        if mode == Mode::Team && athletes.iter().any(|athlete| athlete.sex != captain.sex) {
+            return Err(invalid.into());
+        }
+        let ages: Vec<_> = athletes
+            .iter()
+            .map(|athlete| {
+                athlete
+                    .birth_date
+                    .and_then(|born| champ_core::age_on(age_rule, born, date))
+                    .ok_or(invalid)
+            })
+            .collect::<Result<_, _>>()?;
+        let qualifications: Vec<_> = athletes
+            .iter()
+            .map(|athlete| athlete.qual_for(discipline).ok_or(invalid))
+            .collect::<Result<_, _>>()?;
+        let members = athletes
+            .into_iter()
+            .enumerate()
+            .map(|(position, athlete)| champ_core::TeamMember {
+                entry_id: athlete.id,
+                is_captain: position == 0,
+                is_reserve: position == 5,
+            })
+            .collect();
+        teams.push(champ_core::Team {
+            id: champ_core::TeamId(index as i64 + 1),
+            delegation_id: captain.delegation_id,
+            mode,
+            name,
+            sex: if mode == Mode::Pair {
+                None
+            } else {
+                Some(captain.sex)
+            },
+            age: Some(AgeRange {
+                from: *ages.iter().min().ok_or(invalid)?,
+                to: ages.iter().max().copied(),
+            }),
+            qual: Some(QualRange {
+                from: qualifications.iter().min().copied(),
+                to: qualifications.iter().max().copied(),
+            }),
+            disciplines: BTreeSet::from([discipline]),
+            members,
+            affiliation: captain.affiliation.clone(),
+        });
+    }
+    Ok(teams)
+}
+
+// ДР24 §3.1: warn about the regional limit; admission remains the secretary's decision.
+fn regional_team_warnings(teams: &[champ_core::Team]) -> Vec<TeamWarning> {
+    let mut counts = BTreeMap::new();
+    for team in teams.iter().filter(|team| team.mode == Mode::Team) {
+        for discipline in &team.disciplines {
+            let name = if *discipline == Discipline::Tul {
+                "tul"
+            } else {
+                "sparring"
+            };
+            *counts
+                .entry((tidy_name(&team.affiliation.region).to_lowercase(), name))
+                .or_insert(0usize) += 1;
+        }
+    }
+    counts
+        .into_iter()
+        .filter(|((region, _), count)| region.is_empty() || *count > 1)
+        .map(|((region, discipline), count)| TeamWarning {
+            region: teams
+                .iter()
+                .find(|team| tidy_name(&team.affiliation.region).to_lowercase() == region)
+                .map_or(region, |team| tidy_name(&team.affiliation.region)),
+            discipline: discipline.into(),
+            count,
+        })
+        .collect()
+}
+
+fn regional_pair_warnings<'a>(
+    teams: &[champ_core::Team],
+    divisions: impl Iterator<Item = &'a Division>,
+    rule: PairQuota,
+) -> Vec<PairWarning> {
+    let by_id: BTreeMap<_, _> = teams.iter().map(|team| (team.id, team)).collect();
+    let mut counts = BTreeMap::new();
+    for division in divisions.filter(|division| division.mode == Mode::Pair) {
+        let Some(age) = division.age else {
+            continue;
+        };
+        for entrant in &division.entrants {
+            let Participant::Team(id) = entrant.participant else {
+                continue;
+            };
+            let Some(team) = by_id.get(&id) else {
+                continue;
+            };
+            let region = tidy_name(&team.affiliation.region);
+            let (display, ids) = counts
+                .entry((age, MatchKey::of(&region)))
+                .or_insert_with(|| (region, BTreeSet::new()));
+            let _ = display;
+            ids.insert(id);
+        }
+    }
+    counts
+        .into_iter()
+        .filter_map(|((age, _), (region, ids))| {
+            let limit = match rule {
+                PairQuota::One => 1,
+                PairQuota::Two => 2,
+                PairQuota::RussianCup => {
+                    if age.from >= 18 {
+                        1
+                    } else {
+                        2
+                    }
+                }
+            };
+            (region.is_empty() || ids.len() > limit).then(|| PairWarning {
+                region,
+                category: age.to.map_or_else(
+                    || format!("{}+", age.from),
+                    |to| format!("{}–{to}", age.from),
+                ),
+                count: ids.len(),
+                limit,
+            })
+        })
+        .collect()
+}
+
+fn demo_scheme(entries: &[AthleteEntry]) -> CategoryScheme {
+    let mut category_id = 0;
+    let tables = weight_table_templates();
+    let scored_disciplines: BTreeSet<_> = entries
+        .iter()
+        .flat_map(|entry| entry.disciplines.iter().copied())
+        .filter(|discipline| discipline.is_scored())
+        .collect();
+    let mut age_groups: Vec<_> = tables
+        .iter()
+        .filter(|table| table.variant == SparringVariant::Standard)
+        .enumerate()
+        .map(|(index, table)| {
+            let (from, to) = match table.group {
+                WeightAgeGroup::Cadets => (12, Some(14)),
+                WeightAgeGroup::Juniors => (15, Some(17)),
+                WeightAgeGroup::Adults => (18, Some(35)),
+                WeightAgeGroup::Seniors => (36, Some(45)),
+                WeightAgeGroup::Veterans => (46, None),
+            };
+            let sex_name = if table.sex == Sex::Male { "М" } else { "Ж" };
+            let name = to.map_or_else(
+                || format!("{sex_name} · {from}+"),
+                |to| format!("{sex_name} · {from}–{to}"),
+            );
+            let mut categories: Vec<_> = table
+                .classes()
+                .into_iter()
+                .enumerate()
+                .map(|(seq, weight)| {
+                    category_id += 1;
+                    let mut category = Category::new(
+                        CategoryId(category_id),
+                        SPARRING,
+                        QualRange {
+                            from: None,
+                            to: None,
+                        },
+                        Some(weight),
+                        seq as u32,
+                    );
+                    category.reporting = Reporting::NonReporting;
+                    category
+                })
+                .collect();
+            categories.push(Category::new(
+                CategoryId(1_000 + index as i64),
+                Discipline::Tul,
+                QualRange {
+                    from: None,
+                    to: None,
+                },
+                None,
+                categories.len() as u32,
+            ));
+            for (variant_position, extra) in tables
+                .iter()
+                .filter(|item| {
+                    item.variant != SparringVariant::Standard
+                        && item.sex == table.sex
+                        && item.group == table.group
+                })
+                .enumerate()
+            {
+                for (weight_position, weight) in extra.classes().into_iter().enumerate() {
+                    let id = 2_000 + (index * 100 + variant_position * 25 + weight_position) as i64;
+                    let mut category = Category::new(
+                        CategoryId(id),
+                        Discipline::Sparring(extra.variant),
+                        QualRange {
+                            from: None,
+                            to: None,
+                        },
+                        Some(weight),
+                        categories.len() as u32,
+                    );
+                    category.reporting = Reporting::NonReporting;
+                    categories.push(category);
+                }
+            }
+            let senior_grade_start = Qualification::dan(1);
+            let black_belts: Vec<_> = categories
+                .iter_mut()
+                .map(|category| {
+                    let mut black = category.clone();
+                    black.id = CategoryId(10_000 + category.id.0);
+                    black.qual.from = senior_grade_start;
+                    category.qual.to = Qualification::gup(1);
+                    black
+                })
+                .collect();
+            for mut category in black_belts {
+                category.seq = categories.len() as u32;
+                categories.push(category);
+            }
+            for (position, discipline) in [
+                Discipline::Breaking,
+                Discipline::PowerMeter,
+                Discipline::ChildPower,
+                Discipline::SpecialTechnique,
+            ]
+            .into_iter()
+            .enumerate()
+            .filter(|(_, discipline)| scored_disciplines.contains(discipline))
+            {
+                for (grade, qual) in [
+                    QualRange {
+                        from: None,
+                        to: Qualification::gup(1),
+                    },
+                    QualRange {
+                        from: Qualification::dan(1),
+                        to: None,
+                    },
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    let id = 30_000 + (index * 20 + position * 2 + grade) as i64;
+                    let mut category = Category::new(
+                        CategoryId(id),
+                        discipline,
+                        qual,
+                        None,
+                        categories.len() as u32,
+                    );
+                    category.reporting = Reporting::NonReporting;
+                    category.power_event = Some(true);
+                    categories.push(category);
+                }
+            }
+            AgeGroup {
+                id: AgeGroupId(index as i64 + 1),
+                mode: Mode::Individual,
+                name,
+                sex: table.sex,
+                age: AgeRange { from, to },
+                round_rules: None,
+                seq: index as u32,
+                categories,
+            }
+        })
+        .collect();
+    let team_groups: Vec<_> = age_groups
+        .iter()
+        .enumerate()
+        .flat_map(|(index, group)| {
+            [
+                (Mode::Team, vec![SPARRING, Discipline::Tul]),
+                (Mode::Pair, vec![Discipline::Traditional]),
+            ]
+            .into_iter()
+            .enumerate()
+            .filter(move |(_, (mode, _))| *mode == Mode::Team || group.sex == Sex::Male)
+            .map(move |(offset, (mode, disciplines))| {
+                let id = 100 + index as i64 * 2 + offset as i64;
+                let categories = disciplines
+                    .into_iter()
+                    .flat_map(|discipline| {
+                        (if mode == Mode::Pair {
+                            vec![QualRange {
+                                from: None,
+                                to: None,
+                            }]
+                        } else {
+                            vec![
+                                QualRange {
+                                    from: None,
+                                    to: Qualification::gup(1),
+                                },
+                                QualRange {
+                                    from: Qualification::dan(1),
+                                    to: None,
+                                },
+                            ]
+                        })
+                        .into_iter()
+                        .map(move |qual| (discipline, qual))
+                    })
+                    .enumerate()
+                    .map(|(seq, (discipline, qual))| {
+                        let mut category = Category::new(
+                            CategoryId(40_000 + id * 10 + seq as i64),
+                            discipline,
+                            qual,
+                            None,
+                            seq as u32,
+                        );
+                        category.reporting = Reporting::NonReporting;
+                        category
+                    })
+                    .collect();
+                AgeGroup {
+                    id: AgeGroupId(id),
+                    mode,
+                    name: if mode == Mode::Pair {
+                        format!(
+                            "Пары {}–{} лет",
+                            group.age.from,
+                            group.age.to.map_or("∞".into(), |to| to.to_string())
+                        )
+                    } else {
+                        group.name.clone()
+                    },
+                    sex: group.sex,
+                    age: group.age,
+                    round_rules: None,
+                    seq: id as u32,
+                    categories,
+                }
+            })
+        })
+        .collect();
+    age_groups.extend(team_groups);
+    CategoryScheme {
+        id: SchemeId(1),
+        name: "Спарринг и туль".into(),
+        age_groups,
+    }
+}
+
+fn division_name(
+    division: &Division,
+    scheme: &CategoryScheme,
+    category: CategoryId,
+) -> Result<String, String> {
+    if let Some(name) = &division.name {
+        return Ok(name.clone());
+    }
+    let group = scheme
+        .age_groups
+        .iter()
+        .find(|group| group.categories.iter().any(|item| item.id == category))
+        .ok_or(FAILED)?;
+    let belt = if division
+        .qual
+        .and_then(|qual| qual.from)
+        .is_some_and(|qual| Qualification::dan(1).is_some_and(|dan| qual >= dan))
+    {
+        " · даны"
+    } else {
+        " · гупы"
+    };
+    let special = match (division.mode, division.discipline) {
+        (Mode::Team, Discipline::Tul) => Some("командный туль"),
+        (Mode::Team, Discipline::Sparring(_)) => Some("командный спарринг"),
+        (Mode::Pair, Discipline::Traditional) => Some("традиционный спарринг"),
+        (_, Discipline::Breaking) => Some("разбивание"),
+        (_, Discipline::PowerMeter) => Some("сила удара"),
+        (_, Discipline::ChildPower) => Some("детская сила удара"),
+        (_, Discipline::SpecialTechnique) => Some("спецтехника"),
+        _ => None,
+    };
+    if let Some(programme) = special {
+        return Ok(format!("{}{belt} · {programme}", group.name));
+    }
+    if division.discipline == Discipline::Tul {
+        return Ok(format!("{}{belt} · туль", group.name));
+    }
+    let weight = division.weight.ok_or(FAILED)?;
+    let limit = if let Some(upto) = weight.upto {
+        format!("до {} кг", upto.as_grams() / 1000)
+    } else if let Some(over) = weight.over {
+        format!("свыше {} кг", over.as_grams() / 1000)
+    } else {
+        "любой вес".into()
+    };
+    let programme = match division.discipline {
+        Discipline::Sparring(SparringVariant::FullLight) => " · фул-лайт",
+        Discipline::Sparring(SparringVariant::LightLow) => " · лайт-лоу",
+        _ => "",
+    };
+    Ok(format!("{}{belt}{programme} · {limit}", group.name))
+}
+
+fn report_failure(error: impl std::fmt::Display) -> String {
+    tracing::error!(%error, "secretary demonstration preparation failed");
+    FAILED.into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pair_quota_is_per_age_group_and_russian_cup_keeps_two_junior_pairs() {
+        let rows = (0..8)
+            .map(|i| {
+                format!(
+                    "Person {i}\tClub\t{}\tM\t60",
+                    if i < 4 { 2000 } else { 2010 }
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        let mut data = input(&rows);
+        data.teams = (0..4)
+            .map(|i| SecretaryTeam {
+                name: format!("Pair {i}"),
+                member_ids: vec![2 * i + 1, 2 * i + 2],
+                discipline: TeamDiscipline::Traditional,
+            })
+            .collect();
+        let mut prepared = draft(data).unwrap();
+        for (index, team) in prepared.teams.iter_mut().enumerate() {
+            team.affiliation.region = if index % 2 == 0 {
+                "Москва"
+            } else {
+                "МОСКВА"
+            }
+            .into();
+        }
+        let warnings = regional_pair_warnings(
+            &prepared.teams,
+            prepared.drawn.iter().map(|(division, _, _)| division),
+            PairQuota::RussianCup,
+        );
+        assert_eq!(warnings.len(), 1);
+        assert_eq!(warnings[0].limit, 1);
+        assert_eq!(warnings[0].count, 2);
+        assert_eq!(warnings[0].category, "18–35");
+        assert_eq!(
+            regional_pair_warnings(
+                &prepared.teams,
+                prepared.drawn.iter().map(|(division, _, _)| division),
+                PairQuota::One
+            )
+            .len(),
+            2
+        );
+        assert!(regional_pair_warnings(
+            &prepared.teams,
+            prepared.drawn.iter().map(|(division, _, _)| division),
+            PairQuota::Two
+        )
+        .is_empty());
+    }
+
+    #[test]
+    fn team_only_signup_does_not_gain_an_individual_programme() {
+        let mut data = input("");
+        data.signup_rows = vec![SignupRow {
+            row_no: 2,
+            full_name: "Иван Учебный".into(),
+            birth_date: "01.01.2010".into(),
+            sex: "М".into(),
+            tech_qual: "I гып".into(),
+            legacy_team_flags: vec!["Командный спарринг".into()],
+            ..SignupRow::default()
+        }];
+        let prepared = draft(data.clone()).unwrap();
+        assert!(prepared.entries[0].disciplines.is_empty());
+        assert!(prepared.drawn.is_empty());
+        assert_eq!(prepared.entries[0].tech_qual, Qualification::gup(1));
+        data.signup_rows[0].legacy_team_flags.clear();
+        data.signup_rows[0].programmes_specified = true;
+        assert!(draft(data).unwrap().entries[0].disciplines.is_empty());
+    }
+    use champ_bout::{BoutSetup, Emulator, Ticks, UnixMillis, ROUND_PRESETS};
+    use champ_mat::{BoardView, DeviceSlot, MatCommand, MatSession};
+
+    const SIGNUPS: &str = "Имя\tКлуб\tГод рождения\tПол\tВес, кг\n\
+        Леснов Егор\tСевер\t2010\tМ\t59,9\n\
+        Кедров Степан\tВосход\t2009\tМ\t60\n\
+        Сокольников Мирон\tСевер\t2010\tМ\t60,1\n\
+        Журавлёв Илья\tВосход\t2009\tМ\t62,5";
+
+    fn input(signups: &str) -> SecretaryInput {
+        serde_json::from_value(serde_json::json!({ "name":"Учебный кубок", "signups":signups }))
+            .unwrap()
+    }
+
+    #[test]
+    fn creates_a_different_tournament_with_drawn_groups_and_playable_bouts() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("demo.db");
+        let plan = preview(input(SIGNUPS)).unwrap();
+        assert_eq!(
+            (plan.athlete_count, plan.club_count, plan.bout_count),
+            (4, 2, 2)
+        );
+        assert_eq!(plan.division_count, 2);
+        assert_ne!(plan.divisions[0].id, plan.divisions[1].id);
+        let mut data = input(SIGNUPS);
+        data.mat_by_division.insert(plan.divisions[0].id.clone(), 2);
+        let saved = prepare(&db, data).unwrap();
+        assert_eq!(saved.divisions[0].mat, 2);
+
+        let connection = rusqlite::Connection::open(&db).unwrap();
+        let mat: u8 = connection
+            .query_row("SELECT mat_id FROM division WHERE id = 1", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(mat, 2);
+        drop(connection);
+
+        let store = Store::open(&db).unwrap();
+        assert_eq!(store.load_settings().unwrap().name, "Учебный кубок");
+        let (division, bracket, _) = store.load_division(champ_core::DivisionId(1)).unwrap();
+        assert!(division
+            .entrants
+            .iter()
+            .all(|entrant| entrant.draw_number.is_some()));
+        assert_eq!(bracket.unwrap().pending_bouts().len(), 1);
+        let mut emulator = Emulator::new(BoutSetup::sparring(ROUND_PRESETS[0])).unwrap();
+        emulator.power_on(Ticks(0));
+        let first =
+            MatSession::tournament_call_sheet(&store, champ_mat::Lang::Ru, Some(1), None).unwrap();
+        let second =
+            MatSession::tournament_call_sheet(&store, champ_mat::Lang::Ru, Some(2), None).unwrap();
+        assert_eq!(first.categories.len(), 1);
+        assert_eq!(second.categories.len(), 1);
+        assert_ne!(first.categories, second.categories);
+        let mut session = MatSession::open_on_mat(
+            store,
+            dir.path().join("journals"),
+            DeviceSlot::Emulator(emulator),
+            Box::new(|_| unreachable!("the demo uses the emulator")),
+            UnixMillis(1),
+            Some(2),
+        )
+        .unwrap();
+        session
+            .handle(MatCommand::ShowOnBoard, UnixMillis(2))
+            .unwrap();
+        session.pump(UnixMillis(2));
+        assert!(matches!(session.board_view(), BoardView::Sparring { .. }));
+        assert!(session.journal().is_some());
+    }
+
+    #[test]
+    fn plan_changes_persist_without_redrawing_and_mandate_keeps_the_source() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("original.db");
+        prepare(&source, input(SIGNUPS)).unwrap();
+        let plan = load(&source).unwrap();
+        let first = plan.preview.divisions[0].id.clone();
+        let second = plan.preview.divisions[1].id.clone();
+        let bracket_before = Store::open(&source)
+            .unwrap()
+            .load_division(champ_core::DivisionId(1))
+            .unwrap()
+            .1;
+        let plan = save_plan(
+            &source,
+            SecretaryPlan {
+                mat_by_division: BTreeMap::from([(first.clone(), 2)]),
+                order_by_division: BTreeMap::from([(second.clone(), 1), (first.clone(), 2)]),
+                reporting_by_division: BTreeMap::from([(first.clone(), true)]),
+                day_plan: Some(DayPlan {
+                    start: "09:00".into(),
+                    end: "15:00".into(),
+                    opening_minutes: 15,
+                    break_minutes: 45,
+                    minutes_per_bout: 5,
+                    minutes_per_tul: 4,
+                }),
+            },
+        )
+        .unwrap();
+        assert_eq!(plan.preview.divisions[0].id, second);
+        assert_eq!(plan.preview.divisions[1].mat, 2);
+        assert_eq!(
+            Store::open(&source)
+                .unwrap()
+                .load_division(champ_core::DivisionId(1))
+                .unwrap()
+                .1,
+            bracket_before
+        );
+
+        let target = dir.path().join("after-mandate.db");
+        let result = mandate(&source, &target, "1\t59.8\tда\t1 дан\tПроверено\n4\t\tнет").unwrap();
+        assert_eq!(result.preview.athletes[0].weight_grams, 59_800);
+        assert_eq!(
+            result.preview.athletes[0].qualification.as_deref(),
+            Some("1 дан")
+        );
+        assert_eq!(
+            result.preview.athletes[0].document_note.as_deref(),
+            Some("Проверено")
+        );
+        assert!(!result.preview.athletes[3].admitted);
+        assert_eq!(load(&target).unwrap().preview.bout_count, 0);
+        assert_eq!(load(&source).unwrap().preview.bout_count, 2);
+    }
+
+    #[test]
+    fn invalid_input_reports_its_row_and_never_overwrites_a_tournament() {
+        let missing = "Имя\tКлуб\tГод рождения\tПол\tВес, кг\nИванов\tСевер\t2010\tМ\t60,4,5";
+        assert_eq!(
+            preview(input(missing)).unwrap_err(),
+            "secretary.errors.rowWeight:2"
+        );
+
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("demo.db");
+        fs::write(&db, b"keep this file").unwrap();
+        assert_eq!(
+            prepare(&db, input(SIGNUPS)).unwrap_err(),
+            "secretary.errors.exists"
+        );
+        assert_eq!(fs::read(&db).unwrap(), b"keep this file");
+    }
+
+    #[test]
+    fn corrections_after_mat_open_preserve_draw_and_record_the_change() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("source.champ");
+        let target = dir.path().join("corrected.champ");
+        prepare(&source, input(SIGNUPS)).unwrap();
+        let store = Store::open(&source).unwrap();
+        let mut emulator = Emulator::new(BoutSetup::sparring(ROUND_PRESETS[0])).unwrap();
+        emulator.power_on(Ticks(0));
+        let mut session = MatSession::open_on_mat(
+            store,
+            dir.path().join("journals"),
+            DeviceSlot::Emulator(emulator),
+            Box::new(|_| unreachable!()),
+            UnixMillis(1),
+            Some(1),
+        )
+        .unwrap();
+        session
+            .handle(MatCommand::ShowOnBoard, UnixMillis(2))
+            .unwrap();
+        session.pump(UnixMillis(2));
+        drop(session);
+        let mut stopped = Store::open(&source).unwrap();
+        let mut state = stopped.load_mat_state().unwrap().unwrap();
+        state.on_board = false;
+        stopped.save_mat_state(Some(&state)).unwrap();
+        drop(stopped);
+        let before = Store::open(&source)
+            .unwrap()
+            .load_division(champ_core::DivisionId(1))
+            .unwrap();
+        let result = mandate(&source, &target, "1\t80\tyes\t1 дан\tПроверено\temail\tno").unwrap();
+        let after = Store::open(&target)
+            .unwrap()
+            .load_division(champ_core::DivisionId(1))
+            .unwrap();
+        assert_eq!(before, after);
+        assert_eq!(
+            Store::open(&target).unwrap().load_entries().unwrap()[0].weight,
+            Some(Weight::grams(80_000))
+        );
+        assert_eq!(
+            load(&source).unwrap().preview.athletes[0].weight_grams,
+            59_900
+        );
+        let record = &result.input.correction_log[0];
+        assert_eq!(record.source, "email");
+        assert!(!record.paid);
+        assert!(record.check_category);
+        assert_eq!(record.before[0], "59.9");
+        assert_eq!(record.after[0], "80");
+        assert!(record.at > 0);
+        assert_eq!(load(&target).unwrap().input.correction_log.len(), 1);
+    }
+
+    #[test]
+    fn traditional_pairs_share_an_age_category_regardless_of_sex_or_belt() {
+        let mut data = input(&SIGNUPS.replace(
+            "Кедров Степан\tВосход\t2009\tМ",
+            "Кедрова Анна\tВосход\t2009\tЖ",
+        ));
+        data.teams = vec![
+            SecretaryTeam {
+                name: "Смешанная".into(),
+                member_ids: vec![1, 2],
+                discipline: TeamDiscipline::Traditional,
+            },
+            SecretaryTeam {
+                name: "Мужская".into(),
+                member_ids: vec![3, 4],
+                discipline: TeamDiscipline::Traditional,
+            },
+        ];
+        let draft = draft(data).unwrap();
+        let pairs: Vec<_> = draft
+            .drawn
+            .iter()
+            .filter(|(division, _, _)| division.mode == Mode::Pair)
+            .collect();
+        assert_eq!(pairs.len(), 1);
+        assert_eq!(pairs[0].0.entrants.len(), 2);
+        assert_eq!(pairs[0].0.sex, None);
+        assert_eq!(draft.teams[0].sex, None);
+    }
+
+    #[test]
+    fn world_cup_team_size_is_explicit_and_does_not_relax_tul() {
+        let mut data = input(SIGNUPS);
+        data.teams = vec![SecretaryTeam {
+            name: "Сборная".into(),
+            member_ids: vec![1, 2, 3],
+            discipline: TeamDiscipline::Sparring,
+        }];
+        assert_eq!(
+            preview(data.clone()).unwrap_err(),
+            "secretary.errors.invalidTeam"
+        );
+        data.world_cup_teams = true;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("cup.champ");
+        prepare(&path, data.clone()).unwrap();
+        assert!(load(&path).unwrap().input.world_cup_teams);
+        let store = Store::open(&path).unwrap();
+        assert_eq!(store.load_teams().unwrap()[0].members.len(), 3);
+        data.teams[0].discipline = TeamDiscipline::Tul;
+        assert_eq!(preview(data).unwrap_err(), "secretary.errors.invalidTeam");
+    }
+
+    #[test]
+    fn regional_quota_warns_without_rejecting_and_ignores_pairs() {
+        let mut data = input(SIGNUPS);
+        data.world_cup_teams = true;
+        data.teams = vec![SecretaryTeam {
+            name: "Сборная".into(),
+            member_ids: vec![1, 2, 3],
+            discipline: TeamDiscipline::Sparring,
+        }];
+        let mut teams = draft(data.clone()).unwrap().teams;
+        teams[0].affiliation.region = "Регион".into();
+        assert!(regional_team_warnings(&teams).is_empty());
+        teams.push(teams[0].clone());
+        teams[1].affiliation.region = "РЕГИОН".into();
+        let warnings = regional_team_warnings(&teams);
+        assert_eq!(warnings.len(), 1);
+        assert_eq!(warnings[0].count, 2);
+        assert_eq!(warnings[0].region, "Регион");
+        teams[1].mode = Mode::Pair;
+        assert!(regional_team_warnings(&teams).is_empty());
+        assert!(preview(data.clone()).unwrap().team_warnings.is_empty());
+        data.regional_team_quota = true;
+        assert_eq!(preview(data).unwrap().team_warnings.len(), 1);
+    }
+
+    #[test]
+    fn teams_and_scored_events_are_materialized_for_the_mat() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("team-scored.db");
+        let mut data = input(SIGNUPS);
+        data.teams = vec![
+            SecretaryTeam {
+                name: "Первая пара".into(),
+                member_ids: vec![1, 2],
+                discipline: TeamDiscipline::Traditional,
+            },
+            SecretaryTeam {
+                name: "Вторая пара".into(),
+                member_ids: vec![3, 4],
+                discipline: TeamDiscipline::Traditional,
+            },
+        ];
+        data.discipline = SecretaryDiscipline::Scored;
+        let prepared = prepare(&db, data).unwrap();
+        assert_eq!(prepared.division_count, 2);
+        assert_eq!(prepared.bout_count, 1);
+        assert_eq!(prepared.divisions[0].performance_count, 4);
+        assert!(prepared.divisions[1].matches[0].red.is_some());
+        let store = Store::open(&db).unwrap();
+        assert_eq!(store.load_teams().unwrap().len(), 2);
+        let (scored, bracket, list) = store.load_division(champ_core::DivisionId(1)).unwrap();
+        assert_eq!(scored.discipline, Discipline::SpecialTechnique);
+        assert!(bracket.is_none());
+        assert!(list.is_some());
+        let (team, bracket, _) = store.load_division(champ_core::DivisionId(2)).unwrap();
+        assert_eq!(team.mode, Mode::Pair);
+        assert_eq!(bracket.unwrap().pending_bouts().len(), 1);
+    }
+
+    #[test]
+    fn matching_signup_and_ldj_preserve_both_sources() {
+        let plan = serde_json::json!({
+            "name": "Открытый кубок", "signups": "",
+            "signupRows": [{
+                "rowNo":1, "fullName":"Леснов Егор", "birthDate":"01.01.2010", "sex":"М",
+                "sportQual":"", "techQual":"4 гуп", "weight":"60", "disciplines":"Спарринг",
+                "city":"Томск", "region":"Томская область", "district":"СФО", "department":"",
+                "club":"Север", "coach":"", "medical":""
+            }],
+            "ldjFiles": [{
+                "id":3,"source_name":"ldj.xlsx","region":"Томская область","rows":[{
+                    "row_no":1, "document":"RU-00-000000", "full_name":"леснов егОр", "birth_date":"01.01.2010",
+                    "sex":"М", "sport_qual":"", "tech_qual":"4 гуп", "weight":"60",
+                    "disciplines":[[{"Sparring":"Standard"},true]], "department":"",
+                    "club":"Север", "coach":"Тренер"
+                }]
+            }]
+        });
+        let draft = draft(serde_json::from_value(plan).unwrap()).unwrap();
+        assert_eq!(draft.entries.len(), 1);
+        assert_eq!(draft.entries[0].affiliation.city, "Томск");
+        assert_eq!(draft.entries[0].affiliation.coach, "Тренер");
+        assert!(draft.entries[0].document.is_some());
+        assert_eq!(draft.entries[0].source_file, Some(champ_core::LdjFileId(1)));
+    }
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SecretaryUnassigned {
+    pub participant: Participant,
+    pub name: String,
+    pub reason: String,
+}
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SecretaryGroupEntrant {
+    pub id: i64,
+    pub participant: Participant,
+    pub name: String,
+}
+fn group_entrants(
+    division: &Division,
+    names: &BTreeMap<Participant, &str>,
+) -> Vec<SecretaryGroupEntrant> {
+    division
+        .entrants
+        .iter()
+        .map(|e| SecretaryGroupEntrant {
+            id: e.id.0,
+            participant: e.participant,
+            name: names.get(&e.participant).copied().unwrap_or("—").to_owned(),
+        })
+        .collect()
+}
+fn unassigned_reason(reason: &champ_core::UnassignedReason) -> String {
+    use champ_core::UnassignedReason::*;
+    match reason {
+        MissingBirthDate => "Не указана дата рождения",
+        BirthDateInFuture => "Дата рождения позже даты турнира",
+        MissingQualification => "Не указана квалификация",
+        MissingWeight => "Не указан вес",
+        NoAgeGroupForSex => "Нет группы для этого пола",
+        NoAgeGroupForAge { .. } => "Нет группы для этого возраста",
+        NoCategoryForQualification { .. } => "Нет категории для этой квалификации",
+        NoCategoryForDiscipline => "Нет категории для этой дисциплины",
+        NoWeightClass { .. } => "Нет весовой категории",
+        TeamMissingAttributes => "Не заполнены данные команды",
+        TeamAttributesNotContained => "Состав команды не подходит под категорию",
+    }
+    .to_owned()
+}
+
+/// The caller serializes this with mat actions and prevents editing the currently loaded mat.
+pub fn edit_bracket(
+    path: &Path,
+    edit: crate::secretary_groups::BracketEdit,
+    confirmed: bool,
+) -> Result<SecretaryDocument, String> {
+    edit_bracket_with_signup(path, edit, confirmed, None)
+}
+
+pub fn register_late_entry(
+    path: &Path,
+    group: String,
+    row: SignupRow,
+    confirmed: bool,
+) -> Result<SecretaryDocument, String> {
+    edit_bracket_with_signup(
+        path,
+        BracketEdit::Add {
+            group,
+            participant: Participant::Athlete(EntryId(0)),
+        },
+        confirmed,
+        Some(row),
+    )
+}
+
+fn edit_bracket_with_signup(
+    path: &Path,
+    mut edit: BracketEdit,
+    confirmed: bool,
+    new_signup: Option<SignupRow>,
+) -> Result<SecretaryDocument, String> {
+    let mut document = load(path)?;
+    let mut store = Store::open(path).map_err(report_failure)?;
+    if store
+        .load_mat_state()
+        .map_err(report_failure)?
+        .is_some_and(|state| state.on_board)
+    {
+        return Err("secretary.errors.boutOnBoard".into());
+    }
+    let mut all = store
+        .list_divisions()
+        .map_err(report_failure)?
+        .into_iter()
+        .map(|id| store.load_division(id))
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(report_failure)?;
+    let (mut division, bracket, _) = all
+        .iter()
+        .find(|(d, _, _)| crate::secretary_groups::key(d) == edit.group())
+        .cloned()
+        .ok_or("secretary.errors.groupEdit")?;
+    let mut bracket = bracket.ok_or("secretary.errors.groupEdit")?;
+    let mut entries = store.load_entries().map_err(report_failure)?;
+    let mut delegations = store.load_delegations().map_err(report_failure)?;
+    if let Some(mut row) = new_signup {
+        if division.mode != Mode::Individual || entries.len() >= MAX_SIGNUPS {
+            return Err("secretary.errors.groupEdit".into());
+        }
+        let programme = match division.discipline {
+            Discipline::Tul => "туль",
+            Discipline::Sparring(SparringVariant::Standard) => "спарринг",
+            Discipline::Sparring(SparringVariant::FullLight) => "Фул-лайт",
+            Discipline::Sparring(SparringVariant::LightLow) => "лайт-лоу",
+            _ => return Err("secretary.errors.groupEdit".into()),
+        };
+        row.disciplines = programme.into();
+        import_workbooks(
+            std::slice::from_ref(&row),
+            &[],
+            &BTreeSet::from([division.discipline]),
+            &mut delegations,
+            &mut entries,
+        )?;
+        let new_entry = entries.last().ok_or(FAILED)?;
+        if new_entry.birth_date.is_none_or(|date| {
+            date > store
+                .load_settings()
+                .map(|s| s.start_date)
+                .unwrap_or(DEMO_DATE)
+        }) {
+            return Err("secretary.errors.rowYear:1".into());
+        }
+        edit = BracketEdit::Add {
+            group: edit.group().to_owned(),
+            participant: Participant::Athlete(new_entry.id),
+        };
+        document.input.late_signup_rows.push(row);
+        document.preview.athletes.push(SecretaryAthlete {
+            id: new_entry.id.0,
+            name: new_entry.full_name.clone(),
+            club: new_entry.affiliation.club.clone(),
+            region: new_entry.affiliation.region.clone(),
+            coach: new_entry.affiliation.coach.clone(),
+            applicant: new_entry.affiliation.department.clone(),
+            weight_grams: new_entry.weight.map_or(0, Weight::as_grams),
+            admitted: true,
+            qualification: new_entry.tech_qual.map(|q| match q.kind() {
+                champ_core::QualKind::Gup(n) => format!("{n} гуп"),
+                champ_core::QualKind::Dan(n) => format!("{n} дан"),
+            }),
+            document_note: None,
+        });
+        document.preview.athlete_count = entries.len();
+        document.preview.club_count = delegations.len();
+    }
+    let teams = store.load_teams().map_err(report_failure)?;
+    let names: BTreeMap<_, _> = entries
+        .iter()
+        .map(|e| (Participant::Athlete(e.id), e.full_name.as_str()))
+        .chain(
+            teams
+                .iter()
+                .map(|t| (Participant::Team(t.id), t.name.as_str())),
+        )
+        .collect();
+    let allowed: Vec<_> = names
+        .keys()
+        .copied()
+        .filter(|p| {
+            let mode_ok = match p {
+                Participant::Athlete(id) => {
+                    division.mode == Mode::Individual
+                        && entries
+                            .iter()
+                            .any(|e| e.id == *id && e.disciplines.contains(&division.discipline))
+                        && document
+                            .input
+                            .mandate_by_athlete
+                            .get(&id.0)
+                            .is_none_or(|m| m.admitted)
+                }
+                Participant::Team(id) => teams.iter().any(|t| {
+                    t.id == *id
+                        && t.mode == division.mode
+                        && t.disciplines.contains(&division.discipline)
+                }),
+            };
+            mode_ok
+                && !all.iter().any(|(d, _, _)| {
+                    d.discipline == division.discipline
+                        && d.mode == division.mode
+                        && d.entrants.iter().any(|e| e.participant == *p)
+                })
+        })
+        .collect();
+    let mut next_entry = all
+        .iter()
+        .flat_map(|(d, _, _)| &d.entrants)
+        .map(|e| e.id.0)
+        .max()
+        .unwrap_or(0)
+        + 1;
+    crate::secretary_groups::apply_bracket(
+        &mut division,
+        &mut bracket,
+        std::slice::from_ref(&edit),
+        &allowed,
+        &mut next_entry,
+        confirmed,
+    )?;
+    let displayed = document
+        .preview
+        .divisions
+        .iter_mut()
+        .find(|d| d.id == edit.group())
+        .ok_or("secretary.errors.groupEdit")?;
+    displayed.entrants = group_entrants(&division, &names);
+    displayed.athlete_count = division.entrants.len();
+    displayed.bout_count =
+        division.entrants.len().saturating_sub(1) + usize::from(bracket.third_place.is_some());
+    displayed.third_place_match = division.third_place_match;
+    let entrants: BTreeMap<_, _> = division
+        .entrants
+        .iter()
+        .map(|e| (e.id, names.get(&e.participant).copied().unwrap_or("—")))
+        .collect();
+    displayed.matches = bracket
+        .bouts
+        .iter()
+        .filter_map(|(&key, bout)| {
+            let champ_core::BoutKey::Main { round, .. } = key else {
+                return None;
+            };
+            let (red, blue) = bracket.bout_entrants(key).ok()?;
+            let name = |id| entrants.get(&id).map(|name| (*name).to_owned());
+            Some(SecretaryMatch {
+                number: bout.number,
+                round,
+                red: red.and_then(name),
+                blue: blue.and_then(name),
+            })
+        })
+        .collect();
+    displayed.matches.sort_by_key(|bout| bout.number);
+    if let Some(old) = all.iter_mut().find(|(d, _, _)| d.id == division.id) {
+        *old = (division.clone(), Some(bracket.clone()), None);
+    }
+    for displayed in &mut document.preview.divisions {
+        let current = &all
+            .iter()
+            .find(|(d, _, _)| crate::secretary_groups::key(d) == displayed.id)
+            .ok_or(FAILED)?
+            .0;
+        displayed.late_entries =
+            late_entries(current, &all, &entries, &teams, &document.input, &names);
+    }
+    document.preview.bout_count = document
+        .preview
+        .divisions
+        .iter()
+        .map(|d| d.bout_count)
+        .sum();
+    document.input.bracket_edits.push(edit);
+    let json =
+        serde_json::to_string(&(&document.input, &document.preview)).map_err(report_failure)?;
+    store
+        .save_division_with_secretary_document(&division, &bracket, &json, &entries, &delegations)
+        .map_err(report_failure)?;
+    Ok(document)
+}
+
+#[cfg(test)]
+mod group_edit_tests {
+    use super::*;
+    use crate::secretary_groups::{BracketEdit, GroupEdit};
+    fn data(count: usize) -> SecretaryInput {
+        let signups = (0..count)
+            .map(|i| format!("Участник {i}\tКлуб {i}\t2010\tМ\t60"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        serde_json::from_value(serde_json::json!({"name":"Правки", "signups":signups})).unwrap()
+    }
+    #[test]
+    fn manual_split_merge_and_move_save_and_reopen() {
+        let mut input = data(6);
+        let first = preview(input.clone()).unwrap();
+        let id = first.divisions[0].id.clone();
+        input.group_edits.push(GroupEdit::Split {
+            source: id.clone(),
+            entrants: first.divisions[0].entrants[..2]
+                .iter()
+                .map(|e| e.id)
+                .collect(),
+        });
+        let split = preview(input.clone()).unwrap();
+        assert_eq!(split.division_count, 2);
+        let new_id = split
+            .divisions
+            .iter()
+            .find(|d| d.id != id)
+            .unwrap()
+            .id
+            .clone();
+        input.group_edits.push(GroupEdit::Move {
+            source: id.clone(),
+            target: new_id.clone(),
+            entrant: split
+                .divisions
+                .iter()
+                .find(|d| d.id == id)
+                .unwrap()
+                .entrants[0]
+                .id,
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("groups.champ");
+        let saved = prepare(&path, input.clone()).unwrap();
+        assert!(saved.divisions.iter().all(|d| d.athlete_count == 3));
+        assert_eq!(load(&path).unwrap().preview.division_count, 2);
+        input.group_edits.push(GroupEdit::Merge {
+            source: new_id,
+            target: id,
+        });
+        let merged = preview(input).unwrap();
+        assert_eq!(merged.division_count, 1);
+        assert_eq!(merged.divisions[0].athlete_count, 6);
+    }
+    #[test]
+    fn unassigned_is_visible_and_cannot_be_saved_until_placed() {
+        let mut input = data(2);
+        input.signups.push_str("\nРебёнок\tКлуб\t2025\tМ\t20");
+        let summary = preview(input.clone()).unwrap();
+        assert_eq!(summary.unassigned.len(), 1);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("incomplete.champ");
+        assert!(prepare(&path, input.clone()).is_err());
+        assert!(!path.exists());
+        input.group_edits.push(GroupEdit::Place {
+            participant: summary.unassigned[0].participant,
+            target: summary.divisions[0].id.clone(),
+        });
+        assert!(preview(input).unwrap().unassigned.is_empty());
+    }
+    #[test]
+    fn new_late_registration_is_atomic_and_replays_without_redrawing() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("late.champ");
+        let first = prepare(&path, data(8)).unwrap();
+        let group = first.divisions[0].id.clone();
+        let row = SignupRow {
+            full_name: "Новый участник".into(),
+            birth_date: "2010-02-03".into(),
+            sex: "М".into(),
+            tech_qual: "1 дан".into(),
+            weight: "60".into(),
+            club: "Новый клуб".into(),
+            ..SignupRow::default()
+        };
+        let added = register_late_entry(&path, group.clone(), row.clone(), true).unwrap();
+        assert_eq!(added.preview.athlete_count, 9);
+        assert_eq!(added.preview.divisions[0].athlete_count, 9);
+        assert_eq!(Store::open(&path).unwrap().load_entries().unwrap().len(), 9);
+        assert_eq!(
+            preview(added.input.clone()).unwrap().divisions[0].athlete_count,
+            9
+        );
+        let before = serde_json::to_value(load(&path).unwrap()).unwrap();
+        assert!(register_late_entry(&path, group, row, true).is_err());
+        assert_eq!(serde_json::to_value(load(&path).unwrap()).unwrap(), before);
+        assert_eq!(Store::open(&path).unwrap().load_entries().unwrap().len(), 9);
+    }
+
+    #[test]
+    fn imported_on_board_state_refuses_secretary_edits() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("active.champ");
+        let first = prepare(&path, data(4)).unwrap();
+        let mut store = Store::open(&path).unwrap();
+        let division = store.list_divisions().unwrap()[0];
+        let bout = store
+            .load_division(division)
+            .unwrap()
+            .1
+            .unwrap()
+            .pending_bouts()[0];
+        store
+            .save_mat_state(Some(&champ_store::MatState {
+                division,
+                bout,
+                journal_path: "active.jsonl".into(),
+                on_board: true,
+            }))
+            .unwrap();
+        assert_eq!(
+            edit_bracket(
+                &path,
+                BracketEdit::ThirdPlace {
+                    group: first.divisions[0].id.clone(),
+                    enabled: true
+                },
+                true
+            )
+            .unwrap_err(),
+            "secretary.errors.boutOnBoard"
+        );
+        assert!(!load(&path).unwrap().preview.divisions[0].third_place_match);
+    }
+
+    #[test]
+    fn third_place_bout_is_saved_and_counted() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("bronze.champ");
+        let first = prepare(&path, data(4)).unwrap();
+        let changed = edit_bracket(
+            &path,
+            BracketEdit::ThirdPlace {
+                group: first.divisions[0].id.clone(),
+                enabled: true,
+            },
+            false,
+        )
+        .unwrap();
+        assert_eq!(changed.preview.bout_count, 4);
+        assert!(changed.preview.divisions[0].third_place_match);
+        assert!(Store::open(&path)
+            .unwrap()
+            .load_division(champ_core::DivisionId(1))
+            .unwrap()
+            .1
+            .unwrap()
+            .third_place
+            .is_some());
+    }
+
+    #[test]
+    fn saved_late_add_preserves_played_result_and_failed_remove_is_atomic() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("played.champ");
+        let summary = prepare(&path, data(8)).unwrap();
+        let group = summary.divisions[0].id.clone();
+        let removed = &summary.divisions[0].entrants[0];
+        edit_bracket(
+            &path,
+            BracketEdit::Remove {
+                group: group.clone(),
+                entrant: removed.id,
+            },
+            false,
+        )
+        .unwrap();
+        let mut store = Store::open(&path).unwrap();
+        let id = store.list_divisions().unwrap()[0];
+        let (division, bracket, _) = store.load_division(id).unwrap();
+        let bracket = bracket.unwrap();
+        let key = bracket.pending_bouts()[0];
+        store
+            .record_attempt(
+                id,
+                key,
+                champ_core::Attempt {
+                    seq: 1,
+                    scores: champ_core::AttemptScores::None,
+                    outcome: champ_core::AttemptOutcome::Winner {
+                        side: champ_core::Side::Red,
+                        method: champ_core::WinMethod::ManualEntry,
+                    },
+                    duration_seconds: None,
+                },
+            )
+            .unwrap();
+        let played = store.load_division(id).unwrap().1.unwrap();
+        let decided = played.bouts[&key].clone();
+        drop(store);
+        let add = BracketEdit::Add {
+            group: group.clone(),
+            participant: removed.participant,
+        };
+        assert_eq!(
+            edit_bracket(&path, add.clone(), false).unwrap_err(),
+            "secretary.errors.alreadyStarted"
+        );
+        edit_bracket(&path, add, true).unwrap();
+        let store = Store::open(&path).unwrap();
+        let changed = store.load_division(id).unwrap().1.unwrap();
+        assert_eq!(changed.bouts[&key], decided);
+        let played_id = played.bout_entrants(key).unwrap().0.unwrap().0;
+        let before = load(&path).unwrap();
+        assert!(edit_bracket(
+            &path,
+            BracketEdit::Remove {
+                group,
+                entrant: played_id
+            },
+            true
+        )
+        .is_err());
+        assert_eq!(
+            serde_json::to_value(load(&path).unwrap()).unwrap(),
+            serde_json::to_value(before).unwrap()
+        );
+        assert_eq!(
+            store.load_division(id).unwrap().0.entrants.len(),
+            division.entrants.len() + 1
+        );
+    }
+}
+
+fn late_entries(
+    division: &Division,
+    all: &[(Division, Option<Bracket>, Option<champ_core::ScoredList>)],
+    entries: &[AthleteEntry],
+    teams: &[champ_core::Team],
+    input: &SecretaryInput,
+    names: &BTreeMap<Participant, &str>,
+) -> Vec<SecretaryGroupEntrant> {
+    names
+        .iter()
+        .filter_map(|(&participant, &name)| {
+            let eligible = match participant {
+                Participant::Athlete(id) => {
+                    division.mode == Mode::Individual
+                        && entries
+                            .iter()
+                            .any(|e| e.id == id && e.disciplines.contains(&division.discipline))
+                        && input
+                            .mandate_by_athlete
+                            .get(&id.0)
+                            .is_none_or(|m| m.admitted)
+                }
+                Participant::Team(id) => teams.iter().any(|t| {
+                    t.id == id
+                        && t.mode == division.mode
+                        && t.disciplines.contains(&division.discipline)
+                }),
+            };
+            let present = all.iter().any(|(d, _, _)| {
+                d.mode == division.mode
+                    && d.discipline == division.discipline
+                    && d.entrants.iter().any(|e| e.participant == participant)
+            });
+            (eligible && !present).then(|| SecretaryGroupEntrant {
+                id: match participant {
+                    Participant::Athlete(id) => id.0,
+                    Participant::Team(id) => id.0,
+                },
+                participant,
+                name: name.to_owned(),
+            })
+        })
+        .collect()
+}

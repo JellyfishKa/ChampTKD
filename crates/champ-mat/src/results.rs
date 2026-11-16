@@ -231,22 +231,14 @@ fn journal_until(j: &Journal, states: &[BoutState]) -> Journal {
 
 /// The performances of a tul meeting that go into the bracket, as (attempt, performance) of
 /// `derived_tul`, concluded attempts only. Every performance of the first attempt is a regular pass.
-/// A later attempt is a tie-break, which counts alone: only its first performance is recorded, while
-/// the operator sees the rules layer's sum of all its stages. Owner question open: on a two-tul
-/// setup the device runs two stages inside a tie-break (`04-tul-2`); this is the default until the
-/// owner answers.
+/// Each later performance is a separate tie-break pass, ending at the first decisive one.
 pub fn performances_to_record(meeting: &TulMeeting) -> Vec<(usize, usize)> {
     meeting
         .attempts
         .iter()
         .enumerate()
-        .filter(|(_, attempt)| attempt.concluded)
         .flat_map(|(a, attempt)| {
-            let count = if a == 0 {
-                attempt.performances.len()
-            } else {
-                attempt.performances.len().min(1)
-            };
+            let count = attempt.scored_performances(a > 0).len();
             (0..count).map(move |p| (a, p))
         })
         .collect()
@@ -266,10 +258,17 @@ fn tul_results(
     let mut seq = base;
     let mut status = None;
     let meeting = j.derived_tul();
-    let order = meeting
+    let mut order = meeting
         .as_ref()
         .map(performances_to_record)
         .unwrap_or_default();
+    if let Some((last, _)) = meeting
+        .as_ref()
+        .filter(|_| !traditional)
+        .and_then(TulMeeting::decisive_attempt)
+    {
+        order.retain(|(attempt, _)| *attempt <= last);
+    }
     // Ruling: an attempt that concluded with fewer performances than the meeting requires (stopped
     // early) is recorded as a one-tul meeting, so that the winner the screen offers can be confirmed.
     let required = match b.tuls_for(key, d.tuls_per_meeting)? {

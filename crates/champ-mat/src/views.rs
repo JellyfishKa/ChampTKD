@@ -4,9 +4,10 @@
 
 use champ_bout::guesses::EXTRA_TIMER_AT_ZERO_IS_TIED_WAIT;
 use champ_bout::{
-    decide, tul_stage, BoutSetup, BoutState, ClockTime, DeviceKind, Journal, Mode, Outcome, Prompt,
-    RoundKind, RuleTimerKind, Side, TeamTally, Verdict, Votes, WinBy, EXTRA_ROUND_SECONDS,
-    TEAM_EXTRA_BOUT_ROUND, TEAM_EXTRA_BOUT_SECONDS, TUL_RESULT_STAGE, TUL_START_TENTHS,
+    decide, tul_stage, tul_votes, BoutSetup, BoutState, ClockTime, DeviceKind, Journal, Mode,
+    Outcome, Prompt, RoundKind, RuleTimerKind, Side, TeamTally, TulMeeting, Verdict, Votes, WinBy,
+    EXTRA_ROUND_SECONDS, TEAM_EXTRA_BOUT_ROUND, TEAM_EXTRA_BOUT_SECONDS, TUL_RESULT_STAGE,
+    TUL_START_TENTHS,
 };
 use champ_core::{
     places, AthleteEntry, BoutKey, BoutPosition, Bracket, Delegation, Division, DivisionEntryId,
@@ -20,7 +21,7 @@ use crate::device_slot::LinkLine;
 use crate::recovery::Banner;
 use crate::results::ground_changed;
 use crate::session::{Hint, MatSession, PromptId};
-use crate::{board_category, bout_setup, category_label, Roster};
+use crate::{board_category, bout_setup, category_label, Lang, Roster};
 
 // ---- the hall's board ----
 
@@ -566,20 +567,25 @@ impl MatSession {
         };
         let journal = self.journal();
         let meeting = journal.and_then(Journal::derived_tul);
-        let extra = meeting
-            .as_ref()
-            .filter(|m| m.another_tul_due)
-            .and_then(|m| u8::try_from(m.attempts.len()).ok())
-            .and_then(|attempts| count.checked_add(attempts));
+        let stage = journal
+            .and_then(Journal::last_state)
+            .map_or(0, |s| tul_stage(s.timer));
+        let extra = meeting.as_ref().and_then(|m| {
+            let pass = tul_pass_count(m);
+            if m.another_tul_due {
+                pass.checked_add(1)
+            } else if stage == 2 && m.winner.is_none() && m.attempts.len() > 1 {
+                Some(pass)
+            } else {
+                None
+            }
+        });
         let pass_numbers = if let Some(extra) = extra {
             extra..=extra
         } else {
-            let stage = journal
-                .and_then(Journal::last_state)
-                .map_or(0, |s| tul_stage(s.timer));
             let next = match stage {
                 0 if meeting.as_ref().is_none_or(|m| m.attempts.is_empty()) => 1,
-                1 if meeting.as_ref().is_none_or(|m| m.attempts.len() <= 1) => 2,
+                1 if meeting.as_ref().is_some_and(|m| m.attempts.len() == 1) => 2,
                 _ => return Vec::new(),
             };
             next..=count
@@ -588,7 +594,7 @@ impl MatSession {
         let (red, blue) = (qual(red), qual(blue));
         pass_numbers
             .map(|pass_no| {
-                let tie_break = pass_no > count;
+                let tie_break = extra.is_some();
                 let pool = if tie_break {
                     champ_core::tie_pool(red, blue)
                 } else {
@@ -599,16 +605,15 @@ impl MatSession {
                     .filter_map(|n| self.chosen_tul(n))
                     .map(|t| t.0.to_lowercase())
                     .collect();
-                let fresh: Vec<_> = pool
-                    .iter()
+                let available = pool
+                    .into_iter()
                     .filter(|t| !used.contains(&t.0.to_lowercase()))
-                    .cloned()
                     .collect();
                 TulPick {
                     pass_no,
                     tie_break,
                     chosen: self.chosen_tul(pass_no).cloned(),
-                    available: if fresh.is_empty() { pool } else { fresh },
+                    available,
                 }
             })
             .collect()
@@ -761,17 +766,10 @@ impl MatSession {
                 winner,
             },
             Mode::Tul | Mode::TeamTul => {
-                let stage = r.tul_stage(setup);
-                let pass = if stage.attempt <= 1 {
-                    match stage.stage {
-                        TulStage::SecondTul => 2,
-                        TulStage::Result => setup.tuls_per_meeting,
-                        TulStage::Ready | TulStage::FirstTul => 1,
-                    }
-                } else {
-                    setup.tuls_per_meeting.saturating_add(stage.attempt - 1)
-                };
-                let cells = r.tul_cells();
+                let meeting = r.journal.and_then(Journal::derived_tul);
+                let pass = meeting.as_ref().map_or(1, tul_pass_count).max(1);
+                let stage = r.tul_stage(setup, meeting.as_ref(), pass);
+                let cells = r.tul_cells(meeting.as_ref());
                 BoardView::Tul {
                     header,
                     team: setup.mode == Mode::TeamTul,
@@ -779,7 +777,7 @@ impl MatSession {
                     stage,
                     red: tul_side(setup, s, Side::Red, cells.map(|c| c[0])),
                     blue: tul_side(setup, s, Side::Blue, cells.map(|c| c[1])),
-                    votes: r.tul_votes(),
+                    votes: cells.map(|[red, blue]| tul_votes(&red, &blue)),
                     winner,
                 }
             }
@@ -864,7 +862,10 @@ impl MatSession {
             return PrimaryAction::None;
         }
         match reading.winner {
-            Some(outcome) if !reading.state.flags.main_timer_running => {
+            Some(outcome)
+                if !reading.state.flags.main_timer_running
+                    || matches!(setup.mode, Mode::Tul | Mode::TeamTul) =>
+            {
                 PrimaryAction::ConfirmWinner {
                     winner: outcome.winner,
                     by: outcome.by,
@@ -987,9 +988,9 @@ pub(crate) struct ViewData {
 }
 
 impl ViewData {
-    pub(crate) fn load(store: &Store) -> Result<ViewData, StoreError> {
+    pub(crate) fn load(store: &Store, ids: Vec<DivisionId>) -> Result<ViewData, StoreError> {
         let mut divisions = Vec::new();
-        for id in store.list_divisions()? {
+        for id in ids {
             let (division, bracket, list) = store.load_division(id)?;
             divisions.push(CachedDivision {
                 division,
@@ -1187,18 +1188,12 @@ impl<'a> Reading<'a> {
         }
     }
 
-    fn tul_stage(&self, setup: &BoutSetup) -> TulStageView {
-        // The engine counts performances in its rounds, including the second regular tul.
-        let attempt = self
-            .journal
-            .and_then(Journal::derived_tul)
-            .map(|m| u8::try_from(m.attempts.len()).unwrap_or(u8::MAX))
-            .unwrap_or(1)
-            .max(1);
-        let stage = match tul_stage(self.state.timer) {
-            1 => TulStage::FirstTul,
-            2 => TulStage::SecondTul,
-            TUL_RESULT_STAGE => TulStage::Result,
+    fn tul_stage(&self, setup: &BoutSetup, meeting: Option<&TulMeeting>, pass: u8) -> TulStageView {
+        let attempt = meeting.map_or(1, |meeting| tul_attempt_number(meeting, pass));
+        let stage = match (self.winner.is_some(), tul_stage(self.state.timer)) {
+            (true, _) | (_, TUL_RESULT_STAGE) => TulStage::Result,
+            (_, 1) => TulStage::FirstTul,
+            (_, 2) => TulStage::SecondTul,
             _ => TulStage::Ready,
         };
         TulStageView {
@@ -1209,27 +1204,17 @@ impl<'a> Reading<'a> {
         }
     }
 
-    /// At the result, the rules layer's sums of the attempt, [Red, Blue] by judge: on a two-tul
-    /// setup the box may run two stages inside a tie-break, and its own total is never believed.
-    fn tul_cells(&self) -> Option<[[u16; 5]; 2]> {
+    /// At the result, the per-judge regular sum or the cards of the deciding extra tul.
+    fn tul_cells(&self, meeting: Option<&TulMeeting>) -> Option<[[u16; 5]; 2]> {
+        let meeting = meeting?;
+        if let Some((index, _)) = meeting.decisive_attempt() {
+            return Some(meeting.attempts[index].result_cells(index > 0));
+        }
         if tul_stage(self.state.timer) != TUL_RESULT_STAGE {
             return None;
         }
-        let meeting = self.journal?.derived_tul()?;
         let attempt = meeting.attempts.last().filter(|a| a.concluded)?;
-        Some(attempt.sums)
-    }
-
-    fn tul_votes(&self) -> Option<Votes> {
-        if tul_stage(self.state.timer) != TUL_RESULT_STAGE {
-            return None;
-        }
-        let meeting = self.journal?.derived_tul()?;
-        meeting
-            .attempts
-            .last()
-            .filter(|a| a.concluded)
-            .map(|a| a.votes)
+        Some(attempt.result_cells(meeting.attempts.len() > 1))
     }
 
     fn traditional_stage(&self) -> TraditionalStageView {
@@ -1260,6 +1245,8 @@ impl<'a> Reading<'a> {
             BoutPhase::Break
         } else if self.wait || (setup.mode.is_tul_like() && tie_goes_on) {
             BoutPhase::TiedWait
+        } else if matches!(setup.mode, Mode::Tul | Mode::TeamTul) && self.winner.is_some() {
+            BoutPhase::Ended
         } else if flags.main_timer_running {
             BoutPhase::Running
         } else if self.paused {
@@ -1276,6 +1263,36 @@ impl<'a> Reading<'a> {
             BoutPhase::Ready
         }
     }
+}
+
+fn tul_pass_count(meeting: &TulMeeting) -> u8 {
+    let decisive = meeting.decisive_attempt().map(|(index, _)| index);
+    let total: usize = meeting
+        .attempts
+        .iter()
+        .enumerate()
+        .take_while(|(index, _)| decisive.is_none_or(|last| *index <= last))
+        .map(|(index, attempt)| {
+            if attempt.concluded || decisive == Some(index) {
+                attempt.scored_performances(index > 0).len()
+            } else {
+                attempt.performances.len()
+            }
+        })
+        .sum();
+    u8::try_from(total).unwrap_or(u8::MAX)
+}
+
+fn tul_attempt_number(meeting: &TulMeeting, pass: u8) -> u8 {
+    let Some(regular) = meeting
+        .attempts
+        .first()
+        .filter(|_| meeting.attempts.len() > 1)
+    else {
+        return 1;
+    };
+    let regular_count = u8::try_from(regular.performances.len()).unwrap_or(u8::MAX);
+    pass.saturating_sub(regular_count).saturating_add(1)
 }
 
 /// The rules layer's winner of the bout in `j`.
@@ -1821,7 +1838,35 @@ impl MatSession {
     /// The first `limit` pairs of the queue («Сколько пар на листе»); `None` for all of them.
     pub fn call_sheet_first(&self, limit: Option<usize>) -> CallSheetView {
         let data = self.view_data();
-        let on_board = self.on_board();
+        Self::build_call_sheet(data, self.lang(), self.mat(), self.on_board(), limit)
+    }
+
+    /// Reads a call sheet in the secretary without starting a mat or opening a device.
+    pub fn tournament_call_sheet(
+        store: &Store,
+        lang: Lang,
+        mat: Option<u16>,
+        limit: Option<usize>,
+    ) -> Result<CallSheetView, StoreError> {
+        let ids = match mat {
+            Some(mat) => store.list_divisions_on_mat(mat)?,
+            None => store.list_divisions()?,
+        };
+        let data = ViewData::load(store, ids)?;
+        let on_board = store
+            .load_mat_state()?
+            .filter(|state| state.on_board)
+            .map(|state| (state.division, state.bout));
+        Ok(Self::build_call_sheet(&data, lang, mat, on_board, limit))
+    }
+
+    fn build_call_sheet(
+        data: &ViewData,
+        lang: Lang,
+        mat: Option<u16>,
+        on_board: Option<(DivisionId, BoutKey)>,
+        limit: Option<usize>,
+    ) -> CallSheetView {
         let mut categories = Vec::new();
         let mut left = limit.unwrap_or(usize::MAX);
         let mut more = 0usize;
@@ -1839,14 +1884,14 @@ impl MatSession {
             if !pairs.is_empty() {
                 categories.push(CallCategory {
                     division: cached.division.id,
-                    label: category_label(&cached.division, self.lang()),
+                    label: category_label(&cached.division, lang),
                     pairs,
                 });
             }
         }
         CallSheetView {
             tournament: data.name.clone(),
-            mat: self.mat(),
+            mat,
             categories,
             more: u32::try_from(more).unwrap_or(u32::MAX),
         }
@@ -1969,14 +2014,18 @@ fn protocol_lines(journal: &Journal, protocol: &champ_bout::Protocol) -> Vec<Pro
                 .take_while(|(seq, _)| *seq <= row.seq)
                 .map(|(_, s)| s.clone())
                 .collect();
-            let attempt = champ_bout::derive_tul(setup, &upto).attempts.len().max(1);
+            let meeting = champ_bout::derive_tul(setup, &upto);
+            let attempt = if setup.mode == Mode::TraditionalSparring {
+                u8::try_from(meeting.attempts.len())
+                    .unwrap_or(u8::MAX)
+                    .max(1)
+            } else {
+                tul_attempt_number(&meeting, tul_pass_count(&meeting))
+            };
             let stage = (setup.mode != Mode::TraditionalSparring)
                 .then(|| tul_stage(row.time))
                 .filter(|&stage| stage != 0);
-            ProtocolPeriod::Attempt {
-                attempt: u8::try_from(attempt).unwrap_or(u8::MAX),
-                stage,
-            }
+            ProtocolPeriod::Attempt { attempt, stage }
         } else {
             ProtocolPeriod::Round {
                 round_kind: row.round_kind,

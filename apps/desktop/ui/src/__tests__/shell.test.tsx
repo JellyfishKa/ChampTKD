@@ -212,3 +212,29 @@ test("the mat's fault and its unavailability reach the operator in words", async
   await userEvent.click(screen.getByRole("button", { name: "OK" }));
   expect(screen.queryByRole("alert")).toBeNull();
 });
+
+test("startup shows progress while settings are loading instead of a blank window", async () => {
+  let resolveSettings!: (settings: api.Settings) => void;
+  vi.mocked(api.getSettings).mockReturnValue(new Promise((resolve) => { resolveSettings = resolve; }));
+  render(<App />);
+  expect(screen.getByRole("progressbar", { name: "ChampTKD" })).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: START })).toBeNull();
+  await act(async () => resolveSettings(settings));
+  expect(await screen.findByRole("link", { name: "Open secretariat" })).toHaveAttribute("href", "#/secretary");
+  expect(screen.getByRole("link", { name: "Check equipment" })).toHaveAttribute("href", "#/equipment");
+  expect(screen.queryByRole("progressbar")).toBeNull();
+});
+
+test("training cannot be started twice while it is opening", async () => {
+  let finish!: () => void;
+  vi.mocked(api.startTrainingTournament).mockReturnValue(new Promise((resolve) => { finish = resolve; }));
+  render(<App />);
+  const start = await screen.findByRole("button", { name: START });
+  await userEvent.click(start);
+  expect(start).toBeDisabled();
+  expect(screen.getByRole("status")).toHaveTextContent("Opening the training tournament");
+  await userEvent.click(start);
+  expect(api.startTrainingTournament).toHaveBeenCalledTimes(1);
+  await act(async () => finish());
+  expect(screen.queryByRole("button", { name: START })).toBeNull();
+});
