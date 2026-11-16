@@ -288,6 +288,57 @@ mod tests {
     }
 
     #[test]
+    fn federation_correction_is_persisted_logged_and_exported_separately_from_department() {
+        let dir = tempfile::tempdir().unwrap();
+        let original = dir.path().join("original.champ");
+        let target = dir.path().join("federation.champ");
+        source(&original, 4);
+        let WorkbookImport::Signup(mut rows) =
+            registered_workbooks(&original, WorkbookKind::Signup)
+                .unwrap()
+                .remove(0)
+        else {
+            panic!("expected signup workbook")
+        };
+        let mut row = rows.remove(0);
+        row.federation = "Учебная федерация".into();
+        let corrected = correct_entry(
+            &original,
+            &target,
+            EntryCorrectionInput {
+                entry_id: row.row_no as i64,
+                row,
+                document: String::new(),
+                source: "email".into(),
+                paid: false,
+            },
+        )
+        .unwrap();
+        let copy = Store::open(&target).unwrap();
+        assert_eq!(
+            copy.load_entries().unwrap()[0].affiliation.federation,
+            "Учебная федерация"
+        );
+        assert_eq!(
+            Store::open(&original).unwrap().load_entries().unwrap()[0]
+                .affiliation
+                .federation,
+            ""
+        );
+        assert!(corrected.input.correction_log[0]
+            .fields
+            .contains(&"Federation".into()));
+        let WorkbookImport::Signup(rows) = registered_workbooks(&target, WorkbookKind::Signup)
+            .unwrap()
+            .remove(0)
+        else {
+            panic!("expected signup workbook")
+        };
+        assert_eq!(rows[0].federation, "Учебная федерация");
+        assert_ne!(rows[0].department, rows[0].federation);
+    }
+
+    #[test]
     fn active_bout_and_future_birth_refuse_without_creating_a_copy() {
         let dir = tempfile::tempdir().unwrap();
         let original = dir.path().join("original.champ");

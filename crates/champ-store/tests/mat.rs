@@ -12,6 +12,7 @@ const FINAL: BoutKey = BoutKey::Main { round: 1, pair: 0 };
 fn division(id: i64, entrants: &[DivisionEntryId]) -> Division {
     Division {
         id: DivisionId(id),
+        code: None,
         name: Some(format!("Группа {id}")),
         source_category: None,
         mode: Mode::Individual,
@@ -206,8 +207,8 @@ fn schema_2_file_migrates_to_3() {
         .unwrap();
     }
     let mut store = Store::open(&path).unwrap();
-    assert_eq!(SCHEMA_VERSION, 3);
-    assert_eq!(store.schema_version().unwrap(), 3);
+    assert_eq!(SCHEMA_VERSION, 4);
+    assert_eq!(store.schema_version().unwrap(), SCHEMA_VERSION);
     assert_eq!(store.load_mats().unwrap().len(), 1);
     assert!(store.load_outbox().unwrap().is_empty());
     assert_eq!(store.load_mat_state().unwrap(), None);

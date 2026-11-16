@@ -1,0 +1,16 @@
+.statistics-filters { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 12px; }
+.statistics-filters select { width: 100%; }
+.statistics-totals { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
+.statistics-totals > div { border: 1px solid #cbd6e4; border-top: 3px solid #1f5fbf; padding: 16px; border-radius: 6px; background: #f8fafc; }
+.statistics-totals dt { color: #43546a; font-weight: 600; }
+.statistics-totals dd { font-size: 30px; line-height: 1.4; font-weight: 700; font-variant-numeric: tabular-nums; }
+.statistics-totals p { font-size: 13px; color: #526175; }
+.statistics-medals { display: flex; flex-wrap: wrap; gap: 24px; }
+.statistics-medals > div { display: flex; gap: 10px; align-items: baseline; }
+.statistics-medals dt { color: #43546a; }
+.statistics-medals dd { font-size: 20px; font-weight: 700; }
+.statistics-provisional { padding: 10px 14px; border: 1px solid #c69d4c; background: #fff6df; border-radius: 5px; }
+.statistics-leaders { display: grid; gap: 12px; }
+.statistics-leaders select { min-width: 200px; }
+@media (max-width: 1100px) { .statistics-filters { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+@media (max-width: 760px) { .statistics-filters, .statistics-totals { grid-template-columns: repeat(2, minmax(0, 1fr)); } }

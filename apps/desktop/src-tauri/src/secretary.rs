@@ -65,6 +65,8 @@ pub struct SecretaryInput {
     #[serde(default)]
     pub mat_by_division: BTreeMap<String, u8>,
     #[serde(default)]
+    pub category_codes: BTreeMap<String, String>,
+    #[serde(default)]
     pub order_by_division: BTreeMap<String, u32>,
     #[serde(default)]
     pub reporting_by_division: BTreeMap<String, bool>,
@@ -172,6 +174,8 @@ pub struct SecretaryPlan {
     #[serde(default)]
     mat_by_division: BTreeMap<String, u8>,
     #[serde(default)]
+    category_codes: BTreeMap<String, String>,
+    #[serde(default)]
     order_by_division: BTreeMap<String, u32>,
     #[serde(default)]
     reporting_by_division: BTreeMap<String, bool>,
@@ -242,6 +246,8 @@ pub struct SecretaryAthlete {
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SecretaryDivision {
+    #[serde(default)]
+    pub code: Option<String>,
     #[serde(default)]
     pub can_register: bool,
     #[serde(default)]
@@ -377,6 +383,7 @@ pub fn registered_workbooks(
                     .collect::<Vec<_>>()
                     .join(", "),
                 city: entry.affiliation.city.clone(),
+                federation: entry.affiliation.federation.clone(),
                 region: entry.affiliation.region.clone(),
                 district: entry.affiliation.district.clone(),
                 department: entry.affiliation.department.clone(),
@@ -493,6 +500,8 @@ fn write_document(
 }
 
 pub fn save_plan(path: &Path, plan: SecretaryPlan) -> Result<SecretaryDocument, String> {
+    // Upgrade older databases before the raw transaction updates the additive public-code column.
+    drop(Store::open(path).map_err(report_failure)?);
     let mut connection =
         rusqlite::Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)
             .map_err(report_failure)?;
@@ -519,11 +528,17 @@ pub fn save_plan(path: &Path, plan: SecretaryPlan) -> Result<SecretaryDocument, 
         })
         .collect();
     document.input.mat_by_division = plan.mat_by_division;
+    document.input.category_codes = plan
+        .category_codes
+        .into_iter()
+        .filter(|(_, code)| !code.is_empty())
+        .collect();
     document.input.order_by_division = plan.order_by_division;
     document.input.reporting_by_division = plan.reporting_by_division;
     document.input.day_plan = plan.day_plan;
     validate_plan(&document.input)?;
     for division in &mut document.preview.divisions {
+        division.code = document.input.category_codes.get(&division.id).cloned();
         if let Some(&reporting) = document.input.reporting_by_division.get(&division.id) {
             division.reporting = reporting;
         }
@@ -576,6 +591,19 @@ pub fn save_plan(path: &Path, plan: SecretaryPlan) -> Result<SecretaryDocument, 
                 )
                 .map_err(report_failure)?;
         }
+    }
+    // Clear first so exchanging two valid public codes does not hit the unique index mid-update.
+    transaction
+        .execute("UPDATE division SET code = NULL", [])
+        .map_err(report_failure)?;
+    for division in &document.preview.divisions {
+        let category: i64 = division.id.parse().map_err(report_failure)?;
+        transaction
+            .execute(
+                "UPDATE division SET code = ?1 WHERE source_category_id = ?2",
+                (&division.code, category),
+            )
+            .map_err(report_failure)?;
     }
     write_document(&transaction, &document.input, &document.preview)?;
     transaction.commit().map_err(report_failure)?;
@@ -1080,6 +1108,11 @@ fn draft(input: SecretaryInput) -> Result<Draft, String> {
             .and_then(|qual| qual.from)
             .is_some_and(|qual| Qualification::dan(1).is_some_and(|first_dan| qual >= first_dan));
         let mat = input.mat_by_division.get(&id).copied().unwrap_or(1);
+        division.code = input
+            .category_codes
+            .get(&id)
+            .filter(|code| !code.is_empty())
+            .cloned();
         let name = division_name(&division, &scheme, category)?;
         let entrants: Vec<_> = division
             .entrants
@@ -1095,6 +1128,7 @@ fn draft(input: SecretaryInput) -> Result<Draft, String> {
             let list =
                 champ_core::ScoredList::new(format, settings.tied_third, &ids, category.0 as u64);
             divisions.push(SecretaryDivision {
+                code: division.code.clone(),
                 can_register: division.mode == Mode::Individual,
                 third_place_match: division.third_place_match,
                 late_entries: vec![],
@@ -1168,6 +1202,7 @@ fn draft(input: SecretaryInput) -> Result<Draft, String> {
             .collect();
         matches.sort_by_key(|bout| bout.number);
         divisions.push(SecretaryDivision {
+            code: division.code.clone(),
             can_register: division.mode == Mode::Individual,
             third_place_match: division.third_place_match,
             late_entries: vec![],
@@ -1248,6 +1283,26 @@ fn draft(input: SecretaryInput) -> Result<Draft, String> {
 }
 
 fn validate_plan(input: &SecretaryInput) -> Result<(), String> {
+    let mut codes = BTreeSet::new();
+    for (id, code) in &input.category_codes {
+        if code.is_empty() {
+            continue;
+        }
+        let bytes = code.as_bytes();
+        if bytes.len() != 5
+            || !bytes.iter().all(u8::is_ascii_digit)
+            || bytes[0] == b'0'
+            || &code[1..3] == "00"
+            || &code[3..5] == "00"
+            || code[1..3].parse::<u8>().ok()
+                != Some(input.mat_by_division.get(id).copied().unwrap_or(1))
+        {
+            return Err("secretary.errors.invalidCategoryCode".into());
+        }
+        if !codes.insert(code) {
+            return Err("secretary.errors.duplicateCategoryCode".into());
+        }
+    }
     if input
         .mat_by_division
         .values()
@@ -1426,6 +1481,7 @@ fn import_workbooks(
             Some(parse_weight(row.weight.trim()).ok_or_else(|| error("rowWeight"))?)
         };
         let affiliation = Affiliation {
+            federation: row.federation.clone(),
             district: row.district.clone(),
             region: row.region.clone(),
             department: row.department.clone(),
@@ -2107,6 +2163,83 @@ mod tests {
     }
 
     #[test]
+    fn public_codes_roundtrip_and_plan_renumber_without_changing_internal_ids() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("codes.champ");
+        let mut data = input(SIGNUPS);
+        let plan = preview(data.clone()).unwrap();
+        assert_eq!(plan.divisions.len(), 2);
+        for (i, division) in plan.divisions.iter().enumerate() {
+            data.category_codes
+                .insert(division.id.clone(), format!("101{:02}", i + 1));
+        }
+        prepare(&path, data).unwrap();
+        let before = Store::open(&path).unwrap().load_results_snapshot().unwrap();
+        assert_eq!(before.divisions[0].division.code.as_deref(), Some("10101"));
+        let initial = load(&path).unwrap();
+        let exchanged = BTreeMap::from([
+            (plan.divisions[0].id.clone(), "10102".to_owned()),
+            (plan.divisions[1].id.clone(), "10101".to_owned()),
+        ]);
+        let updated = save_plan(
+            &path,
+            SecretaryPlan {
+                category_codes: exchanged,
+                mat_by_division: initial.input.mat_by_division,
+                order_by_division: initial.input.order_by_division,
+                reporting_by_division: initial.input.reporting_by_division,
+                day_plan: initial.input.day_plan,
+            },
+        )
+        .unwrap();
+        assert_eq!(updated.preview.divisions[0].code.as_deref(), Some("10102"));
+        let after = Store::open(&path).unwrap().load_results_snapshot().unwrap();
+        assert_eq!(
+            before.divisions[0].division.id,
+            after.divisions[0].division.id
+        );
+        assert_eq!(before.divisions[0].bracket, after.divisions[0].bracket);
+        assert_eq!(after.divisions[0].division.code.as_deref(), Some("10102"));
+        assert_eq!(
+            load(&path).unwrap().input.category_codes[&plan.divisions[0].id],
+            "10102"
+        );
+    }
+
+    #[test]
+    fn category_codes_reject_invalid_duplicate_and_wrong_mat_codes() {
+        for code in [
+            "1011",
+            "101001",
+            "00101",
+            "10001",
+            "10100",
+            "1a101",
+            "10201",
+            "１０１０１",
+        ] {
+            let mut data = input(SIGNUPS);
+            data.category_codes.insert("1".into(), code.into());
+            assert_eq!(
+                preview(data).unwrap_err(),
+                "secretary.errors.invalidCategoryCode",
+                "{code}"
+            );
+        }
+        let mut data = input(SIGNUPS);
+        data.category_codes =
+            BTreeMap::from([("1".into(), "10101".into()), ("2".into(), "10101".into())]);
+        assert_eq!(
+            preview(data).unwrap_err(),
+            "secretary.errors.duplicateCategoryCode"
+        );
+        let mut data = input(SIGNUPS);
+        data.category_codes.insert("1".into(), "20201".into());
+        data.mat_by_division.insert("1".into(), 2);
+        assert!(preview(data).is_ok());
+    }
+
+    #[test]
     fn creates_a_different_tournament_with_drawn_groups_and_playable_bouts() {
         let dir = tempfile::tempdir().unwrap();
         let db = dir.path().join("demo.db");
@@ -2181,6 +2314,7 @@ mod tests {
         let plan = save_plan(
             &source,
             SecretaryPlan {
+                category_codes: BTreeMap::new(),
                 mat_by_division: BTreeMap::from([(first.clone(), 2)]),
                 order_by_division: BTreeMap::from([(second.clone(), 1), (first.clone(), 2)]),
                 reporting_by_division: BTreeMap::from([(first.clone(), true)]),

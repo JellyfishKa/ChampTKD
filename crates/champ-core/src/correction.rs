@@ -30,6 +30,7 @@ impl CorrectionSource {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum EntryField {
+    Federation,
     FullName,
     Sex,
     BirthDate,
@@ -167,6 +168,11 @@ pub fn diff_entry(before: &AthleteEntry, after: &AthleteEntry) -> Vec<FieldChang
         aa.department.clone(),
     );
     check(EntryField::Club, ba.club.clone(), aa.club.clone());
+    check(
+        EntryField::Federation,
+        ba.federation.clone(),
+        aa.federation.clone(),
+    );
     check(EntryField::City, ba.city.clone(), aa.city.clone());
     check(EntryField::Coach, ba.coach.clone(), aa.coach.clone());
     check(
@@ -490,6 +496,7 @@ mod tests {
     fn division(id: i64, source: i64, discipline: Discipline, people: &[i64]) -> Division {
         Division {
             id: DivisionId(id),
+            code: None,
             name: None,
             source_category: Some(CategoryId(source)),
             mode: Mode::Individual,
@@ -562,6 +569,17 @@ mod tests {
         assert_eq!(changes[1].after, "37");
         assert_ne!(changes[0].before, changes[0].after);
         assert!(diff_entry(&before, &before).is_empty());
+    }
+
+    #[test]
+    fn federation_only_change_has_its_own_audit_field() {
+        let before = entry();
+        let mut after = before.clone();
+        after.affiliation.federation = "Federation A".into();
+        let changes = diff_entry(&before, &after);
+        assert_eq!(changes.len(), 1);
+        assert_eq!(changes[0].field, EntryField::Federation);
+        assert_eq!(changes[0].after, "Federation A");
     }
 
     fn change_of(changes: &[FieldChange], field: EntryField) -> (String, String) {

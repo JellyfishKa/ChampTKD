@@ -15,16 +15,33 @@ const signup: SecretarySignupRow = {
   weight: "60", disciplines: "sparring", city: "", region: "", district: "", department: "", club: "Existing club", coach: "", medical: "yes",
 };
 
+test("switching athletes cannot silently discard a pending saved-entry correction", async () => {
+  vi.mocked(registeredSecretaryWorkbooks).mockImplementation(async (kind) => kind === "signup"
+    ? [{ kind: "signup", data: [signup, { ...signup, rowNo: 2, fullName: "Second Athlete" }] }] : []);
+  const onDirtyChange = vi.fn();
+  render(<SavedEntryEditor busy={false} onSave={vi.fn()} onDirtyChange={onDirtyChange} />);
+  fireEvent.change(await screen.findByLabelText("Full name"), { target: { value: "Corrected Athlete" } });
+  expect(onDirtyChange).toHaveBeenLastCalledWith(true);
+  fireEvent.change(screen.getByLabelText("Athlete"), { target: { value: "2" } });
+  fireEvent.click(screen.getByRole("button", { name: "Keep editing" }));
+  expect(screen.getByLabelText("Full name")).toHaveValue("Corrected Athlete");
+  fireEvent.change(screen.getByLabelText("Athlete"), { target: { value: "2" } });
+  fireEvent.click(screen.getByRole("button", { name: "Discard and continue" }));
+  expect(screen.getByLabelText("Full name")).toHaveValue("Second Athlete");
+  expect(onDirtyChange).toHaveBeenLastCalledWith(false);
+});
+
 test("shared applicant values fill blanks, normalize spaces, and preserve existing details unless requested", () => {
   const onChange = vi.fn();
   render(<ApplicantEditor input={{ name: "Cup", signups: "", signupRows: [signup] }} busy={false} onChange={onChange} />);
   fireEvent.change(screen.getAllByLabelText("Region")[0], { target: { value: "  Example   Region  " } });
   fireEvent.change(screen.getAllByLabelText("Club")[0], { target: { value: "New club" } });
+  fireEvent.change(screen.getAllByLabelText("Federation")[0], { target: { value: "  Example  federation " } });
   fireEvent.click(screen.getByRole("button", { name: "Apply to 1 rows" }));
-  expect(onChange).toHaveBeenLastCalledWith({ signupRows: [{ ...signup, region: "Example Region" }] });
+  expect(onChange).toHaveBeenLastCalledWith({ signupRows: [{ ...signup, region: "Example Region", federation: "Example federation" }] });
   fireEvent.click(screen.getByRole("checkbox", { name: "Also replace existing values" }));
   fireEvent.click(screen.getByRole("button", { name: "Apply to 1 rows" }));
-  expect(onChange).toHaveBeenLastCalledWith({ signupRows: [{ ...signup, region: "Example Region", club: "New club" }] });
+  expect(onChange).toHaveBeenLastCalledWith({ signupRows: [{ ...signup, region: "Example Region", club: "New club", federation: "Example federation" }] });
 });
 
 test("World Cup accepts three members from different clubs", () => {

@@ -75,6 +75,8 @@ pub enum AthleteDocument {
 /// As entered; an empty string means unknown. Two coaches are comma-separated.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Affiliation {
+    #[serde(default)]
+    pub federation: String,
     pub district: String,
     pub region: String,
     pub department: String,
@@ -161,6 +163,7 @@ fn fill(target: &mut String, source: &str, overwrite: bool) -> bool {
 pub fn apply_delegation_defaults(d: &Delegation, e: &mut AthleteEntry, overwrite: bool) -> bool {
     let (src, dst) = (&d.affiliation, &mut e.affiliation);
     let mut changed = false;
+    changed |= fill(&mut dst.federation, &src.federation, overwrite);
     changed |= fill(&mut dst.district, &src.district, overwrite);
     changed |= fill(&mut dst.region, &src.region, overwrite);
     changed |= fill(&mut dst.department, &src.department, overwrite);
@@ -214,6 +217,7 @@ mod tests {
             id: DelegationId(1),
             name: "СК Тигр".into(),
             affiliation: Affiliation {
+                federation: String::new(),
                 region: "Мордовия".into(),
                 club: "Тигр".into(),
                 ..Default::default()

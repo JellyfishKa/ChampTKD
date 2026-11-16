@@ -1,16 +1,17 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { SecretaryAthlete, SecretaryCorrection } from "../api";
 import { Printout } from "../print/Printout";
 
 type Correction = { weight: string; admitted: boolean; qualification: string; note: string };
 
-export function Mandate({ athletes, corrections = [], busy, onApply, onExport }: {
+export function Mandate({ athletes, corrections = [], busy, onApply, onExport, onDirtyChange }: {
   athletes: SecretaryAthlete[];
   corrections?: SecretaryCorrection[];
   busy: boolean;
   onApply: (rows: string) => Promise<boolean>;
   onExport: (athletes: SecretaryAthlete[]) => void;
+  onDirtyChange?: (dirty: boolean) => void;
 }) {
   const { t } = useTranslation();
   const [source, setSource] = useState("mandate");
@@ -19,6 +20,8 @@ export function Mandate({ athletes, corrections = [], busy, onApply, onExport }:
   const [filter, setFilter] = useState<"club" | "region" | "coach" | "applicant">("club");
   const [value, setValue] = useState("");
   const [printing, setPrinting] = useState(false);
+  const dirty = Object.keys(edits).length > 0;
+  useEffect(() => { onDirtyChange?.(dirty); }, [dirty, onDirtyChange]);
   const values = [...new Set(athletes.map((athlete) => athlete[filter] ?? "").filter(Boolean))].sort();
   const visible = value ? athletes.filter((athlete) => athlete[filter] === value) : athletes;
 

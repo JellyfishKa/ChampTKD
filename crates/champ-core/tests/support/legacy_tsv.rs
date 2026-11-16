@@ -266,6 +266,7 @@ fn sex_of(n: &Node) -> Sex {
 
 fn affiliation(n: &Node) -> Affiliation {
     Affiliation {
+        federation: String::new(),
         district: text(n, "areal"),
         region: text(n, "region"),
         department: text(n, "department"),
@@ -423,6 +424,7 @@ pub fn legacy_group_attrs(nodes: &[Node], group_id: i64) -> Division {
     let upto = n.attrs.get("weightto").and_then(|w| parse_weight(w));
     Division {
         id: DivisionId(n.id),
+        code: None,
         name: None,
         source_category: None,
         mode: match num::<u8>(n, "mode") {

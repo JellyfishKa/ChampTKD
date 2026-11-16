@@ -277,6 +277,7 @@ fn fill(store: &mut Store, lang: Lang, seed: u64) -> Result<(), MatError> {
             id: delegation_of(at),
             name: (*club).into(),
             affiliation: Affiliation {
+                federation: String::new(),
                 club: (*club).into(),
                 region: (*region).into(),
                 ..Affiliation::default()
@@ -304,6 +305,7 @@ fn fill(store: &mut Store, lang: Lang, seed: u64) -> Result<(), MatError> {
         let scored = plan.discipline.is_scored();
         divisions.push(Division {
             id,
+            code: None,
             name: None,
             source_category: None,
             mode: plan.mode,

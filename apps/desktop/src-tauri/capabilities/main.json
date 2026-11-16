@@ -28,6 +28,8 @@
     "allow-secretary-export-xlsx",
     "allow-secretary-registered-workbooks",
     "allow-secretary-call-sheet",
+    "allow-secretary-results",
+    "allow-secretary-statistics",
     "allow-secretary-export-tournament",
     "allow-mat-command",
     "allow-get-operator-view",

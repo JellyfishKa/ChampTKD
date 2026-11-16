@@ -2192,6 +2192,7 @@ mod tests {
         let ids = [DivisionEntryId(1), DivisionEntryId(2)];
         let division = Division {
             id: DivisionId(1),
+            code: None,
             name: Some("Группа 1".into()),
             source_category: None,
             mode: champ_core::Mode::Individual,

@@ -64,6 +64,8 @@ pub struct SignupRow {
     pub region: String,
     pub district: String,
     pub department: String,
+    #[serde(default)]
+    pub federation: String,
     pub club: String,
     pub coach: String,
     pub medical: String,
@@ -300,6 +302,7 @@ pub fn import_mapped(
             || !columns.insert(column)
             || !(LEGACY_TEAM_FIELDS.contains(&label.as_str())
                 || label == "Квалификация туля"
+                || label == "Федерация"
                 || SIGNUP.contains(&label.as_str())
                 || LDJ.contains(&label.as_str())
                 || discipline_named(&label).is_some())
@@ -431,6 +434,9 @@ fn import_rows(
                     region: get(9),
                     district: get(10),
                     department: get(11),
+                    federation: column(header, "Федерация")
+                        .map_or("", |col| cell(row, col))
+                        .into(),
                     club: get(12),
                     coach: get(13),
                     medical: get(14),
@@ -545,10 +551,12 @@ fn create_workbook(form: &WorkbookImport) -> Result<Workbook, XlsxError> {
                 SIGNUP
                     .into_iter()
                     .chain(std::iter::once("Квалификация туля"))
-                    .chain(LEGACY_TEAM_FIELDS),
+                    .chain(LEGACY_TEAM_FIELDS)
+                    .chain(std::iter::once("Федерация")),
             )?;
             for (i, entry) in entries.iter().enumerate() {
                 let row = 1 + i as u32;
+                sheet.write_string(row, 20, &entry.federation)?;
                 sheet.write_string(row, 15, &entry.tul_qual)?;
                 for (position, label) in LEGACY_TEAM_FIELDS.iter().enumerate() {
                     sheet.write_string(
@@ -801,6 +809,7 @@ mod tests {
             region: "Северная область".into(),
             district: "СФО".into(),
             department: "Федерация".into(),
+            federation: "Учебная федерация".into(),
             club: "Молния".into(),
             coach: "Тренер Учебный".into(),
             medical: "Допущена".into(),
@@ -815,6 +824,7 @@ mod tests {
             .iter()
             .enumerate()
             .map(|(i, label)| (label.to_string(), i as u32))
+            .chain(std::iter::once(("Федерация".into(), 20)))
             .collect();
         let WorkbookImport::Signup(mapped) =
             import_mapped(book, 0, 0, mapping, String::new(), WorkbookKind::Signup, 1).unwrap()
@@ -923,6 +933,7 @@ mod tests {
         };
         assert_eq!(entries[0].birth_date, "15.09.2009");
         assert_eq!(entries[0].row_no, 9);
+        assert_eq!(entries[0].federation, "");
     }
 
     #[test]

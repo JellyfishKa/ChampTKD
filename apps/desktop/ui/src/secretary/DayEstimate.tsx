@@ -10,25 +10,30 @@ function minutesOf(time: string): number {
   return 60 * hours + minutes;
 }
 
-export function DayEstimate({ divisions, assignments, plan, onChange, busy }: {
+export function DayEstimate({ divisions, assignments, codes, plan, onChange, busy }: {
   divisions: SecretarySummary["divisions"];
   assignments: SecretaryInput["matByDivision"];
+  codes?: SecretaryInput["categoryCodes"];
   plan: SecretaryDayPlan;
   onChange: (plan: SecretaryDayPlan) => void;
   busy: boolean;
 }) {
   const { t } = useTranslation();
-  const byMat = new Map<number, number>();
+  const byDayMat = new Map<string, { day: number; mat: number; minutes: number }>();
   for (const division of divisions) {
     const mat = assignments?.[division.id] ?? division.mat;
+    const code = codes?.[division.id] ?? division.code ?? "";
+    const day = /^[1-9]\d{4}$/.test(code) ? Number(code[0]) : 1;
     const duration = division.discipline === "tul" ? plan.minutesPerTul : plan.minutesPerBout;
     const count = division.discipline === "scored" ? division.performanceCount ?? 0 : division.boutCount;
-    byMat.set(mat, (byMat.get(mat) ?? 0) + count * duration);
+    const key = `${day}:${mat}`;
+    byDayMat.set(key, { day, mat, minutes: (byDayMat.get(key)?.minutes ?? 0) + count * duration });
   }
-  const mats = [...byMat.entries()].sort(([a], [b]) => a - b);
-  const busiest = mats.reduce((max, mat) => mat[1] > max[1] ? mat : max, mats[0] ?? [1, 0]);
+  const mats = [...byDayMat.values()].sort((a, b) => a.day - b.day || a.mat - b.mat);
+  const multipleDays = mats.some((row) => row.day !== 1);
+  const busiest = mats.reduce((max, row) => row.minutes > max.minutes ? row : max, mats[0] ?? { day: 1, mat: 1, minutes: 0 });
   const available = minutesOf(plan.end) - minutesOf(plan.start) - plan.breakMinutes - plan.openingMinutes;
-  const required = busiest[1];
+  const required = busiest.minutes;
   const valid = plan.minutesPerBout > 0 && plan.minutesPerTul > 0 && available >= 0;
 
   const numberFields = [
@@ -54,10 +59,11 @@ export function DayEstimate({ divisions, assignments, plan, onChange, busy }: {
         {valid ? (
           <>
             <p><strong>{t(required <= available ? "secretary.day.fits" : "secretary.day.over")}</strong>{" "}
-              {t("secretary.day.busiest", { mat: busiest[0], required, available })}
+              {t(multipleDays ? "secretary.day.busiestDay" : "secretary.day.busiest", { day: busiest.day, mat: busiest.mat, required, available })}
             </p>
-            <ul>{mats.map(([mat, minutes]) => (
-              <li key={mat}>{t("secretary.day.matTime", { mat, minutes })}</li>
+            {multipleDays && <p>{t("secretary.day.sameHours")}</p>}
+            <ul>{mats.map(({ day, mat, minutes }) => (
+              <li key={`${day}:${mat}`}>{t(multipleDays ? "secretary.day.dayMatTime" : "secretary.day.matTime", { day, mat, minutes })}</li>
             ))}</ul>
           </>
         ) : <p>{t("secretary.day.invalid")}</p>}

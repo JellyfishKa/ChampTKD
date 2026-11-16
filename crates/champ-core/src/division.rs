@@ -54,6 +54,9 @@ pub struct DivisionEntry {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Division {
     pub id: DivisionId,
+    /// Public DPPNN category code; independent of the database identifier and name.
+    #[serde(default)]
+    pub code: Option<String>,
     /// `None`: the UI derives the label from the attributes below.
     pub name: Option<String>,
     pub source_category: Option<CategoryId>,
@@ -135,6 +138,7 @@ impl Division {
             };
         Ok(Division {
             id: new_id,
+            code: None,
             name: None,
             source_category: None,
             mode: a.mode,
@@ -181,6 +185,7 @@ impl Division {
         let mut rest = self.clone();
         rest.entrants = kept;
         let mut new = self.clone();
+        new.code = None;
         new.id = new_id;
         new.name = None;
         new.entrants = moved;
@@ -358,6 +363,7 @@ mod tests {
     fn base(id: i64) -> Division {
         Division {
             id: DivisionId(id),
+            code: None,
             name: Some("x".into()),
             source_category: Some(CategoryId(1)),
             mode: Mode::Individual,

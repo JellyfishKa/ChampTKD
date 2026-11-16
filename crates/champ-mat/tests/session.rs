@@ -129,6 +129,7 @@ fn idle() -> BoutState {
 fn division(id: i64, seq: u32, discipline: Discipline, entrants: &[DivisionEntryId]) -> Division {
     Division {
         id: DivisionId(id),
+        code: None,
         name: Some(format!("Группа {id}")),
         source_category: None,
         mode: champ_core::Mode::Individual,

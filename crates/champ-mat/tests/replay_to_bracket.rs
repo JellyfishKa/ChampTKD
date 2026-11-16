@@ -219,6 +219,7 @@ fn store_of(discipline: Discipline, mode: Mode, tuls: TulsPerMeeting) -> Store {
             id: DelegationId(1),
             name: "Сборная Вымышленного края".into(),
             affiliation: Affiliation {
+                federation: String::new(),
                 club: "Северный ветер".into(),
                 ..Affiliation::default()
             },
@@ -250,6 +251,7 @@ fn store_of(discipline: Discipline, mode: Mode, tuls: TulsPerMeeting) -> Store {
     let ids = [DivisionEntryId(1), DivisionEntryId(2)];
     let d = Division {
         id: DivisionId(1),
+        code: None,
         name: Some("Запись".into()),
         source_category: None,
         mode,

@@ -560,6 +560,7 @@ mod tests {
     #[test]
     fn separation_level_none_gives_no_keys() {
         let a = Affiliation {
+            federation: String::new(),
             club: "Тигр".into(),
             region: "Мордовия".into(),
             ..Default::default()
@@ -579,6 +580,7 @@ mod tests {
     #[test]
     fn each_separation_level_reads_its_field() {
         let a = Affiliation {
+            federation: String::new(),
             district: "ПФО".into(),
             region: "Мордовия".into(),
             department: "Динамо".into(),
@@ -603,14 +605,17 @@ mod tests {
     #[test]
     fn club_and_region_needs_both_fields() {
         let club_only = Affiliation {
+            federation: String::new(),
             club: "Тигр".into(),
             ..Default::default()
         };
         let region_only = Affiliation {
+            federation: String::new(),
             region: "Мордовия".into(),
             ..Default::default()
         };
         let blank_club = Affiliation {
+            federation: String::new(),
             club: "   ".into(),
             ..Default::default()
         };

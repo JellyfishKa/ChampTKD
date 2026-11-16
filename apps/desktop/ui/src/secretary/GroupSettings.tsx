@@ -8,7 +8,7 @@ export function GroupSettings({ input, busy, onChange }: {
 }) {
   const { t } = useTranslation();
   function change(fields: Partial<SecretaryInput>) {
-    onChange({ ...input, ...fields, groupEdits: undefined, bracketEdits: undefined, matByDivision: undefined, orderByDivision: undefined, reportingByDivision: undefined });
+    onChange({ ...input, ...fields, groupEdits: undefined, bracketEdits: undefined, matByDivision: undefined, orderByDivision: undefined, reportingByDivision: undefined, categoryCodes: undefined });
   }
   return <fieldset disabled={busy} className="secretary-day">
     <legend>{t("secretary.groupSettings.title")}</legend>

@@ -102,6 +102,7 @@ export interface SecretaryInput {
   legacySchemeId?: number;
   discipline?: "sparring" | "tul" | "both" | "scored";
   matByDivision?: Record<string, number>;
+  categoryCodes?: Record<string, string>;
   orderByDivision?: Record<string, number>;
   reportingByDivision?: Record<string, boolean>;
   dayPlan?: SecretaryDayPlan;
@@ -128,6 +129,7 @@ export interface SecretaryTeam {
 }
 
 export interface SecretarySignupRow {
+  federation?: string;
   programmesSpecified?: boolean;
   legacyTeamFlags?: string[];
   tulQual?: string;
@@ -215,6 +217,7 @@ export interface SecretarySummary {
   boutCount: number;
   athletes?: SecretaryAthlete[];
   divisions: {
+    code?: string | null;
     entrants?: { id: number; participant: SecretaryParticipant; name: string }[];
     canRegister?: boolean;
     thirdPlaceMatch?: boolean;
@@ -425,4 +428,58 @@ export function editSecretaryBracket(edit: SecretaryBracketEdit, confirmed: bool
 
 export function registerSecretaryLateEntry(group: string, row: SecretarySignupRow, confirmed: boolean): Promise<SecretaryWorkspace> {
   return invoke<SecretaryWorkspace>("secretary_register_late_entry", { group, row, confirmed });
+}
+
+export type ResultPlace = { Exact: number } | "SharedThird" | { Range: { from: number; to: number } } | "Eliminated" | "Withdrawn";
+export interface SecretaryResultRow {
+  id: string;
+  name: string;
+  club: string;
+  region: string;
+  team: boolean;
+  place: ResultPlace | null;
+  festivalMedals: number;
+}
+export interface SecretaryResults {
+  tournament: string;
+  provisional: boolean;
+  divisions: { id: string; label: string; code?: string | null; state: "Draft" | "Drawn" | "Running" | "Finished"; rows: SecretaryResultRow[] }[];
+  standings: { label: string; medals: { gold: number; silver: number; bronze: number; festival: number }; points: number }[];
+  standingsSettings: {
+    order: "Medals" | "Points";
+    level: "None" | "Club" | "Region" | "ClubAndRegion" | "Department" | "District" | "Coach";
+    medalMinEntrants: number;
+    countFestivalMedals: boolean;
+    points: { place: number; points: number }[];
+  };
+}
+export function getSecretaryResults(): Promise<SecretaryResults> {
+  return invoke<SecretaryResults>("secretary_results");
+}
+
+export interface StatisticsRow {
+  id: string;
+  name: string;
+  team: boolean;
+  athleteIds: string[];
+  club: string;
+  region: string;
+  federation: string;
+  qualifications: number[];
+  sportRanks: string[];
+  medal: "Gold" | "Silver" | "Bronze" | null;
+  festivalMedals: number;
+}
+export interface StatisticsCategory {
+  id: string;
+  code: string | null;
+  label: string;
+  state: "Draft" | "Drawn" | "Running" | "Finished";
+  mat: number | null;
+  discipline: "sparring" | "tul" | "traditional" | "breaking" | "powerMeter" | "childPower" | "specialTechnique";
+  rows: StatisticsRow[];
+}
+export interface SecretaryStatistics { tournament: string; categories: StatisticsCategory[] }
+export function getSecretaryStatistics(): Promise<SecretaryStatistics> {
+  return invoke<SecretaryStatistics>("secretary_statistics");
 }

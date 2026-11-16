@@ -262,6 +262,7 @@ pub fn ldj_to_entries(
                 weight: parse_ldj_weight(&weight_text),
                 weight_text,
                 affiliation: Affiliation {
+                    federation: String::new(),
                     district: String::new(),
                     region: file.region.clone(),
                     department: tidy_name(&row.department),

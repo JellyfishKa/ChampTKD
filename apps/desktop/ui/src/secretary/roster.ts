@@ -7,5 +7,6 @@ export function changedRoster(input: SecretaryInput, patch: Partial<SecretaryInp
     ...input, ...patch, teams: [], groupEdits: [], bracketEdits: [],
     correctionLog: [], entryOverrides: {}, mandateByAthlete: undefined,
     matByDivision: undefined, orderByDivision: undefined, reportingByDivision: undefined,
+    categoryCodes: undefined,
   };
 }

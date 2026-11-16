@@ -15,6 +15,9 @@ export default defineConfig({
     // the tests) gets longer than the default 10 s to close them: no "Timeout terminating
     // worker" or "close timed out" warnings after a passing run.
     pool: "threads",
+    // Avoid dozens of simultaneous jsdom instances starving lazy route imports on laptops
+    // and during the parallel Rust checks.
+    maxWorkers: 4,
     teardownTimeout: 30_000,
   },
 });

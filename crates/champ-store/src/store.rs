@@ -17,6 +17,21 @@ use thiserror::Error;
 
 use crate::{mapping, migrations};
 
+/// A report reads every aggregate in one SQLite snapshot, even while a mat writes results.
+pub struct ResultsSnapshot {
+    pub settings: TournamentSettings,
+    pub entries: Vec<AthleteEntry>,
+    pub teams: Vec<Team>,
+    pub divisions: Vec<ResultsDivision>,
+}
+
+pub struct ResultsDivision {
+    pub division: Division,
+    pub mat: Option<u16>,
+    pub bracket: Option<Bracket>,
+    pub scored: Option<ScoredList>,
+}
+
 #[derive(Debug, Error)]
 pub enum StoreError {
     #[error(transparent)]
@@ -320,6 +335,35 @@ impl Store {
 
     pub fn list_divisions(&self) -> Result<Vec<DivisionId>, StoreError> {
         self.read(mapping::read_division_ids)
+    }
+
+    pub fn load_results_snapshot(&self) -> Result<ResultsSnapshot, StoreError> {
+        self.read(|c| {
+            let settings = mapping::read_settings(c)?;
+            let entries = mapping::read_entries(c)?;
+            let teams = mapping::read_teams(c)?;
+            let divisions = mapping::read_division_ids(c)?
+                .into_iter()
+                .map(|id| {
+                    Ok(ResultsDivision {
+                        division: mapping::read_division(c, id)?,
+                        mat: c.query_row(
+                            "SELECT mat_id FROM division WHERE id = ?1",
+                            [id.0],
+                            |r| r.get(0),
+                        )?,
+                        bracket: mapping::read_bracket(c, id)?,
+                        scored: mapping::read_scored(c, id)?,
+                    })
+                })
+                .collect::<Result<_, StoreError>>()?;
+            Ok(ResultsSnapshot {
+                settings,
+                entries,
+                teams,
+                divisions,
+            })
+        })
     }
 
     pub fn list_divisions_on_mat(&self, mat: u16) -> Result<Vec<DivisionId>, StoreError> {

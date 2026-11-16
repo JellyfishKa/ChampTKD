@@ -25,6 +25,8 @@ const COMMANDS: &[&str] = &[
     "secretary_export_xlsx",
     "secretary_registered_workbooks",
     "secretary_call_sheet",
+    "secretary_results",
+    "secretary_statistics",
     "secretary_export_tournament",
     "mat_command",
     "get_operator_view",

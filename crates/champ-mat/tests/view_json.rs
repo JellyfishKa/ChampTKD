@@ -620,6 +620,7 @@ fn delegation(id: i64, region: &str) -> Delegation {
         id: DelegationId(id),
         name: format!("Сборная {region}"),
         affiliation: Affiliation {
+            federation: String::new(),
             region: region.into(),
             ..Affiliation::default()
         },
@@ -641,6 +642,7 @@ const REGIONS: [&str; 4] = ["Северная обл.", "Южный край", "
 fn division(id: i64, seq: u32, discipline: Discipline, entrants: &[DivisionEntryId]) -> Division {
     Division {
         id: DivisionId(id),
+        code: None,
         name: None,
         source_category: None,
         mode: champ_core::Mode::Individual,

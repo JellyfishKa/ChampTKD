@@ -219,6 +219,7 @@ mod tests {
             weight: None,
             weight_text: String::new(),
             affiliation: Affiliation {
+                federation: String::new(),
                 club: club.into(),
                 ..Affiliation::default()
             },
@@ -232,6 +233,7 @@ mod tests {
     fn division(id: i64, participants: Vec<Participant>, format: DivisionFormat) -> Division {
         Division {
             id: DivisionId(id),
+            code: None,
             name: None,
             source_category: None,
             mode: Mode::Individual,
@@ -407,6 +409,7 @@ mod tests {
                 disciplines: BTreeSet::from([Discipline::Tul]),
                 members: Vec::new(),
                 affiliation: Affiliation {
+                    federation: String::new(),
                     club: if i == 1 { "t" } else { "u" }.into(),
                     ..Affiliation::default()
                 },

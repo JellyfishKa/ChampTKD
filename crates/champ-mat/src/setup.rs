@@ -54,13 +54,19 @@ fn rule_set(d: &Division) -> RuleSet {
 
 /// `d.name` when set, else built from sex, age, qualification, weight and discipline.
 pub fn category_label(d: &Division, lang: Lang) -> String {
-    label(d, lang, true)
+    with_code(d, label(d, lang, true))
 }
 
 /// The category on the hall's board: `d.name` when set, else as `category_label` without the
 /// discipline, which the spectators see for themselves (spec 7).
 pub fn board_category(d: &Division, lang: Lang) -> String {
-    label(d, lang, false)
+    with_code(d, label(d, lang, false))
+}
+
+fn with_code(d: &Division, label: String) -> String {
+    d.code
+        .as_ref()
+        .map_or_else(|| label.clone(), |code| format!("{code} · {label}"))
 }
 
 fn label(d: &Division, lang: Lang, with_discipline: bool) -> String {
@@ -240,6 +246,7 @@ mod tests {
     fn division(mode: champ_core::Mode, discipline: Discipline, ids: &[i64]) -> Division {
         Division {
             id: DivisionId(1),
+            code: None,
             name: Some("Cadets".into()),
             source_category: Some(CategoryId(1)),
             mode,
@@ -279,6 +286,23 @@ mod tests {
             Discipline::Sparring(SparringVariant::Standard),
             ids,
         )
+    }
+
+    #[test]
+    fn public_code_is_displayed_without_replacing_name_or_internal_id() {
+        let mut d = sparring(&[1, 2]);
+        let id = d.id;
+        let name = d.name.clone();
+        d.code = Some("20307".into());
+        assert_eq!(category_label(&d, Lang::En), "20307 · Cadets");
+        assert_eq!(board_category(&d, Lang::Ru), "20307 · Cadets");
+        assert_eq!(d.id, id);
+        assert_eq!(d.name, name);
+        let mut old = serde_json::to_value(&d).unwrap();
+        old.as_object_mut().unwrap().remove("code");
+        let old: Division = serde_json::from_value(old).unwrap();
+        assert!(old.code.is_none());
+        assert_eq!(category_label(&old, Lang::En), "Cadets");
     }
 
     fn bracket(ids: &[i64]) -> Bracket {
@@ -394,6 +418,7 @@ mod tests {
             id: DelegationId(1),
             name: "Delegation".into(),
             affiliation: Affiliation {
+                federation: String::new(),
                 region: "Region".into(),
                 ..Affiliation::default()
             },

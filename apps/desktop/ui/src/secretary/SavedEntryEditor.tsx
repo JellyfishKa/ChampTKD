@@ -1,10 +1,11 @@
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { registeredSecretaryWorkbooks, type SecretaryEntryCorrection, type SecretarySignupRow } from "../api";
+import { Dialog } from "../operator/Dialog";
 
-const fields: (keyof SecretarySignupRow)[] = ["fullName", "birthDate", "sex", "sportQual", "techQual", "tulQual", "weight", "disciplines", "city", "region", "district", "department", "club", "coach"];
+const fields: (keyof SecretarySignupRow)[] = ["fullName", "birthDate", "sex", "sportQual", "techQual", "tulQual", "weight", "disciplines", "city", "region", "district", "department", "federation", "club", "coach"];
 
-export function SavedEntryEditor({ busy, onSave }: { busy: boolean; onSave: (payload: SecretaryEntryCorrection) => Promise<boolean> }) {
+export function SavedEntryEditor({ busy, onSave, onDirtyChange }: { busy: boolean; onSave: (payload: SecretaryEntryCorrection) => Promise<boolean>; onDirtyChange?: (dirty: boolean) => void }) {
   const { t } = useTranslation();
   const [rows, setRows] = useState<SecretarySignupRow[]>([]);
   const [documents, setDocuments] = useState<Record<number, string>>({});
@@ -14,6 +15,17 @@ export function SavedEntryEditor({ busy, onSave }: { busy: boolean; onSave: (pay
   const [source, setSource] = useState<"mandate" | "email">("email");
   const [paid, setPaid] = useState(false);
   const [failed, setFailed] = useState(false);
+  const [pendingSelection, setPendingSelection] = useState<number | null>(null);
+  const dirty = Boolean(row && (JSON.stringify(row) !== JSON.stringify(rows.find((item) => item.rowNo === selected))
+    || document !== (documents[selected ?? 0] ?? "") || source !== "email" || paid));
+  useEffect(() => { onDirtyChange?.(dirty); }, [dirty, onDirtyChange]);
+  function selectEntry(id: number) {
+    setSelected(id);
+    setRow(rows.find((item) => item.rowNo === id) ?? null);
+    setDocument(documents[id] ?? "");
+    setSource("email");
+    setPaid(false);
+  }
   useEffect(() => {
     let cancelled = false;
     void Promise.all([registeredSecretaryWorkbooks("signup"), registeredSecretaryWorkbooks("ldj")]).then(([signup, ldj]) => {
@@ -33,7 +45,8 @@ export function SavedEntryEditor({ busy, onSave }: { busy: boolean; onSave: (pay
     {failed && <p role="alert">{t("secretary.errors.failed")}</p>}
     {row && <form className="secretary-form" onSubmit={(event) => { event.preventDefault(); if (selected != null) void onSave({ entryId: selected, row, document, source, paid }); }}>
       <label>{t("secretary.mandate.athlete")} <select disabled={busy} value={selected ?? ""} onChange={(e) => {
-        const id = Number(e.target.value); setSelected(id); setRow(rows.find((row) => row.rowNo === id) ?? null); setDocument(documents[id] ?? "");
+        const id = Number(e.target.value);
+        if (dirty) setPendingSelection(id); else selectEntry(id);
       }}>{rows.map((row) => <option value={row.rowNo} key={row.rowNo}>{row.fullName} · {row.birthDate}</option>)}</select></label>
       <div className="secretary-form-row">{fields.map((field) => <label key={field}>{t(`secretary.applicant.${field}`)}
         <input disabled={busy} value={String(row[field] ?? "")} onChange={(e) => setRow({ ...row, [field]: e.target.value })} />
@@ -44,5 +57,9 @@ export function SavedEntryEditor({ busy, onSave }: { busy: boolean; onSave: (pay
       <label><input disabled={busy} type="checkbox" checked={paid} onChange={(e) => setPaid(e.target.checked)} />{t("secretary.mandate.paid")}</label>
       <button className="secretary-button" disabled={busy}>{t("secretary.mandate.apply")}</button>
     </form>}
+    {pendingSelection !== null && <Dialog title={t("secretary.unsaved.title")} onClose={() => setPendingSelection(null)} actions={[
+      { label: t("secretary.unsaved.stay"), onClick: () => setPendingSelection(null) },
+      { label: t("secretary.unsaved.discard"), tone: "danger", onClick: () => { selectEntry(pendingSelection); setPendingSelection(null); } },
+    ]}><p>{t("secretary.unsaved.body")}</p></Dialog>}
   </section>;
 }

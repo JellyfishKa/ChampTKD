@@ -39,6 +39,7 @@ beforeEach(async () => {
   vi.mocked(api.previewSecretaryTournament).mockResolvedValue(summary);
   vi.mocked(api.prepareSecretaryTournament).mockResolvedValue(summary);
   vi.mocked(api.openSecretaryMat).mockResolvedValue(undefined);
+  vi.mocked(api.registeredSecretaryWorkbooks).mockResolvedValue([]);
 });
 
 test("sample entries go from group preview and mat assignment to a saved draw and training mat", async () => {
@@ -94,9 +95,14 @@ test("an existing tournament saves day and reporting changes without drawing aga
   fireEvent.click(screen.getByRole("button", { name: "Move Junior girls up" }));
   fireEvent.click(screen.getByRole("checkbox", { name: "Reportable category Junior girls" }));
   fireEvent.change(screen.getByLabelText("Opening, min"), { target: { value: "20" } });
+  fireEvent.change(screen.getByLabelText("Code for Junior girls"), { target: { value: "10101" } });
+  fireEvent.change(screen.getByLabelText("Code for Junior boys"), { target: { value: "10101" } });
+  expect(screen.getByRole("button", { name: "Save day plan" })).toBeDisabled();
+  fireEvent.change(screen.getByLabelText("Code for Junior boys"), { target: { value: "10102" } });
   fireEvent.click(screen.getByRole("button", { name: "Save day plan" }));
   expect(api.saveSecretaryPlan).toHaveBeenCalledWith(expect.objectContaining({
     orderByDivision: { "1": 2, "2": 1 }, reportingByDivision: { "2": true }, dayPlan: expect.objectContaining({ openingMinutes: 20 }),
+    categoryCodes: { "1": "10102", "2": "10101" },
   }));
   expect(api.prepareSecretaryTournament).not.toHaveBeenCalled();
   expect(await screen.findByRole("button", { name: "Open the training mat" })).toBeEnabled();
@@ -106,12 +112,12 @@ test("a tournament database export requires visible confirmation", async () => {
   vi.mocked(api.loadSecretaryTournament).mockResolvedValue({ input: { name: "Saved", signups: "" }, preview: summary });
   vi.mocked(api.exportSecretaryTournament).mockResolvedValue(true);
   render(<SecretaryScreen onOpened={vi.fn()} />);
-  fireEvent.click(await screen.findByRole("button", { name: "Database copy" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Backup" }));
   expect(api.exportSecretaryTournament).not.toHaveBeenCalled();
-  expect(screen.getByRole("dialog")).toHaveTextContent("Bout journals are stored separately");
+  expect(screen.getByRole("dialog")).toHaveTextContent("adjacent .journals folder");
   fireEvent.click(screen.getByRole("button", { name: "Export" }));
   expect(api.exportSecretaryTournament).toHaveBeenCalledWith(true);
-  expect(await screen.findByText("File saved.")).toBeInTheDocument();
+  expect(await screen.findByText(/Backup saved:/)).toBeInTheDocument();
 });
 
 test("accreditation edits are submitted together and refresh the saved workspace", async () => {
@@ -149,4 +155,79 @@ test("initial workspace failure is visible and leaves a usable new draft", async
   expect(await screen.findByRole("alert")).toBeInTheDocument();
   expect(screen.getByRole("button", { name: "Load sample entries" })).toBeEnabled();
   expect(screen.getByRole("button", { name: "Open tournament" })).toBeEnabled();
+});
+
+test("leaving a roster draft requires confirmation and cancelling keeps its values", async () => {
+  window.location.hash = "#/secretary";
+  render(<SecretaryScreen onOpened={vi.fn()} />);
+  fireEvent.click(await screen.findByRole("button", { name: "Load sample entries" }));
+  fireEvent.click(screen.getByRole("button", { name: "Back to the mat" }));
+  expect(screen.getByRole("dialog")).toHaveTextContent("Unsaved changes");
+  expect(window.location.hash).toBe("#/secretary");
+  fireEvent.click(screen.getByRole("button", { name: "Keep editing" }));
+  expect(screen.getByLabelText("Tournament name")).toHaveValue("City Cup training tournament");
+  fireEvent.click(screen.getByRole("button", { name: "Back to the mat" }));
+  fireEvent.click(screen.getByRole("button", { name: "Discard and continue" }));
+  expect(window.location.hash).toBe("#/");
+});
+
+test("cancelling the open-file picker after discard confirmation does not erase a draft", async () => {
+  vi.mocked(api.openSecretaryTournament).mockResolvedValue(null);
+  render(<SecretaryScreen onOpened={vi.fn()} />);
+  fireEvent.click(await screen.findByRole("button", { name: "Load sample entries" }));
+  fireEvent.click(screen.getByRole("button", { name: "Open tournament" }));
+  expect(api.openSecretaryTournament).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: "Discard and continue" }));
+  await vi.waitFor(() => expect(screen.getByRole("button", { name: "Open tournament" })).toBeEnabled());
+  expect(screen.getByLabelText("Tournament name")).toHaveValue("City Cup training tournament");
+  fireEvent.click(screen.getByRole("button", { name: "Open tournament" }));
+  expect(screen.getByRole("dialog")).toBeInTheDocument();
+});
+
+test("pending mandate corrections survive cancelling a tab switch and discard only when confirmed", async () => {
+  const preview = { ...summary, athletes: [{ id: 4, name: "Alex", club: "North", weightGrams: 58200, admitted: true }] };
+  vi.mocked(api.loadSecretaryTournament).mockResolvedValue({ input: { name: "Saved", signups: "" }, preview });
+  render(<SecretaryScreen onOpened={vi.fn()} />);
+  await screen.findByRole("rowheader", { name: "Junior girls" });
+  fireEvent.click(screen.getByRole("button", { name: "Accreditation" }));
+  fireEvent.change(screen.getByRole("spinbutton", { name: "Weight for Alex" }), { target: { value: "59.5" } });
+  fireEvent.click(screen.getByRole("button", { name: "Groups and draws" }));
+  fireEvent.click(screen.getByRole("button", { name: "Keep editing" }));
+  expect(screen.getByRole("spinbutton", { name: "Weight for Alex" })).toHaveValue(59.5);
+  fireEvent.click(screen.getByRole("button", { name: "Groups and draws" }));
+  fireEvent.click(screen.getByRole("button", { name: "Discard and continue" }));
+  fireEvent.click(screen.getByRole("button", { name: "Accreditation" }));
+  expect(screen.getByRole("spinbutton", { name: "Weight for Alex" })).toHaveValue(58.2);
+  expect(api.applySecretaryMandate).not.toHaveBeenCalled();
+});
+
+test("unsaved day plan remains after saving a separate mandate correction", async () => {
+  const input = { name: "Saved", signups: "" };
+  const preview = { ...summary, athletes: [{ id: 4, name: "Alex", club: "North", weightGrams: 58200, admitted: true }] };
+  vi.mocked(api.loadSecretaryTournament).mockResolvedValue({ input, preview });
+  vi.mocked(api.applySecretaryMandate).mockResolvedValue({ input, preview });
+  render(<SecretaryScreen onOpened={vi.fn()} />);
+  await screen.findByRole("rowheader", { name: "Junior girls" });
+  fireEvent.click(screen.getByRole("button", { name: "Mats and day plan" }));
+  fireEvent.change(screen.getByLabelText("Opening, min"), { target: { value: "25" } });
+  fireEvent.click(screen.getByRole("button", { name: "Accreditation" }));
+  fireEvent.change(screen.getByRole("spinbutton", { name: "Weight for Alex" }), { target: { value: "59.5" } });
+  fireEvent.click(screen.getByRole("button", { name: "Save corrections" }));
+  await screen.findByText("Accreditation changes saved.");
+  fireEvent.click(screen.getByRole("button", { name: "Mats and day plan" }));
+  expect(screen.getByLabelText("Opening, min")).toHaveValue(25);
+  expect(screen.getByRole("button", { name: "Save day plan" })).toBeEnabled();
+  fireEvent.click(screen.getByRole("button", { name: "Back to the mat" }));
+  expect(screen.getByRole("dialog")).toHaveTextContent("Unsaved changes");
+});
+
+test("navigation stays disabled while a workspace operation is pending", async () => {
+  let resolve!: (workspace: api.SecretaryWorkspace | null) => void;
+  vi.mocked(api.openSecretaryTournament).mockReturnValue(new Promise((done) => { resolve = done; }));
+  render(<SecretaryScreen onOpened={vi.fn()} />);
+  fireEvent.click(await screen.findByRole("button", { name: "Open tournament" }));
+  expect(screen.getByRole("button", { name: "Back to the mat" })).toBeDisabled();
+  expect(screen.getByRole("button", { name: "Accreditation" })).toBeDisabled();
+  await act(async () => resolve(null));
+  expect(screen.getByRole("button", { name: "Back to the mat" })).toBeEnabled();
 });

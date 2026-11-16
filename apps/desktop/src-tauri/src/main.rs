@@ -173,6 +173,8 @@ fn main() {
             commands::secretary_export_xlsx,
             commands::secretary_registered_workbooks,
             commands::secretary_call_sheet,
+            commands::secretary_results,
+            commands::secretary_statistics,
             commands::secretary_export_tournament,
             commands::mat_command,
             commands::get_operator_view,

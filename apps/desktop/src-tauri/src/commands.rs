@@ -59,6 +59,8 @@ pub const COMMANDS: &[&str] = &[
     "secretary_export_xlsx",
     "secretary_registered_workbooks",
     "secretary_call_sheet",
+    "secretary_results",
+    "secretary_statistics",
     "secretary_export_tournament",
     "mat_command",
     "get_operator_view",
@@ -804,6 +806,30 @@ pub fn secretary_registered_workbooks(
 }
 
 #[tauri::command(async)]
+pub fn secretary_results(
+    state: tauri::State<AppState>,
+) -> Result<crate::secretary_reports::ResultsReport, String> {
+    let _actions = lock(&state.mat_actions);
+    let lang = match state.current().language {
+        Language::Ru => Lang::Ru,
+        Language::En => Lang::En,
+    };
+    crate::secretary_reports::load(&state.secretary_path()?, lang)
+}
+
+#[tauri::command(async)]
+pub fn secretary_statistics(
+    state: tauri::State<AppState>,
+) -> Result<crate::secretary_statistics::Statistics, String> {
+    let _actions = lock(&state.mat_actions);
+    let lang = match state.current().language {
+        Language::Ru => Lang::Ru,
+        Language::En => Lang::En,
+    };
+    crate::secretary_statistics::load(&state.secretary_path()?, lang)
+}
+
+#[tauri::command(async)]
 pub fn secretary_call_sheet(
     state: tauri::State<AppState>,
     mat: Option<u16>,
@@ -840,18 +866,50 @@ pub fn secretary_export_tournament(
     } else {
         target
     };
-    let _actions = lock(&state.mat_actions);
-    let source = state.secretary_path()?;
-    let store = champ_store::Store::open(&source).map_err(|error| error.to_string())?;
-    if store
-        .load_mat_state()
-        .map_err(|error| error.to_string())?
-        .is_some_and(|state| state.on_board)
+    state.wait_started();
+    state.mutate_secretary(app, |source| {
+        let store = champ_store::Store::open(source).map_err(|error| error.to_string())?;
+        if store
+            .load_mat_state()
+            .map_err(|error| error.to_string())?
+            .is_some_and(|state| state.on_board)
+        {
+            return Err("secretary.errors.activeBoutExport".into());
+        }
+        copy_tournament_with_journals(source, &target)?;
+        Ok(true)
+    })
+}
+
+/// Publish the database only after its journals are complete. Existing targets are never
+/// overwritten; cleanup is limited to the journal directory this call created exclusively.
+fn copy_tournament_with_journals(source: &Path, target: &Path) -> Result<(), String> {
+    let journals = mat::journals_dir(source);
+    let destination = mat::journals_dir(target);
+    if target.try_exists().map_err(|e| e.to_string())?
+        || destination.try_exists().map_err(|e| e.to_string())?
     {
-        return Err("secretary.errors.activeBoutExport".into());
+        return Err("secretary.errors.exists".into());
     }
-    copy_tournament(&source, &target)?;
-    Ok(true)
+    let has_journals = match std::fs::symlink_metadata(&journals) {
+        Ok(metadata) if metadata.is_dir() && !metadata.file_type().is_symlink() => true,
+        Ok(_) => return Err("Unsupported journal entry".into()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+        Err(error) => return Err(error.to_string()),
+    };
+    if has_journals {
+        std::fs::create_dir(&destination).map_err(|e| e.to_string())?;
+    }
+    let result = (|| {
+        if has_journals {
+            copy_journal_contents(&journals, &destination).map_err(|e| e.to_string())?;
+        }
+        copy_tournament(source, target)
+    })();
+    if result.is_err() && has_journals {
+        let _ = std::fs::remove_dir_all(&destination);
+    }
+    result
 }
 
 pub(crate) fn copy_tournament(source: &Path, target: &Path) -> Result<(), String> {
@@ -874,24 +932,28 @@ pub(crate) fn copy_tournament(source: &Path, target: &Path) -> Result<(), String
 }
 
 fn copy_journals(source: &Path, target: &Path) -> Result<(), String> {
-    fn copy_dir(source: &Path, target: &Path) -> std::io::Result<()> {
-        std::fs::create_dir(target)?;
-        for entry in std::fs::read_dir(source)? {
-            let entry = entry?;
-            let kind = entry.file_type()?;
-            if kind.is_dir() {
-                copy_dir(&entry.path(), &target.join(entry.file_name()))?;
-            } else if kind.is_file() {
-                std::fs::copy(entry.path(), target.join(entry.file_name()))?;
-            } else {
-                return Err(std::io::Error::other("Unsupported journal entry"));
-            }
-        }
-        Ok(())
-    }
     let source = mat::journals_dir(source);
     if source.exists() {
-        copy_dir(&source, &mat::journals_dir(target)).map_err(|error| error.to_string())?;
+        let destination = mat::journals_dir(target);
+        std::fs::create_dir(&destination).map_err(|error| error.to_string())?;
+        copy_journal_contents(&source, &destination).map_err(|error| error.to_string())?;
+    }
+    Ok(())
+}
+
+fn copy_journal_contents(source: &Path, target: &Path) -> std::io::Result<()> {
+    for entry in std::fs::read_dir(source)? {
+        let entry = entry?;
+        let kind = entry.file_type()?;
+        let destination = target.join(entry.file_name());
+        if kind.is_dir() {
+            std::fs::create_dir(&destination)?;
+            copy_journal_contents(&entry.path(), &destination)?;
+        } else if kind.is_file() {
+            std::fs::copy(entry.path(), destination)?;
+        } else {
+            return Err(std::io::Error::other("Unsupported journal entry"));
+        }
     }
     Ok(())
 }
@@ -1137,6 +1199,68 @@ pub fn test_sound(state: tauri::State<AppState>, cue: SoundCue) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn complete_backup_preserves_database_and_nested_bout_journals() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("source.champ");
+        let target = dir.path().join("backup.champ");
+        let connection = rusqlite::Connection::open(&source).unwrap();
+        connection.execute_batch("PRAGMA journal_mode=WAL; CREATE TABLE marker (value TEXT); INSERT INTO marker VALUES ('confirmed result');").unwrap();
+        let journal = mat::journals_dir(&source).join("17");
+        std::fs::create_dir_all(&journal).unwrap();
+        std::fs::write(journal.join("bout.jsonl"), "recorded bout\n").unwrap();
+
+        copy_tournament_with_journals(&source, &target).unwrap();
+        let copy = rusqlite::Connection::open(&target).unwrap();
+        let value: String = copy
+            .query_row("SELECT value FROM marker", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(value, "confirmed result");
+        assert_eq!(
+            std::fs::read_to_string(mat::journals_dir(&target).join("17/bout.jsonl")).unwrap(),
+            "recorded bout\n"
+        );
+        assert!(copy_tournament_with_journals(&source, &target).is_err());
+        assert_eq!(
+            std::fs::read_to_string(journal.join("bout.jsonl")).unwrap(),
+            "recorded bout\n"
+        );
+    }
+
+    #[test]
+    fn backup_refuses_an_existing_journal_directory_without_touching_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("source.champ");
+        let target = dir.path().join("backup.champ");
+        let destination = mat::journals_dir(&target);
+        std::fs::create_dir(&destination).unwrap();
+        std::fs::write(destination.join("keep"), "existing").unwrap();
+        assert!(copy_tournament_with_journals(&source, &target).is_err());
+        assert!(!target.exists());
+        assert_eq!(
+            std::fs::read_to_string(destination.join("keep")).unwrap(),
+            "existing"
+        );
+    }
+
+    #[test]
+    fn backup_cleans_only_its_new_journals_if_database_copy_fails() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("invalid.champ");
+        let target = dir.path().join("backup.champ");
+        std::fs::write(&source, "not sqlite").unwrap();
+        let journals = mat::journals_dir(&source);
+        std::fs::create_dir(&journals).unwrap();
+        std::fs::write(journals.join("bout.jsonl"), "keep source").unwrap();
+        assert!(copy_tournament_with_journals(&source, &target).is_err());
+        assert!(!target.exists());
+        assert!(!mat::journals_dir(&target).exists());
+        assert_eq!(
+            std::fs::read_to_string(journals.join("bout.jsonl")).unwrap(),
+            "keep source"
+        );
+    }
+
     #[test]
     fn correction_copy_preserves_nested_journals_without_overwriting() {
         let dir = tempfile::tempdir().unwrap();

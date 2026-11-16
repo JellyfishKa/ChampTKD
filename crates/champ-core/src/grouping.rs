@@ -387,6 +387,7 @@ fn build_divisions(
             let position = divisions.len();
             divisions.push(Division {
                 id: DivisionId(first_division_id + position as i64),
+                code: None,
                 name: None,
                 source_category: Some(c.id),
                 mode: g.mode,

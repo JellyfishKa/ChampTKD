@@ -3,9 +3,9 @@ import { useTranslation } from "react-i18next";
 import type { SecretaryInput, SecretarySignupRow, SecretaryLdjRow, SecretaryLdjDiscipline } from "../api";
 import references from "./affiliationReferences.json";
 
-const affiliationFields = ["region", "district", "department", "club", "coach"] as const;
+const affiliationFields = ["region", "district", "department", "federation", "club", "coach"] as const;
 type AffiliationField = typeof affiliationFields[number];
-const signupFields: (keyof SecretarySignupRow)[] = ["fullName", "birthDate", "sex", "sportQual", "techQual", "weight", "disciplines", "city", "region", "district", "department", "club", "coach", "medical"];
+const signupFields: (keyof SecretarySignupRow)[] = ["fullName", "birthDate", "sex", "sportQual", "techQual", "weight", "disciplines", "city", "region", "district", "department", "federation", "club", "coach", "medical"];
 const ldjFields: (keyof SecretaryLdjRow)[] = ["document", "full_name", "birth_date", "sex", "sport_qual", "tech_qual", "weight", "department", "club", "coach"];
 const programmes: [string, SecretaryLdjDiscipline][] = [["standard", { Sparring: "Standard" }], ["fullLight", { Sparring: "FullLight" }], ["lightLow", { Sparring: "LightLow" }], ["tul", "Tul"], ["traditional", "Traditional"], ["breaking", "Breaking"], ["powerMeter", "PowerMeter"], ["childPower", "ChildPower"], ["specialTechnique", "SpecialTechnique"]];
 const fieldLabel = (field: string) => ({ full_name: "fullName", birth_date: "birthDate", sport_qual: "sportQual", tech_qual: "techQual" }[field] ?? field);
@@ -17,7 +17,7 @@ export function ApplicantEditor({ input, busy, onChange }: {
   const { t } = useTranslation();
   const [source, setSource] = useState("signup");
   const [rowIndex, setRowIndex] = useState(0);
-  const [defaults, setDefaults] = useState<Record<AffiliationField, string>>({ region: "", district: "", department: "", club: "", coach: "" });
+  const [defaults, setDefaults] = useState<Record<AffiliationField, string>>({ region: "", district: "", department: "", federation: "", club: "", coach: "" });
   const [overwrite, setOverwrite] = useState(false);
   const signups = input.signupRows ?? [];
   const files = input.ldjFiles ?? [];
@@ -28,13 +28,13 @@ export function ApplicantEditor({ input, busy, onChange }: {
   const fields = source === "signup" ? signupFields : ldjFields;
   const suggestions = (field: AffiliationField) => [...new Set([
     ...((field === "region" || field === "department" || field === "district") ? references[field] : []),
-    ...signups.map((row) => row[field]),
-    ...files.flatMap((item) => field === "region" ? [item.region] : field === "district" ? [] : item.rows.map((row) => row[field])),
+    ...signups.map((row) => row[field] ?? ""),
+    ...files.flatMap((item) => field === "region" ? [item.region] : field === "district" || field === "federation" ? [] : item.rows.map((row) => row[field])),
   ].map(tidyAffiliation).filter(Boolean))].sort();
   const apply = () => {
     const value = (previous: string, field: AffiliationField) => defaults[field].trim() && (overwrite || !previous.trim()) ? tidyAffiliation(defaults[field]) : previous;
     if (source === "signup") {
-      onChange({ signupRows: signups.map((row) => ({ ...row, ...Object.fromEntries(affiliationFields.map((field) => [field, value(row[field], field)])) })) });
+      onChange({ signupRows: signups.map((row) => ({ ...row, ...Object.fromEntries(affiliationFields.filter((field) => field !== "federation" || row.federation !== undefined || defaults.federation.trim()).map((field) => [field, value(row[field] ?? "", field)])) })) });
     } else if (file) {
       onChange({ ldjFiles: files.map((item, index) => index !== fileIndex ? item : {
         ...item, region: value(item.region, "region"), rows: item.rows.map((row) => ({ ...row,
@@ -54,7 +54,7 @@ export function ApplicantEditor({ input, busy, onChange }: {
       {files.map((item, index) => <option key={index} value={index}>{item.source_name || item.region} ({item.rows.length})</option>)}
     </select></label>
     <p>{t("secretary.applicant.hint")}</p>
-    <div className="secretary-form-row">{affiliationFields.filter((field) => source === "signup" || field !== "district").map((field) => <label key={field}>
+    <div className="secretary-form-row">{affiliationFields.filter((field) => source === "signup" || (field !== "district" && field !== "federation")).map((field) => <label key={field}>
       {t(`secretary.applicant.${field}`)}<input value={defaults[field]} disabled={busy} list={`affiliation-${field}`} onChange={(e) => setDefaults({ ...defaults, [field]: e.target.value })} />
       <datalist id={`affiliation-${field}`}>{suggestions(field).map((value) => <option key={value} value={value} />)}</datalist>
     </label>)}</div>

@@ -197,6 +197,7 @@ text_enum!(EntryField {
     [EntryField::Region] => "region",
     [EntryField::Department] => "department",
     [EntryField::Club] => "club",
+    [EntryField::Federation] => "federation",
     [EntryField::City] => "city",
     [EntryField::Coach] => "coach",
     [EntryField::Disciplines] => "disciplines",
@@ -392,6 +393,7 @@ fn round_rules_col(row: &Row) -> Result<Option<RoundRules>, StoreError> {
 
 fn affiliation_col(row: &Row) -> Result<Affiliation, StoreError> {
     Ok(Affiliation {
+        federation: row.get("federation")?,
         district: row.get("district")?,
         region: row.get("region")?,
         department: row.get("department")?,
@@ -691,8 +693,8 @@ pub(crate) fn write_delegations(c: &Connection, list: &[Delegation]) -> Result<(
     for (pos, d) in (0i64..).zip(list.iter()) {
         let a = &d.affiliation;
         c.execute(
-            "INSERT INTO delegation (id, name, district, region, department, club, city, coach, pos)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            "INSERT INTO delegation (id, name, district, region, department, club, city, coach, pos, federation)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
             params![
                 d.id.0,
                 d.name,
@@ -702,7 +704,8 @@ pub(crate) fn write_delegations(c: &Connection, list: &[Delegation]) -> Result<(
                 a.club,
                 a.city,
                 a.coach,
-                pos
+                pos,
+                a.federation
             ],
         )?;
     }
@@ -731,9 +734,9 @@ pub(crate) fn write_entries(c: &Connection, list: &[AthleteEntry]) -> Result<(),
         c.execute(
             "INSERT INTO athlete_entry (id, delegation_id, full_name, sex, birth_date, sport_rank,
                  tech_qual, tul_qual, weight_g, weight_text, district, region, department, club,
-                 city, coach, is_judge, document_kind, document_number, source_file_id, pos)
+                 city, coach, is_judge, document_kind, document_number, source_file_id, pos, federation)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17,
-                 ?18, ?19, ?20, ?21)",
+                 ?18, ?19, ?20, ?21, ?22)",
             params![
                 e.id.0,
                 e.delegation_id.0,
@@ -756,6 +759,7 @@ pub(crate) fn write_entries(c: &Connection, list: &[AthleteEntry]) -> Result<(),
                 document_number,
                 e.source_file.map(|f| f.0),
                 pos,
+                a.federation,
             ],
         )?;
         for discipline in &e.disciplines {
@@ -814,8 +818,8 @@ pub(crate) fn write_teams(c: &Connection, list: &[Team]) -> Result<(), StoreErro
         let a = &t.affiliation;
         c.execute(
             "INSERT INTO team (id, delegation_id, mode, name, sex, age_from, age_to, has_qual,
-                 qual_from, qual_to, district, region, department, club, city, coach, pos)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
+                 qual_from, qual_to, district, region, department, club, city, coach, pos, federation)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)",
             params![
                 t.id.0,
                 t.delegation_id.0,
@@ -834,6 +838,7 @@ pub(crate) fn write_teams(c: &Connection, list: &[Team]) -> Result<(), StoreErro
                 a.city,
                 a.coach,
                 pos,
+                a.federation,
             ],
         )?;
         for discipline in &t.disciplines {
@@ -895,11 +900,12 @@ pub(crate) fn write_division(c: &Connection, d: &Division) -> Result<(), StoreEr
         "INSERT INTO division (id, name, source_category_id, mode, discipline, sex, age_from,
              age_to, has_qual, qual_from, qual_to, has_weight, weight_over_g, weight_upto_g,
              round_seconds, break_seconds, rounds, tie_break, format, reporting, tuls_per_meeting,
-             tul_format, scored_format_json, third_place_match, seq)
+             tul_format, scored_format_json, third_place_match, seq, code)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18,
-             ?19, ?20, ?21, ?22, ?23, ?24, ?25)
+             ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26)
          ON CONFLICT (id) DO UPDATE SET
              name = excluded.name,
+             code = excluded.code,
              source_category_id = excluded.source_category_id,
              mode = excluded.mode,
              discipline = excluded.discipline,
@@ -949,6 +955,7 @@ pub(crate) fn write_division(c: &Connection, d: &Division) -> Result<(), StoreEr
             opt_json(d.scored_format.as_ref())?,
             d.third_place_match,
             d.seq,
+            d.code,
         ],
     )?;
     c.execute(
@@ -1002,6 +1009,7 @@ pub(crate) fn read_division(c: &Connection, id: DivisionId) -> Result<Division, 
     let mut found = collect(c, "SELECT * FROM division WHERE id = ?1", [id.0], |row| {
         Ok(Division {
             id,
+            code: row.get("code")?,
             name: row.get("name")?,
             source_category: row
                 .get::<_, Option<i64>>("source_category_id")?

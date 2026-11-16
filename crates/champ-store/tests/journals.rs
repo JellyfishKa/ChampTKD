@@ -89,6 +89,7 @@ fn entry(i: i64) -> AthleteEntry {
 fn division(id: i64, discipline: Discipline, people: &[i64]) -> Division {
     Division {
         id: DivisionId(id),
+        code: None,
         name: Some(format!("Группа {id}")),
         source_category: None,
         mode: Mode::Individual,
@@ -360,12 +361,12 @@ fn version_one_file(path: &Path) {
 
 #[test]
 fn version_one_file_upgrades_in_place() {
-    assert_eq!(SCHEMA_VERSION, 3);
+    assert_eq!(SCHEMA_VERSION, 4);
     let (_dir, path) = temp_db();
     version_one_file(&path);
 
     let store = Store::open(&path).unwrap();
-    assert_eq!(store.schema_version().unwrap(), 3);
+    assert_eq!(store.schema_version().unwrap(), SCHEMA_VERSION);
     let entries = store.load_entries().unwrap();
     assert_eq!(entries.len(), 1);
     assert_eq!(entries[0].full_name, "Ёлкина  Анна ");
@@ -384,8 +385,37 @@ fn version_one_file_upgrades_in_place() {
 
     // A second open has nothing left to run.
     let again = Store::open(&path).unwrap();
-    assert_eq!(again.schema_version().unwrap(), 3);
+    assert_eq!(again.schema_version().unwrap(), SCHEMA_VERSION);
     assert_eq!(again.load_entries().unwrap().len(), 1);
+}
+
+#[test]
+fn version_three_adds_empty_federation_and_category_codes_without_losing_entries() {
+    let (_dir, path) = temp_db();
+    version_one_file(&path);
+    let connection = Connection::open(&path).unwrap();
+    connection
+        .execute_batch(include_str!("../migrations/0002_mandate_and_judging.sql"))
+        .unwrap();
+    connection
+        .execute_batch(include_str!("../migrations/0003_mat.sql"))
+        .unwrap();
+    connection.pragma_update(None, "user_version", 3).unwrap();
+    drop(connection);
+    let store = Store::open(&path).unwrap();
+    assert_eq!(store.schema_version().unwrap(), SCHEMA_VERSION);
+    let entries = store.load_entries().unwrap();
+    assert_eq!(entries[0].full_name, "Ёлкина  Анна ");
+    assert!(entries[0].affiliation.federation.is_empty());
+    let connection = Connection::open(&path).unwrap();
+    let count: i64 = connection
+        .query_row(
+            "SELECT count(*) FROM pragma_table_info('division') WHERE name='code'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(count, 1);
 }
 
 #[test]

@@ -1,4 +1,149 @@
 {
+  "statistics": {
+    "title": "Statistics",
+    "refresh": "Refresh statistics",
+    "description": "Medal statistics for the selected participants and categories. This is not the official team standings: the minimum category size and points rules are not applied here.",
+    "all": "All",
+    "clear": "Clear filters",
+    "loading": "Loading statistics…",
+    "failed": "Statistics could not be loaded. Try refreshing.",
+    "capturedAt": "Saved results loaded: {{time}}",
+    "provisional": "The selection includes unfinished categories. Only medals already determined by saved results are counted.",
+    "empty": "No categories match these filters.",
+    "categories": "Categories",
+    "finished": "Finished: {{count}}",
+    "athletes": "Unique athletes",
+    "unique": "Each athlete is counted once",
+    "participations": "Entries in categories",
+    "teamParticipations": "Team / pair entries: {{count}}",
+    "medals": "Medals",
+    "festivalCount": "Festival medals separately: {{count}}",
+    "leaders": "Medal leaders",
+    "groupBy": "Show leaders by",
+    "leaderRule": "Order: gold, then silver, then bronze. A team or pair earns one medal, regardless of member count. Festival medals are shown separately.",
+    "individualOnly": "Athlete leaders include individual medals only. Team medals are not added to each member.",
+    "noMedals": "No determined medals in this selection.",
+    "categoryList": "Categories in the selection",
+    "teamFilter": "For team entries, qualification filters match a team if a member has the selected qualification. The team medal counts once.",
+    "gup": "{{number}} gup",
+    "dan": "{{number}} dan",
+    "filters": {
+      "day": "Day",
+      "mat": "Mat",
+      "discipline": "Discipline",
+      "belt": "Belt group",
+      "qualification": "Technical qualification",
+      "sportRank": "Sport rank",
+      "federation": "Federation",
+      "region": "Region",
+      "club": "Club",
+      "state": "Category state"
+    },
+    "belt": {
+      "gup": "Colour belts (gup)",
+      "dan": "Black belts (dan)"
+    },
+    "group": {
+      "club": "Clubs",
+      "region": "Regions / squads",
+      "federation": "Federations",
+      "team": "Teams / pairs",
+      "athlete": "Athletes"
+    },
+    "discipline": {
+      "sparring": "Sparring",
+      "tul": "Tul",
+      "traditional": "Traditional sparring",
+      "breaking": "Breaking",
+      "powerMeter": "Power meter",
+      "childPower": "Children's power",
+      "specialTechnique": "Special technique"
+    }
+  },
+  "categoryCodes": {
+    "title": "Category codes",
+    "number": "Assign codes in plan order",
+    "help": "Format DPPNN: day, two-digit mat, two-digit category number. Example: 20103 is day 2, mat 01, category 03. Numbering starts at 01 separately for each day and mat.",
+    "saveHint": "Choose days and mats before assigning codes. Changes apply after saving the plan or tournament. An empty code leaves the category unnumbered.",
+    "category": "Category",
+    "day": "Day",
+    "mat": "Mat",
+    "code": "Code",
+    "dayFor": "Day for {{name}}",
+    "codeFor": "Code for {{name}}",
+    "fixErrors": "Correct the category codes before saving.",
+    "cancel": "Cancel",
+    "replace": "Replace codes",
+    "confirmReplace": "Replace existing codes in the current plan order? Each day and mat will be numbered separately from 01. The selected days will stay the same.",
+    "errors": {
+      "format": "Use exactly five digits: day 1–9, mat 01–99, number 01–99.",
+      "mat": "The code's mat must match the mat assigned to this category.",
+      "duplicate": "This code is already used by another category.",
+      "overflow": "More than 99 categories on this day and mat. Move categories to another day or mat."
+    }
+  },
+  "results": {
+    "title": "Results",
+    "report": "Report",
+    "participants": "Participant results",
+    "standings": "Team standings",
+    "category": "Category",
+    "allCategories": "All categories",
+    "refresh": "Refresh results",
+    "print": "Print / save PDF",
+    "loading": "Loading saved results…",
+    "failed": "Results could not be loaded. Try refreshing the report.",
+    "snapshotNote": "The report shows saved results at the time of loading. Refresh it after confirming bouts on the mat.",
+    "capturedAt": "Results loaded: {{time}}",
+    "provisional": "Provisional results: some categories or places are not yet finished.",
+    "finished": "The selected categories are finished.",
+    "placeLabel": "Place",
+    "participant": "Participant",
+    "club": "Club",
+    "region": "Region",
+    "team": "Team / pair",
+    "festival": "Festival medals",
+    "gold": "Gold",
+    "silver": "Silver",
+    "bronze": "Bronze",
+    "points": "Points",
+    "unspecified": "Not specified",
+    "noParticipants": "No participants in this category.",
+    "empty": "No categories in this tournament.",
+    "noStandings": "No medals or points count towards the standings yet.",
+    "standingsRule": "Grouping: {{level}}. Order: {{order}}. Minimum category size for standings: {{minimum}} participants.",
+    "festivalIncluded": "Festival medals are included in the standings.",
+    "festivalExcluded": "Festival medals are excluded from the standings.",
+    "pointsRule": "Points for places: {{rules}}.",
+    "pointsEntry": "place {{place}} — {{points}} points",
+    "noPoints": "not set",
+    "place": {
+      "pending": "Not decided",
+      "SharedThird": "3 (shared)",
+      "Eliminated": "Eliminated",
+      "Withdrawn": "Withdrawn",
+      "range": "{{from}}–{{to}}"
+    },
+    "state": {
+      "Draft": "Draft",
+      "Drawn": "Not started",
+      "Running": "In progress",
+      "Finished": "Finished"
+    },
+    "level": {
+      "None": "No affiliation",
+      "Club": "Club",
+      "Region": "Region",
+      "ClubAndRegion": "Region / club",
+      "Department": "Department",
+      "District": "District",
+      "Coach": "Coach"
+    },
+    "order": {
+      "Medals": "gold, silver, bronze",
+      "Points": "points, then medals"
+    }
+  },
   "app": {
     "title": "ChampTKD",
     "version": "Version {{version}}"
@@ -36,7 +181,13 @@
     "secretary": "Tournament desk"
   },
   "secretary": {
-    "correctionFields": {"FullName":"Full name","Sex":"Sex","BirthDate":"Birth date","SportRank":"Sport rank","TechQual":"Technical grade","TulQual":"Tul grade","Weight":"Weight, g","WeightText":"Weight text","District":"District","Region":"Region","Department":"Department","Club":"Club","City":"City","Coach":"Coach","Disciplines":"Disciplines","Document":"Document"},
+    "unsaved": {
+      "title": "Unsaved changes",
+      "body": "There are unsaved changes on this screen. Continue without saving them?",
+      "stay": "Keep editing",
+      "discard": "Discard and continue"
+    },
+    "correctionFields": {"FullName":"Full name","Sex":"Sex","BirthDate":"Birth date","SportRank":"Sport rank","TechQual":"Technical grade","TulQual":"Tul grade","Weight":"Weight, g","WeightText":"Weight text","District":"District","Region":"Region","Department":"Department","Federation":"Federation","Club":"Club","City":"City","Coach":"Coach","Disciplines":"Disciplines","Document":"Document"},
     "programmes": {
       "standard": "Sparring",
       "fullLight": "Full light",
@@ -62,6 +213,7 @@
       "region": "Region",
       "district": "Federal district",
       "department": "Department / organization",
+      "federation": "Federation",
       "club": "Club",
       "coach": "Coach",
       "fullName": "Full name",
@@ -86,7 +238,8 @@
     "newSavedHint": "Start an empty tournament? The current tournament and its results will remain in the saved file.",
     "newDraftHint": "Start an empty tournament? Unsaved entries and settings in this draft will be lost.",
     "open": "Open tournament",
-    "backup": "Database copy",
+    "backup": "Backup",
+    "backupSaved": "Backup saved: tournament database and available bout journals. Keep the .champ file and its adjacent .journals folder together.",
     "date": "Tournament date",
     "practice": "Training handsets",
     "practiceCopy": "The training mat opens a copy of the tournament.",
@@ -142,7 +295,7 @@
     "privateExport": {
       "title": "This file may contain personal data",
       "body": "The copy may contain birth dates and details of athletes’ identity documents. Share it only with people authorized to access those details.",
-      "database": "The database copy includes entries, brackets and results. Bout journals are stored separately. The database may contain athletes’ personal data.",
+      "database": "The backup includes entries, brackets, results and available bout journals. Transfer the .champ file together with its adjacent .journals folder. These files may contain athletes’ personal data.",
       "cancel": "Cancel",
       "confirm": "Export"
     },
@@ -227,6 +380,8 @@
     "errors": {
       "noChanges": "There are no changes to save.",
       "missingName": "Enter a tournament name.",
+      "invalidCategoryCode": "Check the category code: one digit for the day, two for the assigned mat and two for the category number.",
+      "duplicateCategoryCode": "Category codes must be unique. Change a duplicate code or number the categories again.",
       "tooLong": "The tournament name or entry list is too long.",
       "noEntries": "Add at least one athlete.",
       "rowColumns": "Row {{line}} must contain five columns.",
@@ -276,6 +431,9 @@
       "over": "Runs over time.",
       "busiest": "Mat {{mat}} needs {{required}} of {{available}} available minutes.",
       "matTime": "Mat {{mat}}: {{minutes}} min",
+      "busiestDay": "Day {{day}}, mat {{mat}} needs {{required}} of {{available}} available minutes.",
+      "dayMatTime": "Day {{day}}, mat {{mat}}: {{minutes}} min",
+      "sameHours": "The same opening hours and breaks apply to each day. Categories without a code are counted on day 1.",
       "invalid": "Check start, end, break length, and time per bout."
     },
     "groupSettings": {
