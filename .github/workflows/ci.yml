@@ -9,6 +9,11 @@ on:
 permissions:
   contents: read
 
+# A new push to a pull request replaces its older run. Runs on main always finish.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 env:
   CARGO_TERM_COLOR: always
 
@@ -77,3 +82,6 @@ jobs:
       - name: UI tests
         working-directory: apps/desktop/ui
         run: npm test
+
+  # Installers take longer than all the checks, so they are built on main and on a
+  # manual run, not on every pull request.
