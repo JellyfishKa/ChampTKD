@@ -1,11 +1,12 @@
 //! Explicit, replayable secretary edits; original files and results are never overwritten.
 use champ_core::{
-    Bracket, CategoryId, CategoryScheme, Division, DivisionEntryId, DivisionId, Grouping,
-    Participant, SlotRef,
+    AthleteEntry, Bracket, CategoryId, CategoryScheme, Division, DivisionEntryId, DivisionId,
+    Grouping, GroupingInput, Mode, Participant, SlotRef, Team, TournamentSettings,
 };
 use serde::{Deserialize, Serialize};
 
 const INVALID: &str = "secretary.errors.groupEdit";
+pub const INELIGIBLE: &str = "secretary.errors.groupEligibility";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
@@ -77,15 +78,75 @@ fn index(grouping: &Grouping, id: &str) -> Result<usize, String> {
         .ok_or_else(|| INVALID.into())
 }
 
+pub fn eligible_for_division(
+    input: &GroupingInput<'_>,
+    division: &Division,
+    participant: Participant,
+) -> bool {
+    let Some(category) = division.source_category else {
+        return false;
+    };
+    let matching = |result: Result<Vec<CategoryId>, champ_core::UnassignedReason>| {
+        result.is_ok_and(|categories| categories.contains(&category))
+    };
+    match participant {
+        Participant::Athlete(id) => {
+            division.mode == Mode::Individual
+                && input
+                    .entries
+                    .iter()
+                    .find(|entry| entry.id == id)
+                    .is_some_and(|entry| {
+                        entry.disciplines.contains(&division.discipline)
+                            && matching(champ_core::eligible_categories(
+                                input.scheme,
+                                input.settings,
+                                entry,
+                                division.discipline,
+                            ))
+                    })
+        }
+        Participant::Team(id) => {
+            input
+                .teams
+                .iter()
+                .find(|team| team.id == id)
+                .is_some_and(|team| {
+                    team.mode == division.mode
+                        && champ_core::grouping::team_categories(input, team)
+                            .into_iter()
+                            .any(|(discipline, result)| {
+                                discipline == division.discipline && matching(result)
+                            })
+                })
+        }
+    }
+}
+
 pub fn apply_groups(
     grouping: &mut Grouping,
     scheme: &mut CategoryScheme,
     edits: &[GroupEdit],
+    settings: &TournamentSettings,
+    entries: &[AthleteEntry],
+    teams: &[Team],
 ) -> Result<(), String> {
     if edits.len() > 10_000 {
         return Err(INVALID.into());
     }
     for (step, edit) in edits.iter().enumerate() {
+        let eligible = |division: &Division, participant| {
+            eligible_for_division(
+                &GroupingInput {
+                    scheme,
+                    settings,
+                    entries,
+                    teams,
+                },
+                division,
+                participant,
+            )
+        };
         let next_entry = DivisionEntryId(
             grouping
                 .divisions
@@ -102,6 +163,13 @@ pub fn apply_groups(
                 let b = index(grouping, target)?;
                 if a == b {
                     return Err(INVALID.into());
+                }
+                if grouping.divisions[a]
+                    .entrants
+                    .iter()
+                    .any(|entry| !eligible(&grouping.divisions[b], entry.participant))
+                {
+                    return Err(INELIGIBLE.into());
                 }
                 let mut merged = Division::merge(
                     &grouping.divisions[b],
@@ -153,6 +221,15 @@ pub fn apply_groups(
                 }
                 let mut from = grouping.divisions[a].clone();
                 let mut to = grouping.divisions[b].clone();
+                let participant = from
+                    .entrants
+                    .iter()
+                    .find(|entry| entry.id == DivisionEntryId(*entrant))
+                    .ok_or(INVALID)?
+                    .participant;
+                if !eligible(&to, participant) {
+                    return Err(INELIGIBLE.into());
+                }
                 champ_core::move_entrant(&mut from, &mut to, DivisionEntryId(*entrant), next_entry)
                     .map_err(|_| INVALID)?;
                 grouping.divisions[a] = from;
@@ -164,6 +241,9 @@ pub fn apply_groups(
             } => {
                 let at = index(grouping, target)?;
                 let division = &mut grouping.divisions[at];
+                if !eligible(division, *participant) {
+                    return Err(INELIGIBLE.into());
+                }
                 let unassigned = grouping
                     .unassigned
                     .iter()
@@ -237,7 +317,7 @@ pub fn apply_bracket(
             }
             BracketEdit::Add { participant, .. } => {
                 if !allowed.contains(participant) {
-                    return Err(INVALID.into());
+                    return Err(INELIGIBLE.into());
                 }
                 champ_core::add_late_entrant(
                     division,

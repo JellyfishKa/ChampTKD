@@ -37,7 +37,7 @@ import { Teams } from "./Teams";
 import { GroupSettings } from "./GroupSettings";
 import { Workbooks } from "./Workbooks";
 import { WorkbookMapping } from "./WorkbookMapping";
-import { changedRoster } from "./roster";
+import { changedRoster, hasRosterAdjustments, replaceSignupFile } from "./roster";
 import { Results } from "./Results";
 import { Statistics } from "./Statistics";
 import { CategoryCodes, validateCategoryCodes } from "./CategoryCodes";
@@ -49,7 +49,7 @@ const errorKinds = new Set([
   "alreadyStarted", "rowAthlete", "rowAdmission", "workbook", "workbookHeaders", "workbookRegion", "workbookFlag",
   "invalidLdj", "rowQual", "rowDiscipline", "duplicateAthlete",
   "legacyFormat", "workbookExtension",
-  "invalidTeam", "unassigned", "noChanges", "groupEdit", "boutOnBoard", "rowScheme",
+  "invalidTeam", "unassigned", "noChanges", "groupEdit", "groupEligibility", "boutOnBoard", "rowScheme",
   "activeBoutExport", "confirmDocuments", "conflictingAthlete",
   "invalidCategoryCode", "duplicateCategoryCode",
 ]);
@@ -82,7 +82,8 @@ export default function SecretaryScreen({ onOpened }: { onOpened: () => void }) 
   const [practice, setPractice] = useState(true);
   const [sortBy, setSortBy] = useState<"tul" | "sparring" | "blackBelt" | "reporting">("tul");
   const [privateExport, setPrivateExport] = useState<"tournament" | SecretaryWorkbook | null>(null);
-  const [workbookMapping, setWorkbookMapping] = useState<{ workbook: SecretaryWorkbookPreview; kind: "signup" | "ldj" } | null>(null);
+  const [workbookMapping, setWorkbookMapping] = useState<{ workbook: SecretaryWorkbookPreview; kind: "signup" | "ldj"; replaceSource?: string; revision: number } | null>(null);
+  const [confirmRosterImport, setConfirmRosterImport] = useState<SecretaryInput | null>(null);
   const [drawDivision, setDrawDivision] = useState("");
   const [notice, setNotice] = useState("");
   const [busy, setBusy] = useState(false);
@@ -145,6 +146,12 @@ export default function SecretaryScreen({ onOpened }: { onOpened: () => void }) 
 
   function editRoster(next: Partial<SecretaryInput>) {
     editDraft(changedRoster(input, next));
+  }
+
+  function reviewRosterEdit(patch: Partial<SecretaryInput>) {
+    const next = changedRoster(input, patch);
+    if (next.teams !== input.teams && hasRosterAdjustments(input)) setConfirmRosterImport(next);
+    else editDraft(next);
   }
 
   function transition(action: () => void, dirty = draftDirty || planDirty || editorDirty) {
@@ -254,10 +261,10 @@ export default function SecretaryScreen({ onOpened }: { onOpened: () => void }) 
     setPlanDirty(true);
   }
 
-  function loadWorkbook(kind: SecretaryWorkbookImport["kind"]) {
+  function loadWorkbook(kind: SecretaryWorkbookImport["kind"], replaceSource?: string) {
     return run(async () => {
       const workbook = await previewSecretaryWorkbook();
-      if (workbook) setWorkbookMapping({ workbook, kind });
+      if (workbook) setWorkbookMapping((previous) => ({ workbook, kind, replaceSource, revision: (previous?.revision ?? 0) + 1 }));
     });
   }
 
@@ -391,6 +398,9 @@ export default function SecretaryScreen({ onOpened }: { onOpened: () => void }) 
           </form>
         </section>
         <Workbooks busy={busy} signups={input.signupRows ?? []} ldjFiles={ldjFiles} onImport={(kind) => void loadWorkbook(kind)}
+          onReplaceSignup={(source) => void loadWorkbook("signup", source)}
+          onRemoveSignup={(source) => editRoster({ signupRows: (input.signupRows ?? []).filter((row) => row.sourceFile !== source) })}
+          onSaveWeights={saved ? undefined : (weights) => reviewRosterEdit({ signupRows: (input.signupRows ?? []).map((row, index) => weights[index] === undefined ? row : { ...row, weight: weights[index] }) })}
           onClearSignups={() => editRoster({ signupRows: [] })}
           onRemoveLdj={(index) => editRoster({ ldjFiles: ldjFiles.filter((_, i) => i !== index) })}
           onExport={(workbook) => {
@@ -402,7 +412,7 @@ export default function SecretaryScreen({ onOpened }: { onOpened: () => void }) 
         </>}
         {saved && <p className="secretary-notice">{t("secretary.savedEntryHint")}</p>}
         </>}
-        {!saved && ((input.signupRows?.length ?? 0) > 0 || ldjFiles.length > 0) && <ApplicantEditor input={input} busy={busy} onChange={editRoster} />}
+        {!saved && ((input.signupRows?.length ?? 0) > 0 || ldjFiles.length > 0) && <ApplicantEditor input={input} busy={busy} onChange={reviewRosterEdit} />}
         {saved && tab === "entries" && <SavedEntryEditor key={JSON.stringify(input.correctionLog)} busy={busy} onDirtyChange={setEditorDirty} onSave={(payload) => run(async () => {
           startWorkspace(await correctSecretaryEntry(payload), true);
           setTab("mandate");
@@ -427,6 +437,9 @@ export default function SecretaryScreen({ onOpened }: { onOpened: () => void }) 
             <>
               {summary.autoPlaced?.map((item, index) => <p key={`auto-${index}`} role="status" className="secretary-muted">{t("categoryScheme.autoPlaced", { name: item.name, category: item.candidates.find((candidate) => candidate.id === item.chosen)?.name ?? item.chosen, choices: item.candidates.map((candidate) => candidate.name).join(", ") })}</p>)}
               {summary.groupingWarnings?.map((item, index) => <p key={`group-warning-${index}`} role="status" className="secretary-muted">{t(`categoryScheme.${item.kind}`, { names: item.names.join(", "), category: item.category ?? "" })}</p>)}
+              {!!summary.weightWarnings?.length && <ul role="status" className="secretary-error">
+                {summary.weightWarnings.map((warning, index) => <li key={index}>{t("secretary.workbooks.weightMismatch", warning)}</li>)}
+              </ul>}
               {summary.pairWarnings?.map((warning, index) => <p role="status" key={`pair-${index}`} className="secretary-muted">{t("secretary.teams.pairWarning", { ...warning, region: warning.region || t("secretary.teams.unknownRegion") })}</p>)}
               {summary.teamWarnings?.map((warning, index) => <p role="status" key={index} className="secretary-muted">
                 {t(warning.region ? "secretary.teams.quotaWarning" : "secretary.teams.regionMissing", { ...warning, discipline: t(`secretary.discipline.${warning.discipline}`) })}
@@ -573,15 +586,33 @@ export default function SecretaryScreen({ onOpened }: { onOpened: () => void }) 
         </section>
         )}
       </div>
-      {workbookMapping && <WorkbookMapping {...workbookMapping} busy={busy} error={error} onClose={() => setWorkbookMapping(null)} onImport={(action) => void run(async () => {
+      {workbookMapping && <WorkbookMapping key={workbookMapping.revision} {...workbookMapping} busy={busy} error={error} onClose={() => setWorkbookMapping(null)}
+        onReload={() => void loadWorkbook(workbookMapping.kind, workbookMapping.replaceSource)}
+        onImport={(action) => void run(async () => {
         const workbook = await action();
-        const next = changedRoster(input, {
-          ...(workbook.kind === "ldj" ? { ldjFiles: [...(input.ldjFiles ?? []), { ...workbook.data, id: Math.max(0, ...(input.ldjFiles ?? []).map((file) => file.id)) + 1 }] } : { signupRows: [...(input.signupRows ?? []), ...workbook.data] }),
-        });
+        let next: SecretaryInput;
+        if (workbook.kind === "ldj") {
+          next = changedRoster(input, { ldjFiles: [...(input.ldjFiles ?? []), { ...workbook.data, id: Math.max(0, ...(input.ldjFiles ?? []).map((file) => file.id)) + 1 }] });
+        } else {
+          const source = workbookMapping.workbook.sourceName;
+          const result = replaceSignupFile(input.signupRows ?? [], workbook.data, source, workbookMapping.replaceSource);
+          if (result.duplicate) throw t("secretary.workbooks.duplicateSignup", {
+            athlete: result.duplicate.fullName, row: result.duplicate.rowNo,
+            source: result.existing.sourceFile || t("secretary.workbooks.title"), existingRow: result.existing.rowNo,
+          });
+          next = changedRoster(input, { signupRows: result.rows });
+        }
         await previewSecretaryTournament({ ...next, name: next.name.trim() || workbookMapping.workbook.sourceName, date: next.date ?? dateOf(new Date()) });
-        editDraft(next);
         setWorkbookMapping(null);
+        const resetsPlan = next.teams !== input.teams && hasRosterAdjustments(input);
+        const replacesFile = workbook.kind === "signup" && Boolean(workbookMapping.replaceSource);
+        if (resetsPlan || replacesFile) setConfirmRosterImport(next);
+        else editDraft(next);
       })} />}
+      {confirmRosterImport && <Dialog title={t("secretary.workbooks.applyImport")} onClose={() => setConfirmRosterImport(null)} actions={[
+        { label: t("secretary.mapping.cancel"), onClick: () => setConfirmRosterImport(null) },
+        { label: t("secretary.mapping.apply"), onClick: () => { editDraft(confirmRosterImport); setConfirmRosterImport(null); } },
+      ]}><p>{t(confirmRosterImport.teams !== input.teams && hasRosterAdjustments(input) ? "secretary.workbooks.resetPlanHint" : "secretary.workbooks.replaceHint")}</p></Dialog>}
       {confirmNew && <Dialog title={t("secretary.new")} onClose={() => setConfirmNew(false)} actions={[
         { label: t("secretary.privateExport.cancel"), onClick: () => setConfirmNew(false) },
         { label: t("secretary.new"), onClick: () => {

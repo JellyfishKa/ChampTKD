@@ -186,6 +186,8 @@ pub struct SecretaryPlan {
 #[serde(rename_all = "camelCase")]
 pub struct SecretaryPreview {
     #[serde(default)]
+    pub weight_warnings: Vec<SecretaryWeightWarning>,
+    #[serde(default)]
     pub auto_placed: Vec<SecretaryAutoPlacement>,
     #[serde(default)]
     pub grouping_warnings: Vec<SecretaryGroupingWarning>,
@@ -202,6 +204,14 @@ pub struct SecretaryPreview {
     pub divisions: Vec<SecretaryDivision>,
     #[serde(default)]
     pub athletes: Vec<SecretaryAthlete>,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SecretaryWeightWarning {
+    pub full_name: String,
+    pub declared_category: String,
+    pub measured_kg: f64,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -389,6 +399,9 @@ pub fn registered_workbooks(
                 });
             SignupRow {
                 row_no: entry.id.0 as u32,
+                source_file: original
+                    .map(|row| row.source_file.clone())
+                    .unwrap_or_default(),
                 programmes_specified: true,
                 full_name: entry.full_name.clone(),
                 birth_date: entry
@@ -402,6 +415,9 @@ pub fn registered_workbooks(
                 weight: entry
                     .weight
                     .map(|weight| format!("{}", weight.as_grams() as f64 / 1000.0))
+                    .unwrap_or_default(),
+                weight_category: original
+                    .map(|row| row.weight_category.clone())
                     .unwrap_or_default(),
                 disciplines: entry
                     .disciplines
@@ -801,6 +817,12 @@ pub fn mandate(source: &Path, target: &Path, rows: &str) -> Result<SecretaryDocu
         return Err("secretary.errors.noEntries".into());
     }
     if started {
+        let settings = store.load_settings().map_err(report_failure)?;
+        let scheme = store
+            .load_scheme(settings.scheme_id)
+            .map_err(report_failure)?;
+        document.preview.weight_warnings =
+            stored_weight_warnings(&document.input, &entries, &settings, &scheme)?;
         crate::commands::copy_tournament(source, target)?;
         let update = || -> Result<(), String> {
             let mut connection = rusqlite::Connection::open(target).map_err(report_failure)?;
@@ -944,6 +966,7 @@ fn draft(input: SecretaryInput) -> Result<Draft, String> {
         entry.disciplines = disciplines.clone();
     }
     let mut ldj_files = input.ldj_files.clone();
+    let signup_start = entries.len();
     for (index, file) in ldj_files.iter_mut().enumerate() {
         file.id = champ_core::LdjFileId(index as i64 + 1);
     }
@@ -1064,7 +1087,20 @@ fn draft(input: SecretaryInput) -> Result<Draft, String> {
     grouping
         .unassigned
         .retain(|entry| !late_participants.contains(&entry.participant));
-    crate::secretary_groups::apply_groups(&mut grouping, &mut scheme, &input.group_edits)?;
+    crate::secretary_groups::apply_groups(
+        &mut grouping,
+        &mut scheme,
+        &input.group_edits,
+        &settings,
+        &groupable_entries,
+        &teams,
+    )?;
+    let eligibility = GroupingInput {
+        settings: &settings,
+        scheme: &scheme,
+        entries: &entries,
+        teams: &teams,
+    };
     let keys: BTreeMap<_, _> = entries
         .iter()
         .map(|entry| {
@@ -1100,6 +1136,20 @@ fn draft(input: SecretaryInput) -> Result<Draft, String> {
                 .unwrap_or("—")
                 .to_owned(),
             reason: unassigned_reason(&item.reason),
+            eligible_group_ids: grouping
+                .divisions
+                .iter()
+                .filter(|division| {
+                    division.mode == item.mode
+                        && division.discipline == item.discipline
+                        && crate::secretary_groups::eligible_for_division(
+                            &eligibility,
+                            division,
+                            item.participant,
+                        )
+                })
+                .map(crate::secretary_groups::key)
+                .collect(),
         })
         .collect();
     let auto_placed = grouping
@@ -1256,12 +1306,15 @@ fn draft(input: SecretaryInput) -> Result<Draft, String> {
         for entrant in &mut division.entrants {
             entrant.draw_number = draw_numbers.get(&entrant.id).copied();
         }
-        let allowed: Vec<_> = names
-            .keys()
-            .copied()
-            .filter(|participant| match participant {
-                Participant::Athlete(_) => division.mode == Mode::Individual,
-                Participant::Team(_) => division.mode != Mode::Individual,
+        let allowed: Vec<_> = input
+            .bracket_edits
+            .iter()
+            .filter_map(|edit| match edit {
+                BracketEdit::Add { group, participant } if *group == id => Some(*participant),
+                _ => None,
+            })
+            .filter(|&participant| {
+                crate::secretary_groups::eligible_for_division(&eligibility, &division, participant)
             })
             .collect();
         crate::secretary_groups::apply_bracket(
@@ -1329,7 +1382,7 @@ fn draft(input: SecretaryInput) -> Result<Draft, String> {
             .find(|(d, _, _)| crate::secretary_groups::key(d) == displayed.id)
             .ok_or(FAILED)?
             .0;
-        displayed.late_entries = late_entries(division, &drawn, &entries, &teams, &input, &names);
+        displayed.late_entries = late_entries(division, &drawn, &eligibility, &input, &names);
     }
     let mut seen = BTreeSet::new();
     for (division, _, _) in &drawn {
@@ -1353,6 +1406,14 @@ fn draft(input: SecretaryInput) -> Result<Draft, String> {
         })
         .unwrap_or_default();
     let preview = SecretaryPreview {
+        weight_warnings: signup_weight_warnings(
+            &input,
+            &entries,
+            &settings,
+            &scheme,
+            signup_start,
+            regular_entry_count,
+        ),
         auto_placed,
         grouping_warnings: {
             grouping_warnings.extend(
@@ -1607,9 +1668,10 @@ fn import_workbooks(
                 .collect::<Result<BTreeSet<_>, _>>()?
         };
         let weight = if row.weight.trim().is_empty()
-            && !programmes
-                .iter()
-                .any(|discipline| matches!(discipline, Discipline::Sparring(_)))
+            && (crate::secretary_excel::valid_weight_category(&row.weight_category)
+                || !programmes
+                    .iter()
+                    .any(|discipline| matches!(discipline, Discipline::Sparring(_))))
         {
             None
         } else {
@@ -1640,7 +1702,11 @@ fn import_workbooks(
             tech_qual: Some(qual),
             tul_qual,
             weight,
-            weight_text: row.weight.clone(),
+            weight_text: if row.weight.is_empty() {
+                row.weight_category.clone()
+            } else {
+                row.weight.clone()
+            },
             affiliation,
             is_judge: false,
             document: None,
@@ -1718,6 +1784,121 @@ fn import_workbooks(
         }
     }
     Ok(())
+}
+
+fn stored_weight_warnings(
+    input: &SecretaryInput,
+    entries: &[AthleteEntry],
+    settings: &TournamentSettings,
+    scheme: &CategoryScheme,
+) -> Result<Vec<SecretaryWeightWarning>, String> {
+    if input.signup_rows.is_empty()
+        && input.late_signup_rows.is_empty()
+        && input.entry_form_overrides.is_empty()
+    {
+        return Ok(Vec::new());
+    }
+    let (_, plain) = parse_signups(&input.signups, settings.start_date.year)?;
+    Ok(signup_weight_warnings(
+        input,
+        entries,
+        settings,
+        scheme,
+        plain.len(),
+        entries.len().saturating_sub(input.late_signup_rows.len()),
+    ))
+}
+
+fn signup_weight_warnings(
+    input: &SecretaryInput,
+    entries: &[AthleteEntry],
+    settings: &TournamentSettings,
+    scheme: &CategoryScheme,
+    signup_start: usize,
+    late_start: usize,
+) -> Vec<SecretaryWeightWarning> {
+    entries
+        .iter()
+        .filter_map(|entry| {
+            if input
+                .mandate_by_athlete
+                .get(&entry.id.0)
+                .is_some_and(|row| !row.admitted)
+            {
+                return None;
+            }
+            let index = usize::try_from(entry.id.0.checked_sub(1)?).ok()?;
+            let row = input.entry_form_overrides.get(&entry.id.0).or_else(|| {
+                if index >= late_start {
+                    input.late_signup_rows.get(index - late_start)
+                } else {
+                    input.signup_rows.get(index.checked_sub(signup_start)?)
+                }
+            })?;
+            weight_warning(row, entry, settings, scheme)
+        })
+        .collect()
+}
+
+fn weight_warning(
+    row: &SignupRow,
+    entry: &AthleteEntry,
+    settings: &TournamentSettings,
+    scheme: &CategoryScheme,
+) -> Option<SecretaryWeightWarning> {
+    let weight = entry.weight?;
+    if !entry
+        .disciplines
+        .iter()
+        .any(|discipline| matches!(discipline, Discipline::Sparring(_)))
+        || !crate::secretary_excel::valid_weight_category(&row.weight_category)
+    {
+        return None;
+    }
+    let category = row.weight_category.to_lowercase();
+    let (prefix, limit) = category.split_once(' ')?;
+    let (limit, _) = limit.split_once(' ')?;
+    let limit = Weight::kg(limit.parse().ok()?);
+    let past_declared_limit = match prefix {
+        "до" => weight > limit,
+        "свыше" => weight <= limit,
+        _ => false,
+    };
+    let age = entry
+        .birth_date
+        .and_then(|birth| champ_core::age_on(settings.age_rule, birth, settings.age_reference()));
+    let mut declared_classes = scheme
+        .age_groups
+        .iter()
+        .filter(|group| {
+            group.mode == Mode::Individual
+                && group.sex == entry.sex
+                && age.is_some_and(|age| group.age.contains(age))
+        })
+        .flat_map(|group| &group.categories)
+        .filter(|category| {
+            matches!(category.discipline, Discipline::Sparring(_))
+                && entry.disciplines.contains(&category.discipline)
+                && category.runs_in(settings)
+                && entry
+                    .qual_for(category.discipline)
+                    .is_some_and(|qual| category.qual.contains(qual))
+        })
+        .filter_map(|category| category.weight)
+        .filter(|class| match prefix {
+            "до" => class.upto == Some(limit),
+            "свыше" => class.upto.is_none() && class.over == Some(limit),
+            _ => false,
+        })
+        .peekable();
+    let below_class =
+        declared_classes.peek().is_some() && !declared_classes.any(|class| class.contains(weight));
+    let mismatch = past_declared_limit || below_class;
+    mismatch.then(|| SecretaryWeightWarning {
+        full_name: entry.full_name.clone(),
+        declared_category: row.weight_category.clone(),
+        measured_kg: f64::from(weight.as_grams()) / 1000.0,
+    })
 }
 
 fn parse_weight(text: &str) -> Option<Weight> {
@@ -2295,6 +2476,31 @@ mod tests {
     fn input(signups: &str) -> SecretaryInput {
         serde_json::from_value(serde_json::json!({ "name":"Учебный кубок", "signups":signups }))
             .unwrap()
+    }
+
+    #[test]
+    fn preview_warns_when_measured_weight_does_not_match_the_declared_class() {
+        let mut data = input("");
+        data.signup_rows.push(SignupRow {
+            row_no: 7,
+            full_name: "Учебный Спортсмен".into(),
+            birth_date: "01.01.2010".into(),
+            sex: "М".into(),
+            tech_qual: "4 гуп".into(),
+            disciplines: "Спарринг".into(),
+            weight_category: "до 60 кг".into(),
+            weight: "60,1".into(),
+            ..SignupRow::default()
+        });
+        let result = preview(data.clone()).unwrap();
+        let warning = &result.weight_warnings[0];
+        assert_eq!(warning.full_name, "Учебный Спортсмен");
+        assert_eq!(warning.declared_category, "до 60 кг");
+        assert_eq!(warning.measured_kg, 60.1);
+        data.signup_rows[0].weight = "60".into();
+        assert!(preview(data.clone()).unwrap().weight_warnings.is_empty());
+        data.signup_rows[0].weight_category = "свыше 60 кг".into();
+        assert_eq!(preview(data).unwrap().weight_warnings.len(), 1);
     }
 
     #[test]
@@ -2915,6 +3121,8 @@ pub struct SecretaryUnassigned {
     pub participant: Participant,
     pub name: String,
     pub reason: String,
+    #[serde(default)]
+    pub eligible_group_ids: Vec<String>,
 }
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -3009,6 +3217,10 @@ fn edit_bracket_with_signup(
         .cloned()
         .ok_or("secretary.errors.groupEdit")?;
     let mut bracket = bracket.ok_or("secretary.errors.groupEdit")?;
+    let settings = store.load_settings().map_err(report_failure)?;
+    let scheme = store
+        .load_scheme(settings.scheme_id)
+        .map_err(report_failure)?;
     let mut entries = store.load_entries().map_err(report_failure)?;
     let mut delegations = store.load_delegations().map_err(report_failure)?;
     if let Some(mut row) = new_signup {
@@ -3031,12 +3243,10 @@ fn edit_bracket_with_signup(
             &mut entries,
         )?;
         let new_entry = entries.last().ok_or(FAILED)?;
-        if new_entry.birth_date.is_none_or(|date| {
-            date > store
-                .load_settings()
-                .map(|s| s.start_date)
-                .unwrap_or(DEMO_DATE)
-        }) {
+        if new_entry
+            .birth_date
+            .is_none_or(|date| date > settings.start_date)
+        {
             return Err("secretary.errors.rowYear:1".into());
         }
         edit = BracketEdit::Add {
@@ -3063,6 +3273,12 @@ fn edit_bracket_with_signup(
         document.preview.club_count = delegations.len();
     }
     let teams = store.load_teams().map_err(report_failure)?;
+    let eligibility = GroupingInput {
+        settings: &settings,
+        scheme: &scheme,
+        entries: &entries,
+        teams: &teams,
+    };
     let names: BTreeMap<_, _> = entries
         .iter()
         .map(|e| (Participant::Athlete(e.id), e.full_name.as_str()))
@@ -3072,35 +3288,9 @@ fn edit_bracket_with_signup(
                 .map(|t| (Participant::Team(t.id), t.name.as_str())),
         )
         .collect();
-    let allowed: Vec<_> = names
-        .keys()
-        .copied()
-        .filter(|p| {
-            let mode_ok = match p {
-                Participant::Athlete(id) => {
-                    division.mode == Mode::Individual
-                        && entries
-                            .iter()
-                            .any(|e| e.id == *id && e.disciplines.contains(&division.discipline))
-                        && document
-                            .input
-                            .mandate_by_athlete
-                            .get(&id.0)
-                            .is_none_or(|m| m.admitted)
-                }
-                Participant::Team(id) => teams.iter().any(|t| {
-                    t.id == *id
-                        && t.mode == division.mode
-                        && t.disciplines.contains(&division.discipline)
-                }),
-            };
-            mode_ok
-                && !all.iter().any(|(d, _, _)| {
-                    d.discipline == division.discipline
-                        && d.mode == division.mode
-                        && d.entrants.iter().any(|e| e.participant == *p)
-                })
-        })
+    let allowed: Vec<_> = late_entries(&division, &all, &eligibility, &document.input, &names)
+        .into_iter()
+        .map(|entry| entry.participant)
         .collect();
     let mut next_entry = all
         .iter()
@@ -3160,8 +3350,7 @@ fn edit_bracket_with_signup(
             .find(|(d, _, _)| crate::secretary_groups::key(d) == displayed.id)
             .ok_or(FAILED)?
             .0;
-        displayed.late_entries =
-            late_entries(current, &all, &entries, &teams, &document.input, &names);
+        displayed.late_entries = late_entries(current, &all, &eligibility, &document.input, &names);
     }
     document.preview.bout_count = document
         .preview
@@ -3235,11 +3424,12 @@ mod group_edit_tests {
         assert_eq!(merged.divisions[0].athlete_count, 6);
     }
     #[test]
-    fn unassigned_is_visible_and_cannot_be_saved_until_placed() {
+    fn unassigned_is_visible_and_manual_placement_cannot_bypass_age() {
         let mut input = data(2);
         input.signups.push_str("\nРебёнок\tКлуб\t2025\tМ\t20");
         let summary = preview(input.clone()).unwrap();
         assert_eq!(summary.unassigned.len(), 1);
+        assert!(summary.unassigned[0].eligible_group_ids.is_empty());
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("incomplete.champ");
         assert!(prepare(&path, input.clone()).is_err());
@@ -3248,8 +3438,67 @@ mod group_edit_tests {
             participant: summary.unassigned[0].participant,
             target: summary.divisions[0].id.clone(),
         });
-        assert!(preview(input).unwrap().unassigned.is_empty());
+        assert_eq!(
+            preview(input).unwrap_err(),
+            crate::secretary_groups::INELIGIBLE
+        );
     }
+
+    #[test]
+    fn manual_move_merge_and_late_registration_enforce_target_category() {
+        let mut input = data(4);
+        input.date = Date::new(2026, 11, 22);
+        input.category_rules =
+            "Категория\tindividual\tМ\t16\t16\t4 гуп\t4 гуп\tСпарринг\t65".into();
+        input
+            .signups
+            .push_str("\nТяжёлый участник\tКлуб\t2010\tМ\t75");
+        let before = preview(input.clone()).unwrap();
+        let light = &before.divisions[0];
+        let heavy = &before.divisions[1];
+        for edit in [
+            GroupEdit::Move {
+                source: heavy.id.clone(),
+                target: light.id.clone(),
+                entrant: heavy.entrants[0].id,
+            },
+            GroupEdit::Merge {
+                source: heavy.id.clone(),
+                target: light.id.clone(),
+            },
+        ] {
+            let mut edited = input.clone();
+            edited.group_edits.push(edit);
+            assert_eq!(
+                preview(edited).unwrap_err(),
+                crate::secretary_groups::INELIGIBLE
+            );
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("restricted.champ");
+        prepare(&path, input).unwrap();
+        for (sex, rank, weight) in [
+            ("Ж", "4 гуп", "60"),
+            ("М", "3 гуп", "60"),
+            ("М", "4 гуп", "75"),
+        ] {
+            let row = SignupRow {
+                full_name: "Новый участник".into(),
+                birth_date: "2010-01-01".into(),
+                sex: sex.into(),
+                tech_qual: rank.into(),
+                weight: weight.into(),
+                club: "Клуб".into(),
+                ..SignupRow::default()
+            };
+            assert_eq!(
+                register_late_entry(&path, light.id.clone(), row, true).unwrap_err(),
+                crate::secretary_groups::INELIGIBLE,
+            );
+        }
+        assert_eq!(Store::open(&path).unwrap().load_entries().unwrap().len(), 5);
+    }
+
     #[test]
     fn new_late_registration_is_atomic_and_replays_without_redrawing() {
         let dir = tempfile::tempdir().unwrap();
@@ -3260,7 +3509,7 @@ mod group_edit_tests {
             full_name: "Новый участник".into(),
             birth_date: "2010-02-03".into(),
             sex: "М".into(),
-            tech_qual: "1 дан".into(),
+            tech_qual: "4 гуп".into(),
             weight: "60".into(),
             club: "Новый клуб".into(),
             ..SignupRow::default()
@@ -3417,37 +3666,33 @@ mod group_edit_tests {
 fn late_entries(
     division: &Division,
     all: &[(Division, Option<Bracket>, Option<champ_core::ScoredList>)],
-    entries: &[AthleteEntry],
-    teams: &[champ_core::Team],
+    eligibility: &GroupingInput<'_>,
     input: &SecretaryInput,
     names: &BTreeMap<Participant, &str>,
 ) -> Vec<SecretaryGroupEntrant> {
     names
         .iter()
         .filter_map(|(&participant, &name)| {
-            let eligible = match participant {
-                Participant::Athlete(id) => {
-                    division.mode == Mode::Individual
-                        && entries
-                            .iter()
-                            .any(|e| e.id == id && e.disciplines.contains(&division.discipline))
-                        && input
-                            .mandate_by_athlete
-                            .get(&id.0)
-                            .is_none_or(|m| m.admitted)
-                }
-                Participant::Team(id) => teams.iter().any(|t| {
-                    t.id == id
-                        && t.mode == division.mode
-                        && t.disciplines.contains(&division.discipline)
-                }),
+            let admitted = match participant {
+                Participant::Athlete(id) => input
+                    .mandate_by_athlete
+                    .get(&id.0)
+                    .is_none_or(|m| m.admitted),
+                Participant::Team(_) => true,
             };
             let present = all.iter().any(|(d, _, _)| {
                 d.mode == division.mode
                     && d.discipline == division.discipline
                     && d.entrants.iter().any(|e| e.participant == participant)
             });
-            (eligible && !present).then(|| SecretaryGroupEntrant {
+            (!present
+                && admitted
+                && crate::secretary_groups::eligible_for_division(
+                    eligibility,
+                    division,
+                    participant,
+                ))
+            .then(|| SecretaryGroupEntrant {
                 id: match participant {
                     Participant::Athlete(id) => id.0,
                     Participant::Team(id) => id.0,

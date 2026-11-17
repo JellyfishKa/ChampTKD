@@ -213,7 +213,7 @@ fn qual_range_covers(outer: &QualRange, inner: &QualRange) -> bool {
 }
 
 /// One outcome per discipline the team competes in.
-fn team_categories(
+pub fn team_categories(
     input: &GroupingInput,
     t: &Team,
 ) -> Vec<(Discipline, Result<Vec<CategoryId>, UnassignedReason>)> {

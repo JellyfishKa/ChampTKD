@@ -2,7 +2,7 @@ import { fireEvent, render, screen, within } from "@testing-library/react";
 import { initI18n } from "../../i18n";
 import * as api from "../../api";
 import { WorkbookMapping } from "../WorkbookMapping";
-import { changedRoster } from "../roster";
+import { changedRoster, replaceSignupFile } from "../roster";
 
 vi.mock("../../api");
 beforeEach(async () => { vi.resetAllMocks(); await initI18n("en"); });
@@ -12,7 +12,7 @@ test("maps a nonstandard sheet and keeps sports qualification", async () => {
     "3": { "0": "ФИО", "1": "Дата рождения", "2": "Дисциплины", "3": "Разряд или звание" },
     "4": { "0": "Иванов Иван", "1": "01.01.2010", "2": "Туль", "3": "КМС" },
   } }] };
-  render(<WorkbookMapping workbook={workbook} kind="signup" busy={false} error={null} onClose={vi.fn()} onImport={(action) => void action()} />);
+  render(<WorkbookMapping workbook={workbook} kind="signup" busy={false} error={null} onClose={vi.fn()} onReload={vi.fn()} onImport={(action) => void action()} />);
   expect(screen.getByLabelText("Разряд или звание")).toHaveValue("3");
   fireEvent.click(screen.getByRole("button", { name: "Validate and add" }));
   expect(api.importMappedSecretaryWorkbook).toHaveBeenCalledWith(workbook, 0, 3, expect.objectContaining({ "Разряд или звание": 3 }), "", "signup");
@@ -23,9 +23,12 @@ test("maps a nonstandard sheet and keeps sports qualification", async () => {
 
 test("shows the invalid original row while keeping the dialog open", () => {
   const workbook = { sourceName: "sample.xlsx", sheets: [{ name: "Sheet", rows: { "0": { "0": "ФИО" }, "7": { "0": "Ошибочная строка", "1": "bad weight" } } }] };
-  render(<WorkbookMapping workbook={workbook} kind="signup" busy={false} error="Check the weight in row 8." onClose={vi.fn()} onImport={vi.fn()} />);
+  const reload = vi.fn();
+  render(<WorkbookMapping workbook={workbook} kind="signup" busy={false} error="Check the weight in row 8." onClose={vi.fn()} onReload={reload} onImport={vi.fn()} />);
   expect(screen.getByRole("alert")).toHaveTextContent("row 8");
   expect(screen.getByText("8: Ошибочная строка · bad weight", { selector: "p" })).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "Open corrected file" }));
+  expect(reload).toHaveBeenCalledOnce();
 });
 
 test("changing roster retains source athletes but discards corrections keyed to shifted entry IDs", () => {
@@ -37,4 +40,25 @@ test("changing roster retains source athletes but discards corrections keyed to 
   expect(result.entryOverrides).toEqual({});
   expect(result.correctionLog).toEqual([]);
   expect(input.entryOverrides).toEqual({ "3": { fullName: "Corrected person" } });
+});
+
+test("replacing a signup preserves ordinal entries, measured weights and plan when only coaches change", () => {
+  const first: api.SecretarySignupRow = {
+    rowNo: 7, fullName: "First athlete", birthDate: "01.01.2010", sex: "M", sportQual: "", techQual: "1 dan",
+    weight: "60", disciplines: "sparring", city: "", region: "", district: "", department: "", club: "Club",
+    coach: "Old coach", medical: "", sourceFile: "north.xlsx",
+  };
+  const second = { ...first, fullName: "Second athlete", rowNo: 8 };
+  const other = { ...first, fullName: "Other athlete", sourceFile: "south.xlsx" };
+  const input: api.SecretaryInput = {
+    name: "Draft", signups: "", signupRows: [first, second, other],
+    groupEdits: [{ kind: "merge", source: "1", target: "2" }], matByDivision: { "1": 2 },
+  };
+  const replacement = replaceSignupFile(input.signupRows!, [{ ...second }, { ...first, weight: "", coach: "New coach" }], "corrected.xlsx", "north.xlsx");
+  expect(replacement.rows?.map((row) => row.fullName)).toEqual(["First athlete", "Second athlete", "Other athlete"]);
+  expect(replacement.rows?.[0]).toMatchObject({ weight: "60", coach: "New coach" });
+  expect(changedRoster(input, { signupRows: replacement.rows }).groupEdits).toBe(input.groupEdits);
+  expect(replaceSignupFile(input.signupRows!, [other], "third.xlsx").existing?.sourceFile).toBe("south.xlsx");
+  const sameName = replaceSignupFile(input.signupRows!, [{ ...other, fullName: "New athlete" }], "north.xlsx");
+  expect(sameName.rows?.map((row) => row.sourceFile)).toEqual(["north.xlsx", "north.xlsx", "south.xlsx", "north.xlsx (2)"]);
 });

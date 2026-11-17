@@ -1,8 +1,76 @@
-import type { SecretaryInput } from "../api";
+import type { SecretaryInput, SecretaryLdjRow, SecretarySignupRow } from "../api";
+
+const sameSportData = (before: SecretarySignupRow, after: SecretarySignupRow) =>
+  before.fullName === after.fullName && before.birthDate === after.birthDate &&
+  before.sex === after.sex && before.techQual === after.techQual &&
+  before.tulQual === after.tulQual && before.weight === after.weight &&
+  before.club === after.club && before.region === after.region && before.federation === after.federation &&
+  before.department === after.department && before.district === after.district &&
+  before.disciplines === after.disciplines && before.programmesSpecified === after.programmesSpecified &&
+  JSON.stringify(before.legacyTeamFlags ?? []) === JSON.stringify(after.legacyTeamFlags ?? []);
+
+const sameLdjSportData = (before: SecretaryLdjRow, after: SecretaryLdjRow) =>
+  before.document === after.document && before.full_name === after.full_name &&
+  before.sex === after.sex && before.birth_date === after.birth_date &&
+  before.tech_qual === after.tech_qual && before.weight === after.weight &&
+  before.club === after.club && before.department === after.department &&
+  JSON.stringify(before.disciplines) === JSON.stringify(after.disciplines);
+
+export function hasRosterAdjustments(input: SecretaryInput) {
+  return Boolean(input.teams?.length || input.groupEdits?.length || input.bracketEdits?.length ||
+    input.correctionLog?.length || Object.keys(input.categoryCodes ?? {}).length ||
+    Object.keys(input.matByDivision ?? {}).length || Object.keys(input.orderByDivision ?? {}).length ||
+    Object.keys(input.reportingByDivision ?? {}).length || Object.keys(input.entryOverrides ?? {}).length ||
+    Object.keys(input.mandateByAthlete ?? {}).length);
+}
+
+export function replaceSignupFile(rows: SecretarySignupRow[], incoming: SecretarySignupRow[], source: string, previousSource?: string) {
+  const belongsToSource = (row: SecretarySignupRow) => Boolean(previousSource && row.sourceFile === previousSource);
+  const original = rows.filter(belongsToSource);
+  const usedNames = new Set(rows.map((row) => row.sourceFile));
+  let sourceKey = previousSource ?? source;
+  for (let number = 2; !previousSource && usedNames.has(sourceKey); number++) {
+    sourceKey = `${source} (${number})`;
+  }
+  const identity = (row: SecretarySignupRow) => {
+    const date = row.birthDate.trim().replace(/^(\d{2})\.(\d{2})\.(\d{4})$/, "$3-$2-$1");
+    const sex = row.sex.trim().toLowerCase().replace(/^[\u043cm]$/, "m").replace(/^[\u0436f]$/, "f");
+    return JSON.stringify([row.fullName.trim().toLowerCase().replace(/\s+/g, " "), date, sex]);
+  };
+  const previous = new Map(original.map((row) => [identity(row), row]));
+  const replacements = incoming.map((row) => ({
+    ...row, sourceFile: sourceKey,
+    weight: row.weight || previous.get(identity(row))?.weight || "",
+  }));
+  const duplicates = new Map(rows.filter((row) => !belongsToSource(row)).map((row) => [identity(row), row]));
+  for (const row of replacements) {
+    const existing = duplicates.get(identity(row));
+    if (existing) return { duplicate: row, existing };
+    duplicates.set(identity(row), row);
+  }
+  const first = rows.findIndex(belongsToSource);
+  if (first < 0) return { rows: [...rows, ...replacements] };
+  if (original.length === replacements.length && replacements.every((row) => previous.has(identity(row)))) {
+    const byIdentity = new Map(replacements.map((row) => [identity(row), row]));
+    return { rows: rows.map((row) => belongsToSource(row) ? byIdentity.get(identity(row))! : row) };
+  }
+  return { rows: [...rows.slice(0, first), ...replacements, ...rows.slice(first).filter((row) => !belongsToSource(row))] };
+}
 
 /** Imported rows change ordinal entry identifiers. Preserve source rows, discard
  * adjustments keyed to the old identifiers; the saved source file stays intact. */
 export function changedRoster(input: SecretaryInput, patch: Partial<SecretaryInput>): SecretaryInput {
+  const previous = input.signupRows;
+  const previousFiles = input.ldjFiles;
+  const { signupRows, ldjFiles } = patch;
+  if (Object.keys(patch).length === 1 && (
+    (signupRows && previous && previous.length === signupRows.length && previous.every((row, i) => sameSportData(row, signupRows[i]))) ||
+    (ldjFiles && previousFiles && previousFiles.length === ldjFiles.length && previousFiles.every((file, i) => file.id === ldjFiles[i].id &&
+      file.region === ldjFiles[i].region &&
+      file.rows.length === ldjFiles[i].rows.length && file.rows.every((row, j) => sameLdjSportData(row, ldjFiles[i].rows[j]))))
+  )) {
+    return { ...input, ...patch };
+  }
   return {
     ...input, ...patch, teams: [], groupEdits: [], bracketEdits: [],
     correctionLog: [], entryOverrides: {}, mandateByAthlete: undefined,

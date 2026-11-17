@@ -129,6 +129,8 @@ export interface SecretaryTeam {
 }
 
 export interface SecretarySignupRow {
+  sourceFile?: string;
+  weightCategory?: string;
   federation?: string;
   programmesSpecified?: boolean;
   legacyTeamFlags?: string[];
@@ -208,10 +210,11 @@ export interface SecretaryDayPlan {
 }
 
 export interface SecretarySummary {
+  weightWarnings?: { fullName: string; declaredCategory: string; measuredKg: number }[];
   autoPlaced?: { participant: SecretaryParticipant; name: string; chosen: string; candidates: { id: string; name: string }[] }[];
   groupingWarnings?: { kind: "singleEntrant" | "possibleDuplicate"; names: string[]; category: string | null }[];
   pairWarnings?: { region: string; category: string; count: number; limit: number }[];
-  unassigned?: { participant: SecretaryParticipant; name: string; reason: string }[];
+  unassigned?: { participant: SecretaryParticipant; name: string; reason: string; eligibleGroupIds?: string[] }[];
   teamWarnings?: { region: string; discipline: string; count: number }[];
   athleteCount: number;
   clubCount: number;

@@ -1,4 +1,4 @@
-//! Excel forms used by the secretary. No formulas are written or evaluated.
+//! Excel forms used by the secretary. Imports validate input cells independently of formulas.
 
 #[path = "secretary_csv.rs"]
 mod legacy_csv;
@@ -8,7 +8,9 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use calamine::{open_workbook, Data, DataRef, DataType, Reader, Xlsx};
-use champ_core::{Discipline, LdjFile, LdjFileId, LdjRow, SparringVariant};
+use champ_core::{
+    parse_ldj_date, parse_tech_qual, Date, Discipline, LdjFile, LdjFileId, LdjRow, SparringVariant,
+};
 use rust_xlsxwriter::{Format, Workbook, Worksheet, XlsxError};
 use serde::{Deserialize, Serialize};
 
@@ -17,6 +19,22 @@ const HEADERS: &str = "secretary.errors.workbookHeaders";
 const REGION: &str = "secretary.errors.workbookRegion";
 const MAX_ROWS: usize = 2_000;
 const MAX_BYTES: u64 = 8 * 1024 * 1024;
+const TEAM_SIGNUP: &str = "Заявка ChampTKD — команда";
+pub(super) const STRIKE_POWER: &str = "Сила удара";
+pub(super) const BOARD_BREAKING: &str = "Разбивание досок";
+const TEAM_HEADERS: [&str; 11] = [
+    "ФИО",
+    "Пол",
+    "Дата рождения",
+    "Гуп/дан",
+    "Туль",
+    "Масоги",
+    STRIKE_POWER,
+    "Спецтехника",
+    "Весовая категория",
+    "Клуб",
+    "Тренер",
+];
 
 #[derive(Debug, Clone, Copy, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -46,6 +64,8 @@ pub struct MandateRow {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SignupRow {
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub source_file: String,
     #[serde(default)]
     pub programmes_specified: bool,
     #[serde(default)]
@@ -59,6 +79,8 @@ pub struct SignupRow {
     pub sport_qual: String,
     pub tech_qual: String,
     pub weight: String,
+    #[serde(default)]
+    pub weight_category: String,
     pub disciplines: String,
     pub city: String,
     pub region: String,
@@ -106,7 +128,7 @@ const PROGRAMMES: [(&str, Discipline); 9] = [
     ("Лайт-лоу", Discipline::Sparring(SparringVariant::LightLow)),
     ("Туль", Discipline::Tul),
     ("Традиционный спарринг", Discipline::Traditional),
-    ("Разбивание досок", Discipline::Breaking),
+    (BOARD_BREAKING, Discipline::Breaking),
     ("Силомер", Discipline::PowerMeter),
     ("Детский силовой тест", Discipline::ChildPower),
     ("Спецтехника", Discipline::SpecialTechnique),
@@ -114,6 +136,9 @@ const PROGRAMMES: [(&str, Discipline); 9] = [
 
 pub fn discipline_named(name: &str) -> Option<Discipline> {
     let name = normalize(name);
+    if name == normalize(STRIKE_POWER) {
+        return Some(Discipline::PowerMeter);
+    }
     PROGRAMMES
         .iter()
         .find_map(|(label, discipline)| (normalize(label) == name).then_some(*discipline))
@@ -211,12 +236,21 @@ pub fn preview(path: &Path) -> Result<WorkbookPreview, String> {
     for name in names {
         let mut reader = workbook.worksheet_cells_reader(&name).map_err(|_| ERROR)?;
         let mut rows = BTreeMap::<u32, SheetRow>::new();
+        let mut team_sheet = false;
         while let Some(item) = reader.next_cell().map_err(|_| ERROR)? {
             let (row, col) = item.get_position();
             if item.get_value().is_empty() {
                 continue;
             }
             let value = match item.get_value() {
+                DataRef::DateTime(date) if team_sheet => {
+                    if date.as_f64().fract() == 0.0 {
+                        let (year, month, day, _, _, _, _) = date.to_ymd_hms_milli();
+                        format!("{day:02}.{month:02}.{year:04}")
+                    } else {
+                        date.as_f64().to_string()
+                    }
+                }
                 DataRef::DateTime(date) => {
                     let iso = date.as_datetime().ok_or(ERROR)?.date().to_string();
                     iso_date_as_text(&iso)
@@ -227,6 +261,9 @@ pub fn preview(path: &Path) -> Result<WorkbookPreview, String> {
                 value => Data::from(value.clone()).to_string(),
             };
             let value = value.trim();
+            if (row, col) == (0, 0) {
+                team_sheet = value == TEAM_SIGNUP;
+            }
             if value.is_empty() {
                 continue;
             }
@@ -261,6 +298,172 @@ fn iso_date_as_text(value: &str) -> String {
     }
 }
 
+fn today() -> Date {
+    use chrono::Datelike;
+
+    let today = chrono::Local::now().date_naive();
+    Date {
+        year: today.year(),
+        month: today.month() as u8,
+        day: today.day() as u8,
+    }
+}
+
+fn is_team_signup(rows: &BTreeMap<u32, SheetRow>) -> bool {
+    rows.get(&0).is_some_and(|row| cell(row, 0) == TEAM_SIGNUP)
+}
+
+pub(super) fn valid_weight_category(text: &str) -> bool {
+    let normalized = text.to_lowercase();
+    let mut words = normalized.split(' ');
+    let (Some("до" | "свыше"), Some(kilos), Some("кг"), None) =
+        (words.next(), words.next(), words.next(), words.next())
+    else {
+        return false;
+    };
+    !kilos.starts_with('0')
+        && kilos.bytes().all(|b| b.is_ascii_digit())
+        && kilos.parse::<u16>().is_ok_and(|n| (1..=300).contains(&n))
+}
+
+fn import_team_signup(
+    rows: &BTreeMap<u32, SheetRow>,
+    today: Date,
+) -> Result<WorkbookImport, String> {
+    let metadata = rows.get(&2).ok_or(REGION)?;
+    if cell(metadata, 0) != "Регион" {
+        return Err(REGION.into());
+    }
+    let region = cell(metadata, 1);
+    let saransk = cell(metadata, 3) == crate::saransk_signup::PROFILE;
+    let header = rows.get(&5).ok_or(HEADERS)?;
+    let mut columns = TEAM_HEADERS.map(|label| column(header, label));
+    let breaking = column(header, BOARD_BREAKING);
+    let legacy_power = columns[6].is_none() && breaking.is_none();
+    if legacy_power {
+        columns[6] = column(header, "Сила");
+    }
+    if columns.iter().any(Option::is_none) || (!legacy_power && breaking.is_none()) {
+        return Err(HEADERS.into());
+    }
+    let mut entries = Vec::new();
+    let mut errors = Vec::new();
+    for (&row_no, row) in rows.range(6..) {
+        let get = |index: usize| columns[index].map_or("", |col| cell(row, col));
+        let board_flag = breaking.map_or("", |col| cell(row, col));
+        if (0..TEAM_HEADERS.len()).all(|i| get(i).is_empty()) && board_flag.is_empty() {
+            continue;
+        }
+        let mut issues = Vec::new();
+        if get(0).is_empty() {
+            issues.push("укажите ФИО".to_owned());
+        }
+        if !matches!(get(1).to_lowercase().as_str(), "м" | "ж") {
+            issues.push("выберите пол М или Ж".to_owned());
+        }
+        let birth = parse_ldj_date(get(2)).filter(|date| date.year >= 1900 && *date <= today);
+        if birth.is_none() {
+            issues.push("проверьте дату рождения (ДД.ММ.ГГГГ)".to_owned());
+        }
+        let rank = get(3).to_lowercase();
+        let valid_rank = parse_tech_qual(&rank).is_some_and(|value| {
+            let canonical = match value.kind() {
+                champ_core::QualKind::Gup(n) => format!("{n} гуп"),
+                champ_core::QualKind::Dan(n) => format!("{n} дан"),
+            };
+            rank == canonical
+        });
+        if !valid_rank {
+            issues.push("выберите гуп или дан из списка".to_owned());
+        }
+        let mut disciplines = Vec::new();
+        let power_discipline = if legacy_power && !saransk {
+            BOARD_BREAKING
+        } else {
+            "Силомер"
+        };
+        for (flag, column_label, discipline) in [
+            (get(4), TEAM_HEADERS[4], "Туль"),
+            (get(5), TEAM_HEADERS[5], "Спарринг"),
+            (
+                get(6),
+                if legacy_power {
+                    "Сила"
+                } else {
+                    TEAM_HEADERS[6]
+                },
+                power_discipline,
+            ),
+            (get(7), TEAM_HEADERS[7], "Спецтехника"),
+            (board_flag, BOARD_BREAKING, BOARD_BREAKING),
+        ] {
+            match flag.to_lowercase().as_str() {
+                "да" => disciplines.push(discipline),
+                "" => {}
+                _ => issues.push(format!(
+                    "в колонке «{column_label}» выберите «Да» или очистите ячейку",
+                )),
+            }
+        }
+        if disciplines.is_empty() {
+            issues.push("выберите хотя бы одну дисциплину".to_owned());
+        }
+        let category = get(8);
+        if category.is_empty() {
+            if disciplines.contains(&"Спарринг") {
+                issues.push("укажите весовую категорию для масоги".to_owned());
+            }
+        } else if !valid_weight_category(category) {
+            issues.push(
+                "укажите весовую категорию в формате «до 45 кг» или «свыше 45 кг»".to_owned(),
+            );
+        } else if saransk && disciplines.contains(&"Спарринг") && valid_rank {
+            let sex = get(1).to_lowercase();
+            if matches!(sex.as_str(), "м" | "ж")
+                && birth
+                    .zip(parse_tech_qual(&rank))
+                    .is_some_and(|(birth, rank)| {
+                        !crate::saransk_signup::allowed(birth, &sex, rank.kind(), category)
+                    })
+            {
+                issues.push(crate::saransk_signup::MISMATCH.to_owned());
+            }
+        }
+        if get(9).is_empty() {
+            issues.push("укажите клуб".to_owned());
+        }
+        if get(10).is_empty() {
+            issues.push("укажите тренера".to_owned());
+        }
+        if !issues.is_empty() {
+            errors.push(format!("Строка {} — {}", row_no + 1, issues.join("; ")));
+            continue;
+        }
+        entries.push(SignupRow {
+            programmes_specified: true,
+            row_no: row_no + 1,
+            full_name: get(0).into(),
+            sex: get(1).into(),
+            birth_date: get(2).into(),
+            tech_qual: get(3).into(),
+            disciplines: disciplines.join(", "),
+            weight_category: category.into(),
+            region: region.into(),
+            club: get(9).into(),
+            coach: get(10).into(),
+            ..SignupRow::default()
+        });
+    }
+    if region.is_empty() && (!entries.is_empty() || !errors.is_empty()) {
+        errors.insert(0, "Строка 3 — укажите регион".to_owned());
+    }
+    if errors.is_empty() {
+        Ok(WorkbookImport::Signup(entries))
+    } else {
+        Err(format!("secretary.errors.teamSignup:{}", errors.join("\n")))
+    }
+}
+
 pub fn import(path: &Path, kind: WorkbookKind, file_id: i64) -> Result<WorkbookImport, String> {
     let rows = read_sheet(path)?;
     import_rows(rows, path, kind, file_id)
@@ -292,6 +495,9 @@ pub fn import_mapped(
             }
         }
     }
+    if matches!(kind, WorkbookKind::Signup) && is_team_signup(&selected.rows) {
+        return import_team_signup(&selected.rows, today());
+    }
     if mapping.is_empty() || mapping.len() > 30 || !selected.rows.contains_key(&header_row) {
         return Err(HEADERS.into());
     }
@@ -302,6 +508,7 @@ pub fn import_mapped(
             || !columns.insert(column)
             || !(LEGACY_TEAM_FIELDS.contains(&label.as_str())
                 || label == "Квалификация туля"
+                || label == "Весовая категория"
                 || label == "Федерация"
                 || SIGNUP.contains(&label.as_str())
                 || LDJ.contains(&label.as_str())
@@ -350,6 +557,9 @@ fn import_rows(
     kind: WorkbookKind,
     file_id: i64,
 ) -> Result<WorkbookImport, String> {
+    if matches!(kind, WorkbookKind::Signup) && is_team_signup(&rows) {
+        return import_team_signup(&rows, today());
+    }
     let required = match kind {
         WorkbookKind::Signup => &["ФИО", "Дата рождения"][..],
         WorkbookKind::Ldj => &[
@@ -393,6 +603,7 @@ fn import_rows(
                     }
                 }
                 signups.push(SignupRow {
+                    source_file: String::new(),
                     programmes_specified: true,
                     legacy_team_flags: LEGACY_TEAM_FIELDS
                         .iter()
@@ -412,6 +623,9 @@ fn import_rows(
                     sport_qual: get(4),
                     tech_qual: get(5),
                     weight: get(6),
+                    weight_category: column(header, "Весовая категория")
+                        .map_or("", |col| cell(row, col))
+                        .into(),
                     disciplines: if columns[7].is_some() {
                         get(7)
                     } else {
@@ -525,12 +739,24 @@ fn import_rows(
 }
 
 pub fn export(path: &Path, form: &WorkbookImport) -> Result<(), String> {
+    save_workbook(path, create_workbook(form))
+}
+
+pub fn export_saransk_signup(path: &Path) -> Result<(), String> {
+    let mut book = Workbook::new();
+    let sheet = book.add_worksheet();
+    sheet.set_landscape().set_print_fit_to_pages(1, 0);
+    crate::team_signup_template::write_profile(sheet, true).map_err(|_| ERROR)?;
+    save_workbook(path, Ok(book))
+}
+
+fn save_workbook(path: &Path, workbook: Result<Workbook, XlsxError>) -> Result<(), String> {
     let directory = path
         .parent()
         .filter(|dir| !dir.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
     let mut temporary = tempfile::NamedTempFile::new_in(directory).map_err(|_| ERROR)?;
-    create_workbook(form)
+    workbook
         .and_then(|mut book| book.save_to_writer(temporary.as_file_mut()))
         .map_err(|_| ERROR)?;
     temporary.as_file().sync_all().map_err(|_| ERROR)?;
@@ -543,8 +769,14 @@ fn create_workbook(form: &WorkbookImport) -> Result<Workbook, XlsxError> {
     let sheet = book.add_worksheet();
     sheet.set_landscape().set_print_fit_to_pages(1, 0);
     match form {
+        WorkbookImport::Signup(entries) if entries.is_empty() => {
+            crate::team_signup_template::write(sheet)?;
+        }
         WorkbookImport::Signup(entries) => {
             sheet.set_name("Заявки")?;
+            let with_weight_category = entries
+                .iter()
+                .any(|entry| !entry.weight_category.is_empty());
             write_header(
                 sheet,
                 0,
@@ -552,11 +784,15 @@ fn create_workbook(form: &WorkbookImport) -> Result<Workbook, XlsxError> {
                     .into_iter()
                     .chain(std::iter::once("Квалификация туля"))
                     .chain(LEGACY_TEAM_FIELDS)
-                    .chain(std::iter::once("Федерация")),
+                    .chain(std::iter::once("Федерация"))
+                    .chain(with_weight_category.then_some("Весовая категория")),
             )?;
             for (i, entry) in entries.iter().enumerate() {
                 let row = 1 + i as u32;
                 sheet.write_string(row, 20, &entry.federation)?;
+                if with_weight_category {
+                    sheet.write_string(row, 21, &entry.weight_category)?;
+                }
                 sheet.write_string(row, 15, &entry.tul_qual)?;
                 for (position, label) in LEGACY_TEAM_FIELDS.iter().enumerate() {
                     sheet.write_string(
@@ -848,6 +1084,185 @@ mod tests {
     use champ_core::{validate_ldj, LdjIssueKind};
 
     #[test]
+    fn team_signup_reads_region_and_coaches_and_reports_all_bad_rows() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("Саранск.xlsx");
+        let mut book = Workbook::new();
+        let sheet = book.add_worksheet();
+        sheet.write_string(0, 0, TEAM_SIGNUP).unwrap();
+        write_row(
+            sheet,
+            2,
+            0,
+            [&"Регион".into(), &"Республика Мордовия".into()],
+        )
+        .unwrap();
+        write_header(sheet, 5, TEAM_HEADERS.into_iter().chain([BOARD_BREAKING])).unwrap();
+        let write_entry = |sheet: &mut Worksheet, row, entry: [&str; 11]| {
+            for (col, value) in entry.into_iter().enumerate() {
+                sheet.write_string(row, col as u16, value).unwrap();
+            }
+        };
+        write_entry(
+            sheet,
+            6,
+            [
+                "Анна Примерова",
+                "Ж",
+                "29.02.2012",
+                "6 гуп",
+                "Да",
+                "Да",
+                "",
+                "",
+                "до 45 кг",
+                "Вигор",
+                "Тренер А",
+            ],
+        );
+        write_entry(
+            sheet,
+            7,
+            [
+                "Иван Примеров",
+                "М",
+                "15.04.2014",
+                "1 дан",
+                "",
+                "",
+                "Да",
+                "",
+                "",
+                "Вигор",
+                "Тренер Б",
+            ],
+        );
+        // A formula warning column may have a value even in an otherwise empty row.
+        sheet.write_string(6, 11, "Да").unwrap();
+        sheet.write_string(8, 12, "Вычисляемая подсказка").unwrap();
+        book.save(&path).unwrap();
+        let WorkbookImport::Signup(entries) = import(&path, WorkbookKind::Signup, 0).unwrap()
+        else {
+            panic!("expected signup");
+        };
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0].region, "Республика Мордовия");
+        assert_eq!(entries[0].coach, "Тренер А");
+        assert_eq!(entries[1].coach, "Тренер Б");
+        assert_eq!(entries[0].disciplines, "Туль, Спарринг, Разбивание досок");
+        assert_eq!(entries[0].weight_category, "до 45 кг");
+        assert!(entries[0].weight.is_empty());
+        assert_eq!(entries[1].disciplines, "Силомер");
+        assert_eq!(
+            discipline_named(&entries[1].disciplines),
+            Some(Discipline::PowerMeter)
+        );
+
+        let sheet = book.worksheet_from_index(0).unwrap();
+        sheet.write_string(6, 1, "мальчик").unwrap();
+        sheet.write_string(6, 2, "31.02.2012").unwrap();
+        sheet.write_string(6, 3, "11 гуп").unwrap();
+        sheet.write_string(6, 8, "45,4").unwrap();
+        sheet.write_string(7, 6, "+").unwrap();
+        sheet.write_string(7, 10, " ").unwrap();
+        book.save(&path).unwrap();
+        let direct = import(&path, WorkbookKind::Signup, 0).unwrap_err();
+        assert!(direct.contains("Строка 7 — выберите пол М или Ж; проверьте дату рождения"));
+        assert!(direct.contains("выберите гуп или дан"));
+        assert!(direct.contains("в формате «до 45 кг»"));
+        assert!(direct.contains("Строка 8 — в колонке «Сила удара»"));
+        assert!(direct.contains("укажите тренера"));
+        let mapped = import_mapped(
+            preview(&path).unwrap(),
+            0,
+            5,
+            BTreeMap::new(),
+            String::new(),
+            WorkbookKind::Signup,
+            0,
+        )
+        .unwrap_err();
+        assert_eq!(mapped, direct);
+    }
+
+    #[test]
+    fn legacy_team_signup_uses_saransk_profile_to_disambiguate_power() {
+        let mut headers = TEAM_HEADERS;
+        headers[6] = "Сила";
+        let headers = headers
+            .into_iter()
+            .enumerate()
+            .map(|(col, label)| (col as u32, label.to_owned()))
+            .collect();
+        let athlete = [
+            "Иван Примеров",
+            "М",
+            "15.04.2014",
+            "1 дан",
+            "",
+            "",
+            "Да",
+            "",
+            "",
+            "Клуб",
+            "Тренер",
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(col, value)| (col as u32, value.to_owned()))
+        .collect();
+        let mut rows = BTreeMap::from([
+            (
+                2,
+                BTreeMap::from([(0, "Регион".to_owned()), (1, "Мордовия".to_owned())]),
+            ),
+            (5, headers),
+            (6, athlete),
+        ]);
+        let convert = |rows: &BTreeMap<u32, SheetRow>| {
+            let WorkbookImport::Signup(entries) = import_team_signup(rows, today()).unwrap() else {
+                panic!("expected signup");
+            };
+            entries[0].disciplines.clone()
+        };
+        assert_eq!(convert(&rows), BOARD_BREAKING);
+        rows.get_mut(&2)
+            .unwrap()
+            .insert(3, crate::saransk_signup::PROFILE.to_owned());
+        assert_eq!(convert(&rows), "Силомер");
+    }
+
+    #[test]
+    #[ignore = "manual verification with the generated Excel file"]
+    fn inspect_generated_team_signup_workbook() {
+        let path = std::env::var_os("CHAMPTKD_TEAM_SIGNUP_XLSX").expect("set workbook path");
+        let path = Path::new(&path);
+        let result = import(path, WorkbookKind::Signup, 0);
+        let mapped = import_mapped(
+            preview(path).unwrap(),
+            0,
+            5,
+            BTreeMap::new(),
+            String::new(),
+            WorkbookKind::Signup,
+            0,
+        );
+        if let Ok(fragment) = std::env::var("CHAMPTKD_TEAM_SIGNUP_EXPECT_ERROR") {
+            let error = result.unwrap_err();
+            assert!(error.contains(&fragment), "{error}");
+            assert_eq!(mapped.unwrap_err(), error);
+            println!("{error}");
+        } else {
+            let WorkbookImport::Signup(rows) = result.unwrap() else {
+                panic!("expected signup");
+            };
+            assert!(!rows.is_empty());
+            assert!(matches!(mapped.unwrap(), WorkbookImport::Signup(mapped) if mapped == rows));
+            println!("Imported {} valid signup rows", rows.len());
+        }
+    }
+
+    #[test]
     fn exports_and_reopens_blank_and_filled_signup_forms() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("Заявка.xlsx");
@@ -855,6 +1270,7 @@ mod tests {
         assert!(matches!(import(&path, WorkbookKind::Signup, 0).unwrap(),
             WorkbookImport::Signup(rows) if rows.is_empty()));
         let entry = SignupRow {
+            source_file: String::new(),
             programmes_specified: true,
             legacy_team_flags: vec![],
             tul_qual: String::new(),
@@ -865,6 +1281,7 @@ mod tests {
             sport_qual: "КМС".into(),
             tech_qual: "4 гуп".into(),
             weight: "52,5".into(),
+            weight_category: String::new(),
             disciplines: "Спарринг, Туль".into(),
             city: "Северный".into(),
             region: "Северная область".into(),

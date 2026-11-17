@@ -644,6 +644,7 @@ dependencies = [
  "champ-mat",
  "champ-rachok",
  "champ-store",
+ "chrono",
  "rfd",
  "rodio",
  "rusqlite",
