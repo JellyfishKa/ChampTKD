@@ -122,7 +122,15 @@ jobs:
         working-directory: apps/desktop
         run: npm run tauri build -- --target ${{ matrix.target }}
 
+      - name: Verify installer exists
+        run: |
+          $directory = "target/${{ matrix.target }}/release/bundle/nsis"
+          $installer = Get-ChildItem -LiteralPath $directory -Filter "*-setup.exe" -File -ErrorAction Stop |
+            Where-Object Length -gt 0 | Select-Object -First 1
+          if (-not $installer) { throw "No installer generated in $directory" }
+
       - name: Upload installer
+        if: github.event_name != 'pull_request'
         uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.artifact }}
