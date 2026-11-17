@@ -37,7 +37,7 @@ pub(crate) fn write_profile(sheet: &mut Worksheet, saransk: bool) -> Result<(), 
             LAST,
             8,
             &ConditionalFormatFormula::new()
-                .set_rule(&Formula::new(format!(
+                .set_rule(Formula::new(format!(
                     "ISNUMBER(SEARCH(\"{}\",M7))",
                     crate::saransk_signup::MISMATCH
                 )))
