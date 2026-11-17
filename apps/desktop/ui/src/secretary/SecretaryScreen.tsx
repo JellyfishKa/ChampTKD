@@ -37,7 +37,7 @@ import { Teams } from "./Teams";
 import { GroupSettings } from "./GroupSettings";
 import { Workbooks } from "./Workbooks";
 import { WorkbookMapping } from "./WorkbookMapping";
-import { changedRoster, hasRosterAdjustments, replaceSignupFile } from "./roster";
+import { changedCategorySettings, changedRoster, hasCategoryAdjustments, hasRosterAdjustments, replaceSignupFile } from "./roster";
 import { Results } from "./Results";
 import { Statistics } from "./Statistics";
 import { CategoryCodes, validateCategoryCodes } from "./CategoryCodes";
@@ -66,8 +66,9 @@ export default function SecretaryScreen({ onOpened }: { onOpened: () => void }) 
   const [planDirty, setPlanDirty] = useState(false);
   const [draftDirty, setDraftDirty] = useState(false);
   const [editorDirty, setEditorDirty] = useState(false);
+  const [weightDirty, setWeightDirty] = useState(false);
   const [draftRevision, setDraftRevision] = useState(0);
-  const unsaved = draftDirty || planDirty || editorDirty;
+  const unsaved = draftDirty || planDirty || editorDirty || weightDirty;
   useEffect(() => {
     if (typeof isTauri !== "function" || !isTauri()) return;
     void invoke("set_secretary_unsaved", { dirty: unsaved }).catch(console.error);
@@ -84,6 +85,7 @@ export default function SecretaryScreen({ onOpened }: { onOpened: () => void }) 
   const [privateExport, setPrivateExport] = useState<"tournament" | SecretaryWorkbook | null>(null);
   const [workbookMapping, setWorkbookMapping] = useState<{ workbook: SecretaryWorkbookPreview; kind: "signup" | "ldj"; replaceSource?: string; revision: number } | null>(null);
   const [confirmRosterImport, setConfirmRosterImport] = useState<SecretaryInput | null>(null);
+  const [confirmCategoryChange, setConfirmCategoryChange] = useState<SecretaryInput | null>(null);
   const [drawDivision, setDrawDivision] = useState("");
   const [notice, setNotice] = useState("");
   const [busy, setBusy] = useState(false);
@@ -127,6 +129,7 @@ export default function SecretaryScreen({ onOpened }: { onOpened: () => void }) 
     setPlanDirty(keepPlan);
     setDraftDirty(false);
     setEditorDirty(false);
+    setWeightDirty(false);
     if (!keepPlan) setMatDrafts({});
     setTab("groups");
     setMat(workspace.preview.divisions[0]?.mat ?? 1);
@@ -154,7 +157,13 @@ export default function SecretaryScreen({ onOpened }: { onOpened: () => void }) 
     else editDraft(next);
   }
 
-  function transition(action: () => void, dirty = draftDirty || planDirty || editorDirty) {
+  function reviewCategoryChange(patch: Pick<SecretaryInput, "date" | "discipline">) {
+    const next = changedCategorySettings(input, patch);
+    if (hasCategoryAdjustments(input)) setConfirmCategoryChange(next);
+    else editDraft(next);
+  }
+
+  function transition(action: () => void, dirty = unsaved) {
     if (inFlight.current) return;
     if (dirty) setPendingTransition(() => action);
     else action();
@@ -162,7 +171,7 @@ export default function SecretaryScreen({ onOpened }: { onOpened: () => void }) 
 
   function changeTab(next: Tab) {
     if (next === tab) return;
-    transition(() => { setEditorDirty(false); setTab(next); }, editorDirty);
+    transition(() => { setEditorDirty(false); setWeightDirty(false); setTab(next); }, editorDirty || weightDirty);
   }
 
   function back() {
@@ -174,6 +183,7 @@ export default function SecretaryScreen({ onOpened }: { onOpened: () => void }) 
     editDraft({ name: "", signups: "" });
     setDraftDirty(false);
     setEditorDirty(false);
+    setWeightDirty(false);
     setTab("entries");
   }
 
@@ -205,14 +215,15 @@ export default function SecretaryScreen({ onOpened }: { onOpened: () => void }) 
 
   function preview(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    void run(async () => {
+    transition(() => void run(async () => {
       const next = { ...input, date: currentDate };
       setSummary(await previewSecretaryTournament(next));
       setInput(next);
       setSaved(false);
+      setWeightDirty(false);
       setTab("groups");
       requestAnimationFrame(() => summaryHeading.current?.focus());
-    });
+    }), weightDirty);
   }
 
   function assignMat(id: string, value: string) {
@@ -361,12 +372,12 @@ export default function SecretaryScreen({ onOpened }: { onOpened: () => void }) 
                 <input type="date" required disabled={busy} value={date} onChange={(event) => {
                   if (!event.target.value) return;
                   const [year, month, day] = event.target.value.split("-").map(Number);
-                  editDraft({ ...input, date: { year, month, day }, matByDivision: undefined, orderByDivision: undefined, categoryCodes: undefined });
+                  reviewCategoryChange({ date: { year, month, day } });
                 }} />
               </label>
               <label>{t("secretary.discipline.title")}
-                <select disabled={busy} value={input.discipline ?? "sparring"} onChange={(event) => editDraft({
-                  ...input, discipline: event.target.value as SecretaryInput["discipline"], matByDivision: undefined, orderByDivision: undefined, categoryCodes: undefined,
+                <select disabled={busy} value={input.discipline ?? "sparring"} onChange={(event) => reviewCategoryChange({
+                  discipline: event.target.value as SecretaryInput["discipline"],
                 })}>
                   <option value="sparring">{t("secretary.discipline.sparring")}</option>
                   <option value="tul">{t("secretary.discipline.tul")}</option>
@@ -398,6 +409,7 @@ export default function SecretaryScreen({ onOpened }: { onOpened: () => void }) 
           </form>
         </section>
         <Workbooks busy={busy} signups={input.signupRows ?? []} ldjFiles={ldjFiles} onImport={(kind) => void loadWorkbook(kind)}
+          onWeightDirtyChange={setWeightDirty}
           onReplaceSignup={(source) => void loadWorkbook("signup", source)}
           onRemoveSignup={(source) => editRoster({ signupRows: (input.signupRows ?? []).filter((row) => row.sourceFile !== source) })}
           onSaveWeights={saved ? undefined : (weights) => reviewRosterEdit({ signupRows: (input.signupRows ?? []).map((row, index) => weights[index] === undefined ? row : { ...row, weight: weights[index] }) })}
@@ -613,6 +625,10 @@ export default function SecretaryScreen({ onOpened }: { onOpened: () => void }) 
         { label: t("secretary.mapping.cancel"), onClick: () => setConfirmRosterImport(null) },
         { label: t("secretary.mapping.apply"), onClick: () => { editDraft(confirmRosterImport); setConfirmRosterImport(null); } },
       ]}><p>{t(confirmRosterImport.teams !== input.teams && hasRosterAdjustments(input) ? "secretary.workbooks.resetPlanHint" : "secretary.workbooks.replaceHint")}</p></Dialog>}
+      {confirmCategoryChange && <Dialog title={t("secretaryUx.resetSettings")} onClose={() => setConfirmCategoryChange(null)} actions={[
+        { label: t("secretary.privateExport.cancel"), onClick: () => setConfirmCategoryChange(null) },
+        { label: t("secretaryUx.apply"), onClick: () => { editDraft(confirmCategoryChange); setConfirmCategoryChange(null); } },
+      ]}><p>{t("secretaryUx.resetHint")}</p></Dialog>}
       {confirmNew && <Dialog title={t("secretary.new")} onClose={() => setConfirmNew(false)} actions={[
         { label: t("secretary.privateExport.cancel"), onClick: () => setConfirmNew(false) },
         { label: t("secretary.new"), onClick: () => {

@@ -70,6 +70,42 @@ test("sample entries go from group preview and mat assignment to a saved draw an
   await vi.waitFor(() => expect(opened).toHaveBeenCalledOnce());
 });
 
+test.each([
+  { label: "Tournament date", before: "2026-11-14", after: "2026-11-16", patch: { date: { year: 2026, month: 11, day: 16 } } },
+  { label: "Disciplines", before: "sparring", after: "tul", patch: { discipline: "tul" } },
+])("changing $label confirms before discarding stale group and plan adjustments", async ({ label, before, after, patch }) => {
+  vi.mocked(api.previewSecretaryTournament).mockResolvedValue({
+    ...summary, divisions: [{ ...summary.divisions[0], entrants: [
+      { id: 1, participant: { Athlete: 1 }, name: "First athlete" },
+      { id: 2, participant: { Athlete: 2 }, name: "Second athlete" },
+    ] }, summary.divisions[1]],
+  });
+  render(<SecretaryScreen onOpened={vi.fn()} />);
+  fireEvent.click(await screen.findByRole("button", { name: "Load sample entries" }));
+  fireEvent.click(screen.getByRole("button", { name: "Create groups" }));
+  await screen.findByRole("rowheader", { name: "Junior boys" });
+  fireEvent.click(screen.getByText("Edit groups and brackets", { selector: "summary" }));
+  fireEvent.click(screen.getByRole("checkbox", { name: "First athlete" }));
+  fireEvent.click(screen.getByRole("button", { name: "Split selected entrants" }));
+  await vi.waitFor(() => expect(screen.getByRole("button", { name: "Entries" })).toBeEnabled());
+  expect(api.previewSecretaryTournament).toHaveBeenLastCalledWith(expect.objectContaining({
+    groupEdits: [{ kind: "split", source: "1", entrants: [1] }],
+  }));
+  fireEvent.click(screen.getByRole("button", { name: "Mats and day plan" }));
+  fireEvent.change(screen.getByRole("spinbutton", { name: "Mat for Junior girls" }), { target: { value: "2" } });
+  fireEvent.click(screen.getByRole("button", { name: "Entries" }));
+  const field = screen.getByLabelText(label);
+  fireEvent.change(field, { target: { value: after } });
+  fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Cancel" }));
+  expect(field).toHaveValue(before);
+  fireEvent.change(field, { target: { value: after } });
+  fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Apply settings" }));
+  fireEvent.click(screen.getByRole("button", { name: "Create groups" }));
+  expect(api.previewSecretaryTournament).toHaveBeenLastCalledWith(expect.objectContaining({
+    ...patch, groupEdits: undefined, bracketEdits: undefined, reportingByDivision: undefined, matByDivision: undefined,
+  }));
+});
+
 test("a row error is localized and a saved tournament can be reopened", async () => {
   vi.mocked(api.loadSecretaryTournament).mockResolvedValue({ input: { name: "Saved", signups: "" }, preview: summary });
   vi.mocked(api.previewSecretaryTournament).mockRejectedValue("secretary.errors.rowWeight:4");
@@ -199,6 +235,34 @@ test("pending mandate corrections survive cancelling a tab switch and discard on
   fireEvent.click(screen.getByRole("button", { name: "Accreditation" }));
   expect(screen.getByRole("spinbutton", { name: "Weight for Alex" })).toHaveValue(58.2);
   expect(api.applySecretaryMandate).not.toHaveBeenCalled();
+});
+
+test("pending measured weights survive cancelled preview and tab navigation", async () => {
+  const row: api.SecretarySignupRow = {
+    rowNo: 7, fullName: "Alex", birthDate: "01.01.2010", sex: "M", sportQual: "", techQual: "1 dan",
+    weight: "60", disciplines: "sparring", city: "", region: "", district: "", department: "", club: "Club",
+    coach: "Coach", medical: "",
+  };
+  vi.mocked(api.previewSecretaryWorkbook).mockResolvedValue({
+    sourceName: "entries.xlsx", sheets: [{ name: "Entries", rows: { 0: { 0: "Заявка ChampTKD — команда" } } }],
+  });
+  vi.mocked(api.importMappedSecretaryWorkbook).mockResolvedValue({ kind: "signup", data: [row] });
+  render(<SecretaryScreen onOpened={vi.fn()} />);
+  fireEvent.click(await screen.findByRole("button", { name: "Import Excel entries" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Validate and add" }));
+  const weight = await screen.findByRole("textbox", { name: /Measured weight, kg.*Alex/ });
+  fireEvent.change(screen.getByLabelText("Tournament name"), { target: { value: "Cup" } });
+  fireEvent.change(weight, { target: { value: "61.4" } });
+  fireEvent.click(screen.getByRole("button", { name: "Create groups" }));
+  fireEvent.click(screen.getByRole("button", { name: "Keep editing" }));
+  expect(weight).toHaveValue("61.4");
+  fireEvent.click(screen.getByRole("button", { name: "Groups and draws" }));
+  fireEvent.click(screen.getByRole("button", { name: "Keep editing" }));
+  expect(weight).toHaveValue("61.4");
+  fireEvent.click(screen.getByRole("button", { name: "Groups and draws" }));
+  fireEvent.click(screen.getByRole("button", { name: "Discard and continue" }));
+  fireEvent.click(screen.getByRole("button", { name: "Entries" }));
+  expect(screen.getByRole("textbox", { name: /Measured weight, kg.*Alex/ })).toHaveValue("60");
 });
 
 test("unsaved day plan remains after saving a separate mandate correction", async () => {

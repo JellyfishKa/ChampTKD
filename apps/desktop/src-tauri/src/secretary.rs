@@ -2233,7 +2233,7 @@ fn demo_scheme(entries: &[AthleteEntry]) -> CategoryScheme {
                         categories.len() as u32,
                     );
                     category.reporting = Reporting::NonReporting;
-                    category.power_event = Some(true);
+                    category.power_event = Some(discipline.is_power());
                     categories.push(category);
                 }
             }
@@ -2366,10 +2366,21 @@ fn division_name(
         return Ok(format!("{}{belt} · туль", group.name));
     }
     let weight = division.weight.ok_or(FAILED)?;
+    let kilograms = |weight: Weight| {
+        let grams = weight.as_grams();
+        let whole = grams / 1000;
+        let remainder = grams % 1000;
+        if remainder == 0 {
+            whole.to_string()
+        } else {
+            let fraction = format!("{remainder:03}");
+            format!("{whole},{}", fraction.trim_end_matches('0'))
+        }
+    };
     let limit = if let Some(upto) = weight.upto {
-        format!("до {} кг", upto.as_grams() / 1000)
+        format!("до {} кг", kilograms(upto))
     } else if let Some(over) = weight.over {
-        format!("свыше {} кг", over.as_grams() / 1000)
+        format!("свыше {} кг", kilograms(over))
     } else {
         "любой вес".into()
     };
@@ -2579,6 +2590,24 @@ mod tests {
             assert_eq!(before.bracket, after.bracket);
             assert_eq!(before.division.id, after.division.id);
             assert!(after.division.code.is_none());
+        }
+    }
+
+    #[test]
+    fn custom_sparring_labels_preserve_fractional_weights() {
+        let mut data = input("Audit Light\tClub\t2016\tM\t45\nAudit Heavy\tClub\t2016\tM\t46");
+        data.date = Date::new(2026, 11, 16);
+        data.discipline = SecretaryDiscipline::Sparring;
+        for (limit, displayed) in [("45.5", "45,5"), ("45", "45")] {
+            data.category_rules = format!("Audit\tindividual\tM\t10\t10\t\t\tСпарринг\t{limit}");
+            let summary = preview(data.clone()).unwrap();
+            assert_eq!(summary.divisions.len(), 2);
+            assert!(summary.divisions[0]
+                .name
+                .ends_with(&format!("до {displayed} кг")));
+            assert!(summary.divisions[1]
+                .name
+                .ends_with(&format!("свыше {displayed} кг")));
         }
     }
 
@@ -3081,7 +3110,10 @@ mod tests {
         let (scored, bracket, list) = store.load_division(champ_core::DivisionId(1)).unwrap();
         assert_eq!(scored.discipline, Discipline::SpecialTechnique);
         assert!(bracket.is_none());
-        assert!(list.is_some());
+        assert_eq!(
+            list.unwrap().format,
+            champ_core::ScoredFormat::default_for(Discipline::SpecialTechnique).unwrap()
+        );
         let (team, bracket, _) = store.load_division(champ_core::DivisionId(2)).unwrap();
         assert_eq!(team.mode, Mode::Pair);
         assert_eq!(bracket.unwrap().pending_bouts().len(), 1);

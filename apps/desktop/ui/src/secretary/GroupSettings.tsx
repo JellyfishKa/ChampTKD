@@ -3,6 +3,7 @@ import { useCallback, useState } from "react";
 import type { SecretaryInput } from "../api";
 import { Dialog } from "../operator/Dialog";
 import { CategorySchemeEditor } from "./CategorySchemeEditor";
+import { changedCategorySettings, hasCategoryAdjustments } from "./roster";
 
 export function GroupSettings({ input, busy, onChange, onDirtyChange }: {
   input: SecretaryInput;
@@ -19,8 +20,8 @@ export function GroupSettings({ input, busy, onChange, onDirtyChange }: {
   function change(fields: Partial<SecretaryInput>, fromEditor = false) {
     const drawOnly = Object.keys(fields).every((key) => key === "drawMode" || key === "separation");
     const next = drawOnly ? { ...input, ...fields, bracketEdits: undefined }
-      : { ...input, ...fields, groupEdits: undefined, bracketEdits: undefined, matByDivision: undefined, orderByDivision: undefined, reportingByDivision: undefined, categoryCodes: undefined };
-    const hasAdjustments = input.bracketEdits?.length || (!drawOnly && (input.groupEdits?.length || Object.keys(input.matByDivision ?? {}).length || Object.keys(input.categoryCodes ?? {}).length || Object.keys(input.orderByDivision ?? {}).length || Object.keys(input.reportingByDivision ?? {}).length));
+      : changedCategorySettings(input, fields);
+    const hasAdjustments = drawOnly ? Boolean(input.bracketEdits?.length) : hasCategoryAdjustments(input);
     const replacesRules = input.categoryRules?.trim() && fields.categoryRules !== undefined && fields.categoryRules !== input.categoryRules;
     if (hasAdjustments || replacesRules || (editorDirty && !fromEditor)) setPending(next);
     else commit(next);

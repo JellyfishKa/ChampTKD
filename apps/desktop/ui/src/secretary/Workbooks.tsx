@@ -1,11 +1,11 @@
 import { useTranslation } from "react-i18next";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Dialog } from "../operator/Dialog";
 import type { SecretarySignupRow, SecretaryWorkbook, SecretaryWorkbookImport } from "../api";
 
 export type LdjWorkbook = Extract<SecretaryWorkbook, { kind: "ldj" }>;
 
-export function Workbooks({ busy, signups, ldjFiles, onImport, onExport, onClearSignups, onRemoveLdj, onSaveWeights, onReplaceSignup, onRemoveSignup }: {
+export function Workbooks({ busy, signups, ldjFiles, onImport, onExport, onClearSignups, onRemoveLdj, onSaveWeights, onReplaceSignup, onRemoveSignup, onWeightDirtyChange }: {
   busy: boolean;
   signups: SecretarySignupRow[];
   ldjFiles: LdjWorkbook["data"][];
@@ -14,6 +14,7 @@ export function Workbooks({ busy, signups, ldjFiles, onImport, onExport, onClear
   onClearSignups: () => void;
   onRemoveLdj: (index: number) => void;
   onSaveWeights?: (weights: Record<number, string>) => void;
+  onWeightDirtyChange?: (dirty: boolean) => void;
   onReplaceSignup: (source: string) => void;
   onRemoveSignup: (source: string) => void;
 }) {
@@ -22,6 +23,8 @@ export function Workbooks({ busy, signups, ldjFiles, onImport, onExport, onClear
   const [weightDraft, setWeightDraft] = useState<Record<number, { row: SecretarySignupRow; value: string; checked: boolean }>>({});
   const changes = Object.fromEntries(Object.entries(weightDraft).flatMap(([key, { row, value }]) =>
     signups[Number(key)] === row && value.trim() !== row.weight.trim() ? [[key, value.trim()]] : []));
+  const weightDirty = Object.keys(changes).length > 0;
+  useEffect(() => { onWeightDirtyChange?.(weightDirty); }, [onWeightDirtyChange, weightDirty]);
   const invalidWeight = (value: string) => value !== "" && (
     !/^\d+(?:[.,]\d{1,3})?$/.test(value) || Number(value.replace(",", ".")) <= 0 || Number(value.replace(",", ".")) > 300
   );
@@ -72,7 +75,7 @@ export function Workbooks({ busy, signups, ldjFiles, onImport, onExport, onClear
         </div>
         {showWeightError && <p role="alert" className="secretary-error">{t("secretary.workbooks.weightBatchError")}</p>}
         {onSaveWeights && <button type="button" className="secretary-button"
-          disabled={busy || hasInvalidWeight || !Object.keys(changes).length}
+          disabled={busy || hasInvalidWeight || !weightDirty}
           onClick={() => onSaveWeights(changes)}>
           {t("secretary.workbooks.saveWeights")}
         </button>}

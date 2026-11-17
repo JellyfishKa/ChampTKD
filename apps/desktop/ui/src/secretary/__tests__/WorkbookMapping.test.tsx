@@ -7,15 +7,16 @@ import { changedRoster, replaceSignupFile } from "../roster";
 vi.mock("../../api");
 beforeEach(async () => { vi.resetAllMocks(); await initI18n("en"); });
 
-test("maps a nonstandard sheet and keeps sports qualification", async () => {
+test("maps a nonstandard sheet and keeps sports qualification and declared weight category", async () => {
   const workbook = { sourceName: "sample.xlsx", sheets: [{ name: "Entries", rows: {
-    "3": { "0": "ФИО", "1": "Дата рождения", "2": "Дисциплины", "3": "Разряд или звание" },
-    "4": { "0": "Иванов Иван", "1": "01.01.2010", "2": "Туль", "3": "КМС" },
+    "3": { "0": "ФИО", "1": "Дата рождения", "2": "Дисциплины", "3": "Разряд или звание", "4": "Весовая категория" },
+    "4": { "0": "Иванов Иван", "1": "01.01.2010", "2": "Спарринг", "3": "КМС", "4": "до 45 кг" },
   } }] };
   render(<WorkbookMapping workbook={workbook} kind="signup" busy={false} error={null} onClose={vi.fn()} onReload={vi.fn()} onImport={(action) => void action()} />);
   expect(screen.getByLabelText("Разряд или звание")).toHaveValue("3");
+  expect(screen.getByLabelText("Весовая категория")).toHaveValue("4");
   fireEvent.click(screen.getByRole("button", { name: "Validate and add" }));
-  expect(api.importMappedSecretaryWorkbook).toHaveBeenCalledWith(workbook, 0, 3, expect.objectContaining({ "Разряд или звание": 3 }), "", "signup");
+  expect(api.importMappedSecretaryWorkbook).toHaveBeenCalledWith(workbook, 0, 3, expect.objectContaining({ "Разряд или звание": 3, "Весовая категория": 4 }), "", "signup");
   fireEvent.change(screen.getByLabelText("ФИО *"), { target: { value: "" } });
   expect(screen.getByRole("button", { name: "Validate and add" })).toBeDisabled();
   expect(within(screen.getByRole("dialog")).getAllByText("Иванов Иван").length).toBeGreaterThan(0);

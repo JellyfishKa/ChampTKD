@@ -17,11 +17,20 @@ const sameLdjSportData = (before: SecretaryLdjRow, after: SecretaryLdjRow) =>
   JSON.stringify(before.disciplines) === JSON.stringify(after.disciplines);
 
 export function hasRosterAdjustments(input: SecretaryInput) {
-  return Boolean(input.teams?.length || input.groupEdits?.length || input.bracketEdits?.length ||
-    input.correctionLog?.length || Object.keys(input.categoryCodes ?? {}).length ||
-    Object.keys(input.matByDivision ?? {}).length || Object.keys(input.orderByDivision ?? {}).length ||
-    Object.keys(input.reportingByDivision ?? {}).length || Object.keys(input.entryOverrides ?? {}).length ||
+  return Boolean(input.teams?.length || hasCategoryAdjustments(input) ||
+    input.correctionLog?.length || Object.keys(input.entryOverrides ?? {}).length ||
     Object.keys(input.mandateByAthlete ?? {}).length);
+}
+
+export function hasCategoryAdjustments(input: SecretaryInput) {
+  return Boolean(input.groupEdits?.length || input.bracketEdits?.length ||
+    Object.keys(input.categoryCodes ?? {}).length || Object.keys(input.matByDivision ?? {}).length ||
+    Object.keys(input.orderByDivision ?? {}).length || Object.keys(input.reportingByDivision ?? {}).length);
+}
+
+export function changedCategorySettings(input: SecretaryInput, patch: Partial<SecretaryInput>): SecretaryInput {
+  return { ...input, ...patch, groupEdits: undefined, bracketEdits: undefined, matByDivision: undefined,
+    orderByDivision: undefined, reportingByDivision: undefined, categoryCodes: undefined };
 }
 
 export function replaceSignupFile(rows: SecretarySignupRow[], incoming: SecretarySignupRow[], source: string, previousSource?: string) {
