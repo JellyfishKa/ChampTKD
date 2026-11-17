@@ -36,8 +36,10 @@ beforeEach(() => {
 test("if loading settings fails the app renders in Russian and logs the error", async () => {
   const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
   getSettings.mockRejectedValue("settings broken");
+  vi.mocked(api.tournamentOpen).mockResolvedValueOnce({ open: false, notice: null, trainingExists: false });
   render(<App />);
   expect(await screen.findByText("Язык")).toBeInTheDocument();
+  expect(initI18n).toHaveBeenCalledWith("ru");
   expect(errorSpy).toHaveBeenCalled();
   expect(logUiError).toHaveBeenCalledWith(expect.stringContaining("settings broken"));
   errorSpy.mockRestore();
