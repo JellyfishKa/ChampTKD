@@ -6,7 +6,7 @@ import { GroupSettings } from "../GroupSettings";
 import { ApplicantEditor } from "../ApplicantEditor";
 import { Mandate } from "../Mandate";
 import { Workbooks } from "../Workbooks";
-import type { SecretaryLdjRow } from "../../api";
+import type { SecretaryLdjRow, SecretarySignupRow } from "../../api";
 
 beforeEach(async () => { await initI18n("en"); });
 
@@ -106,7 +106,7 @@ test("mandate output is blocked while corrections are unsaved, with an explanati
 
 test("removing an imported workbook supports cancellation before removing its rows", async () => {
   const user = userEvent.setup(); const remove = vi.fn();
-  render(<Workbooks busy={false} signups={[]} ldjFiles={[{ id: 1, source_name: "north.xlsx", region: "North", rows: [] }]} onImport={vi.fn()} onExport={vi.fn()} onClearSignups={vi.fn()} onRemoveLdj={remove} />);
+  render(<Workbooks busy={false} signups={[]} ldjFiles={[{ id: 1, source_name: "north.xlsx", region: "North", rows: [] }]} onImport={vi.fn()} onExport={vi.fn()} onClearSignups={vi.fn()} onRemoveLdj={remove} onReplaceSignup={vi.fn()} onRemoveSignup={vi.fn()} />);
   await user.click(screen.getByRole("button", { name: "Remove federation roster" }));
   expect(remove).not.toHaveBeenCalled();
   await user.click(screen.getByRole("button", { name: "Cancel" }));
@@ -114,4 +114,27 @@ test("removing an imported workbook supports cancellation before removing its ro
   await user.click(screen.getByRole("button", { name: "Remove federation roster" }));
   await user.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Remove" }));
   expect(remove).toHaveBeenCalledWith(0);
+});
+
+test("weighing batches multiple athletes and rejects an invalid weight", async () => {
+  const user = userEvent.setup();
+  const save = vi.fn();
+  const rows = ["First", "Second"].map((fullName, index): SecretarySignupRow => ({
+    rowNo: index + 7, fullName, birthDate: "2010-01-01", sex: "M", sportQual: "",
+    techQual: "4 gup", weight: "", weightCategory: "до 60 кг", disciplines: "sparring",
+    city: "", region: "", district: "", department: "", club: "", coach: "", medical: "",
+  }));
+  render(<Workbooks busy={false} signups={rows} ldjFiles={[]} onImport={vi.fn()} onExport={vi.fn()}
+    onClearSignups={vi.fn()} onRemoveLdj={vi.fn()} onSaveWeights={save} onReplaceSignup={vi.fn()} onRemoveSignup={vi.fn()} />);
+  const first = screen.getByLabelText("Measured weight, kg — First");
+  const second = screen.getByLabelText("Measured weight, kg — Second");
+  const submit = screen.getByRole("button", { name: "Save measured weights" });
+  await user.type(first, "300,001");
+  await user.type(second, "59.8");
+  expect(first).toHaveAttribute("aria-invalid", "true");
+  expect(submit).toBeDisabled();
+  await user.clear(first);
+  await user.type(first, "60,1");
+  await user.click(submit);
+  expect(save).toHaveBeenCalledWith({ 0: "60,1", 1: "59.8" });
 });

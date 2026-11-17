@@ -13,17 +13,19 @@ function suggested(rows: Record<string, Record<string, string>>) {
 }
 function mapped(header: Record<string, string>, fields: string[]) {
   return Object.fromEntries(fields.flatMap((label) => {
-    const column = Object.entries(header).find(([, value]) => normal(value) === normal(label));
+    const aliases = workbookFields.headerAliases as Record<string, string[]>;
+    const column = Object.entries(header).find(([, value]) => [label, ...(aliases[label] ?? [])].some((alias) => normal(value) === normal(alias)));
     return column ? [[label, Number(column[0])]] : [];
   }));
 }
 
-export function WorkbookMapping({ workbook, kind, busy, error, onClose, onImport }: {
+export function WorkbookMapping({ workbook, kind, busy, error, onClose, onImport, onReload }: {
   workbook: SecretaryWorkbookPreview;
   kind: "signup" | "ldj";
   busy: boolean;
   error: string | null;
   onClose: () => void;
+  onReload: () => void;
   onImport: (action: () => Promise<SecretaryWorkbookImport>) => void;
 }) {
   const { t } = useTranslation();
@@ -33,6 +35,7 @@ export function WorkbookMapping({ workbook, kind, busy, error, onClose, onImport
   const [mapping, setMapping] = useState<Record<string, number>>(() => mapped(workbook.sheets[0]?.rows[headerRow] ?? {}, fields));
   const [region, setRegion] = useState("");
   const rows = workbook.sheets[sheet]?.rows ?? {};
+  const isTeamSignup = kind === "signup" && rows[0]?.[0] === workbookFields.teamSignupMarker;
   const columns = [...new Set(Object.values(rows).flatMap((row) => Object.keys(row).map(Number)))].sort((a, b) => a - b);
   const sample = Object.entries(rows).filter(([index]) => Number(index) > headerRow).slice(0, 5);
   const failedLine = error?.match(/\b(\d+)\b/)?.[1];
@@ -41,8 +44,23 @@ export function WorkbookMapping({ workbook, kind, busy, error, onClose, onImport
   const values = Object.values(mapping);
   const missing = required.filter((field) => mapping[field] === undefined && !(field === workbookFields.requiredSignup[2] && kind === "signup" && workbookFields.programmes.some((name) => mapping[name] !== undefined)));
   const ready = required.every((field) => mapping[field] !== undefined || (field === workbookFields.requiredSignup[2] && kind === "signup" && workbookFields.programmes.some((name) => mapping[name] !== undefined))) && new Set(values).size === values.length;
+  const reload = { label: t("secretary.workbooks.reload"), onClick: onReload, disabled: busy };
+  if (isTeamSignup) {
+    const problems = error?.replace(/^secretary\.errors\.teamSignup:\s*/, "").split("\n").filter(Boolean) ?? [];
+    return <Dialog title={t("secretary.mapping.title")} onClose={busy ? () => {} : onClose} actions={[
+      { label: t("secretary.mapping.cancel"), onClick: onClose, disabled: busy },
+      reload,
+      { label: t("secretary.mapping.apply"), disabled: busy, onClick: () => onImport(() => importMappedSecretaryWorkbook(workbook, sheet, 5, {}, "", kind)) },
+    ]}>
+      <p>{workbook.sourceName}</p>
+      {problems.length > 0 && <div role="alert" className="secretary-error">
+        <ul>{problems.map((problem, index) => <li key={index}>{problem}</li>)}</ul>
+      </div>}
+    </Dialog>;
+  }
   return <Dialog title={t("secretary.mapping.title")} onClose={busy ? () => {} : onClose} actions={[
     { label: t("secretary.mapping.cancel"), onClick: onClose, disabled: busy },
+    reload,
     { label: t("secretary.mapping.apply"), disabled: busy || !ready, onClick: () => onImport(() => importMappedSecretaryWorkbook(workbook, sheet, headerRow, mapping, region, kind)) },
   ]}>
     <p>{workbook.sourceName} · {t("secretary.mapping.help")}</p>

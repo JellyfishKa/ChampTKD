@@ -33,7 +33,7 @@ export function GroupEditor({ summary, saved, busy, onGroup, onBracket, onRegist
     {(summary.unassigned?.length ?? 0) > 0 && <div role="status">
       <h4>{t("secretary.groupEditor.unassigned")}</h4>
       <ul>{summary.unassigned?.map((u, index) => <li key={index}>{u.name}: {u.reason}{" "}
-        {!saved && group && <button className="secretary-button" type="button" disabled={busy} onClick={() => onGroup({ kind: "place", participant: u.participant, target: group.id })}>
+        {!saved && group && u.eligibleGroupIds?.includes(group.id) && <button className="secretary-button" type="button" disabled={busy} onClick={() => onGroup({ kind: "place", participant: u.participant, target: group.id })}>
           {t("secretary.groupEditor.place", { name: group.name })}
         </button>}
       </li>)}</ul>

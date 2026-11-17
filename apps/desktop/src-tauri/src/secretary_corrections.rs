@@ -131,6 +131,18 @@ pub fn correct_entry(
     }
     entries[position] = after;
     let teams = source_store.load_teams().map_err(report_failure)?;
+    let settings = source_store.load_settings().map_err(report_failure)?;
+    let scheme = source_store
+        .load_scheme(settings.scheme_id)
+        .map_err(report_failure)?;
+    document.preview.weight_warnings =
+        stored_weight_warnings(&document.input, &entries, &settings, &scheme)?;
+    let eligibility = GroupingInput {
+        settings: &settings,
+        scheme: &scheme,
+        entries: &entries,
+        teams: &teams,
+    };
     let names: BTreeMap<_, _> = entries
         .iter()
         .map(|entry| (Participant::Athlete(entry.id), entry.full_name.as_str()))
@@ -157,8 +169,7 @@ pub fn correct_entry(
             continue;
         };
         displayed.entrants = group_entrants(stored, &names);
-        displayed.late_entries =
-            late_entries(stored, &all, &entries, &teams, &document.input, &names);
+        displayed.late_entries = late_entries(stored, &all, &eligibility, &document.input, &names);
         if let Some(bracket) = bracket {
             let entrants: BTreeMap<_, _> = stored
                 .entrants
