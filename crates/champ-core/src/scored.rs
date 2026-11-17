@@ -224,6 +224,22 @@ impl ScoredList {
         self.resolution().required
     }
 
+    /// Required re-rounds the chair can open now. An open round still needs to be scored.
+    pub fn available_rerounds(&self) -> Vec<RequiredReround> {
+        self.required_rerounds()
+            .into_iter()
+            .filter(|r| !self.reround_is_open(r))
+            .collect()
+    }
+
+    fn reround_is_open(&self, required: &RequiredReround) -> bool {
+        self.rounds.iter().any(|r| {
+            r.contested_place == Some(required.contested_place)
+                && !self.round_complete(r)
+                && required.entrants == self.active_members(&r.participants)
+        })
+    }
+
     /// Returns the round number and fills `place_before` on each participant's new row. A tie whose
     /// re-round is already open is not due again: that round has to be finished first.
     pub fn open_reround(
@@ -238,12 +254,7 @@ impl ScoredList {
             .into_iter()
             .find(|r| r.contested_place == contested_place)
             .ok_or(not_due.clone())?;
-        let already_open = self.rounds.iter().any(|r| {
-            r.contested_place == Some(contested_place)
-                && !self.round_complete(r)
-                && required.entrants == self.active_members(&r.participants)
-        });
-        if already_open {
+        if self.reround_is_open(&required) {
             return Err(not_due);
         }
         if let ReroundBasis::DrawnStrike(strike_no) = basis {

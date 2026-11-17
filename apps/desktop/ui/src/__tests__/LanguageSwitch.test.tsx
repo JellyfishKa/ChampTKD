@@ -13,11 +13,17 @@ const logUiError = vi.mocked(api.logUiError);
 beforeEach(() => {
   vi.resetAllMocks();
   appVersion.mockResolvedValue("0.1.0");
+  // Language persistence is tested on the startup screen, independent of lazy mat loading.
+  vi.mocked(api.tournamentOpen).mockResolvedValue({ open: false, notice: null, trainingExists: false });
+  vi.mocked(api.onMatPanic).mockResolvedValue(() => {});
+  vi.mocked(api.onTournamentStatus).mockResolvedValue(() => {});
+  vi.mocked(api.onMatUnavailable).mockResolvedValue(() => {});
+  vi.mocked(api.onOperatorView).mockResolvedValue(() => {});
 });
 
 test("starts in Russian and switches to English, persisting the choice", async () => {
-  getSettings.mockResolvedValue({ schema: 1, language: "ru" });
-  setLanguage.mockResolvedValue({ schema: 1, language: "en" });
+  getSettings.mockResolvedValue({ schema: 1, language: "ru" } as api.Settings);
+  setLanguage.mockResolvedValue({ schema: 1, language: "en" } as api.Settings);
   render(<App />);
   expect(await screen.findByText("Язык")).toBeInTheDocument();
   expect(await screen.findByText("Версия 0.1.0")).toBeInTheDocument();
@@ -29,7 +35,7 @@ test("starts in Russian and switches to English, persisting the choice", async (
 });
 
 test("if saving fails the UI stays in the previous language", async () => {
-  getSettings.mockResolvedValue({ schema: 1, language: "ru" });
+  getSettings.mockResolvedValue({ schema: 1, language: "ru" } as api.Settings);
   const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
   setLanguage.mockRejectedValue("disk full");
   render(<App />);

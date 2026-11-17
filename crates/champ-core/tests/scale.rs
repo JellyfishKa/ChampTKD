@@ -62,6 +62,7 @@ fn two_thousand_entries_group_and_draw_fast() {
 fn division_of_four(i: usize) -> Division {
     Division {
         id: DivisionId(i as i64 + 1),
+        code: None,
         name: None,
         source_category: None,
         mode: Mode::Individual,

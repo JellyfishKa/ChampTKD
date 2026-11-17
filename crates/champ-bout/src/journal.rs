@@ -2,10 +2,13 @@ use serde::{Deserialize, Serialize};
 
 use crate::diff::{apply, diff as diff_states};
 use crate::guesses::DEVICE_POINT_STORAGE;
-use crate::rules::{derive, derive_team_match, DerivedResult, TeamMatchResult};
+use crate::rules::{
+    derive, derive_team_match, derive_tul, DerivedResult, TeamMatchResult, TulMeeting,
+};
 use crate::{
-    effective, BoutSetup, BoutState, Change, ClockTime, JudgeId, LinkEvent, ManualAction, Mode,
-    RoundKind, Side, SideState, SoundCue, StateDiff, WinBy, VOTING_JUDGES,
+    effective, effective_in, BoutSetup, BoutState, Change, ClockTime, DeviceRaw, JudgeId,
+    LinkEvent, ManualAction, Mode, RoundKind, Side, SideState, SoundCue, StateDiff, WinBy,
+    VOTING_JUDGES,
 };
 
 /// Milliseconds since the Unix epoch; supplied by the caller, never read here.
@@ -14,12 +17,39 @@ pub struct UnixMillis(pub i64);
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum OperatorAction {
-    BoutSelected { bout_number: u16 },
-    WinnerConfirmed { winner: Side, by: WinBy },
+    BoutSelected {
+        bout_number: u16,
+    },
+    WinnerConfirmed {
+        winner: Side,
+        by: WinBy,
+    },
     ResultCancelled,
     Manual(ManualAction),
-    TulChosen { number: u8, name: String },
-    ExtraBoutFighters { red: String, blue: String },
+    TulChosen {
+        number: u8,
+        name: String,
+        /// A journal written before it reads as `Manual`.
+        #[serde(default)]
+        selection: TulChoice,
+    },
+    ExtraBoutFighters {
+        red: String,
+        blue: String,
+    },
+}
+
+/// How a tul was chosen, as `champ_core::TulSelection`: kept in the journal so that a drawn tul
+/// keeps its seed after a restart of the program.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TulChoice {
+    Assigned,
+    Drawn {
+        seed: u64,
+    },
+    /// The paper cards.
+    #[default]
+    Manual,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -29,6 +59,7 @@ pub enum RecordBody {
     Operator(OperatorAction),
     Link(LinkEvent),
     Sound(SoundCue),
+    DeviceRaw(DeviceRaw),
 }
 
 /// `seq` starts at 1 and grows by 1 per record; the order of records is the order of `seq`,
@@ -94,6 +125,11 @@ impl Journal {
         self.push(at, RecordBody::Sound(cue))
     }
 
+    /// Kept, never read for a result; `replay` and `protocol` skip it.
+    pub fn record_device_raw(&mut self, at: UnixMillis, raw: DeviceRaw) -> &JournalRecord {
+        self.push(at, RecordBody::DeviceRaw(raw))
+    }
+
     pub fn records(&self) -> &[JournalRecord] {
         &self.records
     }
@@ -111,6 +147,22 @@ impl Journal {
             RecordBody::Snapshot { state, .. } => Some(state),
             _ => None,
         })
+    }
+
+    /// The last snapshot before the last `Link(Restarted)`: after a reset `last_state` is the blank
+    /// board. `last_state` when there was no restart.
+    pub fn state_before_restart(&self) -> Option<&BoutState> {
+        let restart = self
+            .records
+            .iter()
+            .rposition(|r| matches!(r.body, RecordBody::Link(LinkEvent::Restarted)));
+        self.records[..restart.unwrap_or(self.records.len())]
+            .iter()
+            .rev()
+            .find_map(|r| match &r.body {
+                RecordBody::Snapshot { state, .. } => Some(state),
+                _ => None,
+            })
     }
 
     /// In `seq` order.
@@ -140,6 +192,13 @@ impl Journal {
         ))
     }
 
+    /// The tul-like meeting by its stages; None before a setup and outside the tul-like modes. The
+    /// last attempt holds the cards of the attempt in progress.
+    pub fn derived_tul(&self) -> Option<TulMeeting> {
+        let setup = self.setup().filter(|s| s.mode.is_tul_like())?;
+        Some(derive_tul(setup, &self.snapshots()))
+    }
+
     pub fn protocol(&self) -> Protocol {
         let mut rows = Vec::new();
         let mut first = true;
@@ -156,8 +215,8 @@ impl Journal {
                     time: state.timer,
                     red: state.red,
                     blue: state.blue,
-                    red_total: total(state, &state.red),
-                    blue_total: total(state, &state.blue),
+                    red_total: total(self.setup(), state, &state.red),
+                    blue_total: total(self.setup(), state, &state.blue),
                     changes: diff.changes.clone(),
                 });
             }
@@ -213,16 +272,19 @@ impl Journal {
                     }
                     prev = Some(state);
                 }
-                RecordBody::Operator(_) | RecordBody::Link(_) | RecordBody::Sound(_) => {}
+                RecordBody::Operator(_)
+                | RecordBody::Link(_)
+                | RecordBody::Sound(_)
+                | RecordBody::DeviceRaw(_) => {}
             }
         }
         Ok(Journal { records })
     }
 }
 
-/// Sparring modes: the sum of the effective points of judges 1-4. Tul-like modes: the sum of
-/// all five judges' tenths, shown but never deciding.
-fn total(state: &BoutState, side: &SideState) -> i16 {
+/// Sparring modes: the sum of the effective points of judges 1-4, under the setup's rules when
+/// there is one. Tul-like modes: the sum of all five judges' tenths, shown but never deciding.
+fn total(setup: Option<&BoutSetup>, state: &BoutState, side: &SideState) -> i16 {
     if state.mode.is_tul_like() {
         JudgeId::ALL
             .iter()
@@ -231,7 +293,13 @@ fn total(state: &BoutState, side: &SideState) -> i16 {
     } else {
         VOTING_JUDGES
             .iter()
-            .map(|j| effective(side.points[j.index()], side.remarks, side.warnings))
+            .map(|j| {
+                let points = side.points[j.index()];
+                match setup {
+                    Some(setup) => effective_in(setup, points, side.remarks, side.warnings),
+                    None => effective(points, side.remarks, side.warnings),
+                }
+            })
             .sum()
     }
 }
@@ -461,9 +529,48 @@ mod tests {
     }
 
     #[test]
+    fn state_before_restart_is_the_bout_not_the_blank() {
+        let mut j = Journal::new();
+        j.record_setup(UnixMillis(0), BoutSetup::sparring(ROUND_PRESETS[0]));
+        let mut mid = BoutState::blank(Mode::Sparring);
+        mid.red.points[0] = 4;
+        mid.round = 1;
+        j.record_snapshot(UnixMillis(1), mid.clone());
+        j.record_link(UnixMillis(2), LinkEvent::Restarted);
+        j.record_snapshot(UnixMillis(2), BoutState::blank(Mode::Sparring));
+        assert_eq!(j.state_before_restart(), Some(&mid));
+        assert_ne!(j.last_state(), Some(&mid));
+    }
+
+    #[test]
+    fn state_before_restart_is_the_last_state_with_no_restart() {
+        let mut j = Journal::new();
+        assert_eq!(j.state_before_restart(), None);
+        j.record_setup(UnixMillis(0), setup());
+        j.record_snapshot(UnixMillis(1), s(1, 100));
+        j.record_link(UnixMillis(2), LinkEvent::Lost);
+        j.record_snapshot(UnixMillis(3), s(2, 99));
+        assert_eq!(j.state_before_restart(), Some(&s(2, 99)));
+    }
+
+    #[test]
     fn derived_is_none_before_setup() {
         assert_eq!(Journal::new().derived(), None);
         assert_eq!(Journal::new().protocol().derived, None);
+    }
+
+    #[test]
+    fn a_tul_chosen_before_its_selection_was_journaled_reads_as_manual() {
+        let old = r#"{"TulChosen":{"number":1,"name":"Чон-Джи"}}"#;
+        let action: OperatorAction = serde_json::from_str(old).unwrap();
+        assert_eq!(
+            action,
+            OperatorAction::TulChosen {
+                number: 1,
+                name: "Чон-Джи".to_string(),
+                selection: TulChoice::Manual,
+            }
+        );
     }
 
     #[test]
@@ -473,6 +580,7 @@ mod tests {
         let tul = OperatorAction::TulChosen {
             number: 2,
             name: "Дан-Гун".to_string(),
+            selection: TulChoice::Drawn { seed: 7 },
         };
         let fighters = OperatorAction::ExtraBoutFighters {
             red: "Иван Тестов".to_string(),
@@ -669,6 +777,34 @@ mod tests {
         assert_eq!(j.protocol().derived_team, None);
     }
 
+    #[test]
+    fn a_tul_is_derived_by_its_stages_and_nothing_else_is() {
+        assert_eq!(Journal::new().derived_tul(), None);
+        assert_eq!(four_snapshot_journal().derived_tul(), None);
+
+        let board = |seconds, red, blue| {
+            let mut state = BoutState::blank(Mode::Tul);
+            state.timer = ClockTime {
+                minutes: 0,
+                seconds,
+            };
+            state.round = 1;
+            state.red.points = red;
+            state.blue.points = blue;
+            state
+        };
+        let mut j = Journal::new();
+        j.record_setup(UnixMillis(1), setup().with_mode(Mode::Tul));
+        j.record_snapshot(UnixMillis(2), board(1, [100; 5], [90; 5]));
+        j.record_snapshot(
+            UnixMillis(3),
+            board(3, [100, 100, 100, 100, 0], [90, 90, 90, 90, 0]),
+        );
+        let meeting = j.derived_tul().unwrap();
+        assert_eq!(meeting.winner, Some(Side::Red));
+        assert_eq!(meeting.attempts[0].sums[1], [90; 5]);
+    }
+
     fn confirmed(winner: Side) -> OperatorAction {
         OperatorAction::WinnerConfirmed {
             winner,
@@ -787,5 +923,32 @@ mod tests {
             }
         );
         assert_eq!(last.blue.points, [98, 98, 100, 100, 100]);
+    }
+}
+
+#[cfg(test)]
+mod raw_tests {
+    use super::*;
+    use crate::ROUND_PRESETS;
+
+    #[test]
+    fn raw_records_round_trip_and_stay_out_of_the_protocol() {
+        let mut j = Journal::new();
+        j.record_setup(UnixMillis(1), BoutSetup::sparring(ROUND_PRESETS[0]));
+        j.record_device_raw(UnixMillis(2), DeviceRaw::TulCounters { hex: "0102".into() });
+        j.record_snapshot(UnixMillis(3), BoutState::blank(Mode::Sparring));
+        j.record_device_raw(UnixMillis(4), DeviceRaw::Unknown { hex: "ff".into() });
+        let json = serde_json::to_string(j.records()).unwrap();
+        let back: Vec<JournalRecord> = serde_json::from_str(&json).unwrap();
+        let replayed = Journal::replay(back).unwrap();
+        assert_eq!(replayed.records(), j.records());
+        assert_eq!(replayed.protocol().rows.len(), 1);
+        assert_eq!(replayed.snapshots().len(), 1);
+    }
+
+    #[test]
+    fn a_journal_from_before_the_variant_still_reads() {
+        let old = r#"{"seq":1,"at":5,"body":{"Sound":"Stop"}}"#;
+        assert_eq!(serde_json::from_str::<JournalRecord>(old).unwrap().seq, 1);
     }
 }

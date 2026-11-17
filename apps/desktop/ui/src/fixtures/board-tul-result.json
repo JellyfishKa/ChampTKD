@@ -1,0 +1,56 @@
+{
+  "blue": {
+    "cells": [
+      197,
+      197,
+      195,
+      196,
+      193
+    ],
+    "club": "Северная обл.",
+    "name": "Выдумкин Арсений",
+    "remarks": 0,
+    "total": 978,
+    "warnings": 0
+  },
+  "header": {
+    "category": "Мужчины, 14-15 лет, 4 гып",
+    "mat": 3,
+    "position": {
+      "count": 1,
+      "index": 1,
+      "stage": {
+        "kind": "final"
+      }
+    }
+  },
+  "red": {
+    "cells": [
+      193,
+      195,
+      194,
+      194,
+      194
+    ],
+    "club": "Южный край",
+    "name": "Примеров Глеб",
+    "remarks": 0,
+    "total": 970,
+    "warnings": 0
+  },
+  "screen": "tul",
+  "stage": {
+    "attempt": 1,
+    "stage": "result",
+    "tieBreak": false,
+    "tuls": 2
+  },
+  "team": false,
+  "tulName": "Вон-Хё",
+  "votes": {
+    "blue": 4,
+    "draw": 0,
+    "red": 1
+  },
+  "winner": "Blue"
+}

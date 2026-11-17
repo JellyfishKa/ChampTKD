@@ -1,0 +1,141 @@
+{
+  "banner": null,
+  "bout": {
+    "board": {
+      "blue": {
+        "cells": [
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "club": "Северная обл.",
+        "name": "Выдумкин Арсений",
+        "remarks": 0,
+        "total": 0,
+        "warnings": 0
+      },
+      "header": {
+        "category": "Мужчины, 14-15 лет",
+        "mat": 3,
+        "position": {
+          "count": 1,
+          "index": 1,
+          "stage": {
+            "kind": "final"
+          }
+        }
+      },
+      "red": {
+        "cells": [
+          95,
+          96,
+          94,
+          97,
+          95
+        ],
+        "club": "Южный край",
+        "name": "Примеров Глеб",
+        "remarks": 0,
+        "total": 477,
+        "warnings": 0
+      },
+      "screen": "traditional",
+      "stage": "ended",
+      "time": "0:76",
+      "winner": "Red"
+    },
+    "division": 7,
+    "key": {
+      "Main": {
+        "pair": 0,
+        "round": 1
+      }
+    },
+    "number": 1,
+    "onBoard": true,
+    "phase": "ended"
+  },
+  "canUndo": true,
+  "device": {
+    "kind": "Hardware",
+    "link": {
+      "Connected": {
+        "port": "COM3"
+      }
+    }
+  },
+  "divisions": [
+    {
+      "bouts": 1,
+      "id": 7,
+      "label": "Мужчины, 14-15 лет, Традиционный спарринг",
+      "onBoard": true,
+      "played": 0,
+      "scored": false,
+      "selected": true,
+      "state": "Drawn"
+    }
+  ],
+  "hints": [],
+  "primaryAction": {
+    "action": "confirmWinner",
+    "by": "Votes",
+    "name": "Примеров Глеб",
+    "storedAs": null,
+    "winner": "Red"
+  },
+  "prompts": [],
+  "resultsBehind": 0,
+  "ruleTimers": {
+    "active": null,
+    "medicalLeft": {
+      "blue": 180,
+      "red": 180
+    }
+  },
+  "selectedDivision": {
+    "bracket": {
+      "places": [],
+      "rounds": [
+        [
+          {
+            "blue": {
+              "club": "Северная обл.",
+              "name": "Выдумкин Арсений",
+              "number": 1,
+              "team": false
+            },
+            "key": {
+              "Main": {
+                "pair": 0,
+                "round": 1
+              }
+            },
+            "number": 1,
+            "position": {
+              "count": 1,
+              "index": 1,
+              "stage": {
+                "kind": "final"
+              }
+            },
+            "red": {
+              "club": "Южный край",
+              "name": "Примеров Глеб",
+              "number": 2,
+              "team": false
+            },
+            "state": "onBoard",
+            "winner": null
+          }
+        ]
+      ],
+      "thirdPlace": null
+    },
+    "id": 7,
+    "label": "Мужчины, 14-15 лет, Традиционный спарринг",
+    "scored": null
+  }
+}

@@ -1,0 +1,143 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<title>Лист вызова пар</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+<style>
+body{margin:0}
+button,input,select{font:inherit;color:inherit}
+.btn{display:inline-flex;align-items:center;justify-content:center;box-sizing:border-box;min-height:40px;padding:0 16px;border:none;border-radius:8px;background:#ECECE7;color:#16181D;font-weight:500;font-size:14px;cursor:pointer;white-space:nowrap;text-decoration:none}
+.btn:hover{background:#DFDFD8}
+.main{min-height:44px;padding:0 22px;background:#1F5FBF;color:#FFFFFF;font-weight:600;font-size:15px}
+.main:hover{background:#184E9E}
+.row{display:block;width:100%;text-align:left;padding:8px 10px;border:none;border-radius:6px;background:transparent;font-size:13px;line-height:1.3;cursor:pointer}
+.row:hover{background:#F1F1EC}
+.rowOn{background:#DCE6F7}
+.rowOn:hover{background:#DCE6F7}
+.field{box-sizing:border-box;height:38px;padding:0 10px;border:1px solid #B8B8B0;border-radius:8px;background:#FFFFFF;font-size:14px;width:100%}
+.lab{display:flex;flex-direction:column;gap:3px;font-size:12px;color:#33373F}
+.paper{display:grid;grid-template-columns:38px minmax(0,0.9fr) minmax(0,1.2fr) minmax(0,1.2fr) 46px 50px 62px minmax(0,0.6fr);font-size:12px;border-top:1px solid #000000;border-left:1px solid #000000;color:#000000}
+.c{padding:6px;border-right:1px solid #000000;border-bottom:1px solid #000000;min-height:30px;line-height:1.25;box-sizing:border-box}
+.ch{font-weight:600;background:#F0F0EC;min-height:0}
+.band{grid-column:1 / -1;font-weight:700;background:#F0F0EC;min-height:0}
+</style>
+</helmet>
+<div style="width: 1280px; height: 720px; box-sizing: border-box; padding: 12px; background: #ECECE7; color: #16181D; font-family: Inter, Arial, sans-serif; display: flex; flex-direction: column; gap: 8px; position: relative; overflow: hidden">
+  <div style="display: flex; align-items: center; gap: 10px; min-height: 44px">
+    <a class="btn" href="Secretary.dc.html" style="background: #FFFFFF">К соревнованиям</a>
+    <div style="font-size: 19px; font-weight: 600; flex-grow: 1; margin-left: 4px">Лист вызова пар</div>
+    <button type="button" class="btn" style="background: #FFFFFF" onClick="{{printAll}}">Напечатать на все ковры</button>
+    <button type="button" class="btn main" onClick="{{printOne}}">{{printLabel}}</button>
+  </div>
+  <div style="flex-grow: 1; min-height: 0; display: flex; gap: 8px">
+    <div style="width: 250px; flex-shrink: 0; background: #FFFFFF; border-radius: 10px; padding: 12px; box-sizing: border-box; display: flex; flex-direction: column; gap: 8px; min-height: 0">
+      <label class="lab">Сколько пар на листе
+        <select class="field" onChange="{{setCount}}"><option>10</option><option>15</option><option>20</option><option>Все до конца очереди</option></select>
+      </label>
+      <div style="font-size: 14px; font-weight: 600; margin-top: 2px">Ковёр</div>
+      <div style="flex-grow: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 2px">
+        <sc-for list="{{mats}}" as="m" hint-placeholder-count="6">
+          <button type="button" class="row {{m.cls}}" onClick="{{m.pick}}">
+            <span style="display: block; font-weight: 600">{{m.title}}</span>
+            <span style="display: block; color: {{m.color}}">{{m.state}}</span>
+          </button>
+        </sc-for>
+      </div>
+      <div style="font-size: 12px; line-height: 1.4; color: #33373F">Такой же лист оператор может напечатать у себя на ковре, если нет связи с секретариатом.</div>
+    </div>
+    <div style="flex-grow: 1; min-width: 0; background: #F6F6F2; border-radius: 10px; padding: 12px; box-sizing: border-box; overflow: auto">
+      <div style="background: #FFFFFF; padding: 16px 18px; color: #000000">
+        <div style="display: flex; justify-content: space-between; align-items: baseline; gap: 16px">
+          <div style="font-size: 18px; font-weight: 700">{{matTitle}}: судьи при участниках</div>
+          <div style="font-size: 12px">Напечатано в {{printedAt}}</div>
+        </div>
+        <div style="font-size: 12px; margin: 4px 0 10px">{{sheetNote}}</div>
+        <div class="paper">
+          <div class="c ch">Бой</div><div class="c ch">Круг</div><div class="c ch">Красный</div><div class="c ch">Синий</div><div class="c ch">Цвет, экип.</div><div class="c ch">На месте</div><div class="c ch">Победил</div><div class="c ch">Пометки</div>
+          <sc-for list="{{rows}}" as="r" hint-placeholder-count="10">
+            <sc-if value="{{r.isBand}}" hint-placeholder-val="{{ false }}">
+              <div class="c band">{{r.title}}</div>
+            </sc-if>
+            <sc-if value="{{r.isPair}}" hint-placeholder-val="{{ true }}">
+              <div class="c">{{r.no}}</div><div class="c">{{r.round}}</div><div class="c">{{r.red}}</div><div class="c">{{r.blue}}</div><div class="c"></div><div class="c"></div><div class="c" style="white-space: pre; text-align: center">К     С</div><div class="c"></div>
+            </sc-if>
+          </sc-for>
+        </div>
+        <div style="font-size: 12px; margin-top: 10px">{{tail}}</div>
+      </div>
+    </div>
+  </div>
+  <sc-if value="{{hasToast}}" hint-placeholder-val="{{ false }}">
+    <div style="position: absolute; left: 50%; transform: translateX(-50%); bottom: 22px; width: 720px; box-sizing: border-box; padding: 10px 12px 10px 16px; border-radius: 10px; background: #16181D; color: #FFFFFF; font-size: 14px; display: flex; align-items: center; gap: 12px">
+      <div style="flex-grow: 1; line-height: 1.35">{{toast}}</div>
+      <button type="button" class="btn" style="background: #33373F; color: #FFFFFF" onClick="{{closeToast}}">Закрыть</button>
+    </div>
+  </sc-if>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1280,"height":720}}'>
+class Component extends DCLogic {
+  constructor(props) {
+    super(props);
+    this.state = { mat: 0, count: '10', toast: null };
+    const p = (no, round, red, redFrom, blue, blueFrom) => ({ no, round, red: redFrom ? red + ', ' + redFrom : red, blue: blueFrom ? blue + ', ' + blueFrom : blue });
+    this.data = [
+      { n: 1, online: true, cats: [
+        ['Мужчины, спарринг, до 64 кг', [p(45, 'Полуфинал, 2 из 2', 'Сидоров А.', 'Ростов', 'Гусев Ю.', 'Омск'), p(46, 'Финал', 'Петров М. или Иванов К.', '', 'победитель боя 45', '')]],
+        ['Женщины, туль, 6–1 гуп', [p(47, '1/2, 1 из 2', 'Соколова А.', 'Ростов', 'Новикова Е.', 'Кострома'), p(48, '1/2, 2 из 2', 'Козлова Д.', 'Тула', 'Егорова М.', 'Омск'), p(49, 'Финал', 'победитель боя 47', '', 'победитель боя 48', '')]],
+        ['Мужчины, спарринг, до 71 кг', [p(50, '1/4, 1 из 3', 'Смирнов Е.', 'Ростов', 'Лебедев Н.', 'Омск'), p(51, '1/4, 2 из 3', 'Попов Г.', 'Кострома', 'Волков Р.', 'Тула'), p(52, '1/4, 3 из 3', 'Фёдоров Т.', 'Ростов', 'Морозов В.', 'Омск')]]
+      ] },
+      { n: 2, online: true, cats: [
+        ['Юниоры, спарринг, до 55 кг', [p(21, '1/4, 3 из 4', 'Тихонов О.', 'Тула', 'Мельников Б.', 'Ростов'), p(22, '1/4, 4 из 4', 'Ершов К.', 'Омск', 'Никитин Р.', 'Кострома')]],
+        ['Юниорки, спарринг, до 50 кг', [p(23, '1/4, 1 из 3', 'Киселёва Н.', 'Саранск', 'Макарова С.', 'Рузаевка')]]
+      ] },
+      { n: 5, online: false, cats: [
+        ['Юниорки, туль, 4–1 гуп', [p(14, '1/2, 1 из 2', 'Дьякова Е.', 'Пермь', 'Жукова А.', 'Тула')]]
+      ] }
+    ];
+  }
+  renderVals() {
+    const { mat, count, toast } = this.state;
+    const cur = this.data[mat];
+    const limit = count === 'Все до конца очереди' ? Infinity : parseInt(count, 10);
+    const rows = [];
+    let shown = 0;
+    let total = 0;
+    cur.cats.forEach((c) => {
+      total += c[1].length;
+      const take = c[1].slice(0, Math.max(limit - shown, 0));
+      if (!take.length) return;
+      rows.push({ isBand: true, isPair: false, title: c[0] });
+      take.forEach((x) => rows.push({ isBand: false, isPair: true, ...x }));
+      shown += take.length;
+    });
+    const mats = this.data.map((m, i) => ({
+      title: 'До Янг № ' + m.n,
+      state: m.online ? 'На связи, очередь свежая' : 'Нет связи с 11:42, данные на то время',
+      color: m.online ? '#1B6B35' : '#7A4E00',
+      cls: i === mat ? 'rowOn' : '',
+      pick: () => this.setState({ mat: i })
+    }));
+    return {
+      mats, rows,
+      matTitle: 'До Янг № ' + cur.n,
+      printedAt: '12:20',
+      sheetNote: cur.online ? 'Порядок как в очереди ковра на момент печати. Если категорию перенесли или пустили другую пару, спросите оператора.' : 'Ковёр не на связи: порядок на 11:42. Сверьте с оператором.',
+      tail: total > shown ? 'Ещё пар в очереди: ' + (total - shown) + '.' : 'Это все пары в очереди ковра.',
+      printLabel: 'Печать: До Янг № ' + cur.n,
+      setCount: (e) => this.setState({ count: e.target.value }),
+      printOne: () => this.setState({ toast: 'Лист для До Янг № ' + cur.n + ' отправлен на печать.' }),
+      printAll: () => this.setState({ toast: 'Листы отправлены на печать по коврам: ' + this.data.length + '.' }),
+      hasToast: !!toast, toast: toast || '', closeToast: () => this.setState({ toast: null })
+    };
+  }
+}
+</script>
+</body>
+</html>

@@ -72,6 +72,13 @@ pub const TEAM_FIGHT_END_CUE: Option<SoundCue> = Some(SoundCue::LastSeconds);
 
 // ---- Open ----
 
+/// The second-timer bit with the clock at 0:00 in sparring and team sparring is the box waiting
+/// after a tied round, not a doctor or equipment pause: the bit blinks through that wait
+/// (`03-sparring-4` 108.887 to 142.461), and the board shows no «ПАУЗА» for it. Open question:
+/// whether a doctor or equipment timer started at 0:00 sends the same frame; it would then show no
+/// pause in the hall. Add it to the doctor-timer run of the hardware checks.
+pub const EXTRA_TIMER_AT_ZERO_IS_TIED_WAIT: bool = true;
+
 /// Technical pause length (07-firmware-analysis 4.5, key D0, "по умолчанию 1:00", marked [Г]).
 /// Open question: capture check 6; the default is read from the manual text only.
 pub const TECH_PAUSE_SECONDS: u16 = 60;
@@ -141,6 +148,52 @@ pub const INDIVIDUAL_TUL_LEVELS_CHANGE_SCORING: bool = false;
 /// Open question: `05-trad` records only `Stop` ending a run; `false` would refuse `Start` there.
 pub const TRADITIONAL_START_STOPS_RUN: bool = true;
 
+/// The board a traditional run leaves when it stops by a press, with the cards standing. A run ends on a
+/// stopped frame straight from the running clock: at 0:00 for `ClockToZero`, at a valid time for
+/// `KeepsSeconds`, and at the 0:75 autostop for both. The engine, the rules layer
+/// (`rules::traditional_attempts`) and the tracker all read this one value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum TraditionalStopShape {
+    /// The clock goes back to 0:00 through the all-zero board every recorded stop passes (`05-trad`
+    /// 196.011, 250.602), then the cards stand; the stopwatch's seconds stay in the engine. A drop to
+    /// 0:00 ends a run only through that board: a `Start` shows 0:00 too, after an abort that kept the
+    /// seconds. A clock standing at its seconds is a pause or an abort, never an end.
+    ClockToZero,
+    /// The clock stands at the stopwatch's seconds, as at the autostop. A pause at a valid time then
+    /// reads as an end until the clock moves again.
+    KeepsSeconds,
+}
+
+impl TraditionalStopShape {
+    /// The other shape: the one the rules never read as an end.
+    pub const fn other(self) -> TraditionalStopShape {
+        match self {
+            TraditionalStopShape::ClockToZero => TraditionalStopShape::KeepsSeconds,
+            TraditionalStopShape::KeepsSeconds => TraditionalStopShape::ClockToZero,
+        }
+    }
+}
+
+/// `05-trad` 195.9 and 250.5: a `Stop` takes the clock to 0:00.
+/// Open question: both recorded stops were out of time. That a stop in time shows the same, with both
+/// sides' cards and the live votes, is not recorded; no pause was recorded either.
+pub const TRADITIONAL_STOP_SHAPE: TraditionalStopShape = TraditionalStopShape::ClockToZero;
+
+/// The board a round abort leaves in a traditional run: the other shape than a stop's, so the rules
+/// never read it as the run's end, and the cut-short run is forgotten when the team starts again. The
+/// engine keeps the seconds under `ClockToZero`.
+/// Open question: no abort was recorded in `05-trad`. A `Stop` during a pause leaves the frames of an
+/// abort and the next `Start`, and is read as one: the run goes again.
+pub const TRADITIONAL_ABORT_SHAPE: TraditionalStopShape = TRADITIONAL_STOP_SHAPE.other();
+
+/// A clear by `Stop` with no run on (`05-trad` 198.1) brings Red's cards back to 100 at 0:00, and the
+/// rules layer starts the runs over when Red's cards had gone below. After a Red run with nothing taken
+/// from Red the clear shows 0:00 and 100 on every card, as Blue's start does, so the next run may be
+/// Red's again: `true` holds the winner of such an attempt for the operator
+/// (`Prompt::TraditionalWinnerHeld`) instead of offering it.
+/// Open question: frames cannot tell the two apart; the device's sounds were not compared for it.
+pub const TRADITIONAL_UNMARKED_CLEAR_HOLDS_WINNER: bool = true;
+
 /// A fight lost by a third warning or a disqualification keeps its cards through the break, as a fight
 /// closed by the time does (`06-team` 155.9 to 159.3). `false`: they clear as the fight closes.
 /// Open question: no lost fight was recorded in team sparring. Unrecorded with it: the third warning
@@ -163,3 +216,22 @@ pub const TEAM_BREAK_TAKES_SCORE: bool = false;
 /// Open question: T32 b.ii and SP6 b say the extra bout is won on votes, not whether those votes
 /// join the sum shown on the board (09-judging-rules 5.2).
 pub const TEAM_EXTRA_BOUT_VOTES_ADDED: bool = true;
+
+/// The device applies a restored state sent to it. Capture check 1. `false` until it is run;
+/// `Capabilities::accepts_restore` of the real device reads this and nothing else does.
+pub const DEVICE_APPLIES_RESTORE: bool = false;
+
+/// How many state frames after a written restore (`B2`) may still show the board before it, in
+/// flight, before the restore counts as not applied. Open question: capture check 1 shows how many
+/// frames the device sends between taking a `B2` and showing it; 2 is a guess from the frame rate.
+pub const RESTORE_CHECK_FRAMES: u8 = 2;
+
+/// A bout setup sent to an idle device changes its mode and time. Capture check 2.
+pub const DEVICE_SETUP_SETS_MODE_AND_TIME: bool = false;
+
+/// `BC` counter group index for judges 1 to 5. Capture check 3. Stored raw, never used for score.
+pub const TUL_COUNTER_INDEX_TO_JUDGE: Option<[u8; 5]> = None;
+
+/// A team tul's result frame can be compared with the sums of its stages. `false`: the one recorded
+/// result holds cells nobody pressed (`06-team` 319.764, judges 4 and 5 read 98). Hardware item H11.
+pub const TEAM_TUL_RESULT_CELLS_COMPARABLE: bool = false;

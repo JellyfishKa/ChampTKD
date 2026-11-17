@@ -1,0 +1,6 @@
+.category-codes { display: grid; gap: 12px; padding-top: 16px; border-top: 1px solid #d7e0eb; }
+.category-codes-table input { width: 8rem; font-variant-numeric: tabular-nums; }
+.category-codes-table select { min-width: 4rem; }
+.category-codes-table input[aria-invalid="true"] { border: 2px solid #a02d30; }
+.category-code-errors { color: #8a2529; max-width: 32ch; margin-top: 6px; }
+.category-code-errors p { font-size: 14px; }

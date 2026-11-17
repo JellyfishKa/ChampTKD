@@ -1,0 +1,463 @@
+/* Printed papers: the bracket, the call sheet (after docs/design/CallSheet.dc.html) and the protocol
+   of a bout. Black on white, whatever the screen's colours. A name is never cut: it wraps. */
+
+/* ---- on the screen: the printed copy is not shown; the preview and the dialogs are ---- */
+
+.pr-sheet {
+  display: none;
+}
+
+.pr-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(22, 24, 29, 0.45);
+  font-family: "Segoe UI", Arial, sans-serif;
+  color: #16181d;
+}
+
+.pr-panel {
+  width: min(1100px, calc(100vw - 32px));
+  max-height: calc(100vh - 32px);
+  box-sizing: border-box;
+  padding: 18px;
+  border-radius: 12px;
+  background: #ecece7;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.pr-panel-narrow {
+  width: min(860px, calc(100vw - 32px));
+}
+
+.pr-bar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.pr-bar-title {
+  flex: 1;
+  font-size: 21px;
+  font-weight: 600;
+}
+
+.pr-field {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 14px;
+}
+
+.pr-select {
+  min-height: 40px;
+  padding: 0 10px;
+  border: 1px solid #b8b8b0;
+  border-radius: 8px;
+  background: #ffffff;
+  font: inherit;
+}
+
+.pr-button {
+  min-height: 44px;
+  padding: 0 18px;
+  border: none;
+  border-radius: 8px;
+  background: #dfdfd8;
+  color: #16181d;
+  font: inherit;
+  font-size: 15px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.pr-button:hover {
+  background: #d3d3cb;
+}
+
+.pr-button-main {
+  background: #1f5fbf;
+  color: #ffffff;
+}
+
+.pr-button-main:hover {
+  background: #184e9e;
+}
+
+.pr-preview {
+  min-height: 0;
+  overflow: auto;
+  padding: 12px;
+  border-radius: 10px;
+  background: #f6f6f2;
+}
+
+.pr-state {
+  padding: 18px 10px;
+  font-size: 16px;
+  color: #555a64;
+}
+
+.pr-state-failed {
+  color: #8c1d18;
+  font-weight: 600;
+}
+
+/* ---- the paper ---- */
+
+.pr-paper {
+  box-sizing: border-box;
+  padding: 14px 16px;
+  background: #ffffff;
+  color: #000000;
+  font-family: Arial, "Segoe UI", sans-serif;
+  font-size: 12px;
+  line-height: 1.25;
+}
+
+.pr-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 16px;
+}
+
+.pr-title {
+  font-size: 18px;
+  font-weight: 700;
+}
+
+.pr-printed {
+  font-size: 12px;
+}
+
+.pr-note {
+  margin: 4px 0 10px;
+  font-size: 12px;
+}
+
+.pr-tail {
+  margin-top: 10px;
+  font-size: 12px;
+}
+
+/* ---- the bracket: a column for each round, red on top of every pair ---- */
+
+.pr-bracket {
+  --pr-join: 12px;
+  display: grid;
+  column-gap: calc(var(--pr-join) * 2);
+  margin-top: 10px;
+}
+
+.pr-round {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.pr-round-title {
+  margin-bottom: 6px;
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+}
+
+.pr-round-pairs {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-around;
+}
+
+.pr-slot {
+  position: relative;
+  padding: 2px 0;
+}
+
+/* The line out of a pair to the next round, joined with its neighbour's. */
+.pr-slot[data-half]::after {
+  content: "";
+  position: absolute;
+  right: calc(var(--pr-join) * -1);
+  width: var(--pr-join);
+  height: 50%;
+  border-right: 1px solid #000000;
+}
+
+.pr-slot[data-half="top"]::after {
+  top: 50%;
+  border-top: 1px solid #000000;
+}
+
+.pr-slot[data-half="bottom"]::after {
+  top: 0;
+  border-bottom: 1px solid #000000;
+}
+
+/* The line into a pair from the round before. */
+.pr-slot[data-fed]::before {
+  content: "";
+  position: absolute;
+  left: calc(var(--pr-join) * -1);
+  width: var(--pr-join);
+  top: 50%;
+  border-top: 1px solid #000000;
+}
+
+.pr-pair {
+  border: 1px solid #000000;
+  break-inside: avoid;
+}
+
+.pr-pair-label {
+  padding: 1px 4px;
+  border-bottom: 1px solid #000000;
+  background: #f0f0ec;
+  font-size: 10px;
+  font-weight: 600;
+}
+
+.pr-entrant {
+  display: flex;
+  align-items: flex-start;
+  gap: 4px;
+  padding: 2px 4px;
+  min-height: 28px;
+  box-sizing: border-box;
+}
+
+.pr-entrant + .pr-entrant {
+  border-top: 1px solid #000000;
+}
+
+.pr-mark {
+  flex: none;
+  width: 12px;
+  font-size: 10px;
+  font-weight: 700;
+}
+
+.pr-no {
+  flex: none;
+  min-width: 14px;
+  font-size: 10px;
+  text-align: right;
+}
+
+.pr-who {
+  min-width: 0;
+  flex: 1;
+}
+
+.pr-name {
+  display: block;
+  font-size: 11px;
+  overflow-wrap: anywhere;
+}
+
+.pr-club {
+  display: block;
+  font-size: 9px;
+  overflow-wrap: anywhere;
+}
+
+.pr-entrant[data-won="true"] .pr-name {
+  font-weight: 700;
+}
+
+.pr-entrant[data-source] .pr-name {
+  font-style: italic;
+}
+
+.pr-aside {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.pr-place {
+  display: flex;
+  gap: 6px;
+  align-items: flex-start;
+  padding: 3px 0;
+  border-bottom: 1px solid #000000;
+}
+
+.pr-place-mark {
+  flex: none;
+  min-width: 30px;
+  font-size: 12px;
+  font-weight: 700;
+}
+
+/* ---- the call sheet ---- */
+
+.pr-calls {
+  display: grid;
+  grid-template-columns: 38px minmax(0, 0.9fr) minmax(0, 1.2fr) minmax(0, 1.2fr) 52px 52px 70px minmax(0, 0.6fr);
+  border-top: 1px solid #000000;
+  border-left: 1px solid #000000;
+}
+
+.pr-cell {
+  box-sizing: border-box;
+  min-height: 30px;
+  padding: 6px;
+  border-right: 1px solid #000000;
+  border-bottom: 1px solid #000000;
+  overflow-wrap: anywhere;
+}
+
+.pr-cell-head {
+  min-height: 0;
+  background: #f0f0ec;
+  font-weight: 600;
+}
+
+.pr-cell-band {
+  grid-column: 1 / -1;
+  min-height: 0;
+  background: #f0f0ec;
+  font-weight: 700;
+}
+
+.pr-cell-winner {
+  display: flex;
+  justify-content: space-around;
+  align-items: flex-start;
+}
+
+.pr-source {
+  display: block;
+  font-style: italic;
+}
+
+.pr-onmat {
+  display: block;
+  margin-top: 2px;
+}
+
+.pr-cell[data-on-mat] {
+  background: #f0f0ec;
+  outline: 2px solid #000000;
+  outline-offset: -2px;
+}
+
+.pr-clubline {
+  display: block;
+  font-size: 11px;
+}
+
+/* ---- the protocol of a bout ---- */
+
+.pr-log {
+  width: 100%;
+  border-collapse: collapse;
+  margin-top: 8px;
+}
+
+.pr-log th,
+.pr-log td {
+  padding: 3px 6px;
+  border: 1px solid #000000;
+  text-align: left;
+  vertical-align: top;
+  overflow-wrap: anywhere;
+}
+
+.pr-log th {
+  background: #f0f0ec;
+  font-weight: 600;
+}
+
+.pr-log td.pr-num {
+  text-align: right;
+  white-space: nowrap;
+}
+
+.pr-log tr {
+  break-inside: avoid;
+}
+
+.pr-status {
+  margin: 6px 0;
+  font-size: 12px;
+}
+
+.pr-status-bad {
+  padding: 4px 6px;
+  border: 2px solid #000000;
+  font-weight: 700;
+}
+
+.pr-outcome {
+  margin-top: 10px;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+/* ---- on paper: only the sheet, in black on white ---- */
+
+@page landscape {
+  size: A4 landscape;
+  margin: 10mm;
+}
+
+@page portrait {
+  size: A4 portrait;
+  margin: 12mm;
+}
+
+.pr-landscape {
+  page: landscape;
+}
+
+.pr-portrait {
+  page: portrait;
+}
+
+@media print {
+  body > *:not(.pr-sheet) {
+    display: none !important;
+  }
+
+  body {
+    margin: 0;
+  }
+
+  .pr-sheet {
+    display: block;
+  }
+
+  .pr-sheet .pr-paper {
+    padding: 0;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+}
+
+/* The buttons that print, at the top of a screen. */
+.pr-tools {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+/* A bracket in parts: each sheet starts a page. */
+@media print {
+  .pr-leaf {
+    break-after: page;
+  }
+
+  .pr-leaf:last-child {
+    break-after: auto;
+  }
+}

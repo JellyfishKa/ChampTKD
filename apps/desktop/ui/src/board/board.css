@@ -1,0 +1,479 @@
+/* The hall's board. Sizes follow the approved design at 1280×720: `--u` is one of its pixels
+   on this screen, so the board fills a 16:9 screen of any size and keeps its proportions. */
+
+/* Shared by every board, the tul-like screens' `.sb-root` included. */
+.board,
+.sb-root {
+  --u: min(calc(100vw / 1280), calc(100vh / 720));
+  --mark: calc(84 * var(--u));
+  --blue: #0000e6;
+  --red: #e00000;
+  --panel: #1e2026;
+  --gap: calc(10 * var(--u));
+  --radius: calc(14 * var(--u));
+}
+
+.board {
+  position: fixed;
+  inset: 0;
+  box-sizing: border-box;
+  padding: calc(12 * var(--u));
+  display: flex;
+  flex-direction: column;
+  gap: var(--gap);
+  overflow: hidden;
+  background: #000;
+  color: #fff;
+  font-family: "Segoe UI", Arial, sans-serif;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  user-select: none;
+  cursor: none;
+}
+
+.board-Blue {
+  background: var(--blue);
+}
+
+.board-Red {
+  background: var(--red);
+}
+
+/* One line that shrinks to fit (FitText). */
+.board-fit {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+}
+
+.board-fit > span {
+  display: inline-block;
+  max-width: 100%;
+  line-height: 1.15;
+}
+
+/* Too long for one line at the smallest size: two lines, then an ellipsis. */
+.board-fit > span.board-fit-wrap {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  overflow: hidden;
+}
+
+/* ---- header: mat, category, stage and position ---- */
+
+.board-header {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--gap);
+  flex: none;
+  height: calc(84 * var(--u));
+  padding: 0 calc(12 * var(--u));
+  box-sizing: border-box;
+  align-items: center;
+  text-align: center;
+  background: var(--panel);
+  border-radius: var(--radius);
+}
+
+.board-header-mat {
+  font-size: calc(30 * var(--u));
+  color: #e4e5e8;
+}
+
+.board-header-stage {
+  font-size: calc(30 * var(--u));
+  line-height: 1.1;
+}
+
+.board-header-position {
+  font-size: calc(28 * var(--u));
+  font-weight: 500;
+  color: #c2c5cc;
+}
+
+/* ---- names, status and time ---- */
+
+.board-names {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--gap);
+  flex: none;
+  height: calc(150 * var(--u));
+  align-items: center;
+  text-align: center;
+}
+
+.board-person {
+  min-width: 0;
+}
+
+.board-club {
+  margin-top: calc(10 * var(--u));
+}
+
+.board-status {
+  font-size: calc(30 * var(--u));
+  color: #32c864;
+}
+
+.board-status-pause {
+  color: #ffc24a;
+}
+
+.board-clock {
+  font-size: calc(92 * var(--u));
+  line-height: 1.1;
+}
+
+.board-clock-last {
+  color: #ff6b5e;
+}
+
+/* ---- judges' rows, remarks and warnings, totals ---- */
+
+.board-body {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--gap);
+}
+
+.board-judges,
+.board-penalty-row,
+.board-totals {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--gap);
+}
+
+.board-cells {
+  border-radius: var(--radius);
+  overflow: hidden;
+}
+
+.board-cell,
+.board-mark {
+  height: calc(58 * var(--u));
+  line-height: calc(58 * var(--u));
+  text-align: center;
+}
+
+.board-cell {
+  font-size: calc(52 * var(--u));
+}
+
+.board-cell > span {
+  display: inline-block;
+}
+
+.board-mark {
+  font-size: calc(40 * var(--u));
+  color: #9a9da5;
+}
+
+.board-penalty-row {
+  align-items: center;
+}
+
+.board-penalties {
+  display: flex;
+  flex-direction: column;
+  gap: calc(6 * var(--u));
+}
+
+.board-penalties-left {
+  align-items: flex-end;
+}
+
+.board-penalties-right {
+  align-items: flex-start;
+}
+
+.board-box {
+  width: calc(64 * var(--u));
+  height: calc(42 * var(--u));
+  line-height: calc(42 * var(--u));
+  border-radius: calc(10 * var(--u));
+  text-align: center;
+  font-size: calc(34 * var(--u));
+}
+
+.board-penalty-labels {
+  display: flex;
+  flex-direction: column;
+  gap: calc(6 * var(--u));
+  text-align: center;
+  font-size: calc(28 * var(--u));
+  color: #b4b7be;
+}
+
+.board-penalty-labels > div {
+  height: calc(42 * var(--u));
+  line-height: calc(42 * var(--u));
+}
+
+.board-totals {
+  flex: 1;
+  min-height: 0;
+  font-size: calc(80 * var(--u));
+  line-height: 1;
+}
+
+.board-total,
+.board-total-middle {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 0;
+}
+
+.board-total {
+  border-radius: var(--radius);
+}
+
+/* ---- team match: closed fights ---- */
+
+.board-fights {
+  display: grid;
+  align-items: center;
+  height: 100%;
+}
+
+.board-difference {
+  font-size: calc(30 * var(--u));
+}
+
+.board-lead-Red {
+  color: #ff5a4e;
+}
+
+.board-lead-Blue {
+  color: #6f8cff;
+}
+
+.board-lead-none {
+  color: #c2c5cc;
+}
+
+.board-fight-numbers {
+  width: 100%;
+  font-size: calc(28 * var(--u));
+  height: auto;
+}
+
+.board-fights-label {
+  color: #b4b7be;
+  font-size: calc(28 * var(--u));
+}
+
+.board-fight {
+  justify-self: center;
+  text-align: center;
+  min-width: calc(40 * var(--u));
+  line-height: calc(40 * var(--u));
+  border-radius: calc(8 * var(--u));
+  background: var(--panel);
+}
+
+.board-fight-Red {
+  background: var(--red);
+}
+
+.board-fight-Blue {
+  background: var(--blue);
+}
+
+/* The match's own score: the fights each side has won, above the fight numbers. */
+.board-fights-total {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: calc(8 * var(--u));
+  width: 100%;
+  min-width: 0;
+}
+
+.board-match {
+  display: flex;
+  align-items: baseline;
+  justify-content: center;
+  gap: calc(10 * var(--u));
+  line-height: 1;
+}
+
+.board-match-score {
+  font-size: calc(46 * var(--u));
+  font-variant-numeric: tabular-nums;
+}
+
+.board-match-Red {
+  color: #ff5a4e;
+}
+
+.board-match-Blue {
+  color: #6f8cff;
+}
+
+.board-match-sep {
+  color: #c2c5cc;
+  font-size: calc(38 * var(--u));
+}
+
+/* ---- the winner, over the lower part ---- */
+
+.board-win {
+  position: absolute;
+  inset: 0;
+  border-radius: var(--radius);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: calc(10 * var(--u));
+  padding: 0 calc(24 * var(--u));
+  text-align: center;
+  transform-origin: bottom;
+}
+
+.board-win-label {
+  font-size: calc(44 * var(--u));
+}
+
+.board-win-name {
+  align-self: stretch;
+}
+
+.board-win-score {
+  font-size: calc(38 * var(--u));
+}
+
+/* ---- waiting ---- */
+
+.board-waiting {
+  justify-content: center;
+  text-align: center;
+  padding: calc(48 * var(--u));
+  gap: calc(28 * var(--u));
+}
+
+.board-waiting-next {
+  display: flex;
+  flex-direction: column;
+  gap: calc(20 * var(--u));
+}
+
+.board-waiting-pair {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: calc(20 * var(--u));
+}
+
+.board-waiting-side {
+  min-width: 0;
+  padding: calc(40 * var(--u)) calc(24 * var(--u));
+  border-radius: var(--radius);
+  display: flex;
+  flex-direction: column;
+  gap: calc(14 * var(--u));
+}
+
+.board-no-view {
+  justify-content: center;
+  padding: calc(80 * var(--u));
+  font-size: calc(30 * var(--u));
+  text-align: center;
+  color: #c2c5cc;
+}
+
+/* ---- motion: only on a changed cell, the last seconds, the win and the next bout ---- */
+
+.motion-bump {
+  animation: board-bump 0.7s ease-out;
+}
+
+.motion-last {
+  animation: board-last 1s ease-in-out infinite;
+}
+
+.motion-win {
+  animation: board-win 0.6s ease-out;
+}
+
+.motion-win .board-win-text {
+  animation: board-win-text 1s ease-out;
+}
+
+.motion-next {
+  animation: board-next 0.7s ease-out;
+}
+
+@keyframes board-bump {
+  0% {
+    transform: scale(1);
+  }
+  25% {
+    transform: scale(1.12);
+    opacity: 0.8;
+  }
+  100% {
+    transform: scale(1);
+    opacity: 1;
+  }
+}
+
+@keyframes board-last {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.8;
+  }
+}
+
+@keyframes board-win {
+  0% {
+    transform: scaleY(0);
+    opacity: 0;
+  }
+  100% {
+    transform: scaleY(1);
+    opacity: 1;
+  }
+}
+
+@keyframes board-win-text {
+  0%,
+  35% {
+    opacity: 0;
+    transform: translateY(calc(16 * var(--u)));
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes board-next {
+  0% {
+    opacity: 0;
+    transform: translateY(calc(14 * var(--u)));
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  [class*="motion-"],
+  [class*="motion-"] * {
+    animation: none !important;
+  }
+}

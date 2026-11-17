@@ -11,5 +11,13 @@ export default defineConfig({
     environment: "jsdom",
     globals: true,
     setupFiles: ["./src/test-setup.ts"],
+    // Worker threads end faster than forked processes, and a busy machine (a Rust build beside
+    // the tests) gets longer than the default 10 s to close them: no "Timeout terminating
+    // worker" or "close timed out" warnings after a passing run.
+    pool: "threads",
+    // Avoid dozens of simultaneous jsdom instances starving lazy route imports on laptops
+    // and during the parallel Rust checks.
+    maxWorkers: 4,
+    teardownTimeout: 30_000,
   },
 });

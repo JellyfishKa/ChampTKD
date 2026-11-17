@@ -1,0 +1,392 @@
+import { useCallback, useRef, useState, type ReactNode } from "react";
+import { useTranslation } from "react-i18next";
+import { isCommandError, logUiError, needsConfirmation, sendCommand } from "../api";
+import { useOperatorView } from "../lib/useView";
+import { CallSheetButton } from "../print/CallSheet";
+import { PrintBracketButton } from "../print/PrintBracket";
+import type { BoutKey, BracketCell, DivisionRow, MatCommand, OperatorView } from "../lib/view";
+import { Banner, DeviceLine } from "./Banner";
+import { BoutJournal } from "./BoutJournal";
+import { BoutPanel, boutInProgress, type Commands, type Notice } from "./BoutPanel";
+import { Bracket, EntrantCard, keyOf, showCurrent, stageOfRound, useStageText } from "./Bracket";
+import { Dialog } from "./Dialog";
+import { DivisionList } from "./DivisionList";
+import { EmulatorPanel } from "./EmulatorPanel";
+import { EDIT_REFUSALS, ManualPanel } from "./ManualPanel";
+import { MiniBoard } from "./MiniBoard";
+import { ScoredPanel } from "./ScoredPanel";
+import { TeamMatchPanel } from "./TeamMatchPanel";
+import { TulPicker } from "./TulPicker";
+import { useHotkeys } from "./useHotkeys";
+import "./operator.css";
+
+type Send = (cmd: MatCommand) => Promise<void>;
+
+/** Where a command's answer is told: over the bracket, or in the bout's panel. */
+type Where = "bracket" | "bout" | "handsets";
+
+/** Errors told in their own words in the bout's panel; `JournalBehind` is a warning, not a refusal. */
+const TOLD: string[] = [
+  "JournalBehind",
+  "JournalNotWriting",
+  "BoardNotCleared",
+  "BoutRunning",
+  "NothingToConfirm",
+  "RuleTimer",
+  "NoAnswer",
+  "CommandFault",
+  "Restarting",
+  ...EDIT_REFUSALS,
+];
+
+/**
+ * After a dialog closes, clicks are ignored this long: the second click of a double click on a
+ * dialog's button must not land on the bracket underneath.
+ */
+export const AFTER_DIALOG_MS = 400;
+
+/** What the window puts on the operator's screen, which covers it: notices on top, a bottom line. */
+export interface ScreenFrame {
+  /** The shell's word about the mat itself, over the banner. */
+  notices?: ReactNode;
+  /** The language switch and the version. */
+  footer?: ReactNode;
+}
+
+/** The operator's screen: the mat's view, kept up to date, and its commands. */
+export default function OperatorScreen({ notices, footer }: ScreenFrame) {
+  const { t } = useTranslation();
+  const { view, error } = useOperatorView();
+  if (!view) {
+    return (
+      <div className="op-screen">
+        <div className="op-notices">{notices}</div>
+        <div className="op-no-view" role={error ? "alert" : "status"}>{error ? t("operator.noView") : t("home.loadingMat")}</div>
+        <div className="op-footer">{footer}</div>
+      </div>
+    );
+  }
+  return <OperatorPanels view={view} send={sendCommand} notices={notices} footer={footer} />;
+}
+
+/**
+ * Left, the mat's categories; centre, the selected one's bracket; right, the small board and
+ * the bout's actions. A command the mat refuses until confirmed is asked about in plain words,
+ * then sent again with the confirmation. One command at a time: clicks while one is on its way
+ * do nothing.
+ */
+export function OperatorPanels({ view, send, notices, footer }: { view: OperatorView; send: Send } & ScreenFrame) {
+  const { t } = useTranslation();
+  const stageText = useStageText();
+  const [asking, setAsking] = useState<MatCommand | null>(null);
+  /** The played bout whose details are open; looked up in each new view by its key. */
+  const [detailsKey, setDetailsKey] = useState<BoutKey | null>(null);
+  /** The played bout whose protocol is open over its details. */
+  const [journalKey, setJournalKey] = useState<BoutKey | null>(null);
+  const [notice, setNotice] = useState<(Notice & { where: Where }) | null>(null);
+  const [busy, setBusy] = useState(false);
+  const inFlight = useRef(false);
+  const dialogClosedAt = useRef(-Infinity);
+
+  /** Clicks right after a dialog closed, or while a command is on its way, are dropped. */
+  const ready = useCallback(
+    () => !inFlight.current && performance.now() - dialogClosedAt.current >= AFTER_DIALOG_MS,
+    [],
+  );
+  const closeDialog = useCallback(() => {
+    dialogClosedAt.current = performance.now();
+    setAsking(null);
+    setDetailsKey(null);
+    setJournalKey(null);
+  }, []);
+
+  const run = useCallback(
+    async (cmd: MatCommand, confirmed?: MatCommand, where: Where = "bracket") => {
+      if (inFlight.current) return false;
+      inFlight.current = true;
+      setBusy(true);
+      setNotice(null);
+      try {
+        await send(cmd);
+        return true;
+      } catch (e) {
+        if (confirmed && needsConfirmation(e)) {
+          setAsking(confirmed);
+          return false;
+        }
+        // The result is saved and the next bout selected: only its journal is behind.
+        if (isCommandError(e) && e.kind === "JournalBehind") {
+          setNotice({ where, tone: "warning", text: t("operator.bout.notice.JournalBehind") });
+          return true;
+        }
+        console.error("The mat refused a command", e);
+        logUiError(`The mat refused ${JSON.stringify(cmd)}: ${isCommandError(e) ? `${e.kind}: ${e.message}` : String(e)}`);
+        const kind = isCommandError(e) && TOLD.includes(e.kind) ? e.kind : null;
+        setNotice({ where, tone: "error", text: kind ? t(`operator.bout.notice.${kind}`) : t("operator.failed") });
+        return false;
+      } finally {
+        inFlight.current = false;
+        setBusy(false);
+      }
+    },
+    [send, t],
+  );
+  const commands: Commands = {
+    run: (cmd, confirmed) => run(cmd, confirmed, "bout"),
+    busy,
+    ready,
+    dialogClosed: () => {
+      dialogClosedAt.current = performance.now();
+    },
+  };
+
+  const division = view.selectedDivision;
+  const row = view.divisions.find((d) => d.id === division?.id);
+  const bout = view.bout;
+  const handsets = view.device.kind !== "Hardware";
+  const handsetBoard = bout?.onBoard && "red" in bout.board ? bout.board : null;
+  const inProgress = boutInProgress(bout);
+  const bracket = division?.bracket ?? null;
+  const scored = division?.scored ?? null;
+  const bracketBox = useRef<HTMLDivElement>(null);
+
+  /** F4, as in the old program: the selected category's bracket, at the current bout. */
+  const openBracket = () => {
+    const box = bracketBox.current?.querySelector<HTMLElement>('[data-testid="bracket"]');
+    if (!box) return;
+    const target = showCurrent(box, true);
+    if (target instanceof HTMLButtonElement) target.focus({ preventScroll: true });
+    else box.focus({ preventScroll: true });
+  };
+  useHotkeys({ F4: openBracket });
+
+  const pickDivision = (r: DivisionRow) => {
+    if (r.selected || !ready()) return;
+    void run(
+      { SelectDivision: { division: r.id, confirmed: false } },
+      { SelectDivision: { division: r.id, confirmed: true } },
+    );
+  };
+  // Stable while the division is the same: the bracket is drawn again only when it changes.
+  const divisionId = division?.id ?? null;
+  const pickBout = useCallback(
+    (cell: BracketCell) => {
+      if (divisionId === null || !ready()) return;
+      void run(
+        { SelectBout: { division: divisionId, key: cell.key, confirmed: false } },
+        { SelectBout: { division: divisionId, key: cell.key, confirmed: true } },
+      );
+    },
+    [divisionId, ready, run],
+  );
+  const openDetails = useCallback(
+    (cell: BracketCell) => {
+      if (ready()) setDetailsKey(cell.key);
+    },
+    [ready],
+  );
+
+  const cells = bracket ? [...bracket.rounds.flat(), ...(bracket.thirdPlace ? [bracket.thirdPlace] : [])] : [];
+  // The details follow the view: a result undone elsewhere closes them.
+  const details = detailsKey
+    ? (cells.find((c) => keyOf(c) === JSON.stringify(detailsKey) && c.state === "played") ?? null)
+    : null;
+  const entrants = bracket
+    ? (bracket.rounds[0]?.reduce((n, c) => n + (c.red ? 1 : 0) + (c.blue ? 1 : 0), 0) ?? 0)
+    : 0;
+  const stageOf = (cell: BracketCell) => {
+    if (!bracket) return "";
+    if (bracket.thirdPlace && keyOf(bracket.thirdPlace) === keyOf(cell)) return stageText({ kind: "thirdPlace" });
+    const r = bracket.rounds.findIndex((round) => round.some((c) => keyOf(c) === keyOf(cell)));
+    return stageText(cell.position?.stage ?? stageOfRound(r, bracket.rounds.length));
+  };
+  const failure = notice?.where === "bracket" && (
+    <div className="op-failed" role="alert">
+      {notice.text}
+    </div>
+  );
+
+  return (
+    <div className="op-screen">
+      <div className="op-notices">{notices}</div>
+      {view.banner && (
+        <Banner
+          banner={view.banner}
+          resultsBehind={view.resultsBehind}
+          busy={busy}
+          onTakeOver={() => {
+            if (ready()) void run("TakeOverManually", undefined, "bout");
+          }}
+        />
+      )}
+      <div className="op-columns">
+        <DivisionList rows={view.divisions} onPick={pickDivision} />
+
+        <section className="op-panel op-centre" ref={bracketBox}>
+          {/* Printing: the call sheet of the mat's queue, and the selected category's bracket. */}
+          <div className="pr-tools">
+            <CallSheetButton />
+            {division && bracket && <PrintBracketButton label={division.label} bracket={bracket} />}
+            {/* The check takes the box and the board: not while a bout runs. */}
+            {inProgress ? (
+              <a className="op-equipment-link" aria-disabled="true" title={t("operator.equipmentBetweenBouts")}>
+                {t("route.equipment")}
+              </a>
+            ) : (
+              <a className="op-equipment-link" href="#/equipment">
+                {t("route.equipment")}
+              </a>
+            )}
+          </div>
+          {division ? (
+            <>
+              <div className="op-centre-head">
+                <div className="op-centre-title" data-testid="bracket-title">
+                  {division.label}
+                </div>
+                {row && bracket && (
+                  <div className="op-centre-sub" data-testid="bracket-sub">
+                    {t("operator.bracket.sub", { entrants, played: row.played, bouts: row.bouts })}
+                  </div>
+                )}
+                {bracket && (
+                  <button type="button" className="op-button op-open-bracket" onClick={openBracket}>
+                    {t("operator.openBracket")}
+                    <span className="op-key">F4</span>
+                  </button>
+                )}
+              </div>
+              {failure}
+              {bracket ? (
+                <>
+                  <div className="op-hint">{t("operator.bracket.hint")}</div>
+                  <Bracket bracket={bracket} onSelect={pickBout} onOpen={openDetails} busy={busy} />
+                </>
+              ) : scored ? (
+                <ScoredPanel
+                  key={division.id}
+                  scored={scored}
+                  division={division.id}
+                  commands={{ ...commands, run }}
+                />
+              ) : (
+                <div className="op-empty">{t("operator.bracket.noBracket")}</div>
+              )}
+              {view.teamMatch && bout && (
+                <TeamMatchPanel
+                  key={JSON.stringify([bout.division, bout.key])}
+                  match={view.teamMatch}
+                  onBoard={bout.onBoard}
+                  commands={commands}
+                />
+              )}
+            </>
+          ) : (
+            <>
+              {failure}
+              <div className="op-empty">{t("operator.bracket.choose")}</div>
+            </>
+          )}
+        </section>
+
+        <aside className={`op-panel op-right${handsets && !scored ? " op-right-with-handsets" : ""}`}>
+          <DeviceLine device={view.device} />
+          {handsets && (
+            <div className="op-handset-mode" role="status" data-device={view.device.kind}>
+              {t(`operator.handsets.mode.${view.device.kind}`)}
+            </div>
+          )}
+          <MiniBoard board={scored ? {
+            screen: "leaders",
+            header: { mat: null, category: division?.label ?? "", position: null },
+            rows: scored.rows,
+          } : bout?.board ?? null} />
+          {!scored && (
+            <>
+              {!!view.tulPicker?.length && bout && (
+                <TulPicker key={JSON.stringify([bout.division, bout.key])} picks={view.tulPicker} commands={commands} />
+              )}
+              <BoutPanel view={view} commands={commands} notice={notice?.where === "bout" ? notice : null} />
+              {view.device.kind === "Emulator" && <EmulatorPanel board={handsetBoard} commands={commands} />}
+              {view.device.kind === "Manual" && (
+                <ManualPanel
+                  key={JSON.stringify([bout?.division, bout?.key, handsetBoard?.screen])}
+                  board={handsetBoard}
+                  commands={{ ...commands, run: (cmd) => run(cmd, undefined, "handsets") }}
+                  notice={notice?.where === "handsets" ? notice : null}
+                />
+              )}
+            </>
+          )}
+        </aside>
+      </div>
+      <div className="op-footer">{footer}</div>
+
+      {asking && (
+        <Dialog
+          title={t("operator.leave.title", { number: bout?.number ?? "" })}
+          onClose={closeDialog}
+          actions={[
+            { label: t("operator.leave.stay", { number: bout?.number ?? "" }), onClick: closeDialog, tone: "main" },
+            {
+              label: t("operator.leave.leave"),
+              tone: "danger",
+              onClick: () => {
+                closeDialog();
+                void run(asking);
+              },
+            },
+          ]}
+        >
+          {t("operator.leave.text", { number: bout?.number ?? "" })}
+        </Dialog>
+      )}
+
+      {details && !journalKey && (
+        <Dialog
+          title={t("operator.details.title", { number: details.number ?? "", stage: stageOf(details) })}
+          onClose={closeDialog}
+          actions={[
+            { label: t("operator.details.close"), onClick: closeDialog },
+            ...(inProgress
+              ? []
+              : [
+                  {
+                    label: t("operator.details.reopen"),
+                    // It takes a result back, as the undo does.
+                    tone: "danger" as const,
+                    onClick: () => {
+                      closeDialog();
+                      // The dialog itself is the confirmation: it says what the correction does.
+                      void run({ ReopenBout: { key: details.key, confirmed: true } });
+                    },
+                  },
+                ]),
+            { label: t("print.protocol.button"), onClick: () => setJournalKey(details.key) },
+          ]}
+        >
+          <div className="op-details">
+            {details.red && <EntrantCard side="Red" person={details.red} winner={details.winner} full />}
+            {details.blue && <EntrantCard side="Blue" person={details.blue} winner={details.winner} full />}
+            {details.winner && (
+              <div className="op-details-won">
+                {t("operator.details.won", {
+                  name: (details.winner === "Red" ? details.red : details.blue)?.name ?? "",
+                })}
+              </div>
+            )}
+            <div className="op-details-note">
+              {inProgress
+                ? t("operator.details.notNow", { number: bout?.number ?? "" })
+                : t("operator.details.reopenText")}
+            </div>
+          </div>
+        </Dialog>
+      )}
+
+      {details && journalKey && division && (
+        <BoutJournal division={division.id} boutKey={journalKey} onClose={() => setJournalKey(null)} />
+      )}
+    </div>
+  );
+}

@@ -17,6 +17,16 @@
         "height": 800,
         "minWidth": 1024,
         "minHeight": 700
+      },
+      {
+        "label": "board",
+        "title": "ChampTKD",
+        "url": "index.html#/board",
+        "visible": false,
+        "decorations": false,
+        "skipTaskbar": true,
+        "focus": false,
+        "focusable": false
       }
     ],
     "security": {

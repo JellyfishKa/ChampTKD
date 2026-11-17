@@ -82,6 +82,7 @@ fn draw_entrants_from(base: i64, n: i64) -> Vec<DrawEntrant> {
 fn division(id: i64, discipline: Discipline, n: i64) -> Division {
     Division {
         id: DivisionId(id),
+        code: None,
         name: Some(format!("Группа {id}")),
         source_category: Some(CategoryId(500 + id)),
         mode: Mode::Individual,
@@ -266,6 +267,7 @@ fn team_bracket_in(division_id: i64, base: i64) -> (Division, Bracket) {
     .unwrap();
     b.record_team_bout(FINAL, voted(3, 1, 3, 0)).unwrap();
     b.record_team_bout(FINAL, voted(4, 0, 4, 0)).unwrap();
+    b.record_team_bout(FINAL, voted(5, 0, 4, 0)).unwrap();
     let tied = TeamExtraResult::Votes {
         judges: Vec::new(),
         red: SideStats::default(),
@@ -364,6 +366,7 @@ fn delegations() -> Vec<Delegation> {
             id: DelegationId(i),
             name: format!("Сборная {i}"),
             affiliation: Affiliation {
+                federation: String::new(),
                 district: "ПФО".to_string(),
                 region: format!("Область {i}"),
                 department: String::new(),
@@ -441,6 +444,7 @@ fn teams() -> Vec<Team> {
                 })
                 .to_vec(),
             affiliation: Affiliation {
+                federation: String::new(),
                 club: "Клуб 1".to_string(),
                 ..Affiliation::default()
             },
@@ -493,6 +497,39 @@ fn fresh_db_is_wal_and_versioned() {
     let reopened = Store::open(&path).unwrap();
     assert_eq!(reopened.schema_version().unwrap(), SCHEMA_VERSION);
     assert_eq!(reopened.load_delegations().unwrap(), delegations());
+}
+
+#[test]
+fn public_category_codes_are_text_unique_and_federations_roundtrip() {
+    let mut store = mem();
+    let mut affiliations = delegations();
+    affiliations[0].affiliation.federation = "National federation".into();
+    store.save_delegations(&affiliations).unwrap();
+    let mut athlete = entry(1);
+    athlete.affiliation.federation = "Regional federation".into();
+    store.save_entries(&[athlete.clone()]).unwrap();
+    assert_eq!(
+        store.load_delegations().unwrap()[0].affiliation.federation,
+        "National federation"
+    );
+    assert_eq!(
+        store.load_entries().unwrap()[0].affiliation.federation,
+        "Regional federation"
+    );
+    let mut first = division(1, Discipline::Tul, 0);
+    first.source_category = None;
+    first.code = Some("10101".into());
+    store.save_division(&first, None, None).unwrap();
+    assert_eq!(store.load_division(first.id).unwrap().0, first);
+    let mut other = first.clone();
+    other.id = DivisionId(2);
+    assert!(store.save_division(&other, None, None).is_err());
+    for code in ["10001", "10100", "00101", "1010", "abcde"] {
+        other.code = Some(code.into());
+        assert!(store.save_division(&other, None, None).is_err());
+    }
+    other.code = Some("20101".into());
+    store.save_division(&other, None, None).unwrap();
 }
 
 #[test]
@@ -1071,7 +1108,7 @@ fn team_match_round_trip() {
         b.bout(FINAL).unwrap().team.as_ref().unwrap().score()
     );
     assert_eq!(team.extra.len(), 2);
-    assert_eq!(team.bouts.len(), 4);
+    assert_eq!(team.bouts.len(), 5);
     assert_eq!(team.coin_winner, Some(Side::Red));
     assert_eq!(team.first_out, Some(Side::Blue));
     assert_eq!(
@@ -1150,20 +1187,20 @@ fn set_strike_is_transactional() {
     let mut store = mem();
     store.save_division(&d, None, Some(&l)).unwrap();
     store
-        .set_strike(d.id, e(2), 1, 1, StrikeResult::Void)
+        .set_strike(d.id, e(2), 1, 1, StrikeResult::Void, None)
         .unwrap();
     l.set_strike(e(2), 1, 1, StrikeResult::Void).unwrap();
     assert_eq!(store.load_division(d.id).unwrap().2.unwrap(), l);
     assert!(matches!(
         store
-            .set_strike(d.id, e(4), 1, 1, StrikeResult::Points(1))
+            .set_strike(d.id, e(4), 1, 1, StrikeResult::Points(1), None)
             .unwrap_err(),
         StoreError::Scored(ScoredError::Withdrawn(_))
     ));
     assert_eq!(store.load_division(d.id).unwrap().2.unwrap(), l);
     assert!(matches!(
         store
-            .set_strike(DivisionId(77), e(1), 1, 1, StrikeResult::Void)
+            .set_strike(DivisionId(77), e(1), 1, 1, StrikeResult::Void, None)
             .unwrap_err(),
         StoreError::NotFound(_)
     ));

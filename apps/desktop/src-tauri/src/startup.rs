@@ -1,6 +1,7 @@
-//! Text for the message box shown when the application cannot start.
-//! It is taken from the UI locale files, so every user-facing string stays
-//! in `ui/src/locales/`.
+//! Text for the shell's own message boxes: the one shown when the application
+//! cannot start, and the question before closing during a bout. It is taken
+//! from the UI locale files, so every user-facing string stays in
+//! `ui/src/locales/`.
 
 use std::path::Path;
 
@@ -18,15 +19,20 @@ fn lookup(json: &str, key: &str) -> Option<String> {
     value.as_str().map(str::to_owned)
 }
 
-/// Title and body of the startup-failure message box in `language`, with
-/// `{{path}}` replaced by the log directory. A key that cannot be found
-/// (prevented by tests) is shown as the key itself.
-pub fn failure_text(language: Language, log_dir: &Path) -> (String, String) {
+/// The text of `key` in `language`. A key that cannot be found (prevented by
+/// tests) is shown as the key itself.
+pub fn text(language: Language, key: &str) -> String {
     let json = match language {
         Language::Ru => RU,
         Language::En => EN,
     };
-    let get = |key: &str| lookup(json, key).unwrap_or_else(|| key.to_owned());
+    lookup(json, key).unwrap_or_else(|| key.to_owned())
+}
+
+/// Title and body of the startup-failure message box in `language`, with
+/// `{{path}}` replaced by the log directory.
+pub fn failure_text(language: Language, log_dir: &Path) -> (String, String) {
+    let get = |key: &str| text(language, key);
     (
         get("startup.failedTitle"),
         get("startup.failedBody").replace("{{path}}", &log_dir.display().to_string()),
@@ -54,7 +60,14 @@ mod tests {
     #[test]
     fn keys_exist_in_both_languages() {
         for json in [RU, EN] {
-            for key in ["startup.failedTitle", "startup.failedBody"] {
+            for key in [
+                "startup.failedTitle",
+                "startup.failedBody",
+                "close.boutTitle",
+                "close.boutBody",
+                "close.draftTitle",
+                "close.draftBody",
+            ] {
                 assert!(lookup(json, key).is_some_and(|s| !s.is_empty()), "{key}");
             }
         }

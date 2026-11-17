@@ -2,9 +2,12 @@
 
 use std::fs;
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
-pub const SETTINGS_SCHEMA: u32 = 1;
+pub use champ_mat::DeviceChoice;
+
+/// 2: the board's monitor, animations, the device and the last tournament.
+pub const SETTINGS_SCHEMA: u32 = 2;
 const FILE_NAME: &str = "settings.json";
 const BAD_NAME: &str = "settings.json.bad";
 const TMP_NAME: &str = "settings.json.tmp";
@@ -16,6 +19,36 @@ const TMP_NAME: &str = "settings.json.tmp";
 pub struct Settings {
     pub schema: u32,
     pub language: Language,
+    /// The monitor the hall's board goes to, by its name; `None` picks the first that is not the
+    /// main one.
+    pub board_monitor: Option<String>,
+    /// Advanced override for the automatic FTDI port scan.
+    pub port_override: Option<String>,
+    pub animations: bool,
+    pub device: DeviceChoice,
+    /// The tournament file opened last, opened again at startup.
+    pub last_tournament: Option<PathBuf>,
+    /// The most recent demonstration tournament prepared in the secretary workspace.
+    pub secretary_tournament: Option<PathBuf>,
+    pub last_mat: Option<u16>,
+    pub last_mat_practice: Option<bool>,
+    pub practice_source: Option<PathBuf>,
+}
+
+/// What the hall's board reads of the settings: nothing else of them reaches its window.
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize)]
+pub struct BoardSettings {
+    pub language: Language,
+    pub animations: bool,
+}
+
+impl BoardSettings {
+    pub fn of(settings: &Settings) -> BoardSettings {
+        BoardSettings {
+            language: settings.language,
+            animations: settings.animations,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -30,6 +63,15 @@ impl Default for Settings {
         Settings {
             schema: SETTINGS_SCHEMA,
             language: Language::Ru,
+            board_monitor: None,
+            port_override: None,
+            animations: true,
+            device: DeviceChoice::Auto,
+            last_tournament: None,
+            secretary_tournament: None,
+            last_mat: None,
+            last_mat_practice: None,
+            practice_source: None,
         }
     }
 }
@@ -48,7 +90,11 @@ pub fn load(dir: &Path) -> Settings {
         }
     };
     match serde_json::from_slice::<Settings>(&bytes) {
-        Ok(s) if s.schema <= SETTINGS_SCHEMA => s,
+        // An older file has taken the defaults of the fields it lacks: it is now this schema.
+        Ok(s) if s.schema <= SETTINGS_SCHEMA => Settings {
+            schema: SETTINGS_SCHEMA,
+            ..s
+        },
         Ok(s) => {
             tracing::warn!("settings schema {} is newer than supported", s.schema);
             keep_as_bad(dir);
@@ -100,8 +146,8 @@ mod tests {
     fn save_then_load_round_trips() {
         let d = tempfile::tempdir().unwrap();
         let s = Settings {
-            schema: SETTINGS_SCHEMA,
             language: Language::En,
+            ..Settings::default()
         };
         save(d.path(), &s).unwrap();
         assert_eq!(load(d.path()), s);
@@ -111,8 +157,8 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         save(d.path(), &Settings::default()).unwrap();
         let s = Settings {
-            schema: SETTINGS_SCHEMA,
             language: Language::En,
+            ..Settings::default()
         };
         save(d.path(), &s).unwrap();
         assert_eq!(load(d.path()), s);
@@ -174,13 +220,45 @@ mod tests {
         assert!(d.path().join("settings.json.bad").exists());
     }
     #[test]
+    fn old_settings_get_new_defaults() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::write(
+            d.path().join("settings.json"),
+            br#"{"schema":1,"language":"en"}"#,
+        )
+        .unwrap();
+        let s = load(d.path());
+        assert_eq!(s.language, Language::En);
+        assert_eq!(s.schema, SETTINGS_SCHEMA);
+        assert_eq!(s.board_monitor, None);
+        assert_eq!(s.port_override, None);
+        assert!(s.animations);
+        assert_eq!(s.device, DeviceChoice::Auto);
+        assert_eq!(s.last_tournament, None);
+        assert!(!d.path().join("settings.json.bad").exists());
+    }
+    #[test]
+    fn new_fields_round_trip() {
+        let d = tempfile::tempdir().unwrap();
+        let s = Settings {
+            board_monitor: Some(r"\\.\DISPLAY2".into()),
+            port_override: Some("COM7".into()),
+            animations: false,
+            device: DeviceChoice::Emulator,
+            last_tournament: Some(PathBuf::from("C:/Турниры/учебный.champ")),
+            ..Settings::default()
+        };
+        save(d.path(), &s).unwrap();
+        assert_eq!(load(d.path()), s);
+    }
+    #[test]
     fn works_in_cyrillic_path_with_spaces() {
         let d = tempfile::tempdir().unwrap();
         let p = d.path().join("Сергей Иванов").join("ChampTKD");
         std::fs::create_dir_all(&p).unwrap();
         let s = Settings {
-            schema: SETTINGS_SCHEMA,
             language: Language::En,
+            ..Settings::default()
         };
         save(&p, &s).unwrap();
         assert_eq!(load(&p), s);

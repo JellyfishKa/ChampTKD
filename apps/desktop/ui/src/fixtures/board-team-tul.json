@@ -1,0 +1,52 @@
+{
+  "blue": {
+    "cells": [
+      97,
+      97,
+      98,
+      96,
+      95
+    ],
+    "club": "Северная обл.",
+    "name": "Северные ветры",
+    "remarks": 0,
+    "total": 483,
+    "warnings": 0
+  },
+  "header": {
+    "category": "Мужчины, 14-15 лет",
+    "mat": 3,
+    "position": {
+      "count": 1,
+      "index": 1,
+      "stage": {
+        "kind": "final"
+      }
+    }
+  },
+  "red": {
+    "cells": [
+      95,
+      96,
+      97,
+      94,
+      96
+    ],
+    "club": "Южный край",
+    "name": "Южные огни",
+    "remarks": 0,
+    "total": 478,
+    "warnings": 0
+  },
+  "screen": "tul",
+  "stage": {
+    "attempt": 1,
+    "stage": "firstTul",
+    "tieBreak": false,
+    "tuls": 1
+  },
+  "team": true,
+  "tulName": null,
+  "votes": null,
+  "winner": null
+}

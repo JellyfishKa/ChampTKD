@@ -1,0 +1,56 @@
+{
+  "blue": {
+    "cells": [
+      2,
+      3,
+      2,
+      3,
+      null
+    ],
+    "club": "Южный край",
+    "name": "Примеров Глеб",
+    "remarks": 0,
+    "total": null,
+    "warnings": 0
+  },
+  "header": {
+    "category": "Мужчины, 14-15 лет",
+    "mat": 3,
+    "position": {
+      "count": 2,
+      "index": 1,
+      "stage": {
+        "kind": "semifinal"
+      }
+    }
+  },
+  "inBreak": false,
+  "paused": false,
+  "red": {
+    "cells": [
+      5,
+      4,
+      6,
+      3,
+      null
+    ],
+    "club": "Горный край",
+    "name": "Небывалов Илья",
+    "remarks": 0,
+    "total": null,
+    "warnings": 0
+  },
+  "round": {
+    "count": 2,
+    "index": 1,
+    "kind": "Regular"
+  },
+  "screen": "sparring",
+  "time": "0:00",
+  "votes": {
+    "blue": 0,
+    "draw": 1,
+    "red": 3
+  },
+  "winner": "Red"
+}

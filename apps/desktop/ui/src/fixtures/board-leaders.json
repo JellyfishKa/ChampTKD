@@ -1,0 +1,58 @@
+{
+  "header": {
+    "category": "Мужчины, 14-15 лет",
+    "mat": 3,
+    "position": null
+  },
+  "rows": [
+    {
+      "club": "Северная обл.",
+      "eliminated": false,
+      "finished": false,
+      "inReround": false,
+      "name": "Выдумкин Арсений",
+      "rank": 1,
+      "strikesDone": 2,
+      "strikesTotal": 3,
+      "total": 255,
+      "withdrawn": false
+    },
+    {
+      "club": "Южный край",
+      "eliminated": false,
+      "finished": false,
+      "inReround": false,
+      "name": "Примеров Глеб",
+      "rank": 2,
+      "strikesDone": 1,
+      "strikesTotal": 3,
+      "total": 140,
+      "withdrawn": false
+    },
+    {
+      "club": "Озёрная обл.",
+      "eliminated": false,
+      "finished": false,
+      "inReround": false,
+      "name": "Сочинёнов Тимур",
+      "rank": null,
+      "strikesDone": 0,
+      "strikesTotal": 3,
+      "total": 0,
+      "withdrawn": false
+    },
+    {
+      "club": "Горный край",
+      "eliminated": false,
+      "finished": false,
+      "inReround": false,
+      "name": "Небывалов Илья",
+      "rank": null,
+      "strikesDone": 0,
+      "strikesTotal": 3,
+      "total": 0,
+      "withdrawn": false
+    }
+  ],
+  "screen": "leaders"
+}

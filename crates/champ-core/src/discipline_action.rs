@@ -380,6 +380,7 @@ mod tests {
     fn division(id: i64, discipline: Discipline, people: Vec<Participant>) -> Division {
         Division {
             id: DivisionId(id),
+            code: None,
             name: None,
             source_category: None,
             mode: Mode::Individual,
@@ -499,6 +500,7 @@ mod tests {
             weight: None,
             weight_text: String::new(),
             affiliation: Affiliation {
+                federation: String::new(),
                 club: club.into(),
                 ..Affiliation::default()
             },

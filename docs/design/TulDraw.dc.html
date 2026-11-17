@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<title>Выбор туля на табло</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@500;700&display=swap" rel="stylesheet">
+<style>
+body{margin:0}
+@keyframes landA{0%{transform:scale(.9)}55%{transform:scale(1.08)}100%{transform:scale(1)}}
+@media (prefers-reduced-motion: reduce){*{animation:none !important}}
+</style>
+</helmet>
+<div style="width: 1280px; height: 720px; box-sizing: border-box; padding: 12px; background: #000000; color: #FFFFFF; font-family: Inter, Arial, sans-serif; font-weight: 700; display: flex; flex-direction: column; gap: 10px">
+  <div style="display: flex; justify-content: space-between; align-items: center; height: 84px; padding: 0 40px; background: #1E2026; border-radius: 14px; font-size: 30px; color: #E4E5E8">
+    <span>До Янг № 3</span><span style="font-size: 26px; color: #FFFFFF">Туль · 1994–1998 г.р. · 6–1 гуп</span><span style="color: #FFFFFF">Полуфинал</span>
+  </div>
+  <div style="flex-grow: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14px">
+    <div style="font-size: 36px; color: #9A9DA5">{{caption}}</div>
+    <sc-for list="{{rows}}" as="r" hint-placeholder-count="5">
+      <div style="font-size: {{r.size}}; color: {{r.color}}; line-height: 1.15; animation: {{r.anim}}">{{r.name}}</div>
+    </sc-for>
+  </div>
+  <div style="display: flex; justify-content: center; align-items: center; gap: 40px; font-size: 34px; padding-bottom: 6px">
+    <span>Иванов К.</span><span style="font-weight: 500; color: #9A9DA5">и</span><span>Петров М.</span>
+    <button type="button" onClick="{{spin}}" style="min-height: 48px; padding: 0 22px; background: #1F5FBF; color: #FFFFFF; border: none; border-radius: 10px; font: inherit; font-size: 18px; cursor: pointer">{{buttonLabel}}</button>
+  </div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1280,"height":720}}'>
+class Component extends DCLogic {
+  constructor(props) {
+    super(props);
+    this.names = ['ЧОН-ДЖИ', 'ДАН-ГУН', 'ДО-САН', 'ВОН-ХЁ', 'ЮЛЬ-ГОК', 'ЧУН-ГУН', 'ТОЙ-ГЕ'];
+    this.state = { index: 2, spinning: false, done: false, land: 0 };
+  }
+  componentWillUnmount() { clearTimeout(this.t); }
+  start() {
+    if (this.state.spinning) return;
+    const n = this.names.length;
+    let steps = 16 + Math.floor(Math.random() * n);
+    this.setState({ spinning: true, done: false });
+    const tick = (delay) => {
+      this.setState({ index: (this.state.index + 1) % n });
+      steps -= 1;
+      if (steps <= 0) {
+        this.setState({ spinning: false, done: true, land: this.state.land + 1 });
+        return;
+      }
+      this.t = setTimeout(() => tick(steps < 6 ? delay * 1.45 : delay), delay);
+    };
+    tick(70);
+  }
+  renderVals() {
+    const { index, spinning, done, land } = this.state;
+    const n = this.names.length;
+    const sizes = ['44px', '54px', '120px', '54px', '44px'];
+    const colors = ['#4A4A4A', '#9A9DA5', '#FFFFFF', '#9A9DA5', '#4A4A4A'];
+    const rows = [-2, -1, 0, 1, 2].map((d, i) => ({
+      name: this.names[(index + d + n) % n],
+      size: sizes[i],
+      color: done && d !== 0 ? '#2B2B2B' : colors[i],
+      anim: d === 0 && done ? 'landA .5s ease-out' : 'none'
+    }));
+    return {
+      rows,
+      caption: spinning ? 'ВЫБИРАЕМ ТУЛЬ' : (done ? 'ТУЛЬ' : 'ТУЛЬ ЕЩЁ НЕ ВЫБРАН'),
+      buttonLabel: spinning ? 'Идёт выбор' : (done ? 'Выбрать заново' : 'Выбрать случайно'),
+      spin: () => this.start(),
+      land
+    };
+  }
+}
+</script>
+</body>
+</html>

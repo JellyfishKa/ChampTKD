@@ -1,0 +1,18 @@
+[package]
+name = "champ-rachok"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+champ-bout = { path = "../champ-bout" }
+serialport = { version = "4", default-features = false }
+
+[dev-dependencies]
+proptest = "1"
+champ-store = { path = "../champ-store" }
+tempfile = "3"
+
+[[example]]
+name = "rachok_monitor"
+test = true

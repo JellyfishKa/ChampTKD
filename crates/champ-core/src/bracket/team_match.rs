@@ -129,9 +129,10 @@ fn check_team_card(judges: &[JudgeTotal], tally: VoteTally) -> Result<(), Bracke
 }
 
 impl TeamMatch {
-    /// `TEAM_REGULAR_BOUTS` less the larger absence (ruling S3).
+    /// Always `TEAM_REGULAR_BOUTS`: an incomplete team still fights all five bouts, another member
+    /// goes out again, and the penalty for each absent member is added on top (owner's ruling).
     pub fn regular_bouts(&self) -> u8 {
-        TEAM_REGULAR_BOUTS.saturating_sub(self.red_absent.max(self.blue_absent))
+        TEAM_REGULAR_BOUTS
     }
 
     /// The regular bouts and the absence penalties. An extra bout decides by its own votes and
@@ -748,7 +749,7 @@ mod tests {
                 tie: 0
             }
         );
-        assert_eq!(m.regular_bouts(), 4);
+        assert_eq!(m.regular_bouts(), 5);
         m.absent_penalty = 4;
         assert_eq!(m.score().blue, 4);
         m.red_absent = 2;
@@ -761,30 +762,61 @@ mod tests {
                 tie: 0
             }
         );
-        assert_eq!(m.regular_bouts(), 3);
+        assert_eq!(m.regular_bouts(), 5);
     }
 
     #[test]
-    fn a_short_team_fights_fewer_bouts() {
+    fn a_team_one_member_short_fights_five_bouts_and_the_penalty_decides() {
         let mut b = team_bracket();
-        b.start_team_match(FINAL, None, None, 2, 0, 5).unwrap();
-        for seq in 1..=2 {
+        b.start_team_match(FINAL, None, None, 1, 0, 5).unwrap();
+        for seq in 1..=4 {
+            let mut bout = voted(seq, 2, 0, 2);
+            bout.red_fighter = Some(EntryId(10 + i64::from(seq)));
             assert!(matches!(
-                b.record_team_bout(FINAL, voted(seq, 2, 0, 2)).unwrap(),
-                TeamMatchStatus::InProgress { regular: 3, .. }
+                b.record_team_bout(FINAL, bout).unwrap(),
+                TeamMatchStatus::InProgress { regular: 5, .. }
             ));
         }
         assert_eq!(
-            b.record_team_bout(FINAL, voted(4, 2, 0, 2)),
+            b.record_team_bout(FINAL, voted(6, 2, 0, 2)),
             Err(BracketError::ExtraBoutNotDue(FINAL))
         );
+        // Red takes the fifth bout 3:1 with a member who already fought the first: 11 against 9 + 5.
+        let mut fifth = voted(5, 3, 0, 1);
+        fifth.red_fighter = Some(EntryId(11));
+        fifth.blue_fighter = Some(EntryId(21));
         assert_eq!(
-            b.record_team_bout(FINAL, voted(3, 2, 0, 2)).unwrap(),
+            b.record_team_bout(FINAL, fifth).unwrap(),
             TeamMatchStatus::Decided {
                 side: Side::Blue,
                 score: TeamScore {
-                    red: 6,
-                    blue: 16,
+                    red: 11,
+                    blue: 14,
+                    tie: 0
+                },
+                method: WinMethod::TeamVotes
+            }
+        );
+    }
+
+    #[test]
+    fn a_team_two_members_short_fights_five_bouts() {
+        let mut b = team_bracket();
+        b.start_team_match(FINAL, None, None, 2, 0, 5).unwrap();
+        for seq in 1..=4 {
+            assert!(matches!(
+                b.record_team_bout(FINAL, voted(seq, 2, 0, 2)).unwrap(),
+                TeamMatchStatus::InProgress { regular: 5, .. }
+            ));
+        }
+        // Red wins the fifth 4:0 and it is not enough against 10 on top.
+        assert_eq!(
+            b.record_team_bout(FINAL, voted(5, 4, 0, 0)).unwrap(),
+            TeamMatchStatus::Decided {
+                side: Side::Blue,
+                score: TeamScore {
+                    red: 12,
+                    blue: 18,
                     tie: 0
                 },
                 method: WinMethod::TeamVotes

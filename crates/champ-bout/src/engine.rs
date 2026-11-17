@@ -10,6 +10,7 @@ use crate::guesses::{
 use crate::input::{IgnoreReason, Input, OperatorInput, Output, TkButton};
 use crate::penalties;
 use crate::rule_timers::{RuleClock, RuleTimerKind};
+use crate::rules::TulCards;
 use crate::scoring;
 use crate::setup::{
     BoutSetup, RoundPreset, RuleSet, SetupError, BREAK_SECONDS_FULL, BREAK_SECONDS_HALF,
@@ -19,7 +20,7 @@ use crate::setup::{
 use crate::team::{self, FightResult, TEAM_EXTRA_BOUT_ROUND};
 use crate::timer;
 use crate::traditional::{self, TRADITIONAL_MAX_SECONDS};
-use crate::tul::{self, TulRun, TUL_START_TENTHS};
+use crate::tul::{self, TulPerformance, TulRun, TUL_START_TENTHS};
 use crate::types::{
     BoutState, ClockTime, JudgeId, Mode, RoundKind, Side, SoundCue, Ticks, JUDGE_COUNT,
 };
@@ -264,7 +265,8 @@ impl Engine {
         self.break_left
     }
 
-    /// Emits one `StateChanged` when the input changed `state`, none otherwise.
+    /// Emits one `StateChanged` when the input changed `state`, none otherwise. A traditional stop by a
+    /// press emits the all-zero board it passes through first (`traditional::passing_board`).
     pub fn apply(&mut self, input: Input) -> Vec<Output> {
         let before = self.state.clone();
         let mut out = Vec::new();
@@ -534,6 +536,30 @@ impl Engine {
         decision::conclude_restored(self, was_running);
     }
 
+    /// Finished performances of the current attempt for a restored tul: each card as a restored
+    /// deduction, numbered just below the current performance, then the board by `restore`. Outside
+    /// the tul-like modes it does nothing.
+    pub(crate) fn seed_tul_memory(&mut self, performances: &[TulCards]) {
+        let Some(run) = self.tul.as_mut() else {
+            return;
+        };
+        let count = u8::try_from(performances.len()).unwrap_or(u8::MAX);
+        let first = run.current.number.saturating_sub(count);
+        run.memory = (0..)
+            .zip(performances)
+            .map(|(i, cards)| {
+                let mut performance = TulPerformance::new(first.saturating_add(i));
+                for (side, values) in [&cards.red, &cards.blue].into_iter().enumerate() {
+                    for (score, value) in performance.scores[side].iter_mut().zip(values) {
+                        score.restored_deduction = TUL_START_TENTHS.saturating_sub(*value);
+                    }
+                }
+                performance
+            })
+            .collect();
+        self.restore(self.state.clone());
+    }
+
     /// The start-of-bout board (ruling T3c): every new-bout path comes through here.
     pub(crate) fn fresh_state(&self) -> BoutState {
         start_of_bout_state(&self.setup)
@@ -735,6 +761,10 @@ impl Engine {
 
     fn on_round_abort(&mut self) -> Result<(), IgnoreReason> {
         match self.phase {
+            Phase::Running if self.state.mode == Mode::TraditionalSparring => {
+                traditional::abort(self);
+                Ok(())
+            }
             Phase::Running => {
                 timer::to_ready(self);
                 Ok(())

@@ -1,0 +1,39 @@
+{
+  "banner": null,
+  "bout": null,
+  "canUndo": false,
+  "device": {
+    "kind": "Hardware",
+    "link": {
+      "Connected": {
+        "port": "COM3"
+      }
+    }
+  },
+  "divisions": [
+    {
+      "bouts": 1,
+      "id": 1,
+      "label": "Мужчины, 14-15 лет, Спарринг",
+      "onBoard": false,
+      "played": 1,
+      "scored": false,
+      "selected": false,
+      "state": "Finished"
+    }
+  ],
+  "hints": [],
+  "primaryAction": {
+    "action": "none"
+  },
+  "prompts": [],
+  "resultsBehind": 0,
+  "ruleTimers": {
+    "active": null,
+    "medicalLeft": {
+      "blue": 180,
+      "red": 180
+    }
+  },
+  "selectedDivision": null
+}

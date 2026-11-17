@@ -4,7 +4,7 @@ use rusqlite::{Connection, TransactionBehavior};
 
 use crate::store::StoreError;
 
-pub const SCHEMA_VERSION: u32 = 2;
+pub const SCHEMA_VERSION: u32 = 4;
 
 const MIGRATIONS: &[(u32, &str)] = &[
     (1, include_str!("../migrations/0001_initial.sql")),
@@ -12,6 +12,8 @@ const MIGRATIONS: &[(u32, &str)] = &[
         2,
         include_str!("../migrations/0002_mandate_and_judging.sql"),
     ),
+    (3, include_str!("../migrations/0003_mat.sql")),
+    (4, include_str!("../migrations/0004_category_code.sql")),
 ];
 
 pub(crate) fn user_version(conn: &Connection) -> Result<u32, StoreError> {

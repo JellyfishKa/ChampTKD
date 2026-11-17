@@ -5,17 +5,25 @@ use serde::{Deserialize, Serialize};
 
 use crate::decision::{decide, votes_by, VOTING_JUDGES};
 use crate::engine::{Outcome, WinBy};
-use crate::guesses::{PENALTIES_CARRY_INTO_EXTRA_TIME, TEAM_EXTRA_BOUT_VOTES_ADDED};
+use crate::guesses::{
+    TraditionalStopShape, PENALTIES_CARRY_INTO_EXTRA_TIME, TEAM_EXTRA_BOUT_VOTES_ADDED,
+    TEAM_TUL_RESULT_CELLS_COMPARABLE, TRADITIONAL_STOP_SHAPE,
+    TRADITIONAL_UNMARKED_CLEAR_HOLDS_WINNER,
+};
 use crate::penalties::{
     disqualification_reason, disqualification_winner, effective, penalty_disqualifies,
-    votes_on_disqualification,
+    penalty_points, votes_on_disqualification,
 };
 use crate::setup::BoutSetup;
 use crate::team::{
     add_votes, fighters_clear, in_extra_bout, is_idle_frame, starting_tally, TEAM_EXTRA_BOUT_ROUND,
     TEAM_FIGHTS,
 };
-use crate::types::{BoutState, ClockTime, JudgeId, Mode, RoundKind, Side, TeamTally, Votes};
+use crate::traditional::{time_is_valid, TRADITIONAL_MAX_SECONDS};
+use crate::tul::{decide_tul, tul_votes, RESULT_STAGE, TUL_START_TENTHS};
+use crate::types::{
+    BoutState, ClockTime, JudgeId, Mode, RoundKind, Side, TeamTally, Votes, JUDGE_COUNT,
+};
 
 /// Are penalties already subtracted from the device's point cells?
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -55,12 +63,29 @@ pub enum Prompt {
         device: TeamTally,
         computed: TeamTally,
     },
+    /// Judges 1 to 4 of a tul result frame against the sum of the stages' cards. The device's total is
+    /// never believed. Not raised in team tul while `TEAM_TUL_RESULT_CELLS_COMPARABLE` is false.
+    TulTotalDiffersFromDevice {
+        side: Side,
+        judge: JudgeId,
+        device: u16,
+        computed: u16,
+    },
+    /// A traditional attempt the votes give to `winner`, held for the operator: Red's cards were all at
+    /// 100 when the second run began, so a clear before it could not be seen and that run may be Red's
+    /// again (`TRADITIONAL_UNMARKED_CLEAR_HOLDS_WINNER`).
+    TraditionalWinnerHeld {
+        winner: Side,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DerivedResult {
     /// [Red, Blue] by judges 1-4.
     pub true_points: [[i16; 4]; 2],
+    /// The pressed points before any deduction, of the same period, [Red, Blue] by judges 1-4; a
+    /// score the presses took below zero shows as 0. `true_points` is this less the deduction.
+    pub raw_points: [[u16; 4]; 2],
     /// Of the current scoring period, [Red, Blue]; the same for `warnings`.
     pub remarks: [u8; 2],
     pub warnings: [u8; 2],
@@ -75,9 +100,96 @@ pub struct TeamMatchResult {
     pub tally: TeamTally,
     /// The closed fights in order, the extra bout last when it was held.
     pub fight_votes: Vec<Votes>,
+    /// The fight number of each of `fight_votes` (6 is the extra bout), which skips or repeats when
+    /// the board did.
+    pub fight_numbers: Vec<u8>,
     pub winner: Option<Side>,
     pub extra_bout_due: bool,
     pub prompts: Vec<Prompt>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TulCards {
+    pub red: [u8; JUDGE_COUNT],
+    pub blue: [u8; JUDGE_COUNT],
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TulAttempt {
+    pub number: u8,
+    /// Last board of stage 0:01, then of stage 0:02 if there was one. In traditional, the one board.
+    pub performances: Vec<TulCards>,
+    /// [Red, Blue] per judge over `performances`; judge 5 included.
+    pub sums: [[u16; JUDGE_COUNT]; 2],
+    pub votes: Votes,
+    /// A result stands on the board. In traditional it is true once both runs are done, and as soon as
+    /// one side is out of time, while the second side may still run and change it (`05-trad` 251.386
+    /// to 338.527).
+    pub concluded: bool,
+}
+
+impl TulAttempt {
+    /// Later hardware attempts can contain two stages. Only ties lead to another extra tul.
+    pub fn scored_performances(&self, tie_break: bool) -> &[TulCards] {
+        let completed = if self.concluded {
+            &self.performances[..]
+        } else if tie_break && self.performances.len() > 1 {
+            // Moving to stage 2 closes the cards of stage 1.
+            &self.performances[..1]
+        } else {
+            &[]
+        };
+        if tie_break {
+            if let Some(index) = decisive_tie_break(completed) {
+                return &completed[..=index];
+            }
+        }
+        completed
+    }
+
+    /// The cells that count towards the result. Regular tuls are summed per judge.
+    pub fn result_cells(&self, tie_break: bool) -> [[u16; JUDGE_COUNT]; 2] {
+        if tie_break {
+            return self
+                .scored_performances(true)
+                .last()
+                .map_or([[0; JUDGE_COUNT]; 2], |cards| {
+                    [cards.red.map(u16::from), cards.blue.map(u16::from)]
+                });
+        }
+        self.sums
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TulMeeting {
+    /// The hardware attempts on the board. The first contains the regular performances.
+    pub attempts: Vec<TulAttempt>,
+    pub winner: Option<Side>,
+    pub another_tul_due: bool,
+    pub prompts: Vec<Prompt>,
+    /// Traditional: the runs of the last attempt that went the distance and ended, so a bout whose
+    /// board reads idle between the runs is still in progress. 0 in the other modes.
+    pub runs_ended: u8,
+}
+
+impl TulMeeting {
+    /// Which attempt closed the meeting. A device may start another attempt on a tied total even
+    /// when the standalone vote on an earlier extra tul already decided the match.
+    pub fn decisive_attempt(&self) -> Option<(usize, Side)> {
+        decisive_tul_attempt(&self.attempts)
+    }
+}
+
+fn decisive_tul_attempt(attempts: &[TulAttempt]) -> Option<(usize, Side)> {
+    attempts.iter().enumerate().find_map(|(index, attempt)| {
+        let tie_break = index > 0;
+        if !attempt.scored_performances(tie_break).is_empty() {
+            let [red, blue] = attempt.result_cells(tie_break);
+            return decide_tul(&red, &blue).map(|side| (index, side));
+        }
+        None
+    })
 }
 
 const NO_VOTES: Votes = Votes {
@@ -89,6 +201,7 @@ const NO_VOTES: Votes = Votes {
 /// What the cards of one scoring period say.
 struct Period {
     true_points: [[i16; 4]; 2],
+    raw_points: [[u16; 4]; 2],
     remarks: [u8; 2],
     warnings: [u8; 2],
     votes: Votes,
@@ -118,6 +231,7 @@ fn current_period(setup: &BoutSetup, storage: DevicePointStorage, states: &[Bout
     let (first, last) = (&period[0], &period[period.len() - 1]);
     let mut result = Period {
         true_points: [[0; 4]; 2],
+        raw_points: [[0; 4]; 2],
         remarks: [0; 2],
         warnings: [0; 2],
         votes: NO_VOTES,
@@ -143,10 +257,12 @@ fn current_period(setup: &BoutSetup, storage: DevicePointStorage, states: &[Bout
             let deduction = if last.round_kind == RoundKind::FirstTechnical {
                 0
             } else {
-                effective(0, remarks, warnings)
+                -penalty_points(setup.rules, setup.remark_deduction, remarks, warnings)
             };
-            result.true_points[side.index()][judge.index()] =
-                pressed_points(storage, period, side, judge).saturating_add(deduction);
+            let pressed = pressed_points(storage, period, side, judge);
+            result.raw_points[side.index()][judge.index()] =
+                u16::try_from(pressed.max(0)).unwrap_or(0);
+            result.true_points[side.index()][judge.index()] = pressed.saturating_add(deduction);
         }
         if result.disqualified.is_none() && penalty_disqualifies(setup.rules, remarks, warnings) {
             result.disqualified = Some(side);
@@ -205,8 +321,8 @@ fn pressed_points(
 }
 
 /// The result of a sparring bout from its snapshots. An empty slice or a tul-like mode gives zeros,
-/// `Undecided` and no prompts: splitting real tul snapshots into performances waits for the capture
-/// (open question 11). So does a team match, whose cards say nothing of the match: it goes through
+/// `Undecided` and no prompts: tul-like modes go through `derive_tul`, which splits their snapshots into
+/// performances. So does a team match, whose cards say nothing of the match: it goes through
 /// `derive_team_match`.
 pub fn derive(
     setup: &BoutSetup,
@@ -215,6 +331,7 @@ pub fn derive(
 ) -> DerivedResult {
     let mut result = DerivedResult {
         true_points: [[0; 4]; 2],
+        raw_points: [[0; 4]; 2],
         remarks: [0; 2],
         warnings: [0; 2],
         votes: NO_VOTES,
@@ -230,6 +347,7 @@ pub fn derive(
     }
     let period = current_period(setup, storage, states);
     result.true_points = period.true_points;
+    result.raw_points = period.raw_points;
     result.remarks = period.remarks;
     result.warnings = period.warnings;
     result.device_votes = last.votes;
@@ -444,6 +562,7 @@ pub fn derive_team_match(
 
     let mut tally = starting_tally(&setup.team);
     let mut all_votes = Vec::new();
+    let mut all_numbers = Vec::new();
     let mut last_closed_fight = 0;
     let mut extra_bout: Option<Option<Votes>> = None;
     let groups: Vec<_> = fight_frames.chunk_by(|a, b| a.round == b.round).collect();
@@ -486,6 +605,7 @@ pub fn derive_team_match(
         }
         if let Some(votes) = votes {
             all_votes.push(votes);
+            all_numbers.push(round);
             if round != TEAM_EXTRA_BOUT_ROUND || TEAM_EXTRA_BOUT_VOTES_ADDED {
                 add_votes(&mut tally, votes);
             }
@@ -533,20 +653,391 @@ pub fn derive_team_match(
     TeamMatchResult {
         tally,
         fight_votes: all_votes,
+        fight_numbers: all_numbers,
         winner,
         extra_bout_due,
         prompts,
     }
 }
 
+pub const TUL_RESULT_STAGE: u8 = RESULT_STAGE.seconds;
+
+/// The stage of a tul or team tul in its timer: 0:01 first tul, 0:02 second, 0:03 result. Anything else
+/// is stage 0, such as the 0:30 of a passing `F` key (`02-modes` 190.625).
+pub fn tul_stage(timer: ClockTime) -> u8 {
+    match timer {
+        ClockTime {
+            minutes: 0,
+            seconds: seconds @ 1..=TUL_RESULT_STAGE,
+        } => seconds,
+        _ => 0,
+    }
+}
+
+fn tul_sums(performances: &[TulCards]) -> [[u16; JUDGE_COUNT]; 2] {
+    let mut sums = [[0; JUDGE_COUNT]; 2];
+    for cards in performances {
+        for judge in JudgeId::ALL {
+            sums[0][judge.index()] += u16::from(cards.red[judge.index()]);
+            sums[1][judge.index()] += u16::from(cards.blue[judge.index()]);
+        }
+    }
+    sums
+}
+
+/// The one comparison of an attempt, for the journal and for a tracker's own stage memory. `None` is a
+/// tie, and with nothing performed nothing is compared.
+pub fn tul_attempt_result(performances: &[TulCards]) -> Option<Side> {
+    let [red, blue] = tul_sums(performances);
+    decide_tul(&red, &blue)
+}
+
+/// The first extra tul with a winner on its own cards.
+pub fn decisive_tie_break(performances: &[TulCards]) -> Option<usize> {
+    performances
+        .iter()
+        .position(|cards| tul_attempt_result(std::slice::from_ref(cards)).is_some())
+}
+
+fn tul_attempt(number: u8, performances: Vec<TulCards>, concluded: bool) -> TulAttempt {
+    let sums = tul_sums(&performances);
+    TulAttempt {
+        number,
+        votes: tul_votes(&sums[0], &sums[1]),
+        performances,
+        sums,
+        concluded,
+    }
+}
+
+fn cards_of(state: &BoutState) -> TulCards {
+    TulCards {
+        red: state.red.points,
+        blue: state.blue.points,
+    }
+}
+
+/// An attempt number standing still or going back belongs to a new meeting on the board: only a tie
+/// moves it forward.
+fn drop_an_earlier_meeting<T>(attempts: &mut Vec<T>, last_number: Option<u8>, number: u8) {
+    if last_number.is_some_and(|last| last >= number) {
+        attempts.clear();
+    }
+}
+
+/// An attempt of a mode with stages, while its frames are read.
+struct StagedAttempt {
+    /// The round its stage 1 showed.
+    number: u8,
+    /// The round on its last frame. The engine's stage 2 shows the next one.
+    round: u8,
+    /// Boards of stages 1 and 2; each frame of a stage replaces the last, because a restart of the
+    /// stage goes back to 100 and a stage start shows an all-zero board first (`04-tul-2` 143.0).
+    stages: [Option<TulCards>; 2],
+    /// The result frame, compared and never added.
+    device_total: Option<TulCards>,
+}
+
+/// Reads two numberings of `round`: the engine's counts performances, so stage 2 of an attempt reads
+/// one more and a tie after two tuls makes 3; the tracker's counts attempts, 1 and then 2. So stage 2
+/// and the result belong to the open attempt whatever the round, and stage 1 opens one. So does a stage
+/// 2 above a concluded attempt's round: `Stop` in stage 1 with the votes tied concludes at round 1, and
+/// the engine shows the next attempt, round 2, as stage 2 of a two-tul meeting. Any other stage 2 with no
+/// attempt open has no stage 1 to add to, and is passed over.
+fn staged_attempts<'a>(states: impl Iterator<Item = &'a BoutState>) -> Vec<StagedAttempt> {
+    let mut attempts: Vec<StagedAttempt> = Vec::new();
+    let mut previous_stage = 0;
+    for state in states {
+        let stage = tul_stage(state.timer);
+        let open = attempts.last_mut().filter(|a| a.device_total.is_none());
+        match (stage, open) {
+            (0, _) => {}
+            (TUL_RESULT_STAGE, Some(attempt)) => {
+                attempt.round = state.round;
+                attempt.device_total = Some(cards_of(state));
+            }
+            // The same result frame again, a typed cell on it included.
+            (TUL_RESULT_STAGE, None) => {
+                if let Some(attempt) = attempts.last_mut().filter(|a| a.round == state.round) {
+                    attempt.device_total = Some(cards_of(state));
+                }
+            }
+            (1, Some(attempt)) if attempt.number == state.round => {
+                if previous_stage != 1 {
+                    attempt.stages = [None, None];
+                }
+                attempt.stages[0] = Some(cards_of(state));
+            }
+            (1, _) => {
+                let last_number = attempts.last().map(|a| a.number);
+                drop_an_earlier_meeting(&mut attempts, last_number, state.round);
+                attempts.push(StagedAttempt {
+                    number: state.round,
+                    round: state.round,
+                    stages: [Some(cards_of(state)), None],
+                    device_total: None,
+                });
+            }
+            (_, Some(attempt)) => {
+                attempt.round = state.round;
+                attempt.stages[1] = Some(cards_of(state));
+            }
+            (_, None) => {
+                if attempts.last().is_some_and(|a| state.round > a.round) {
+                    attempts.push(StagedAttempt {
+                        number: state.round,
+                        round: state.round,
+                        stages: [None, Some(cards_of(state))],
+                        device_total: None,
+                    });
+                }
+            }
+        }
+        previous_stage = stage;
+    }
+    attempts
+}
+
+/// Judges 1 to 4 only: the device's total shows judge 5 as 00 (`04-tul-2` 144.972).
+fn total_prompts(attempt: &TulAttempt, device: &TulCards, prompts: &mut Vec<Prompt>) {
+    let sides = [(Side::Red, &device.red), (Side::Blue, &device.blue)];
+    for (index, (side, cells)) in sides.into_iter().enumerate() {
+        for judge in VOTING_JUDGES {
+            let shown = u16::from(cells[judge.index()]);
+            let computed = attempt.sums[index][judge.index()];
+            if shown != computed {
+                prompts.push(Prompt::TulTotalDiffersFromDevice {
+                    side,
+                    judge,
+                    device: shown,
+                    computed,
+                });
+            }
+        }
+    }
+}
+
+/// One run of a traditional attempt.
+struct TraditionalRun {
+    /// The highest clock it showed.
+    clock: u16,
+    /// It stopped on a run's end (`ends_a_run`) and its clock has not moved since.
+    ended: bool,
+    /// Red's cards had gone below 100 when it started: a clear before it could be seen.
+    red_marked_before: bool,
+}
+
+/// The open traditional attempt while its frames are read.
+#[derive(Default)]
+struct TraditionalRuns {
+    /// A side's cells were seen above zero.
+    seen: [bool; 2],
+    /// Red's cards have gone below 100 since the attempt or the last clear began.
+    red_marked: bool,
+    /// A running frame below the last run's clock starts the next run.
+    runs: Vec<TraditionalRun>,
+    /// The last frame read ran the clock.
+    was_running: bool,
+    /// The all-zero board at 0:00 was passed over since the last frame read.
+    passed_zero_board: bool,
+    /// Concluded on the votes of two runs, not on a side out of time.
+    by_votes: bool,
+    /// A fresh board at 0:00 was passed over since the attempt concluded.
+    held: bool,
+}
+
+impl TraditionalRuns {
+    /// A running frame: the run goes on, or the next one starts and a run that never ended (an abort,
+    /// a pause and `Stop`) is forgotten, as the team runs again.
+    fn follow_clock(&mut self, seconds: u16) {
+        match self.runs.last_mut() {
+            Some(run) if seconds >= run.clock => {
+                run.clock = seconds;
+                run.ended = false;
+            }
+            last => {
+                if last.is_some_and(|run| !run.ended) {
+                    self.runs.pop();
+                }
+                self.runs.push(TraditionalRun {
+                    clock: seconds,
+                    ended: false,
+                    red_marked_before: self.red_marked,
+                });
+            }
+        }
+    }
+
+    /// The runs that went the distance and ended.
+    fn valid(&self) -> impl Iterator<Item = &TraditionalRun> {
+        self.runs
+            .iter()
+            .filter(|run| run.ended && time_is_valid(run.clock))
+    }
+}
+
+/// A run's end: a stopped frame straight from the running clock, in the stop shape or at the autostop.
+/// A clock that stood first, and the other shape, are a pause or an abort. Under `ClockToZero` the drop
+/// to 0:00 passes the all-zero board; a `Start`'s 0:00 after an abort does not.
+fn ends_a_run(shape: TraditionalStopShape, runs: &TraditionalRuns, state: &BoutState) -> bool {
+    let seconds = state.timer.total_seconds();
+    let in_shape = match shape {
+        TraditionalStopShape::ClockToZero => seconds == 0 && runs.passed_zero_board,
+        TraditionalStopShape::KeepsSeconds => time_is_valid(seconds),
+    };
+    runs.was_running
+        && !state.flags.main_timer_running
+        && (in_shape || seconds == TRADITIONAL_MAX_SECONDS)
+}
+
+/// What the traditional frames came to.
+struct TraditionalReading {
+    attempts: Vec<TulAttempt>,
+    /// The last attempt's winner is held (`TRADITIONAL_UNMARKED_CLEAR_HOLDS_WINNER`).
+    held: bool,
+    /// Runs of the last attempt that went the distance and ended.
+    runs_ended: u8,
+}
+
+/// A traditional attempt is one board, read as it stands. All zero at 0:00 is no result: the device passes
+/// through it after a stop (`05-trad` 196.011, 198.202, 250.602). A fresh board holds a result until a run
+/// starts on it, as a tul clear holds one until the next stage 1. A side out of time can be joined by the
+/// other, so a concluded board may still change (251.386 to 338.527).
+///
+/// Two runs whose clocks reached a valid time conclude on the votes once the second has ended: Red, then
+/// Blue, then the five judges (`traditional::stop_stopwatch`). Only the frames count, so either numbering
+/// of `round` reads alike. A run ends as `TRADITIONAL_STOP_SHAPE` says (`ends_a_run`); a run cut short in
+/// `TRADITIONAL_ABORT_SHAPE` is forgotten when the next run starts. A clear brings Red's cards back to 100
+/// at 0:00 and starts the runs over; one that cannot be seen holds the winner
+/// (`TRADITIONAL_UNMARKED_CLEAR_HOLDS_WINNER`).
+fn traditional_attempts<'a>(
+    states: impl Iterator<Item = &'a BoutState>,
+    shape: TraditionalStopShape,
+) -> TraditionalReading {
+    let empty = |cells: &[u8; JUDGE_COUNT]| *cells == [0; JUDGE_COUNT];
+    let fresh = |cells: &[u8; JUDGE_COUNT]| *cells == [TUL_START_TENTHS; JUDGE_COUNT];
+    let mut attempts: Vec<TulAttempt> = Vec::new();
+    let mut runs = TraditionalRuns::default();
+    for state in states {
+        let cards = cards_of(state);
+        let at_zero = state.timer == ClockTime::ZERO;
+        let running = state.flags.main_timer_running;
+        let concluded = attempts.last().is_some_and(|a| a.concluded);
+        let holds = concluded && fresh(&cards.red) && fresh(&cards.blue);
+        let zero_board = empty(&cards.red) && empty(&cards.blue);
+        if at_zero && (holds || zero_board) {
+            runs.held |= holds;
+            runs.passed_zero_board |= zero_board;
+            continue;
+        }
+        let both_on = !empty(&cards.red) && !empty(&cards.blue);
+        let next_board = concluded && if runs.by_votes { runs.held } else { both_on };
+        let last = attempts.last();
+        if !last.is_some_and(|a| a.number == state.round && !next_board) {
+            let last_number = last.map(|a| a.number);
+            drop_an_earlier_meeting(&mut attempts, last_number, state.round);
+            attempts.push(tul_attempt(state.round, Vec::new(), false));
+            runs = TraditionalRuns::default();
+        }
+        if at_zero && !running && fresh(&cards.red) && runs.red_marked {
+            runs.runs.clear();
+            runs.red_marked = false;
+        }
+        if running {
+            runs.follow_clock(state.timer.total_seconds());
+        } else if ends_a_run(shape, &runs, state) {
+            if let Some(run) = runs.runs.last_mut() {
+                run.ended = true;
+            }
+        }
+        runs.was_running = running;
+        runs.passed_zero_board = false;
+        runs.red_marked |= cards.red.iter().any(|&cell| cell < TUL_START_TENTHS);
+        runs.seen[0] |= !empty(&cards.red);
+        runs.seen[1] |= !empty(&cards.blue);
+        let out_of_time =
+            (runs.seen[0] && empty(&cards.red)) || (runs.seen[1] && empty(&cards.blue));
+        let last_ended = runs.runs.last().is_some_and(|run| run.ended);
+        runs.by_votes = !out_of_time && !running && last_ended && runs.valid().count() >= 2;
+        runs.held = false;
+        if let Some(attempt) = attempts.last_mut() {
+            *attempt = tul_attempt(state.round, vec![cards], out_of_time || runs.by_votes);
+        }
+    }
+    let unmarked = runs
+        .valid()
+        .last()
+        .is_some_and(|run| !run.red_marked_before);
+    TraditionalReading {
+        attempts,
+        held: runs.by_votes && unmarked && TRADITIONAL_UNMARKED_CLEAR_HOLDS_WINNER,
+        runs_ended: u8::try_from(runs.valid().count()).unwrap_or(u8::MAX),
+    }
+}
+
+/// A tul-like meeting from its snapshots; stage 2a's `derive` keeps returning `Undecided` for these modes.
+/// Sums are added from the cards of each stage. In traditional the board decides once both runs are done,
+/// or a side is out of time (`traditional_attempts`). Neither mode infers who ran: both sides are read
+/// from the frames. Frames of another mode, such as a power-on board between stages (`04-tul-2`
+/// 131.023), are passed over.
+pub fn derive_tul(setup: &BoutSetup, states: &[BoutState]) -> TulMeeting {
+    let on_board = states.iter().filter(|state| state.mode == setup.mode);
+    let mut prompts = Vec::new();
+    let mut winner_held = false;
+    let mut runs_ended = 0;
+    let attempts: Vec<TulAttempt> = match setup.mode {
+        Mode::Tul | Mode::TeamTul => staged_attempts(on_board)
+            .into_iter()
+            .map(|staged| {
+                let performances = staged.stages.into_iter().flatten().collect();
+                let concluded = staged.device_total.is_some();
+                let attempt = tul_attempt(staged.number, performances, concluded);
+                let comparable = setup.mode != Mode::TeamTul || TEAM_TUL_RESULT_CELLS_COMPARABLE;
+                if let Some(device) = staged.device_total.as_ref().filter(|_| comparable) {
+                    total_prompts(&attempt, device, &mut prompts);
+                }
+                attempt
+            })
+            .collect(),
+        Mode::TraditionalSparring => {
+            let reading = traditional_attempts(on_board, TRADITIONAL_STOP_SHAPE);
+            winner_held = reading.held;
+            runs_ended = reading.runs_ended;
+            reading.attempts
+        }
+        _ => Vec::new(),
+    };
+    let decided = if setup.mode == Mode::TraditionalSparring {
+        attempts
+            .last()
+            .filter(|a| a.concluded)
+            .and_then(|a| tul_attempt_result(&a.performances))
+    } else {
+        decisive_tul_attempt(&attempts).map(|(_, side)| side)
+    };
+    let another_tul_due = attempts.last().is_some_and(|a| a.concluded) && decided.is_none();
+    if let Some(winner) = decided.filter(|_| winner_held) {
+        prompts.push(Prompt::TraditionalWinnerHeld { winner });
+    }
+    let winner = decided.filter(|_| !winner_held);
+    TulMeeting {
+        attempts,
+        winner,
+        another_tul_due,
+        prompts,
+        runs_ended,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::engine::{Engine, Phase};
-    use crate::input::{Input, OperatorInput, Output, TkButton};
+    use crate::engine::{Awaiting, Engine, Phase};
+    use crate::input::{Input, JudgeButton, OperatorInput, Output, TkButton, TulButton};
     use crate::setup::{BoutSetup, RuleSet, ROUND_PRESETS, TEAM_ROUND_PRESETS};
     use crate::team::TEAM_EXTRA_BOUT_ROUND;
     use crate::test_support::{pt, rk, wn};
+    use crate::traditional;
     use crate::types::*;
 
     fn v(red: u8, draw: u8, blue: u8) -> Votes {
@@ -1604,5 +2095,847 @@ mod tests {
         assert_eq!(j.engine.fights().len(), 6);
         // The first action is a fight of the engine's list, and of no tally.
         assert_eq!(j.derived().fight_votes.len(), 5);
+    }
+
+    // ---- tul-like modes ----
+
+    fn tul_setup() -> BoutSetup {
+        BoutSetup::sparring(ROUND_PRESETS[0])
+            .with_mode(Mode::Tul)
+            .with_tuls(2)
+    }
+
+    fn board(seconds: u8, attempt: u8, red: [u8; 5], blue: [u8; 5]) -> BoutState {
+        let mut s = BoutState::blank(Mode::Tul);
+        s.timer = ClockTime {
+            minutes: 0,
+            seconds,
+        };
+        s.round = attempt;
+        s.red.points = red;
+        s.blue.points = blue;
+        s
+    }
+
+    #[test]
+    fn sums_take_judge_five_from_the_stages_not_from_the_total() {
+        let states = [
+            board(1, 1, [0; 5], [0; 5]), // stage start, zero for a moment
+            board(1, 1, [100; 5], [100; 5]),
+            board(1, 1, [90, 100, 100, 100, 80], [100; 5]),
+            board(2, 1, [0; 5], [0; 5]),
+            board(2, 1, [100; 5], [100; 5]),
+            board(2, 1, [100, 100, 100, 100, 70], [100, 100, 100, 100, 90]),
+            board(3, 1, [190, 200, 200, 200, 0], [200, 200, 200, 200, 0]),
+        ];
+        let m = derive_tul(&tul_setup(), &states);
+        let a = &m.attempts[0];
+        assert_eq!(a.sums[0], [190, 200, 200, 200, 150]);
+        assert_eq!(a.sums[1], [200, 200, 200, 200, 190]);
+        assert_eq!(
+            a.votes,
+            Votes {
+                red: 0,
+                draw: 3,
+                blue: 2
+            }
+        );
+        assert_eq!(m.winner, Some(Side::Blue));
+        assert!(m.prompts.is_empty());
+    }
+
+    #[test]
+    fn a_restarted_stage_counts_its_last_board_only() {
+        let states = [
+            board(1, 1, [100; 5], [100; 5]),
+            board(2, 1, [80; 5], [80; 5]),
+            board(2, 1, [0; 5], [0; 5]),
+            board(2, 1, [100; 5], [100; 5]),
+            board(3, 1, [100, 100, 100, 100, 0], [100, 100, 100, 100, 0]),
+        ];
+        assert_eq!(
+            derive_tul(&tul_setup(), &states).attempts[0].performances[1].red,
+            [100; 5]
+        );
+    }
+
+    #[test]
+    fn stage_two_and_the_result_join_the_open_attempt_whatever_the_round() {
+        // The engine's numbering: stage 2 shows round 2, and so does its result.
+        let states = [
+            board(1, 1, [100; 5], [94; 5]),
+            board(2, 2, [98; 5], [100; 5]),
+            board(3, 2, [198, 198, 198, 198, 0], [194, 194, 194, 194, 0]),
+        ];
+        let m = derive_tul(&tul_setup(), &states);
+        assert_eq!(m.attempts.len(), 1);
+        assert_eq!(m.attempts[0].number, 1);
+        assert_eq!(m.attempts[0].sums, [[198; 5], [194; 5]]);
+        assert_eq!(m.winner, Some(Side::Red));
+        assert!(m.prompts.is_empty(), "{:?}", m.prompts);
+    }
+
+    #[test]
+    fn stage_two_above_a_concluded_attempt_opens_the_next() {
+        // The engine's numbering after `Stop` in stage 1 with the votes tied: the next attempt is round
+        // 2, which a two-tul meeting shows as stage 2.
+        let tied = [100, 100, 100, 100, 0];
+        let states = [
+            board(1, 1, [100; 5], [100; 5]),
+            board(3, 1, tied, tied),
+            board(2, 2, [98; 5], [100; 5]),
+            board(3, 2, [98, 98, 98, 98, 0], tied),
+        ];
+        let m = derive_tul(&tul_setup(), &states);
+        let numbers: Vec<_> = m.attempts.iter().map(|a| a.number).collect();
+        assert_eq!(numbers, [1, 2]);
+        assert_eq!(m.attempts[1].sums, [[98; 5], [100; 5]]);
+        assert_eq!(m.winner, Some(Side::Blue));
+        assert!(!m.another_tul_due);
+        assert!(m.prompts.is_empty(), "{:?}", m.prompts);
+    }
+
+    #[test]
+    fn stage_two_not_above_a_concluded_attempt_opens_nothing() {
+        let tied = [100, 100, 100, 100, 0];
+        let states = [
+            board(1, 2, [100; 5], [100; 5]),
+            board(3, 2, tied, tied),
+            board(2, 2, [98; 5], [100; 5]),
+        ];
+        let m = derive_tul(&tul_setup(), &states);
+        assert_eq!(m.attempts.len(), 1);
+        assert!(m.another_tul_due);
+    }
+
+    #[test]
+    fn with_nothing_open_only_stage_one_opens_an_attempt() {
+        // No stage 1 to add to: no attempt, and no winner read from half a meeting.
+        let states = [
+            board(2, 1, [100; 5], [90; 5]),
+            board(3, 1, [100, 100, 100, 100, 0], [90, 90, 90, 90, 0]),
+        ];
+        let m = derive_tul(&tul_setup(), &states);
+        assert!(m.attempts.is_empty());
+        assert_eq!(m.winner, None);
+    }
+
+    #[test]
+    fn a_tie_break_in_the_engines_numbering_is_its_own_attempt() {
+        let states = [
+            board(1, 1, [100; 5], [100; 5]),
+            board(2, 2, [100; 5], [100; 5]),
+            board(3, 2, [200, 200, 200, 200, 0], [200, 200, 200, 200, 0]),
+            board(1, 3, [100; 5], [90; 5]),
+            board(3, 3, [100, 100, 100, 100, 0], [90, 90, 90, 90, 0]),
+        ];
+        let m = derive_tul(&tul_setup(), &states);
+        let numbers: Vec<_> = m.attempts.iter().map(|a| a.number).collect();
+        assert_eq!(numbers, [1, 3]);
+        assert_eq!(m.attempts[1].sums, [[100; 5], [90; 5]]);
+        assert_eq!(m.winner, Some(Side::Red));
+    }
+
+    #[test]
+    fn a_result_frame_of_another_round_does_not_change_a_concluded_attempt() {
+        let result = [100, 100, 100, 100, 0];
+        let states = [
+            board(1, 1, [100; 5], [100; 5]),
+            board(3, 1, result, result),
+            board(3, 2, [90, 90, 90, 90, 0], result),
+        ];
+        let m = derive_tul(&tul_setup(), &states);
+        assert_eq!(m.attempts.len(), 1);
+        assert!(m.prompts.is_empty(), "{:?}", m.prompts);
+    }
+
+    #[test]
+    fn tie_asks_for_another_tul_and_the_next_attempt_counts_alone() {
+        let tie = [
+            board(1, 1, [100; 5], [100; 5]),
+            board(3, 1, [100, 100, 100, 100, 0], [100, 100, 100, 100, 0]),
+        ];
+        let m = derive_tul(&tul_setup(), &tie);
+        assert!(m.another_tul_due);
+        assert_eq!(m.winner, None);
+        let mut more = tie.to_vec();
+        more.push(board(1, 2, [100; 5], [90, 90, 90, 100, 100]));
+        more.push(board(3, 2, [100, 100, 100, 100, 0], [90, 90, 90, 100, 0]));
+        let m = derive_tul(&tul_setup(), &more);
+        assert_eq!(m.winner, Some(Side::Red));
+        assert_eq!(m.attempts.len(), 2);
+    }
+
+    #[test]
+    fn the_first_decisive_tie_break_performance_wins() {
+        let states = [
+            board(1, 1, [100; 5], [100; 5]),
+            board(2, 1, [100; 5], [100; 5]),
+            board(3, 1, [200, 200, 200, 200, 0], [200, 200, 200, 200, 0]),
+            board(1, 2, [100; 5], [90; 5]),
+            board(2, 2, [80; 5], [100; 5]),
+            board(3, 2, [180, 180, 180, 180, 0], [190, 190, 190, 190, 0]),
+        ];
+        let at_stage_change = derive_tul(&tul_setup(), &states[..5]);
+        assert_eq!(at_stage_change.winner, Some(Side::Red));
+        let meeting = derive_tul(&tul_setup(), &states);
+        assert_eq!(meeting.winner, Some(Side::Red));
+        assert!(!meeting.another_tul_due);
+        assert!(meeting.prompts.is_empty());
+    }
+
+    #[test]
+    fn two_tied_extra_tuls_still_tie_when_their_sum_has_a_winner() {
+        let total = [200, 200, 200, 200, 0];
+        let states = [
+            board(1, 1, [100; 5], [100; 5]),
+            board(2, 1, [100; 5], [100; 5]),
+            board(3, 1, total, total),
+            board(1, 2, [100, 100, 95, 95, 100], [90, 90, 100, 100, 100]),
+            board(2, 2, [95, 95, 100, 100, 100], [100, 100, 90, 90, 100]),
+            board(3, 2, [195, 195, 195, 195, 0], [190, 190, 190, 190, 0]),
+        ];
+        let meeting = derive_tul(&tul_setup(), &states);
+        assert_eq!(meeting.winner, None);
+        assert!(meeting.another_tul_due);
+        assert!(meeting.prompts.is_empty());
+    }
+
+    #[test]
+    fn device_total_that_disagrees_is_reported_not_believed() {
+        let states = [
+            board(1, 1, [100; 5], [100; 5]),
+            board(3, 1, [98, 100, 100, 100, 0], [100, 100, 100, 100, 0]),
+        ];
+        let m = derive_tul(&tul_setup(), &states);
+        assert_eq!(m.attempts[0].sums[0][0], 100);
+        assert_eq!(
+            m.prompts,
+            [Prompt::TulTotalDiffersFromDevice {
+                side: Side::Red,
+                judge: JudgeId::new(1).unwrap(),
+                device: 98,
+                computed: 100,
+            }]
+        );
+    }
+
+    #[test]
+    fn a_power_on_frame_between_stages_does_not_split_the_attempt() {
+        let mut blank = BoutState::blank(Mode::Sparring);
+        blank.timer = ClockTime {
+            minutes: 2,
+            seconds: 0,
+        };
+        blank.round = 2;
+        let states = [
+            board(1, 1, [90; 5], [100; 5]),
+            blank,
+            board(2, 1, [100; 5], [100; 5]),
+            board(3, 1, [190, 190, 190, 190, 0], [200, 200, 200, 200, 0]),
+        ];
+        assert_eq!(
+            derive_tul(&tul_setup(), &states).attempts[0].sums[0],
+            [190; 5]
+        );
+    }
+
+    #[test]
+    fn traditional_out_of_time() {
+        let trad = BoutSetup::sparring(ROUND_PRESETS[0]).with_mode(Mode::TraditionalSparring);
+        let at = |red, blue| {
+            let mut s = board(75, 1, red, blue);
+            s.mode = Mode::TraditionalSparring;
+            s
+        };
+        assert_eq!(
+            derive_tul(&trad, &[at([100; 5], [100; 5]), at([0; 5], [100; 5])]).winner,
+            Some(Side::Blue)
+        );
+        // Blue zeroed with Red untouched on a fresh board: read from the frames (05-trad 101.831).
+        assert_eq!(
+            derive_tul(&trad, &[at([100; 5], [100; 5]), at([100; 5], [0; 5])]).winner,
+            Some(Side::Red)
+        );
+        let both = derive_tul(&trad, &[at([100; 5], [100; 5]), at([0; 5], [0; 5])]);
+        assert_eq!(both.winner, None);
+        assert!(both.another_tul_due);
+        assert_eq!(derive_tul(&trad, &[at([100; 5], [100; 5])]).winner, None);
+    }
+
+    #[test]
+    fn nothing_on_the_board_is_no_attempt() {
+        let m = derive_tul(&tul_setup(), &[]);
+        assert!(m.attempts.is_empty());
+        assert_eq!(m.winner, None);
+        assert!(!m.another_tul_due);
+        let m = derive_tul(&tul_setup(), &[board(0, 1, [0; 5], [0; 5])]);
+        assert!(m.attempts.is_empty());
+        // A result with nothing added up says nothing: the journal began there.
+        let m = derive_tul(
+            &tul_setup(),
+            &[board(3, 1, [100, 100, 100, 100, 0], [90, 90, 90, 90, 0])],
+        );
+        assert!(!m.another_tul_due);
+        assert_eq!(m.winner, None);
+        assert!(m.prompts.is_empty());
+    }
+
+    #[test]
+    fn a_sparring_setup_has_no_tul_meeting() {
+        let m = derive_tul(&one_round(), &[board(1, 1, [100; 5], [100; 5])]);
+        assert!(m.attempts.is_empty());
+    }
+
+    #[test]
+    fn an_open_attempt_is_not_concluded() {
+        let m = derive_tul(&tul_setup(), &[board(1, 1, [100; 5], [90; 5])]);
+        assert!(!m.attempts[0].concluded);
+        assert_eq!(m.winner, None);
+        assert!(!m.another_tul_due);
+        assert_eq!(m.attempts[0].votes.red, 5, "the live count");
+    }
+
+    #[test]
+    fn the_next_attempt_ends_the_wait_for_it() {
+        let states = [
+            board(1, 1, [100; 5], [100; 5]),
+            board(3, 1, [100, 100, 100, 100, 0], [100, 100, 100, 100, 0]),
+            board(0, 2, [0; 5], [0; 5]),
+        ];
+        assert!(
+            derive_tul(&tul_setup(), &states).another_tul_due,
+            "a clear still waits"
+        );
+        let mut more = states.to_vec();
+        more.push(board(1, 2, [100; 5], [100; 5]));
+        let m = derive_tul(&tul_setup(), &more);
+        assert!(!m.another_tul_due);
+        assert_eq!(m.attempts.len(), 2);
+        assert_eq!(m.attempts[1].number, 2);
+    }
+
+    #[test]
+    fn a_clear_keeps_the_winner_until_the_next_meeting() {
+        let won = [
+            board(1, 1, [100; 5], [90; 5]),
+            board(3, 1, [100, 100, 100, 100, 0], [90, 90, 90, 90, 0]),
+            board(0, 1, [0; 5], [0; 5]),
+        ];
+        assert_eq!(derive_tul(&tul_setup(), &won).winner, Some(Side::Red));
+        let mut next = won.to_vec();
+        next.push(board(1, 1, [100; 5], [100; 5]));
+        let m = derive_tul(&tul_setup(), &next);
+        assert_eq!(m.winner, None);
+        assert_eq!(m.attempts.len(), 1, "the board started a new meeting");
+    }
+
+    #[test]
+    fn an_attempt_number_going_back_is_a_new_meeting() {
+        let states = [
+            board(1, 1, [100; 5], [100; 5]),
+            board(3, 1, [100, 100, 100, 100, 0], [100, 100, 100, 100, 0]),
+            board(1, 2, [100; 5], [90; 5]),
+            board(3, 2, [100, 100, 100, 100, 0], [90, 90, 90, 90, 0]),
+            board(1, 1, [100; 5], [100; 5]),
+        ];
+        assert_eq!(derive_tul(&tul_setup(), &states).attempts.len(), 1);
+    }
+
+    #[test]
+    fn stage_one_again_forgets_the_second_stage_of_the_attempt() {
+        let states = [
+            board(1, 1, [100; 5], [100; 5]),
+            board(2, 1, [100; 5], [50; 5]),
+            board(0, 1, [0; 5], [0; 5]),
+            board(1, 1, [100; 5], [100; 5]),
+        ];
+        let m = derive_tul(&tul_setup(), &states);
+        assert_eq!(m.attempts.len(), 1);
+        assert_eq!(m.attempts[0].performances.len(), 1);
+    }
+
+    #[test]
+    fn team_tul_does_not_compare_cells_nobody_pressed() {
+        // 06-team 319.764: judges 4 and 5 read 98 in the result frame. Hardware item H11.
+        let setup = BoutSetup::sparring(ROUND_PRESETS[0]).with_mode(Mode::TeamTul);
+        let at = |seconds, red, blue| {
+            let mut s = board(seconds, 1, red, blue);
+            s.mode = Mode::TeamTul;
+            s
+        };
+        let states = [
+            at(1, [100, 94, 100, 100, 100], [100; 5]),
+            at(3, [100, 94, 100, 98, 98], [100, 100, 100, 98, 98]),
+        ];
+        let m = derive_tul(&setup, &states);
+        assert_eq!(m.attempts[0].sums[0], [100, 94, 100, 100, 100]);
+        assert_eq!(m.attempts[0].sums[1], [100; 5]);
+        assert!(m.attempts[0].concluded);
+        assert!(m.prompts.is_empty(), "{:?}", m.prompts);
+    }
+
+    fn trad_at(seconds: u8, attempt: u8, red: [u8; 5], blue: [u8; 5]) -> BoutState {
+        let mut s = board(seconds, attempt, red, blue);
+        s.mode = Mode::TraditionalSparring;
+        s
+    }
+
+    fn trad_setup() -> BoutSetup {
+        BoutSetup::sparring(ROUND_PRESETS[0]).with_mode(Mode::TraditionalSparring)
+    }
+
+    #[test]
+    fn a_zero_board_at_zero_seconds_says_nothing() {
+        // 05-trad 196.011, 198.202, 250.602: the device passes through it between boards.
+        let live = trad_at(30, 1, [100; 5], [100; 5]);
+        let zeros = trad_at(0, 1, [0; 5], [0; 5]);
+        let m = derive_tul(&trad_setup(), &[live.clone(), zeros.clone()]);
+        assert!(!m.another_tul_due);
+        assert_eq!(m.winner, None);
+
+        let zeroed = trad_at(0, 1, [100; 5], [0; 5]);
+        let m = derive_tul(&trad_setup(), &[live, zeros.clone(), zeroed.clone(), zeros]);
+        assert_eq!(m.winner, Some(Side::Red));
+        assert!(!m.another_tul_due);
+        assert!(m.attempts[0].concluded);
+    }
+
+    #[test]
+    fn a_decided_traditional_board_can_still_tie() {
+        // 05-trad 251.386 to 338.527: Blue's board went to zero, then Red's run ran out as well.
+        let states = [
+            trad_at(30, 1, [100; 5], [100; 5]),
+            trad_at(0, 1, [100; 5], [0; 5]),
+            trad_at(40, 1, [100; 5], [0; 5]),
+            trad_at(75, 1, [0; 5], [0; 5]),
+        ];
+        let m = derive_tul(&trad_setup(), &states);
+        assert_eq!(m.attempts.len(), 1);
+        assert_eq!(m.winner, None);
+        assert!(m.another_tul_due);
+    }
+
+    #[test]
+    fn a_fresh_board_holds_the_result_until_a_run_starts_on_it() {
+        // 05-trad 198.314 to 218.3.
+        let decided = [
+            trad_at(30, 1, [100; 5], [100; 5]),
+            trad_at(0, 1, [100; 5], [0; 5]),
+            trad_at(0, 1, [0; 5], [0; 5]),
+            trad_at(0, 1, [100; 5], [100; 5]),
+        ];
+        assert_eq!(derive_tul(&trad_setup(), &decided).winner, Some(Side::Red));
+        let mut next = decided.to_vec();
+        next.push(trad_at(1, 1, [100; 5], [100; 5]));
+        let m = derive_tul(&trad_setup(), &next);
+        assert_eq!(m.winner, None);
+        assert_eq!(m.attempts.len(), 1, "a new meeting on the same number");
+    }
+
+    #[test]
+    fn a_tied_traditional_attempt_counts_alone_after_it() {
+        let states = [
+            trad_at(30, 1, [100; 5], [100; 5]),
+            trad_at(75, 1, [0; 5], [100; 5]),
+            trad_at(75, 1, [0; 5], [0; 5]),
+            trad_at(0, 2, [100; 5], [100; 5]),
+            trad_at(30, 2, [100; 5], [100; 5]),
+            trad_at(75, 2, [100; 5], [0; 5]),
+        ];
+        let m = derive_tul(&trad_setup(), &states);
+        assert_eq!(m.attempts.len(), 2);
+        assert!(m.attempts[0].concluded);
+        assert_eq!(m.attempts[0].sums, [[0; 5]; 2]);
+        assert_eq!(m.attempts[1].votes.red, 5);
+        assert_eq!(m.winner, Some(Side::Red));
+    }
+
+    #[test]
+    fn a_traditional_board_with_cards_waits_for_the_operator() {
+        let states = [
+            trad_at(30, 1, [100; 5], [100; 5]),
+            trad_at(61, 1, [100; 5], [90; 5]),
+        ];
+        let m = derive_tul(&trad_setup(), &states);
+        assert_eq!(m.winner, None);
+        assert!(!m.another_tul_due);
+        assert!(!m.attempts[0].concluded);
+    }
+
+    #[test]
+    fn a_zero_side_never_seen_otherwise_is_no_loss() {
+        // 06-team 0.017 opens on 0:75, all zero.
+        let m = derive_tul(&trad_setup(), &[trad_at(75, 1, [0; 5], [0; 5])]);
+        assert!(!m.another_tul_due);
+        assert_eq!(m.winner, None);
+    }
+
+    #[test]
+    fn the_attempt_result_is_the_engines_comparison() {
+        let cards = |red, blue| TulCards { red, blue };
+        assert_eq!(tul_attempt_result(&[]), None);
+        assert_eq!(
+            tul_attempt_result(&[cards([100; 5], [90; 5]), cards([50; 5], [100; 5])]),
+            Some(Side::Blue)
+        );
+        assert_eq!(
+            tul_attempt_result(&[cards([100; 5], [100; 5])]),
+            decide_tul(&[100; 5], &[100; 5])
+        );
+    }
+
+    // ---- a traditional bout of two valid runs ----
+
+    impl Journal {
+        fn run_for(&mut self, seconds: u64) {
+            let out = self
+                .engine
+                .advance(Ticks(self.engine.now().0 + seconds * TICKS_PER_SECOND));
+            self.record(out);
+        }
+
+        /// A 0.5 deduction from `performer` on `judge`'s card.
+        fn deduct(&mut self, judge: u8, performer: Side) {
+            let out = self.engine.apply(Input::Judge {
+                judge: JudgeId::new(judge).unwrap(),
+                button: JudgeButton::Tul {
+                    performer,
+                    button: TulButton::B1,
+                },
+            });
+            self.record(out);
+        }
+
+        /// One team's run: `Start`, the deductions, `seconds` on the stopwatch, `Stop`.
+        fn perform(&mut self, seconds: u64, judges: &[u8], performer: Side) {
+            self.press(TkButton::Start);
+            judges.iter().for_each(|j| self.deduct(*j, performer));
+            self.run_for(seconds);
+            self.press(TkButton::Stop);
+        }
+
+        /// `derive_tul` over the engine's states says what the engine says.
+        fn assert_meeting_agrees(&self) -> TulMeeting {
+            let m = derive_tul(self.engine.setup(), &self.states);
+            assert_eq!(m.winner, self.engine.outcome().map(|o| o.winner));
+            assert_eq!(
+                m.another_tul_due,
+                self.engine.phase() == Phase::Awaiting(Awaiting::AnotherTul)
+            );
+            m
+        }
+    }
+
+    #[test]
+    fn two_valid_runs_are_decided_by_the_votes_on_the_engines_states() {
+        for (red_cards, blue_cards, winner) in [
+            (&[4][..], &[1, 2, 3][..], Side::Red),
+            (&[1, 2][..], &[][..], Side::Blue),
+        ] {
+            let mut j = Journal::new(trad_setup());
+            j.perform(65, red_cards, Side::Red);
+            // Red alone has run: nothing is decided.
+            let m = j.assert_meeting_agrees();
+            assert_eq!(m.winner, None);
+            assert!(!m.attempts[0].concluded);
+            j.perform(65, blue_cards, Side::Blue);
+            assert_eq!(j.engine.phase(), Phase::Finished);
+            assert_eq!(j.engine.state().timer, ClockTime::ZERO, "the stop shape");
+            let m = j.assert_meeting_agrees();
+            assert_eq!(m.winner, Some(winner));
+            assert!(m.prompts.is_empty(), "{:?}", m.prompts);
+            assert_eq!(m.attempts.len(), 1);
+            assert_eq!(m.attempts[0].votes, j.engine.state().votes);
+            // A new bout keeps the result until a run starts on the fresh board.
+            j.press(TkButton::Stop);
+            assert_eq!(derive_tul(&trad_setup(), &j.states).winner, Some(winner));
+            j.press(TkButton::Start);
+            j.run_for(1);
+            assert_eq!(derive_tul(&trad_setup(), &j.states).winner, None);
+        }
+    }
+
+    #[test]
+    fn a_pause_in_the_second_run_is_not_its_end_at_any_time() {
+        for seconds in [30, 60, 65, 74] {
+            let mut j = Journal::new(trad_setup());
+            j.perform(65, &[4], Side::Red);
+            j.press(TkButton::Start);
+            (1..=3).for_each(|judge| j.deduct(judge, Side::Blue));
+            j.run_for(seconds);
+            j.press(TkButton::Pause);
+            assert!(matches!(j.engine.phase(), Phase::Paused { .. }));
+            let m = j.assert_meeting_agrees();
+            assert_eq!(m.winner, None, "paused at {seconds}");
+            assert!(!m.attempts[0].concluded);
+            j.press(TkButton::Start);
+            j.run_for(65u64.saturating_sub(seconds));
+            j.press(TkButton::Stop);
+            assert_eq!(j.engine.phase(), Phase::Finished);
+            j.assert_meeting_agrees();
+        }
+    }
+
+    #[test]
+    fn a_tie_on_the_votes_of_two_valid_runs_asks_for_another_attempt() {
+        let mut j = Journal::new(trad_setup());
+        // 0-4-1, as in `champ-rachok`'s conformance test.
+        j.perform(65, &[1], Side::Red);
+        j.perform(65, &[], Side::Blue);
+        assert_eq!(j.engine.state().votes, v(0, 4, 1));
+        let m = j.assert_meeting_agrees();
+        assert!(m.another_tul_due);
+        assert!(m.attempts[0].concluded);
+        // The board for the next attempt still waits for it.
+        j.press(TkButton::Start);
+        assert_eq!(j.engine.phase(), Phase::Ready);
+        assert!(derive_tul(&trad_setup(), &j.states).another_tul_due);
+        // The redo decides alone.
+        j.perform(65, &[4], Side::Red);
+        j.perform(65, &[1, 2, 3], Side::Blue);
+        let m = j.assert_meeting_agrees();
+        assert_eq!(m.winner, Some(Side::Red));
+        assert_eq!(m.attempts.len(), 2);
+        assert_eq!(m.attempts[1].number, 2);
+    }
+
+    #[test]
+    fn a_clear_after_reds_run_starts_the_runs_over() {
+        // `Stop` in Ready clears back to Red's run (`traditional::clear`); Red performs again.
+        let mut j = Journal::new(trad_setup());
+        j.perform(65, &[1, 2, 3], Side::Red);
+        j.press(TkButton::Stop);
+        assert_eq!(j.engine.state().red.points, [100; 5]);
+        j.perform(65, &[4], Side::Red);
+        let m = j.assert_meeting_agrees();
+        assert_eq!(m.winner, None, "Red's second run is not Blue's");
+        assert!(!m.attempts[0].concluded);
+        j.perform(65, &[1, 2, 3], Side::Blue);
+        let m = j.assert_meeting_agrees();
+        assert_eq!(m.winner, Some(Side::Red));
+    }
+
+    #[test]
+    fn a_red_run_with_nothing_taken_holds_the_winner() {
+        // A clear after it would not be seen, so the second run may be Red's again.
+        let mut j = Journal::new(trad_setup());
+        j.perform(65, &[], Side::Red);
+        j.perform(65, &[1, 2, 3], Side::Blue);
+        assert_eq!(j.engine.outcome().map(|o| o.winner), Some(Side::Red));
+        let m = derive_tul(&trad_setup(), &j.states);
+        assert!(m.attempts[0].concluded);
+        assert_eq!(m.winner, None);
+        assert!(!m.another_tul_due);
+        assert_eq!(
+            m.prompts,
+            vec![Prompt::TraditionalWinnerHeld { winner: Side::Red }]
+        );
+    }
+
+    /// A traditional frame as the tracker reads it, with the device's live votes.
+    fn trad_frame(
+        seconds: u8,
+        attempt: u8,
+        running: bool,
+        red: [u8; 5],
+        blue: [u8; 5],
+    ) -> BoutState {
+        let mut s = trad_at(seconds, attempt, red, blue);
+        s.flags.main_timer_running = running;
+        s.votes = tul_votes(&red.map(u16::from), &blue.map(u16::from));
+        s
+    }
+
+    /// The cleared board the device shows before a run (05-trad 198.202): 0:00, 100 on every card,
+    /// votes 0-0-0.
+    fn trad_cleared(attempt: u8) -> BoutState {
+        trad_at(0, attempt, [100; 5], [100; 5])
+    }
+
+    /// A run as the frames of 05-trad show one, up to 1:05: `Start` shows 0:00, stopped, and an
+    /// untouched board with the idle votes until the first tick (22.526 to 23.677, 184.0), then the
+    /// clock counts from 0:01.
+    fn tracker_running(attempt: u8, cards: ([u8; 5], [u8; 5])) -> Vec<BoutState> {
+        let (red, blue) = cards;
+        let mut start = trad_frame(0, attempt, false, red, blue);
+        if red == [100; 5] && blue == [100; 5] {
+            start.votes = NO_VOTES;
+        }
+        let mut frames = vec![start];
+        frames.extend([1, 30, 65].map(|s| trad_frame(s, attempt, true, red, blue)));
+        frames
+    }
+
+    /// The same run ended by `Stop`: the clock back to 0:00 through an all-zero board, the cards
+    /// standing (196.011, 250.602). The board of a stop in time is `TRADITIONAL_STOP_SHAPE`'s
+    /// open question: 05-trad has only stops out of time.
+    fn tracker_run(attempt: u8, cards: ([u8; 5], [u8; 5])) -> Vec<BoutState> {
+        let mut frames = tracker_running(attempt, cards);
+        frames.push(trad_at(0, attempt, [0; 5], [0; 5]));
+        frames.push(trad_frame(0, attempt, false, cards.0, cards.1));
+        frames
+    }
+
+    #[test]
+    fn two_valid_runs_are_decided_by_the_votes_on_the_trackers_states() {
+        let red_down = [98, 98, 98, 100, 100];
+        let mut states = vec![trad_cleared(1)];
+        states.extend(tracker_run(1, (red_down, [100; 5])));
+        let m = derive_tul(&trad_setup(), &states);
+        assert_eq!(m.winner, None, "red alone has run");
+        assert!(!m.another_tul_due);
+        states.extend(tracker_run(1, (red_down, [100; 5])));
+        let m = derive_tul(&trad_setup(), &states);
+        assert_eq!(m.winner, Some(Side::Blue));
+        assert_eq!(m.attempts.len(), 1);
+        assert_eq!(m.attempts[0].votes, v(0, 2, 3));
+    }
+
+    #[test]
+    fn a_standing_clock_is_a_pause_on_the_trackers_states() {
+        let red_down = [98, 98, 98, 100, 100];
+        let mut states = vec![trad_cleared(1)];
+        states.extend(tracker_run(1, (red_down, [100; 5])));
+        states.extend(tracker_running(1, (red_down, [100; 5])));
+        states.push(trad_frame(65, 1, false, red_down, [100; 5]));
+        let m = derive_tul(&trad_setup(), &states);
+        assert_eq!(m.winner, None);
+        assert!(!m.attempts[0].concluded);
+        // The clock moves on and the stop ends the run.
+        states.push(trad_frame(66, 1, true, red_down, [100; 5]));
+        states.push(trad_at(0, 1, [0; 5], [0; 5]));
+        states.push(trad_frame(0, 1, false, red_down, [100; 5]));
+        assert_eq!(derive_tul(&trad_setup(), &states).winner, Some(Side::Blue));
+    }
+
+    #[test]
+    fn a_tie_on_the_votes_then_a_redo_on_the_trackers_states() {
+        let one_down = [98, 100, 100, 100, 100];
+        let mut states = vec![trad_cleared(1)];
+        states.extend(tracker_run(1, (one_down, [100; 5])));
+        states.extend(tracker_run(1, (one_down, [100; 5])));
+        let m = derive_tul(&trad_setup(), &states);
+        assert_eq!(m.attempts[0].votes, v(0, 4, 1));
+        assert_eq!(m.winner, None);
+        assert!(m.another_tul_due);
+        // The tracker numbers the next attempt 2, as the engine does.
+        states.push(trad_at(0, 1, [0; 5], [0; 5]));
+        states.push(trad_cleared(2));
+        assert!(derive_tul(&trad_setup(), &states).another_tul_due);
+        let red_down = [100, 100, 100, 98, 100];
+        states.extend(tracker_run(2, (red_down, [100; 5])));
+        let m = derive_tul(&trad_setup(), &states);
+        assert!(!m.another_tul_due, "the redo has begun");
+        states.extend(tracker_run(2, (red_down, [98, 98, 98, 100, 100])));
+        let m = derive_tul(&trad_setup(), &states);
+        assert_eq!(m.winner, Some(Side::Red));
+        assert_eq!(m.attempts.len(), 2);
+        assert_eq!(m.attempts[1].votes, v(3, 1, 1));
+    }
+
+    #[test]
+    fn an_unmarked_red_run_holds_the_winner_on_the_trackers_states() {
+        let mut states = vec![trad_cleared(1)];
+        states.extend(tracker_run(1, ([100; 5], [100; 5])));
+        states.extend(tracker_run(1, ([100; 5], [98; 5])));
+        let m = derive_tul(&trad_setup(), &states);
+        assert_eq!(m.winner, None);
+        assert_eq!(
+            m.prompts,
+            vec![Prompt::TraditionalWinnerHeld { winner: Side::Red }]
+        );
+    }
+
+    #[test]
+    fn an_abort_in_blues_run_after_a_minute_is_not_its_end() {
+        let mut j = Journal::new(trad_setup());
+        j.perform(65, &[4], Side::Red);
+        j.press(TkButton::Start);
+        (1..=3).for_each(|judge| j.deduct(judge, Side::Blue));
+        j.run_for(62);
+        j.press(TkButton::RoundAbort);
+        assert_eq!(j.engine.phase(), Phase::Ready);
+        let m = j.assert_meeting_agrees();
+        assert_eq!(m.winner, None);
+        assert!(!m.attempts[0].concluded);
+        assert_eq!(m.runs_ended, 1);
+        // Blue runs again and its stop decides.
+        j.perform(65, &[], Side::Blue);
+        assert_eq!(j.engine.phase(), Phase::Finished);
+        let m = j.assert_meeting_agrees();
+        assert_eq!(m.winner, Some(Side::Red));
+        assert_eq!(m.runs_ended, 2);
+    }
+
+    #[test]
+    fn an_abort_in_reds_run_after_a_minute_forgets_that_run() {
+        let mut j = Journal::new(trad_setup());
+        j.press(TkButton::Start);
+        j.deduct(4, Side::Red);
+        j.run_for(62);
+        j.press(TkButton::RoundAbort);
+        let m = j.assert_meeting_agrees();
+        assert_eq!(m.runs_ended, 0);
+        // Red again: one run, Blue has not run.
+        j.perform(65, &[], Side::Red);
+        let m = j.assert_meeting_agrees();
+        assert_eq!(m.winner, None, "Red's repeat is not Blue's run");
+        assert_eq!(m.runs_ended, 1);
+        j.perform(65, &[1, 2, 3], Side::Blue);
+        let m = j.assert_meeting_agrees();
+        assert_eq!(m.winner, Some(Side::Red));
+    }
+
+    /// Red's run, then Blue's, each stopped in `shape`, with Red down on judges 1 to 3.
+    fn two_runs_in(shape: TraditionalStopShape) -> Vec<BoutState> {
+        let red_down = [98, 98, 98, 100, 100];
+        let stopped = traditional::stopped_clock(shape, ClockTime::from_seconds(65));
+        let mut states = vec![trad_cleared(1)];
+        for _ in 0..2 {
+            states.extend(tracker_running(1, (red_down, [100; 5])));
+            if shape == TraditionalStopShape::ClockToZero {
+                states.push(trad_at(0, 1, [0; 5], [0; 5]));
+            }
+            let mut stop = trad_frame(0, 1, false, red_down, [100; 5]);
+            stop.timer = stopped;
+            states.push(stop);
+        }
+        states
+    }
+
+    #[test]
+    fn each_stop_shape_is_read_as_its_own_end_and_never_as_the_other() {
+        use crate::guesses::TraditionalStopShape::{ClockToZero, KeepsSeconds};
+        for shape in [ClockToZero, KeepsSeconds] {
+            let own = traditional_attempts(two_runs_in(shape).iter(), shape);
+            assert!(own.attempts[0].concluded, "{shape:?}");
+            assert_eq!(own.runs_ended, 2);
+            assert!(!own.held);
+            let other = traditional_attempts(two_runs_in(shape.other()).iter(), shape);
+            assert!(
+                !other.attempts[0].concluded,
+                "{shape:?} reads no end in the other"
+            );
+        }
+        assert_eq!(
+            derive_tul(&trad_setup(), &two_runs_in(TRADITIONAL_STOP_SHAPE)).winner,
+            Some(Side::Blue)
+        );
+    }
+
+    #[test]
+    fn a_start_right_after_an_abort_is_no_stop_on_the_trackers_states() {
+        // The tracker still reads the aborted clock running when the `Start` shows 0:00, stopped; no
+        // all-zero board comes between, so the run did not end.
+        let red_down = [98, 98, 98, 100, 100];
+        let mut states = vec![trad_cleared(1)];
+        states.extend([1, 30, 62].map(|s| trad_frame(s, 1, true, red_down, [100; 5])));
+        states.push(trad_frame(0, 1, false, red_down, [100; 5]));
+        states.extend(tracker_run(1, (red_down, [100; 5])));
+        let m = derive_tul(&trad_setup(), &states);
+        assert_eq!(m.runs_ended, 1, "Red's repeat alone");
+        assert_eq!(m.winner, None);
+        assert!(!m.attempts[0].concluded);
     }
 }

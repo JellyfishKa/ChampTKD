@@ -1,0 +1,377 @@
+import type { TFunction } from "i18next";
+import { useState } from "react";
+import { useTranslation } from "react-i18next";
+import type {
+  BoardView,
+  BoutMode,
+  BoutPanel as BoutData,
+  BoutPhase,
+  ClockTime,
+  MatCommand,
+  OperatorView,
+  Prompt,
+  PromptId,
+  PrimaryAction,
+  Side,
+  WinBy,
+} from "../lib/view";
+import { clockText } from "./Banner";
+import { Dialog } from "./Dialog";
+import { asksForWinner, PromptList, type Names } from "./PromptList";
+import { RuleTimers } from "./RuleTimers";
+import { useHotkeys } from "./useHotkeys";
+
+/** The operator screen's way to the mat: one command at a time, and the pause after a dialog. */
+export interface Commands {
+  /** Sends `cmd`; when the mat asks for a confirmation, it asks in plain words and sends `confirmed`. */
+  run: (cmd: MatCommand, confirmed?: MatCommand) => Promise<boolean | void>;
+  /** A command is on its way. */
+  busy: boolean;
+  /** False while a command is on its way or just after a dialog closed. */
+  ready: () => boolean;
+  /** Called when a dialog closes, so the second click of a double click lands nowhere. */
+  dialogClosed: () => void;
+}
+
+/** What the mat said about the last command of the bout's panel. */
+export interface Notice {
+  tone: "warning" | "error";
+  text: string;
+}
+
+/** Phases of a bout on the board before anything was played: it can be left without a word. */
+const NOT_STARTED: BoutPhase[] = ["selected", "staleBoard", "ready"];
+
+export function boutInProgress(bout: BoutData | null): boolean {
+  return !!bout && bout.onBoard && !NOT_STARTED.includes(bout.phase);
+}
+
+/** The service board's mode code, as `Mode::indicator` in champ-bout's types.rs. */
+const MODE_CODE: Record<BoutMode, string> = {
+  Sparring: "000",
+  Tul: "717",
+  TeamTul: "818",
+  TraditionalSparring: "919",
+  TeamSparring: "9 60",
+};
+
+const other = (side: Side): Side => (side === "Red" ? "Blue" : "Red");
+
+/** The two names of the board, by side; none on the waiting screen with no pair, or the leaders. */
+export function namesOf(board: BoardView): Names | null {
+  if (board.screen === "leaders") return null;
+  if (board.screen === "waiting") return board.next ? { Red: board.next.red.name, Blue: board.next.blue.name } : null;
+  return { Red: board.red.name, Blue: board.blue.name };
+}
+
+/** The ground of a winner the operator entered from a prompt. */
+function groundOf(prompt: Prompt, winner: Side, action: PrimaryAction): WinBy {
+  if ("DisqualifyNow" in prompt) {
+    const { side, warnings } = prompt.DisqualifyNow;
+    if (winner !== other(side)) return "Operator";
+    if (action.action === "confirmWinner" && action.winner === winner) return action.by;
+    return warnings >= 3 ? "Warnings" : "PenaltySum";
+  }
+  if ("TraditionalWinnerHeld" in prompt) return winner === prompt.TraditionalWinnerHeld.winner ? "Votes" : "Operator";
+  return "Operator";
+}
+
+/** The ground, with the votes when the board has them. */
+function methodOf(by: WinBy, winner: Side, board: BoardView | null, t: TFunction): string {
+  const method = t(`operator.bout.method.${by}`);
+  const votes = board && "votes" in board ? board.votes : null;
+  if ((by === "Votes" || by === "ExtraRound") && votes) {
+    const [mine, theirs] = winner === "Red" ? [votes.red, votes.blue] : [votes.blue, votes.red];
+    return t("operator.bout.method.withScore", { method, winner: mine, loser: theirs });
+  }
+  return method;
+}
+
+function parseClock(text: string): ClockTime | null {
+  const m = /^\s*(\d{1,2}):([0-5]\d)\s*$/.exec(text);
+  return m ? { minutes: Number(m[1]), seconds: Number(m[2]) } : null;
+}
+
+interface Main {
+  label: string;
+  sub: string;
+  command: MatCommand | null;
+  confirmed?: MatCommand;
+}
+
+function mainOf(
+  view: OperatorView,
+  names: Names | null,
+  choice: { prompt: Prompt; winner: Side } | null,
+  choosing: Prompt | null,
+  t: TFunction,
+): Main {
+  const bout = view.bout;
+  const action = view.primaryAction;
+  const board = bout?.board ?? null;
+  const name = (side: Side) => names?.[side] ?? t(`operator.bout.timers.${side}`);
+  if (choice) {
+    const by = groundOf(choice.prompt, choice.winner, action);
+    const how = "DisqualifyNow" in choice.prompt ? t("operator.bout.primary.byChair") : t("operator.bout.primary.byHand");
+    return {
+      label: t("operator.bout.primary.confirm"),
+      sub: t("operator.bout.primary.confirmSub", { name: name(choice.winner), method: how }),
+      command: { ConfirmResult: { winner: choice.winner, by } },
+    };
+  }
+  switch (action.action) {
+    case "confirmWinner":
+      return {
+        label: t("operator.bout.primary.confirm"),
+        sub: t("operator.bout.primary.confirmSub", {
+          name: action.name,
+          method: methodOf(action.by, action.winner, board, t),
+        }),
+        command: { ConfirmResult: { winner: action.winner, by: action.by } },
+      };
+    case "showOnBoard":
+      return {
+        label: t("operator.bout.primary.showOnBoard"),
+        sub: names
+          ? t("operator.bout.primary.showOnBoardSub", { number: bout?.number ?? "", red: names.Red, blue: names.Blue })
+          : t("operator.bout.primary.showOnBoardNumber", { number: bout?.number ?? "" }),
+        command: "ShowOnBoard",
+      };
+    case "nextBout": {
+      const division = view.divisions.find((d) => d.id === action.division)?.label ?? "";
+      return {
+        label: t("operator.bout.primary.nextBout"),
+        sub: t("operator.bout.primary.nextBoutSub", { division }),
+        command: { SelectBout: { division: action.division, key: action.key, confirmed: false } },
+        confirmed: { SelectBout: { division: action.division, key: action.key, confirmed: true } },
+      };
+    }
+    case "setUpBox": {
+      const parts = [t(`operator.bout.mode.${action.mode}`), MODE_CODE[action.mode]];
+      if (action.time) parts.push(t("operator.bout.primary.roundTime", { time: action.time }));
+      return {
+        label: t("operator.bout.primary.setUpBox", { what: parts.join(", ") }),
+        sub: t("operator.bout.primary.setUpBoxSub"),
+        command: null,
+      };
+    }
+    case "none":
+      break;
+  }
+  if (choosing) {
+    return {
+      label: t("operator.bout.primary.confirm"),
+      sub: "DisqualifyNow" in choosing ? t("operator.bout.primary.chairSub") : t("operator.bout.primary.pickSub"),
+      command: null,
+    };
+  }
+  if (view.banner === "LinkLost") {
+    return { label: t("operator.bout.primary.waitLink"), sub: t("operator.bout.primary.waitLinkSub"), command: null };
+  }
+  if (!bout) return { label: t("operator.bout.primary.noBout"), sub: t("operator.bout.primary.noBoutSub"), command: null };
+  const phase = bout.phase;
+  const sub = ["selected", "staleBoard", "ready", "ended"].includes(phase)
+    ? t(`operator.bout.phase.${phase}Sub`)
+    : t("operator.bout.phase.later");
+  return { label: t(`operator.bout.phase.${phase}`), sub, command: null };
+}
+
+/** The time the referee calls, initialized from the last journal entry. */
+function TimeDialog({ from, onSet, onClose }: { from: ClockTime; onSet: (time: ClockTime) => void; onClose: () => void }) {
+  const { t } = useTranslation();
+  const [text, setText] = useState(clockText(from));
+  const [bad, setBad] = useState(false);
+  const submit = () => {
+    const time = parseClock(text);
+    if (!time) {
+      setBad(true);
+      return;
+    }
+    onSet(time);
+  };
+  return (
+    <Dialog
+      title={t("operator.bout.time.title")}
+      onClose={onClose}
+      focusInput
+      actions={[
+        { label: t("operator.bout.time.cancel"), onClick: onClose, hotkey: "Esc" },
+        { label: t("operator.bout.time.ok"), onClick: submit, tone: "main", hotkey: "Enter" },
+      ]}
+    >
+      <form
+        className="op-time"
+        onSubmit={(e) => {
+          e.preventDefault();
+          submit();
+        }}
+      >
+        <div>{t("operator.bout.time.text", { from: clockText(from) })}</div>
+        <div className="op-time-row">
+          <label className="op-time-label">
+            {t("operator.bout.time.field")}
+            <input
+              className="op-time-field"
+              type="text"
+              inputMode="numeric"
+              value={text}
+              onChange={(e) => {
+                setText(e.target.value);
+                setBad(false);
+              }}
+            />
+          </label>
+          <div className="op-time-help">{t("operator.bout.time.help")}</div>
+        </div>
+        {bad && (
+          <div className="op-time-bad" role="alert">
+            {t("operator.bout.time.bad")}
+          </div>
+        )}
+      </form>
+    </Dialog>
+  );
+}
+
+/**
+ * The right column under the small board: the officials' timers, the prompts and hints, the one
+ * large main button (Enter), and the undo (Ctrl+Z, always asked first). A prompt never hides the
+ * main button: it sits above it, and the operator decides.
+ */
+export function BoutPanel({ view, commands, notice }: { view: OperatorView; commands: Commands; notice: Notice | null }) {
+  const { t } = useTranslation();
+  const { run, busy, ready, dialogClosed } = commands;
+  const [chosen, setChosen] = useState<{ prompt: PromptId; winner: Side } | null>(null);
+  const [askUndo, setAskUndo] = useState(false);
+  /** The time hint whose dialog the operator closed; the hint's button opens it again. */
+  const [timeClosedFor, setTimeClosedFor] = useState<string | null>(null);
+
+  const bout = view.bout;
+  const names = bout ? namesOf(bout.board) : null;
+  const choosing = view.prompts.find((p) => asksForWinner(p.prompt)) ?? null;
+  // A choice holds while its prompt is shown.
+  const chosenPrompt = chosen ? view.prompts.find((p) => p.id === chosen.prompt) : undefined;
+  const choice = chosen && chosenPrompt ? { prompt: chosenPrompt.prompt, winner: chosen.winner } : null;
+  const main = mainOf(view, names, choice, choosing?.prompt ?? null, t);
+  const action = view.primaryAction;
+  const storedAs = !choice && action.action === "confirmWinner" ? action.storedAs : null;
+
+  const timeHint = view.hints.find((h) => typeof h === "object" && "SetTheTime" in h);
+  const timeFrom = timeHint && typeof timeHint === "object" && "SetTheTime" in timeHint ? timeHint.SetTheTime.from : null;
+  const timeKey = timeFrom ? JSON.stringify([bout?.division, bout?.key, timeFrom]) : null;
+  if (timeClosedFor !== null && timeClosedFor !== timeKey) setTimeClosedFor(null);
+  const timeOpen = timeKey !== null && timeClosedFor !== timeKey;
+  const inProgress = boutInProgress(bout);
+
+  const act = () => {
+    if (main.command && ready()) void run(main.command, main.confirmed);
+  };
+  const askToUndo = () => {
+    if (view.canUndo && ready()) setAskUndo(true);
+  };
+  // Enter on the page triggers the primary action; focused controls keep native activation.
+  useHotkeys({ Enter: act, "Ctrl+Z": askToUndo });
+
+  const closeUndo = () => {
+    dialogClosed();
+    setAskUndo(false);
+  };
+  const closeTime = () => {
+    dialogClosed();
+    setTimeClosedFor(timeKey);
+  };
+  const undoWords = inProgress ? "undoBoard" : bout?.onBoard ? "undoUnplayed" : "undoLast";
+
+  return (
+    <div className="op-actions" data-testid="bout-actions">
+      {bout?.onBoard && (
+        <RuleTimers
+          timers={view.ruleTimers}
+          disabled={busy}
+          onStart={(kind, side) => {
+            if (ready()) void run({ RuleTimer: { kind, side } });
+          }}
+        />
+      )}
+
+      <div className="op-actions-fill">
+        <PromptList
+          prompts={view.prompts}
+          hints={view.hints}
+          names={names}
+          chosen={choice ? chosen : null}
+          busy={busy}
+          onChoose={(prompt, winner) => setChosen({ prompt, winner })}
+          onDismiss={(id) => {
+            if (ready()) void run({ DismissPrompt: id });
+          }}
+          onSetTime={() => setTimeClosedFor(null)}
+        />
+      </div>
+
+      {notice && (
+        <div className={`op-notice op-notice-${notice.tone}`} role="alert" data-tone={notice.tone} data-testid="bout-notice">
+          {notice.text}
+        </div>
+      )}
+
+      <button
+        type="button"
+        className={`op-main${main.command ? "" : " op-main-off"}`}
+        data-testid="primary-action"
+        disabled={busy || !main.command}
+        onClick={act}
+      >
+        <span className="op-main-words">
+          <span className="op-main-label">{main.label}</span>
+          <span className="op-main-sub">{main.sub}</span>
+        </span>
+        {main.command && <span className="op-key op-key-on">Enter</span>}
+      </button>
+      {storedAs && (
+        <div className="op-stored-as" data-testid="stored-as">
+          {t("operator.bout.primary.storedAs", { method: t(`operator.bout.method.${storedAs}`) })}
+        </div>
+      )}
+
+      <div className="op-actions-row">
+        <button type="button" className="op-button op-undo" disabled={busy || !view.canUndo} onClick={askToUndo}>
+          {t("operator.bout.undo")}
+          <span className="op-key">Ctrl+Z</span>
+        </button>
+      </div>
+
+      {askUndo && (
+        <Dialog
+          title={t(`operator.bout.${undoWords}.title`, { number: bout?.number ?? "" })}
+          onClose={closeUndo}
+          actions={[
+            { label: t(`operator.bout.${undoWords}.keep`), onClick: closeUndo, tone: "main", hotkey: "Esc" },
+            {
+              label: t(`operator.bout.${undoWords}.undo`),
+              tone: "danger",
+              onClick: () => {
+                closeUndo();
+                void run({ UndoResult: { confirmed: true } });
+              },
+            },
+          ]}
+        >
+          {t(`operator.bout.${undoWords}.text`, { number: bout?.number ?? "" })}
+        </Dialog>
+      )}
+
+      {timeOpen && timeFrom && (
+        <TimeDialog
+          key={timeKey}
+          from={timeFrom}
+          onClose={closeTime}
+          onSet={(time) => {
+            closeTime();
+            void run({ SetTime: time });
+          }}
+        />
+      )}
+    </div>
+  );
+}

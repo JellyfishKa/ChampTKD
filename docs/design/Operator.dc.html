@@ -1,0 +1,829 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<title>Экран оператора ковра</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+<style>
+body{margin:0}
+button,input,select{font:inherit;color:inherit}
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:8px;box-sizing:border-box;min-height:40px;padding:0 14px;border:none;border-radius:8px;background:#ECECE7;color:#16181D;font-weight:500;font-size:14px;cursor:pointer;white-space:nowrap;text-decoration:none}
+.btn:hover{background:#DFDFD8}
+.btn:disabled{color:#8A8E96;cursor:default}
+.btn:disabled:hover{background:#ECECE7}
+.main{min-height:44px;padding:0 22px;background:#1F5FBF;color:#FFFFFF;font-weight:600;font-size:15px}
+.main:hover{background:#184E9E}
+.danger{background:#B3261E;color:#FFFFFF;font-weight:600}
+.danger:hover{background:#951F18}
+.seg{min-height:38px;padding:0 11px;border:1px solid #C9C9C2;border-radius:8px;background:#FFFFFF;font-size:13px;font-weight:500;cursor:pointer;white-space:nowrap}
+.segOn{background:#1F5FBF;border-color:#1F5FBF;color:#FFFFFF;font-weight:600}
+.row{display:block;width:100%;text-align:left;padding:8px 10px;border:none;border-radius:6px;background:transparent;font-size:14px;line-height:1.3;cursor:pointer}
+.row:hover{background:#F1F1EC}
+.rowOn{background:#DCE6F7}
+.rowOn:hover{background:#DCE6F7}
+.key{display:inline-block;padding:1px 6px;border:1px solid #C9C9C2;border-radius:4px;background:#FFFFFF;color:#33373F;font-size:12px;font-weight:600;line-height:18px}
+.keyOn{border-color:rgba(255,255,255,0.45);background:rgba(255,255,255,0.16);color:#FFFFFF}
+.pair{display:flex;flex-direction:column;gap:3px;width:100%;box-sizing:border-box;padding:3px;border:2px solid transparent;border-radius:8px;background:transparent;text-align:left;cursor:default}
+.pReady{border-color:#C9C9C2;cursor:pointer}
+.pReady:hover{border-color:#1F5FBF}
+.pSel{border-color:#1F5FBF;background:#EEF3FB;cursor:pointer}
+.pRun{border-color:#1B6B35;background:#E4F3E8}
+.pPlayed{cursor:pointer}
+.pPlayed:hover{border-color:#B9C7DE}
+.plab{font-size:11px;font-weight:600;color:#555A64;height:14px;line-height:14px;padding-left:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.cell{display:flex;align-items:center;gap:6px;height:38px;padding:0 8px;border-radius:6px;background:#ECECE7;border-left:5px solid transparent;box-sizing:border-box;min-width:0}
+.num{width:14px;flex-shrink:0;font-size:12px;color:#555A64;text-align:right}
+.nm{display:flex;flex-direction:column;min-width:0;line-height:1.2}
+.nm1{font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.nm2{font-size:11px;color:#555A64;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.big{display:flex;align-items:center;gap:12px;width:100%;min-height:68px;padding:0 16px;box-sizing:border-box;border:none;border-radius:10px;background:#1F5FBF;color:#FFFFFF;text-align:left;cursor:pointer}
+.big:hover{background:#184E9E}
+.bigOff{background:#E4E4DE;color:#555A64;cursor:default}
+.bigOff:hover{background:#E4E4DE}
+.tmr{display:flex;justify-content:space-between;align-items:center;width:100%;min-height:32px;padding:0 10px;box-sizing:border-box;border:1px solid #D6D6CF;border-radius:6px;background:#FFFFFF;font-size:13px;cursor:pointer}
+.tmr:hover{border-color:#1F5FBF}
+.tmrOn{background:#FFF1D6;border-color:#D9B36A;color:#7A4E00;font-weight:600}
+.choice{min-height:40px;padding:0 14px;border:1px solid #C9C9C2;border-radius:8px;background:#FFFFFF;font-size:14px;font-weight:500;cursor:pointer;flex:1 1 0;min-width:0}
+.choiceOn{background:#1F5FBF;border-color:#1F5FBF;color:#FFFFFF;font-weight:600}
+.field{box-sizing:border-box;height:56px;width:130px;padding:0 12px;border:1px solid #B8B8B0;border-radius:8px;background:#FFFFFF;font-size:30px;font-weight:600;text-align:center}
+.lab{display:flex;flex-direction:column;gap:4px;font-size:13px;color:#33373F}
+.fl{display:grid;grid-template-columns:44px minmax(0,1fr) minmax(0,1fr) minmax(0,1.3fr);gap:8px;align-items:center;padding:6px 8px;border-bottom:1px solid #ECECE7;font-size:13px}
+@keyframes stripIn{0%{transform:translateY(-14px);opacity:0}100%{transform:translateY(0);opacity:1}}
+@media (prefers-reduced-motion: reduce){*{animation:none !important}}
+</style>
+</helmet>
+<div style="width: 1280px; height: 720px; box-sizing: border-box; padding: 12px; background: #ECECE7; color: #16181D; font-family: Inter, Arial, sans-serif; display: flex; flex-direction: column; gap: 8px; position: relative; overflow: hidden">
+
+  <div style="display: flex; align-items: center; gap: 6px; min-height: 44px">
+    <div style="flex-grow: 1; min-width: 0">
+      <span style="font-size: 19px; font-weight: 600">До Янг № 1</span>
+      <span style="font-size: 13px; color: #555A64; margin-left: 10px">Кубок города, 14 ноября</span>
+    </div>
+    <span style="font-size: 12px; color: #555A64; margin-right: 2px">Показать:</span>
+    <sc-for list="{{modes}}" as="m" hint-placeholder-count="8">
+      <button type="button" class="seg {{m.cls}}" onClick="{{m.pick}}">{{m.label}}</button>
+    </sc-for>
+  </div>
+
+  <sc-if value="{{hasBanner}}" hint-placeholder-val="{{ false }}">
+    <div style="display: flex; align-items: center; gap: 16px; min-height: 66px; padding: 8px 12px 8px 18px; box-sizing: border-box; border-radius: 10px; background: {{bannerBg}}; color: {{bannerFg}}; border-left: 8px solid {{bannerEdge}}">
+      <div style="flex-grow: 1; min-width: 0">
+        <div style="font-size: 19px; font-weight: 700">{{bannerTitle}}</div>
+        <div style="font-size: 14px; line-height: 1.4; margin-top: 3px; color: #33373F">{{bannerText}}</div>
+      </div>
+      <sc-if value="{{bannerBtn}}" hint-placeholder-val="{{ true }}">
+        <button type="button" class="btn" style="background: #FFFFFF" onClick="{{bannerAct}}">{{bannerBtn}}</button>
+      </sc-if>
+    </div>
+  </sc-if>
+
+  <div style="flex-grow: 1; min-height: 0; display: flex; gap: 8px">
+
+    <div style="width: 262px; flex-shrink: 0; background: #FFFFFF; border-radius: 10px; padding: 10px; box-sizing: border-box; display: flex; flex-direction: column; gap: 4px; min-height: 0">
+      <div style="font-size: 15px; font-weight: 600; padding: 2px 10px 4px">Категории ковра</div>
+      <div style="flex-grow: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 2px">
+        <sc-for list="{{cats}}" as="c" hint-placeholder-count="5">
+          <button type="button" class="row {{c.cls}}" onClick="{{c.pick}}">
+            <span style="display: block; font-weight: 600">{{c.name}}</span>
+            <span style="display: flex; align-items: center; gap: 6px; margin-top: 2px; font-size: 13px; color: {{c.color}}">
+              <sc-if value="{{c.isNew}}" hint-placeholder-val="{{ false }}"><span style="padding: 0 6px; border-radius: 4px; background: #FFF1D6; color: #7A4E00; font-size: 12px; font-weight: 700">Новая</span></sc-if>
+              <span>{{c.status}}</span>
+            </span>
+          </button>
+        </sc-for>
+      </div>
+      <button type="button" class="btn" onClick="{{openCat}}">Открыть сетку <span class="key">F4</span></button>
+      <button type="button" class="btn" onClick="{{printBracket}}">Печать сетки</button>
+      <a class="btn" href="CallSheet.dc.html">Лист вызова пар</a>
+    </div>
+
+    <div style="flex-grow: 1; min-width: 0; background: #FFFFFF; border-radius: 10px; padding: 12px; box-sizing: border-box; display: flex; flex-direction: column; gap: 8px; min-height: 0">
+      <div style="display: flex; align-items: baseline; gap: 10px">
+        <div style="font-size: 17px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis">{{catTitle}}</div>
+        <div style="font-size: 13px; color: #555A64; white-space: nowrap">{{catSub}}</div>
+      </div>
+      <div style="font-size: 12px; color: #555A64; margin-top: -4px">{{bracketHint}}</div>
+      <div style="flex-grow: 1; min-height: 0; display: grid; grid-template-columns: {{gridCols}}; gap: 10px">
+        <sc-for list="{{cols}}" as="col" hint-placeholder-count="3">
+          <div style="display: flex; flex-direction: column; min-height: 0">
+            <div style="font-size: 12px; font-weight: 600; color: #555A64; height: 20px">{{col.title}}</div>
+            <div style="flex-grow: 1; display: flex; flex-direction: column; justify-content: space-around">
+              <sc-for list="{{col.pairs}}" as="p" hint-placeholder-count="2">
+                <button type="button" class="pair {{p.cls}}" aria-label="{{p.aria}}" disabled="{{p.off}}" onClick="{{p.pick}}">
+                  <span class="plab" style="color: {{p.labColor}}">{{p.label}}</span>
+                  <sc-for list="{{p.cells}}" as="x" hint-placeholder-count="2">
+                    <span class="cell" style="border-left-color: {{x.side}}; color: {{x.color}}">
+                      <span class="num">{{x.num}}</span>
+                      <span class="nm"><span class="nm1" style="font-weight: {{x.weight}}">{{x.name}}</span><span class="nm2">{{x.region}}</span></span>
+                    </span>
+                  </sc-for>
+                </button>
+              </sc-for>
+            </div>
+          </div>
+        </sc-for>
+        <div style="display: flex; flex-direction: column; min-height: 0">
+          <div style="font-size: 12px; font-weight: 600; color: #555A64; height: 20px">Места</div>
+          <div style="flex-grow: 1; display: flex; flex-direction: column; justify-content: center; gap: 8px">
+            <sc-for list="{{places}}" as="pl" hint-placeholder-count="4">
+              <div class="cell" style="background: #F6F6F2; border-left-color: transparent; gap: 8px">
+                <span style="width: 30px; flex-shrink: 0; font-size: 16px; font-weight: 700; color: #16181D">{{pl.mark}}</span>
+                <span class="nm"><span class="nm1" style="font-weight: 600; color: {{pl.color}}">{{pl.name}}</span><span class="nm2">{{pl.region}}</span></span>
+              </div>
+            </sc-for>
+          </div>
+        </div>
+      </div>
+      <sc-if value="{{isTeamView}}" hint-placeholder-val="{{ false }}">
+        <div style="flex-shrink: 0; border-top: 1px solid #D6D6CF; padding-top: 8px">
+          <div style="display: flex; align-items: center; gap: 12px; margin-bottom: 4px">
+            <div style="font-size: 15px; font-weight: 600; flex-grow: 1">{{teamTitle}}</div>
+            <div style="display: flex; align-items: center; gap: 8px; font-size: 15px; font-weight: 700">
+              <span style="padding: 2px 10px; border-radius: 6px; background: #E00000; color: #FFFFFF">{{tallyRed}}</span>
+              <span>:</span>
+              <span style="padding: 2px 10px; border-radius: 6px; background: #0000E6; color: #FFFFFF">{{tallyBlue}}</span>
+            </div>
+          </div>
+          <div class="fl" style="font-size: 12px; font-weight: 600; color: #555A64"><span>Бой</span><span>Красный, {{teamRed}}</span><span>Синий, {{teamBlue}}</span><span>Итог</span></div>
+          <sc-for list="{{fights}}" as="f" hint-placeholder-count="5">
+            <div class="fl" style="background: {{f.bg}}; border-radius: 6px"><span style="font-weight: 600">{{f.n}}</span><span style="font-weight: {{f.rw}}">{{f.red}}</span><span style="font-weight: {{f.bw}}">{{f.blue}}</span><span style="color: {{f.color}}">{{f.res}}</span></div>
+          </sc-for>
+        </div>
+      </sc-if>
+    </div>
+
+    <div style="width: 380px; flex-shrink: 0; background: #FFFFFF; border-radius: 10px; padding: 12px; box-sizing: border-box; display: flex; flex-direction: column; gap: 8px; min-height: 0">
+      <button type="button" title="Показать другие состояния прибора" onClick="{{cycleDevice}}" style="display: flex; align-items: center; gap: 10px; width: 100%; min-height: 40px; padding: 6px 10px; box-sizing: border-box; border: none; border-radius: 8px; background: {{devBg}}; color: {{devFg}}; font-size: 14px; font-weight: 600; text-align: left; line-height: 1.3; cursor: pointer">
+        <span style="width: 12px; height: 12px; flex-shrink: 0; border-radius: 6px; background: {{devDot}}"></span>
+        <span>{{devText}}</span>
+      </button>
+
+      <div style="position: relative; flex-shrink: 0; background: #000000; color: #FFFFFF; border-radius: 10px; padding: 8px; display: flex; flex-direction: column; gap: 5px; font-weight: 700; overflow: hidden">
+        <div style="display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); font-size: 11px; color: #C2C5CC; text-align: center; background: #1E2026; border-radius: 6px; padding: 3px 0">
+          <span>До Янг № 1</span><span>{{bRound}}</span><span>{{bBout}}</span>
+        </div>
+        <div style="display: grid; grid-template-columns: minmax(0, 1fr) 104px minmax(0, 1fr); align-items: center; text-align: center">
+          <div style="min-width: 0"><div style="font-size: 15px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis">{{bRedName}}</div><div style="font-size: 11px; color: #C2C5CC; margin-top: 2px">{{bRedReg}}</div></div>
+          <div><div style="font-size: 10px; color: #32C864">{{bPhase}}</div><div style="font-size: {{bClockSize}}; line-height: 1.15; font-variant-numeric: tabular-nums; color: {{bClockColor}}">{{bClock}}</div></div>
+          <div style="min-width: 0"><div style="font-size: 15px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis">{{bBlueName}}</div><div style="font-size: 11px; color: #C2C5CC; margin-top: 2px">{{bBlueReg}}</div></div>
+        </div>
+        <sc-if value="{{bTul}}" hint-placeholder-val="{{ false }}">
+          <div style="text-align: center; font-size: 20px; line-height: 1.1">{{bTul}}</div>
+        </sc-if>
+        <div style="display: grid; grid-template-columns: minmax(0, 1fr) 40px minmax(0, 1fr); gap: 5px">
+          <div style="background: #E00000; border-radius: 6px; overflow: hidden">
+            <sc-for list="{{bRows}}" as="r" hint-placeholder-count="4"><div style="height: 20px; line-height: 20px; text-align: center; font-size: 17px; font-variant-numeric: tabular-nums">{{r.red}}</div></sc-for>
+          </div>
+          <div>
+            <sc-for list="{{bRows}}" as="r" hint-placeholder-count="4"><div style="height: 20px; line-height: 20px; text-align: center; font-size: 13px; color: #9A9DA5">{{r.mark}}</div></sc-for>
+          </div>
+          <div style="background: #0000E6; border-radius: 6px; overflow: hidden">
+            <sc-for list="{{bRows}}" as="r" hint-placeholder-count="4"><div style="height: 20px; line-height: 20px; text-align: center; font-size: 17px; font-variant-numeric: tabular-nums">{{r.blue}}</div></sc-for>
+          </div>
+        </div>
+        <div style="display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); gap: 6px; align-items: center; font-size: 13px">
+          <div style="display: flex; justify-content: flex-end; gap: 4px"><span style="width: 24px; text-align: center; background: #E00000; border-radius: 4px">{{bRedNotes}}</span><span style="width: 24px; text-align: center; background: #E00000; border-radius: 4px">{{bRedWarn}}</span></div>
+          <div style="font-size: 10px; color: #B4B7BE; text-align: center">ЗАМЕЧАНИЯ · ПРЕДУПРЕЖДЕНИЯ</div>
+          <div style="display: flex; gap: 4px"><span style="width: 24px; text-align: center; background: #0000E6; border-radius: 4px">{{bBlueNotes}}</span><span style="width: 24px; text-align: center; background: #0000E6; border-radius: 4px">{{bBlueWarn}}</span></div>
+        </div>
+        <div style="display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 5px; font-size: 22px; text-align: center">
+          <div style="background: #E00000; border-radius: 6px">{{bVotesRed}}</div><div>{{bVotesDraw}}</div><div style="background: #0000E6; border-radius: 6px">{{bVotesBlue}}</div>
+        </div>
+        <sc-if value="{{bWin}}" hint-placeholder-val="{{ false }}">
+          <div style="position: absolute; left: 8px; right: 8px; top: 84px; bottom: 8px; border-radius: 8px; background: {{bWinColor}}; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px">
+            <div style="font-size: 13px">ПОБЕДИЛ</div>
+            <div style="font-size: 30px; line-height: 1.1">{{bWinName}}</div>
+            <div style="font-size: 13px">{{bWinScore}}</div>
+          </div>
+        </sc-if>
+      </div>
+
+      <sc-if value="{{showTul}}" hint-placeholder-val="{{ false }}">
+        <div style="display: flex; align-items: center; gap: 10px; font-size: 15px">
+          <span style="flex-grow: 1">Туль: <strong>{{tulName}}</strong></span>
+          <a class="btn" href="TulDraw.dc.html" style="min-height: 34px">Выбрать туль</a>
+        </div>
+      </sc-if>
+
+      <div style="display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px">
+        <sc-for list="{{sides}}" as="s" hint-placeholder-count="2">
+          <div style="display: flex; flex-direction: column; gap: 4px; padding-left: 6px; border-left: 5px solid {{s.color}}">
+            <sc-for list="{{s.timers}}" as="t" hint-placeholder-count="2">
+              <button type="button" class="tmr {{t.cls}}" onClick="{{t.pick}}"><span>{{t.label}}</span><span style="font-variant-numeric: tabular-nums">{{t.value}}</span></button>
+            </sc-for>
+          </div>
+        </sc-for>
+      </div>
+
+      <div style="flex-grow: 1; min-height: 0"></div>
+
+      <sc-for list="{{prompts}}" as="q" hint-placeholder-count="1">
+        <div style="flex-shrink: 0; border-radius: 8px; padding: 8px 10px; background: {{q.bg}}; color: {{q.fg}}; display: flex; flex-direction: column; gap: 6px">
+          <div style="font-size: 14px; font-weight: 700; line-height: 1.3">{{q.title}}</div>
+          <div style="font-size: 13px; line-height: 1.4; color: #33373F">{{q.text}}</div>
+          <sc-if value="{{q.hasChoices}}" hint-placeholder-val="{{ false }}">
+            <div style="display: flex; gap: 8px">
+              <sc-for list="{{q.choices}}" as="ch" hint-placeholder-count="2">
+                <button type="button" class="choice {{ch.cls}}" onClick="{{ch.pick}}">{{ch.label}}</button>
+              </sc-for>
+            </div>
+          </sc-if>
+        </div>
+      </sc-for>
+
+      <button type="button" class="big {{mainCls}}" disabled="{{mainOff}}" onClick="{{mainAct}}">
+        <span style="display: flex; flex-direction: column; gap: 3px; min-width: 0; flex-grow: 1">
+          <span style="font-size: 19px; font-weight: 700">{{mainLabel}}</span>
+          <span style="font-size: 14px; font-weight: 600; opacity: 0.92; white-space: nowrap; overflow: hidden; text-overflow: ellipsis">{{mainSub}}</span>
+        </span>
+        <sc-if value="{{mainOn}}" hint-placeholder-val="{{ true }}"><span class="key keyOn">Enter</span></sc-if>
+      </button>
+
+      <div style="display: flex; gap: 8px">
+        <button type="button" class="btn" style="flex: 1 1 0" onClick="{{openLog}}">Журнал боя</button>
+        <button type="button" class="btn" style="flex: 1 1 0" disabled="{{undoOff}}" onClick="{{askUndo}}">Отменить <span class="key">Ctrl+Z</span></button>
+      </div>
+    </div>
+  </div>
+
+  <sc-if value="{{hasStrip}}" hint-placeholder-val="{{ false }}">
+    <div style="position: absolute; left: 12px; right: 12px; top: 62px; min-height: 64px; box-sizing: border-box; padding: 10px 12px 10px 16px; border-radius: 10px; background: #FFF1D6; border: 2px solid #D9B36A; box-shadow: 0 6px 18px rgba(22,24,29,0.18); display: flex; align-items: center; gap: 14px; color: #16181D; animation: stripIn .35s ease-out">
+      <svg width="30" height="30" viewBox="0 0 24 24" aria-label="Прозвучал сигнал"><path d="M3 9h4l5-4v14l-5-4H3z M15.5 8.5a5 5 0 0 1 0 7 M18 6a8.5 8.5 0 0 1 0 12" fill="none" stroke="#7A4E00" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"></path></svg>
+      <div style="flex-grow: 1; min-width: 0">
+        <div style="font-size: 17px; font-weight: 700; color: #7A4E00">{{stripTitle}}</div>
+        <div style="font-size: 14px; line-height: 1.4; margin-top: 2px">{{stripText}}</div>
+      </div>
+      <button type="button" class="btn main" onClick="{{readStrip}}">Прочитано</button>
+    </div>
+  </sc-if>
+
+  <sc-if value="{{hasToast}}" hint-placeholder-val="{{ false }}">
+    <div style="position: absolute; left: 50%; transform: translateX(-50%); bottom: 20px; width: 760px; box-sizing: border-box; padding: 10px 12px 10px 16px; border-radius: 10px; background: #16181D; color: #FFFFFF; font-size: 14px; display: flex; align-items: center; gap: 12px">
+      <div style="flex-grow: 1; line-height: 1.35">{{toastText}}</div>
+      <sc-if value="{{toastUndo}}" hint-placeholder-val="{{ false }}">
+        <button type="button" class="btn" style="background: #FFFFFF; color: #16181D" onClick="{{askUndo}}">Отменить <span class="key">Ctrl+Z</span></button>
+      </sc-if>
+      <button type="button" class="btn" style="background: #33373F; color: #FFFFFF" onClick="{{closeToast}}">Закрыть</button>
+    </div>
+  </sc-if>
+
+  <sc-if value="{{hasDlg}}" hint-placeholder-val="{{ false }}">
+    <div style="position: absolute; left: 0; top: 0; right: 0; bottom: 0; background: rgba(22,24,29,0.45); display: flex; align-items: center; justify-content: center">
+      <div style="width: {{dlgWidth}}; box-sizing: border-box; background: #FFFFFF; border-radius: 12px; padding: 22px; display: flex; flex-direction: column; gap: 12px">
+        <div style="font-size: 20px; font-weight: 600; line-height: 1.25">{{dlgTitle}}</div>
+        <sc-if value="{{dlgText}}" hint-placeholder-val="{{ true }}">
+          <div style="font-size: 15px; line-height: 1.45; white-space: pre-line">{{dlgText}}</div>
+        </sc-if>
+        <sc-if value="{{dlgTime}}" hint-placeholder-val="{{ false }}">
+          <div style="display: flex; gap: 16px; align-items: flex-end">
+            <label class="lab">Раунд<input class="field" type="text" value="{{tRound}}" onChange="{{setRound}}"></label>
+            <label class="lab">Время на часах<input class="field" type="text" value="{{tClock}}" onChange="{{setClock}}"></label>
+            <div style="font-size: 13px; line-height: 1.4; color: #33373F; padding-bottom: 4px">Время пишите так: 1:12.<br>Часы пойдут, когда рефери скажет «Сиджак».</div>
+          </div>
+          <sc-if value="{{tBad}}" hint-placeholder-val="{{ false }}">
+            <div style="font-size: 14px; color: #8C1D18">Проверьте время: нужно от 0:01 до 2:00.</div>
+          </sc-if>
+        </sc-if>
+        <sc-if value="{{dlgLog}}" hint-placeholder-val="{{ false }}">
+          <div style="font-size: 13px; line-height: 1.4; color: #33373F">Каждая строка: что прибор прислал в этот момент. Голоса справа: красный, ничья, синий.</div>
+          <div style="font-size: 13px; border-top: 1px solid #D6D6CF">
+            <sc-for list="{{logRows}}" as="l" hint-placeholder-count="7">
+              <div style="display: grid; grid-template-columns: 76px 52px minmax(0, 1fr) 70px; gap: 10px; padding: 6px 4px; border-bottom: 1px solid #ECECE7"><span>{{l.time}}</span><span>{{l.clock}}</span><span>{{l.what}}</span><span>{{l.votes}}</span></div>
+            </sc-for>
+          </div>
+        </sc-if>
+        <div style="display: flex; justify-content: flex-end; gap: 10px; margin-top: 4px">
+          <sc-if value="{{dlgPrint}}" hint-placeholder-val="{{ false }}">
+            <button type="button" class="btn" onClick="{{printLog}}">Печать протокола боя</button>
+          </sc-if>
+          <button type="button" class="btn" onClick="{{closeDlg}}">{{dlgCancel}} <span class="key">Esc</span></button>
+          <sc-if value="{{dlgOk}}" hint-placeholder-val="{{ true }}">
+            <button type="button" class="btn {{dlgOkCls}}" onClick="{{dlgAct}}">{{dlgOk}} <span class="key keyOn">Enter</span></button>
+          </sc-if>
+        </div>
+      </div>
+    </div>
+  </sc-if>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1280,"height":720}}'>
+class Component extends DCLogic {
+  constructor(props) {
+    super(props);
+    this.RED = '#E00000';
+    this.BLUE = '#0000E6';
+    this.cats = [
+      { id: 'c1', name: 'Мужчины, спарринг, до 64 кг', kind: 'spar', nums: { '0-0': 40, '0-1': 41, '0-2': 42, '0-3': 43, '1-0': 44, '1-1': 45, '2-0': 46 },
+        people: [[1, 'Петров М.', 'Ростов'], [2, 'Орлов Д.', 'Тула'], [3, 'Иванов К.', 'Кострома'], [4, 'Зимин П.', 'Омск'], [5, 'Сидоров А.', 'Ростов'], [6, 'Романов Л.', 'Кострома'], [7, 'Крылов С.', 'Тула'], [8, 'Гусев Ю.', 'Омск']] },
+      { id: 'c3', name: 'Мужчины, спарринг, до 71 кг', kind: 'spar', isNew: true, nums: { '0-1': 53, '0-2': 54, '1-0': 55, '1-1': 56, '2-0': 57 },
+        people: [[1, 'Смирнов Е.', 'Ростов'], null, [2, 'Лебедев Н.', 'Омск'], [3, 'Попов Г.', 'Кострома'], [4, 'Волков Р.', 'Тула'], [5, 'Фёдоров Т.', 'Ростов'], [6, 'Морозов В.', 'Омск'], null] },
+      { id: 'c2', name: 'Женщины, туль, 6–1 гуп', kind: 'tul', nums: { '0-0': 39, '1-0': 47, '1-1': 48, '2-0': 49 },
+        people: [[1, 'Соколова А.', 'Ростов'], [5, 'Павлова И.', 'Ростов'], [2, 'Новикова Е.', 'Кострома'], null, [3, 'Козлова Д.', 'Тула'], null, [4, 'Егорова М.', 'Омск'], null] },
+      { id: 'c4', name: 'Команды, спарринг, мужчины', kind: 'team', nums: { '0-0': 50, '0-1': 51, '1-0': 52 },
+        people: [[1, 'Ростов', 'Сокол'], [2, 'Тула', 'Динамо'], [3, 'Омск', 'Сибирь'], [4, 'Кострома', 'Витязь']] },
+      { id: 'c0', name: 'Юниоры, туль, 4–1 гуп', kind: 'tul', nums: { '0-0': 30, '0-1': 31, '1-0': 32 },
+        people: [[1, 'Ершов К.', 'Омск'], [2, 'Никитин Р.', 'Кострома'], [3, 'Тихонов О.', 'Тула'], [4, 'Мельников Б.', 'Ростов']] }
+    ];
+    this.modeList = [
+      ['ready', 'Бой выбран'], ['run', 'Бой идёт'], ['confirm', 'Подтверждение'], ['lost', 'Нет связи'],
+      ['restart', 'Перезапуск'], ['journal', 'Журнал'], ['tul', 'Туль'], ['team', 'Командный']
+    ];
+    this.devices = {
+      found: ['Прибор найден', '#DDF2E3', '#0F5A28', '#1B6B35'],
+      silent: ['Порт найден, прибор молчит: нажмите кнопку Ф на приборе', '#FFF1D6', '#7A4E00', '#C98A12'],
+      nodriver: ['Нет драйвера: прибор не виден. Установите драйвер из папки программы', '#FBE3E1', '#8C1D18', '#B3261E'],
+      none: ['Прибор не подключён: проверьте кабель', '#FBE3E1', '#8C1D18', '#B3261E'],
+      manual: ['Ручной режим: прибор найден, бой ведёте вы', '#FFF1D6', '#7A4E00', '#C98A12']
+    };
+    this.state = this.preset('ready');
+  }
+  preset(mode) {
+    return {
+      mode, cat: null, sel: null, cur: null, dlg: mode === 'restart' ? { kind: 'time' } : null, toast: null, undo: null,
+      strip: mode === 'run' ? 'in' : null, chair: null, edit: null, device: null, manual: false,
+      clock: 72, tRound: '2', tClock: '1:12', tulName: 'ДО-САН', teamStep: 3, teamRun: false,
+      docs: mode === 'ready' || mode === 'tul' ? null : { r: { med: 47, eq: 0, on: null }, b: { med: 0, eq: 25, on: null } },
+      results: { c1: { '0-0': 0, '0-1': 0, '0-2': 0, '0-3': 1 }, c3: {}, c2: { '0-0': 0 }, c4: {}, c0: { '0-0': 0, '0-1': 1, '1-0': 0 } }
+    };
+  }
+  componentDidMount() {
+    this.timer = setInterval(() => {
+      const s = this.state;
+      if (!['run', 'journal'].includes(s.mode) || s.dlg) return;
+      const docs = this.docsOf();
+      const on = ['r', 'b'].find((k) => docs[k].on);
+      if (on) {
+        const d = JSON.parse(JSON.stringify(docs));
+        d[on][d[on].on] += 1;
+        this.setState({ docs: d });
+      } else if (s.clock > 0) {
+        this.setState({ clock: s.clock - 1 });
+      }
+    }, 1000);
+  }
+  componentWillUnmount() { clearInterval(this.timer); }
+
+  secOf(s) {
+    const p = /^([0-9]):([0-5][0-9])$/.exec(String(s).trim());
+    return p ? parseInt(p[1], 10) * 60 + parseInt(p[2], 10) : -1;
+  }
+  fmt(sec) { return Math.floor(sec / 60) + ':' + String(sec % 60).padStart(2, '0'); }
+  docsOf() { return this.state.docs || { r: { med: 0, eq: 0, on: null }, b: { med: 0, eq: 0, on: null } }; }
+  hasCur(mode) { return ['run', 'confirm', 'lost', 'restart', 'journal', 'team'].includes(mode); }
+  activeCat(mode) { return mode === 'tul' ? 'c2' : (mode === 'team' ? 'c4' : 'c1'); }
+  curOf() {
+    const { mode, cur } = this.state;
+    if (!this.hasCur(mode)) return null;
+    if (cur) return cur;
+    return mode === 'team' ? { cat: 'c4', key: '0-0' } : { cat: 'c1', key: '1-0' };
+  }
+  catById(id) { return this.cats.find((c) => c.id === id); }
+
+  build(cat, res, curKey) {
+    const size = cat.people.length;
+    const titles = size === 8 ? ['1/4 финала', 'Полуфинал', 'Финал'] : ['Полуфинал', 'Финал'];
+    let entr = cat.people.map((p) => ({ e: p ? { no: p[0], name: p[1], region: p[2] } : null, src: null }));
+    const cols = [];
+    titles.forEach((title, r) => {
+      const ms = [];
+      for (let i = 0; i < entr.length / 2; i++) {
+        const key = r + '-' + i;
+        const a = entr[2 * i], b = entr[2 * i + 1];
+        const bye = r === 0 && (!a.e || !b.e);
+        let winner = null;
+        if (bye) winner = a.e ? 0 : 1;
+        else if (a.e && b.e && res[key] != null && key !== curKey) winner = res[key];
+        const real = entr.length / 2;
+        ms.push({ key, r, i, a, b, no: cat.nums[key], bye, winner, title, pos: i + 1, count: real });
+      }
+      cols.push(ms);
+      entr = ms.map((m) => (m.winner != null ? { e: m.winner === 0 ? m.a.e : m.b.e, src: null } : { e: null, src: m }));
+    });
+    cols.forEach((ms) => {
+      const real = ms.filter((m) => !m.bye);
+      real.forEach((m, k) => { m.pos = k + 1; m.count = real.length; });
+    });
+    return cols;
+  }
+  statusOf(m) {
+    if (m.bye) return 'bye';
+    if (m.winner != null) return 'played';
+    if (m.a.e && m.b.e) return 'ready';
+    return 'waiting';
+  }
+  allMatches(cols) { return cols.reduce((a, c) => a.concat(c), []).filter((m) => !m.bye); }
+  firstReady(cols) {
+    const list = this.allMatches(cols).filter((m) => this.statusOf(m) === 'ready').sort((x, y) => x.no - y.no);
+    return list[0] || null;
+  }
+  matchOf(catId, key) {
+    const cat = this.catById(catId);
+    const cur = this.curOf();
+    const cols = this.build(cat, this.state.results[catId] || {}, cur && cur.cat === catId ? cur.key : null);
+    return this.allMatches(cols).find((m) => m.key === key) || null;
+  }
+  places(cols) {
+    const fin = cols[cols.length - 1][0];
+    const semis = cols.length > 1 ? cols[cols.length - 2] : [];
+    const out = [];
+    const put = (mark, e) => out.push({ mark, name: e ? e.name : '—', region: e ? e.region : '', color: e ? '#16181D' : '#8A8E96' });
+    const decided = fin.winner != null;
+    put('I', decided ? (fin.winner === 0 ? fin.a.e : fin.b.e) : null);
+    put('II', decided ? (fin.winner === 0 ? fin.b.e : fin.a.e) : null);
+    semis.forEach((m) => put('III', m.winner != null && !m.bye ? (m.winner === 0 ? m.b.e : m.a.e) : null));
+    return out;
+  }
+
+  focus() {
+    const st = this.state;
+    const cur = this.curOf();
+    if (cur) return { ...cur, running: true };
+    if (st.edit) return { cat: st.edit.cat, key: st.edit.key, running: false, edit: true };
+    const viewId = st.cat || this.activeCat(st.mode);
+    if (st.sel && st.sel.cat === viewId) return { ...st.sel, running: false };
+    const cat = this.catById(viewId);
+    const first = this.firstReady(this.build(cat, st.results[viewId] || {}, null));
+    return first ? { cat: viewId, key: first.key, running: false } : null;
+  }
+
+  pairPick(cat, m, status) {
+    const st = this.state;
+    const cur = this.curOf();
+    if (status === 'played') {
+      if (cur) { this.setState({ toast: { text: 'Изменить сыгранный бой можно между боями: сейчас на табло бой ' + this.matchOf(cur.cat, cur.key).no + '.' } }); return; }
+      this.setState({ dlg: { kind: 'reopen', cat: cat.id, key: m.key } });
+      return;
+    }
+    if (status !== 'ready') return;
+    if (cur) {
+      if (cur.cat === cat.id && cur.key === m.key) return;
+      this.setState({ toast: { text: 'Сейчас на табло бой ' + this.matchOf(cur.cat, cur.key).no + '. Следующий бой выбирается после подтверждения победителя.' } });
+      return;
+    }
+    this.setState({ sel: { cat: cat.id, key: m.key }, edit: null, cat: cat.id });
+  }
+
+  boardModel(f) {
+    const st = this.state;
+    const empty = { round: '', bout: '', redName: '', redReg: '', blueName: '', blueReg: '', clock: '', phase: '', rows: [[0, 0], [0, 0], [0, 0], [0, 0]], notes: [0, 0, 0, 0], tul: '', win: null };
+    if (!f) return { ...empty, round: 'Ожидание', clock: '—' };
+    const m = this.matchOf(f.cat, f.key);
+    if (!m) return empty;
+    const cat = this.catById(f.cat);
+    const base = {
+      round: m.title, bout: 'бой ' + m.pos + ' из ' + m.count,
+      redName: m.a.e ? m.a.e.name : '', redReg: m.a.e ? m.a.e.region.toUpperCase() : '',
+      blueName: m.b.e ? m.b.e.name : '', blueReg: m.b.e ? m.b.e.region.toUpperCase() : '',
+      clock: '2:00', phase: '1-Й РАУНД', rows: [[0, 0], [0, 0], [0, 0], [0, 0]], notes: [0, 0, 0, 0], tul: cat.kind === 'tul' ? st.tulName : '', win: null
+    };
+    if (f.edit) {
+      const w = m.winner === 0 ? m.a.e : m.b.e;
+      return { ...base, clock: '0:00', phase: 'СЫГРАН', win: { name: w.name, color: m.winner === 0 ? this.RED : this.BLUE, score: 'в сетке сейчас' } };
+    }
+    if (!f.running) return base;
+    const mode = st.mode;
+    if (mode === 'team') {
+      const fight = this.teamFights()[st.teamStep - 1];
+      const done = st.teamStep > 3 && !st.teamRun;
+      return {
+        ...base, bout: 'встреча ' + st.teamStep + ' из 5', redName: fight.red, redReg: 'РОСТОВ', blueName: fight.blue, blueReg: 'ТУЛА',
+        clock: st.teamStep === 3 ? '0:00' : (done ? '2:00' : '1:35'), phase: st.teamStep === 3 ? 'КОНЕЦ БОЯ' : '1-Й РАУНД',
+        rows: st.teamStep === 3 ? [[4, 4], [4, 5], [5, 4], [3, 3]] : [[1, 0], [0, 0], [1, 1], [0, 0]],
+        notes: st.teamStep === 3 ? [1, 0, 0, 3] : [0, 0, 0, 0]
+      };
+    }
+    if (mode === 'confirm') {
+      return { ...base, clock: '0:00', phase: 'КОНЕЦ БОЯ', rows: [[7, 4], [5, 6], [6, 3], [6, 5]], notes: [1, 0, 0, 1],
+        win: { name: base.redName, color: this.RED, score: 'голоса судей 3 : 1' } };
+    }
+    const rows = [[3, 2], [2, 3], [4, 2], [3, 3]];
+    let clock = this.fmt(st.clock);
+    let phase = '2-Й РАУНД';
+    if (mode === 'lost') { clock = '1:12'; phase = 'НЕТ СВЯЗИ'; }
+    if (mode === 'restart') { clock = st.tClock || '1:12'; phase = 'ИЗ ЖУРНАЛА'; }
+    const docs = this.docsOf();
+    if (docs.r.on || docs.b.on) { clock = 'ПАУЗА'; }
+    return { ...base, clock, phase, rows, notes: [1, 0, 0, 1] };
+  }
+
+  teamFights() {
+    const { teamStep, chair } = this.state;
+    const list = [
+      { n: 1, red: 'Петров М.', blue: 'Орлов Д.', win: 0, how: '3 : 1' },
+      { n: 2, red: 'Сидоров А.', blue: 'Крылов С.', win: 1, how: '3 : 1' },
+      { n: 3, red: 'Смирнов Е.', blue: 'Волков Р.', win: null, how: '' },
+      { n: 4, red: 'Фёдоров Т.', blue: 'Никитин Р.', win: null, how: '' },
+      { n: 5, red: 'Мельников Б.', blue: 'Тихонов О.', win: null, how: '' }
+    ];
+    if (teamStep > 3) { list[2].win = this.state.teamWin3; list[2].how = 'решение председателя'; }
+    return list;
+  }
+
+  prompts(f) {
+    const st = this.state;
+    const out = [];
+    const amber = (title, text, choices) => out.push({ bg: '#FFF1D6', fg: '#7A4E00', title, text, choices: choices || [], hasChoices: !!(choices && choices.length) });
+    if (st.edit && f && f.edit) {
+      const m = this.matchOf(f.cat, f.key);
+      amber('Правка боя ' + m.no + ': кто победил?', 'Сейчас в сетке: ' + (m.winner === 0 ? m.a.e.name : m.b.e.name) + '. Правка попадёт в журнал, секретарь увидит её.',
+        [0, 1].map((w) => ({ label: (w === 0 ? m.a.e : m.b.e).name, cls: st.edit.choice === w ? 'choiceOn' : '', pick: () => this.setState({ edit: { ...st.edit, choice: w } }) })));
+    }
+    if (st.mode === 'confirm') amber('Голоса прибора расходятся с журналом', 'Прибор показал 3 : 1, по журналу выходит 4 : 0. Победитель тот же. В сетку пойдёт подсчёт по журналу, расхождение записано.');
+    if (st.mode === 'tul' && f && !f.running) amber('Прибор не принял задание боя', 'Поставьте на приборе: туль, 717. Программа сама сверит, когда прибор пришлёт состояние.');
+    if (st.mode === 'team' && st.teamStep === 3) {
+      amber('У Волкова Р. три предупреждения: решает председатель', 'Спросите председателя жюри и отметьте, кого он назвал победителем.',
+        [['Смирнов Е.', 0], ['Волков Р.', 1]].map(([label, w]) => ({ label, cls: st.chair === w ? 'choiceOn' : '', pick: () => this.setState({ chair: w }) })));
+    }
+    return out;
+  }
+
+  mainModel(f) {
+    const st = this.state;
+    const mode = st.mode;
+    const off = (label, sub) => ({ label, sub, off: true, act: () => {} });
+    if (st.edit && f && f.edit) {
+      const m = this.matchOf(f.cat, f.key);
+      if (st.edit.choice == null) return off('Сохранить правку', 'Отметьте победителя выше');
+      const name = (st.edit.choice === 0 ? m.a.e : m.b.e).name;
+      return { label: 'Сохранить правку', sub: 'Победил ' + name + ', правка результата', off: false, act: () => this.saveEdit() };
+    }
+    if (mode === 'confirm') {
+      const m = this.matchOf(f.cat, f.key);
+      return { label: 'Подтвердить победителя', sub: m.a.e.name + ', по голосам судей 4 : 0', off: false, act: () => this.confirm() };
+    }
+    if (mode === 'team') {
+      if (st.teamStep === 3) {
+        if (st.chair == null) return off('Подтвердить победителя', 'Отметьте решение председателя');
+        return { label: 'Подтвердить победителя', sub: (st.chair === 0 ? 'Смирнов Е., Ростов' : 'Волков Р., Тула') + ', решение председателя', off: false, act: () => this.confirmTeam() };
+      }
+      if (!st.teamRun) return { label: 'Вывести на табло', sub: 'Встреча 4: Фёдоров Т. и Никитин Р.', off: false, act: () => this.setState({ teamRun: true, toast: { text: 'Встреча 4 на табло и на приборе.' } }) };
+      return off('Идёт встреча 4', 'Подтверждение после конца боя');
+    }
+    if (mode === 'restart') return { label: 'Продолжить бой вручную', sub: 'с последнего состояния', off: false, act: () => this.setState({ dlg: { kind: 'time' } }) };
+    if (mode === 'lost') return off('Ждём прибор', 'Бой не сброшен, ждём связь');
+    if (mode === 'run' || mode === 'journal') return off('Идёт бой · 2-й раунд', 'Подтверждение после конца боя');
+    if (!f) return off('Нет готовых боёв', 'Выберите категорию слева');
+    const m = this.matchOf(f.cat, f.key);
+    const sub = this.catById(f.cat).kind === 'tul' ? 'Бой ' + m.no + ' · туль ' + st.tulName : 'Бой ' + m.no + ': ' + m.a.e.name + ' и ' + m.b.e.name;
+    return { label: 'Вывести на табло', sub, off: false, act: () => this.show(f) };
+  }
+
+  show(f) {
+    const cat = this.catById(f.cat);
+    if (cat.kind === 'tul' || this.state.mode === 'tul') {
+      this.setState({ toast: { text: 'Бой ' + this.matchOf(f.cat, f.key).no + ' на табло, туль ' + this.state.tulName + '. Проверьте режим на приборе: туль, 717.' } });
+      return;
+    }
+    this.setState({ mode: 'run', cur: { cat: f.cat, key: f.key }, sel: null, cat: null, strip: null, clock: 120, docs: { r: { med: 0, eq: 0, on: null }, b: { med: 0, eq: 0, on: null } }, toast: null });
+  }
+  confirm() {
+    const st = this.state;
+    const cur = this.curOf();
+    const snap = { results: JSON.parse(JSON.stringify(st.results)), cur, mode: st.mode };
+    const results = JSON.parse(JSON.stringify(st.results));
+    results[cur.cat] = { ...results[cur.cat], [cur.key]: 0 };
+    const m = this.matchOf(cur.cat, cur.key);
+    this.setState({ mode: 'ready', cur: null, results, sel: null, cat: null, dlg: null, undo: snap, docs: null });
+    const nf = this.focus();
+    const next = nf ? this.matchOf(nf.cat, nf.key) : null;
+    const nextText = next ? ' Следующим выбран бой ' + next.no + ': ' + next.a.e.name + ' и ' + next.b.e.name + '.' : '';
+    this.setState({ toast: { text: m.a.e.name + ' прошёл дальше, результат в сетке.' + nextText, undo: true } });
+  }
+  confirmTeam() {
+    const w = this.state.chair;
+    this.setState({ teamStep: 4, teamWin3: w, chair: null, teamRun: false, undo: { team: true },
+      toast: { text: 'Встреча 3: победил ' + (w === 0 ? 'Смирнов Е.' : 'Волков Р.') + ' по решению председателя. Следующей выбрана встреча 4.', undo: true } });
+  }
+  saveEdit() {
+    const st = this.state;
+    const { cat, key, choice } = st.edit;
+    const snap = { results: JSON.parse(JSON.stringify(st.results)), cur: null, mode: st.mode };
+    const results = JSON.parse(JSON.stringify(st.results));
+    results[cat] = { ...results[cat], [key]: choice };
+    const m = this.matchOf(cat, key);
+    const name = (choice === 0 ? m.a.e : m.b.e).name;
+    this.setState({ results, edit: null, sel: null, undo: snap, toast: { text: 'Бой ' + m.no + ' исправлен: победил ' + name + '. Правка в журнале, секретарь её видит.', undo: true } });
+  }
+  doUndo() {
+    const u = this.state.undo;
+    if (!u) return;
+    if (u.team) { this.setState({ teamStep: 3, teamWin3: null, teamRun: false, undo: null, dlg: null, toast: { text: 'Подтверждение встречи 3 отменено. Запись об отмене осталась в журнале.' } }); return; }
+    this.setState({ results: u.results, mode: u.mode, cur: u.cur, undo: null, dlg: null, sel: null, toast: { text: 'Подтверждение отменено. Запись об отмене осталась в журнале.' } });
+  }
+
+  renderVals() {
+    const st = this.state;
+    const mode = st.mode;
+    const cur = this.curOf();
+    const viewId = st.cat || (cur ? cur.cat : this.activeCat(mode));
+    const viewCat = this.catById(viewId);
+    const f = this.focus();
+
+    const modes = this.modeList.map(([id, label]) => ({ label, cls: id === mode ? 'segOn' : '', pick: () => this.setState(this.preset(id)) }));
+
+    const cats = this.cats.map((c) => {
+      const cols = this.build(c, st.results[c.id] || {}, cur && cur.cat === c.id ? cur.key : null);
+      const all = this.allMatches(cols);
+      const played = all.filter((m) => m.winner != null).length;
+      let status, color = '#33373F';
+      if (cur && cur.cat === c.id) { status = 'Идёт бой ' + this.matchOf(c.id, cur.key).no + ', сыграно ' + played + ' из ' + all.length; color = '#1B6B35'; }
+      else if (played === all.length) { status = 'Закончена, места определены'; color = '#555A64'; }
+      else if (c.isNew && played === 0) { status = 'с № 2 в 12:39, ' + all.length + ' боёв'; color = '#7A4E00'; }
+      else if (played) status = 'Сыграно ' + played + ' из ' + all.length;
+      else status = 'Ждёт, боёв: ' + all.length;
+      return { name: c.name, status, color, isNew: !!c.isNew && played === 0, cls: c.id === viewId ? 'rowOn' : '', pick: () => this.setState({ cat: c.id, edit: null }) };
+    });
+
+    const cols = this.build(viewCat, st.results[viewId] || {}, cur && cur.cat === viewId ? cur.key : null);
+    const cellOf = (slot, side, won, lost) => {
+      if (slot.e) return { num: slot.e.no, name: slot.e.name, region: slot.e.region, side, color: lost ? '#555A64' : '#16181D', weight: won ? 700 : 500 };
+      if (slot.src) return { num: '', name: 'Победитель', region: 'боя ' + slot.src.no, side, color: '#8A8E96', weight: 500 };
+      return { num: '', name: '—', region: 'без пары', side, color: '#8A8E96', weight: 500 };
+    };
+    const colView = cols.map((ms) => ({
+      title: ms[0].title,
+      pairs: ms.map((m) => {
+        const s = this.statusOf(m);
+        const isCur = cur && cur.cat === viewId && cur.key === m.key;
+        const isSel = !isCur && f && !f.running && f.cat === viewId && f.key === m.key;
+        let cls = '', label = '', labColor = '#555A64';
+        if (m.bye) label = 'Без боя';
+        else if (isCur) { cls = 'pRun'; label = 'Бой ' + m.no + ' · на табло'; labColor = '#1B6B35'; }
+        else if (isSel) { cls = 'pSel'; label = 'Бой ' + m.no + (st.edit ? ' · правка' : ' · выбран'); labColor = '#184E9E'; }
+        else if (s === 'played') { cls = 'pPlayed'; label = 'Бой ' + m.no + ' · сыгран'; }
+        else if (s === 'ready') { cls = 'pReady'; label = 'Бой ' + m.no + ' · готов'; }
+        else label = 'Бой ' + m.no + ' · ждёт пары';
+        const won0 = m.winner === 0 && !m.bye, won1 = m.winner === 1 && !m.bye;
+        return {
+          cls, label, labColor, off: s === 'waiting' || s === 'bye',
+          aria: label,
+          cells: [cellOf(m.a, this.RED, won0, won1), cellOf(m.b, this.BLUE, won1, won0)],
+          pick: () => this.pairPick(viewCat, m, s)
+        };
+      })
+    }));
+    const all = this.allMatches(cols);
+    const played = all.filter((m) => m.winner != null).length;
+    const people = viewCat.people.filter(Boolean).length;
+    const isTeamView = viewCat.kind === 'team';
+
+    const fights = this.teamFights().map((x) => {
+      const now = x.n === st.teamStep;
+      let res = 'ждёт', color = '#555A64';
+      if (x.win != null) { res = (x.win === 0 ? x.red : x.blue) + ', ' + x.how; color = '#16181D'; }
+      else if (now && st.teamStep === 3) { res = 'решает председатель'; color = '#7A4E00'; }
+      else if (now) { res = st.teamRun ? 'идёт' : 'выбрана'; color = '#1B6B35'; }
+      return { n: x.n, red: x.red, blue: x.blue, res, color, bg: now ? '#EEF3FB' : 'transparent', rw: x.win === 0 ? 700 : 500, bw: x.win === 1 ? 700 : 500 };
+    });
+    const tf = this.teamFights();
+    const tallyRed = tf.filter((x) => x.win === 0).length;
+    const tallyBlue = tf.filter((x) => x.win === 1).length;
+
+    const b = this.boardModel(f);
+    const marks = ['I', 'II', 'III', 'IV'];
+    let vr = 0, vd = 0, vb = 0;
+    b.rows.forEach(([x, y]) => { if (x > y) vr++; else if (x < y) vb++; else vd++; });
+    const blank = !f;
+
+    let dev = st.device;
+    if (!dev) dev = mode === 'lost' ? 'none' : (st.manual ? 'manual' : 'found');
+    const d = this.devices[dev];
+    const order = ['found', 'silent', 'nodriver', 'none'];
+
+    let banner = null;
+    if (mode === 'lost') banner = ['Связь с прибором потеряна в 12:41:07', 'Бой не сбрасывается. Судьи продолжают на приборе, прибор хранит счёт. Проверьте кабель: когда связь вернётся, программа сама сверит счёт.', 'Проверка оборудования', '#FBE3E1', '#8C1D18', '#B3261E'];
+    if (mode === 'restart' && !st.manual) banner = ['Прибор перезапустился и забыл бой', 'В программе всё сохранено: 2-й раунд, очки, замечания и предупреждения из журнала. Продолжите бой вручную и выставьте время.', '', '#FBE3E1', '#8C1D18', '#B3261E'];
+    if (mode === 'journal') banner = ['Журнал боя не записывается на диск', 'Диск полон или флешка вынута. Бой идёт, счёт держится в памяти и на приборе. Освободите место или выберите другую папку: журнал допишется с начала боя.', 'Выбрать другую папку', '#FBE3E1', '#8C1D18', '#B3261E'];
+
+    const docs = this.docsOf();
+    const showDocs = !!f;
+    const timerRow = (k, kind, label) => {
+      const t = docs[k];
+      const on = t.on === kind;
+      const left = this.fmt(Math.max(180 - t.med, 0));
+      const value = kind === 'med' ? (on ? left : 'осталось ' + left) : this.fmt(t.eq);
+      return {
+        label: on ? label + ' идёт' : label, value, cls: on ? 'tmrOn' : '',
+        pick: () => {
+          if (!this.state.docs) { if (!f || !f.running) return; }
+          const nd = JSON.parse(JSON.stringify(this.docsOf()));
+          const was = nd[k].on === kind;
+          nd.r.on = null; nd.b.on = null;
+          if (!was) nd[k].on = kind;
+          this.setState({ docs: nd });
+        }
+      };
+    };
+    const sides = showDocs ? [
+      { color: this.RED, timers: [timerRow('r', 'med', 'Врач'), timerRow('r', 'eq', 'Экипировка')] },
+      { color: this.BLUE, timers: [timerRow('b', 'med', 'Врач'), timerRow('b', 'eq', 'Экипировка')] }
+    ] : [];
+
+    const main = this.mainModel(f);
+    const prompts = this.prompts(f);
+
+    let strip = null;
+    if (st.strip === 'in') strip = ['На этот ковёр передана категория', '«Мужчины, спарринг, до 71 кг», 6 участников, с До Янг № 2. Она встала второй в очереди, после идущей. Идущий бой продолжается.'];
+    if (st.strip === 'out') strip = ['С этого ковра забрали категорию', '«Женщины, туль, 6–1 гуп» передана на До Янг № 5 вместе с сеткой и журналом. Идущий бой продолжается.'];
+
+    const dlg = st.dlg;
+    let dlgTitle = '', dlgText = '', dlgOk = '', dlgOkCls = 'main', dlgCancel = 'Отмена', dlgWidth = '560px', dlgAct = () => {};
+    if (dlg && dlg.kind === 'time') {
+      dlgTitle = 'Продолжить бой вручную';
+      dlgText = 'По журналу: 2-й раунд, на часах было 1:12. Очки, замечания и предупреждения вернутся из журнала. Дальше бой ведёте вы на этом ноутбуке. Выставьте время, которое назовёт рефери.';
+      dlgOk = 'Продолжить бой'; dlgWidth = '620px';
+      dlgAct = () => {
+        const sec = this.secOf(this.state.tClock);
+        if (sec < 1 || sec > 120) return;
+        this.setState({ dlg: null, mode: 'run', manual: true, strip: null, clock: sec, toast: { text: 'Бой продолжен вручную: ' + this.state.tRound + '-й раунд, ' + this.fmt(sec) + '. Очки и штрафы вернулись из журнала.' } });
+      };
+    }
+    if (dlg && dlg.kind === 'reopen') {
+      const m = this.matchOf(dlg.cat, dlg.key);
+      const w = m.winner === 0 ? m.a.e : m.b.e;
+      dlgTitle = 'Изменить сыгранный бой ' + m.no + '?';
+      dlgText = m.a.e.name + ' и ' + m.b.e.name + '. Победил ' + w.name + ', результат уже в сетке.\nЕсли изменить, в следующем круге встанет другой участник. Правка попадёт в журнал, секретарь её увидит.';
+      dlgOk = 'Открыть для правки';
+      dlgAct = () => this.setState({ dlg: null, edit: { cat: dlg.cat, key: dlg.key, choice: null }, cat: dlg.cat, sel: null });
+    }
+    if (dlg && dlg.kind === 'undo') {
+      dlgTitle = 'Отменить последнее подтверждение?';
+      dlgText = 'Результат уйдёт из сетки, бой снова будет ждать подтверждения. Запись об отмене останется в журнале.';
+      dlgOk = 'Отменить подтверждение'; dlgOkCls = 'danger';
+      dlgAct = () => this.doUndo();
+    }
+    if (dlg && dlg.kind === 'log') {
+      dlgTitle = 'Журнал боя ' + (f ? this.matchOf(f.cat, f.key).no : '');
+      dlgCancel = 'Закрыть'; dlgWidth = '720px';
+    }
+
+    const logRows = [
+      { time: '12:38:02', clock: '2:00', what: 'Бой начат, раунд 1', votes: '0-4-0' },
+      { time: '12:38:21', clock: '1:41', what: 'Судья I: красный +1', votes: '1-3-0' },
+      { time: '12:38:40', clock: '1:22', what: 'Судья II: синий +2', votes: '1-2-1' },
+      { time: '12:39:15', clock: '0:47', what: 'Замечание красному', votes: '1-2-1' },
+      { time: '12:40:02', clock: '0:00', what: 'Конец раунда', votes: '2-1-1' },
+      { time: '12:41:00', clock: '2:00', what: 'Раунд 2 начат', votes: '2-1-1' },
+      { time: '12:41:07', clock: '1:53', what: mode === 'lost' ? 'Прибор пропал с линии' : 'Предупреждение синему', votes: '2-1-1' }
+    ];
+
+    const totalLabel = (n) => n + (n % 10 === 1 && n % 100 !== 11 ? ' боя' : ' боёв');
+    const anyRunning = !!cur;
+    let bracketHint = 'Щёлкните готовый бой, чтобы выбрать его. Сыгранный бой открывается для правки с подтверждением.';
+    if (anyRunning) bracketHint = 'Пока идёт бой, другой бой не выбирается. Красный в паре сверху.';
+
+    return {
+      modes, cats,
+      hasBanner: !!banner, bannerTitle: banner ? banner[0] : '', bannerText: banner ? banner[1] : '', bannerBtn: banner ? banner[2] : '',
+      bannerBg: banner ? banner[3] : '', bannerFg: banner ? banner[4] : '', bannerEdge: banner ? banner[5] : '',
+      bannerAct: () => this.setState({ toast: { text: mode === 'journal' ? 'Выберите папку: журнал допишется туда с начала боя.' : 'Откроется проверка оборудования. Бой при этом не прерывается.' } }),
+      openCat: () => this.setState({ cat: viewId }),
+      printBracket: () => this.setState({ toast: { text: 'Сетка «' + viewCat.name + '» отправлена на печать.' } }),
+      catTitle: viewCat.name,
+      catSub: (isTeamView ? people + ' команды' : people + ' участников') + ' · сыграно ' + played + ' из ' + totalLabel(all.length),
+      bracketHint,
+      gridCols: 'repeat(' + cols.length + ', minmax(0, 1fr)) 150px',
+      cols: colView, places: this.places(cols),
+      isTeamView,
+      teamTitle: 'Встреча Ростов и Тула, бой ' + this.catById('c4').nums['0-0'],
+      teamRed: 'Ростов', teamBlue: 'Тула', tallyRed, tallyBlue, fights,
+      devText: d[0], devBg: d[1], devFg: d[2], devDot: d[3],
+      cycleDevice: () => this.setState({ device: order[(order.indexOf(dev) + 1) % order.length] }),
+      bRound: b.round, bBout: b.bout, bRedName: b.redName, bRedReg: b.redReg, bBlueName: b.blueName, bBlueReg: b.blueReg,
+      bPhase: b.phase, bClock: b.clock, bClockSize: b.clock === 'ПАУЗА' ? '22px' : '30px', bClockColor: b.clock === 'ПАУЗА' ? '#FFC24A' : '#FFFFFF',
+      bTul: b.tul,
+      bRows: b.rows.map(([x, y], i) => ({ red: blank ? '' : x, blue: blank ? '' : y, mark: marks[i] })),
+      bRedNotes: b.notes[0], bRedWarn: b.notes[1], bBlueNotes: b.notes[2], bBlueWarn: b.notes[3],
+      bVotesRed: blank ? '' : vr, bVotesDraw: blank ? '' : vd, bVotesBlue: blank ? '' : vb,
+      bWin: !!b.win, bWinColor: b.win ? b.win.color : '', bWinName: b.win ? b.win.name : '', bWinScore: b.win ? b.win.score : '',
+      showTul: !!(f && this.catById(f.cat).kind === 'tul' && !f.edit), tulName: st.tulName,
+      sides,
+      prompts,
+      mainLabel: main.label, mainSub: main.sub, mainOff: !!main.off, mainCls: main.off ? 'bigOff' : '', mainOn: !main.off, mainAct: main.act,
+      openLog: () => this.setState({ dlg: { kind: 'log' } }),
+      undoOff: !st.undo,
+      askUndo: () => { if (this.state.undo) this.setState({ dlg: { kind: 'undo' }, toast: null }); },
+      hasStrip: !!strip, stripTitle: strip ? strip[0] : '', stripText: strip ? strip[1] : '',
+      readStrip: () => this.setState({ strip: null }),
+      hasToast: !!st.toast, toastText: st.toast ? st.toast.text : '', toastUndo: !!(st.toast && st.toast.undo && st.undo),
+      closeToast: () => this.setState({ toast: null }),
+      hasDlg: !!dlg, dlgTitle, dlgText, dlgOk, dlgOkCls, dlgCancel, dlgWidth, dlgAct,
+      dlgTime: !!(dlg && dlg.kind === 'time'), dlgLog: !!(dlg && dlg.kind === 'log'), dlgPrint: !!(dlg && dlg.kind === 'log'),
+      tRound: st.tRound, tClock: st.tClock,
+      tBad: this.secOf(st.tClock) < 1 || this.secOf(st.tClock) > 120,
+      setRound: (e) => this.setState({ tRound: e.target.value }),
+      setClock: (e) => this.setState({ tClock: e.target.value }),
+      logRows,
+      printLog: () => this.setState({ dlg: null, toast: { text: 'Протокол боя отправлен на печать.' } }),
+      closeDlg: () => this.setState({ dlg: null })
+    };
+  }
+}
+</script>
+</body>
+</html>

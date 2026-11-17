@@ -26,7 +26,7 @@ pub const TUL_ERROR_STEP_TENTHS: u8 = 2;
 /// 0.5, SP4 b, SP9 c.
 pub const LEVEL_TWO_STEP_TENTHS: u8 = 5;
 /// The seconds of the result (04-tul-2 144.9).
-const RESULT_STAGE: ClockTime = ClockTime {
+pub const RESULT_STAGE: ClockTime = ClockTime {
     minutes: 0,
     seconds: 3,
 };

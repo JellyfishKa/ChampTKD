@@ -42,6 +42,7 @@ impl Mix {
 
 fn affiliation(club: u64) -> Affiliation {
     Affiliation {
+        federation: String::new(),
         district: format!("Округ-{}", club % REGIONS % 4),
         region: format!("Регион-{}", club % REGIONS),
         department: String::new(),

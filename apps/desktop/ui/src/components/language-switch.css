@@ -1,0 +1,8 @@
+.language-switch { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font: 14px/1.4 "Segoe UI", Arial, sans-serif; color: #526175; }
+.language-switch > span { margin-right: 6px; }
+.language-switch > button { min-height: 40px; padding: 7px 12px; border: 1px solid #b8c5d6; border-radius: 5px; background: #fff; color: #18283d; font: inherit; cursor: pointer; }
+.language-switch > button:hover { border-color: #1f5fbf; background: #edf3fc; }
+.language-switch > button[aria-pressed="true"] { border-color: #1f5fbf; color: #154b9b; background: #e1ebfb; font-weight: 600; }
+.language-switch > button:focus-visible { outline: 3px solid #1f5fbf; outline-offset: 3px; }
+.language-switch > button:disabled { opacity: .55; cursor: wait; }
+.op-footer .language-switch > button { min-height: 36px; padding: 6px 10px; }

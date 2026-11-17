@@ -237,6 +237,7 @@ mod tests {
     fn division(n: i64) -> Division {
         Division {
             id: DivisionId(1),
+            code: None,
             name: None,
             source_category: None,
             mode: Mode::Individual,

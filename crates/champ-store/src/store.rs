@@ -1,20 +1,36 @@
 //! The public store: opening, one transaction per write, core operations applied in place.
 
 use std::collections::BTreeSet;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
+use champ_bout::UnixMillis;
 use champ_core::{
     apply_protest_decision, record_protest_on_scored, AthleteEntry, Attempt, AutoPlacement,
     BoutKey, Bracket, Brigade, CategoryScheme, Correction, Delegation, Disqualification, Division,
     DivisionEntryId, DivisionId, DqEffect, DqScope, DqWorld, Judge, LdjFile, Mat, MedicalAdmission,
-    Participant, Protest, ProtestDecision, ProtestEffect, ProtestError, ProtestId, SchemeId,
-    ScoredList, Side, StrikeResult, Team, Timestamp, TournamentSettings, TulMeetingStatus, TulPass,
-    WeighIn,
+    Participant, Protest, ProtestDecision, ProtestEffect, ProtestError, ProtestId, ReroundBasis,
+    SchemeId, ScoredList, Side, StrikeResult, Team, Timestamp, TournamentSettings,
+    TulMeetingStatus, TulPass, WeighIn,
 };
 use rusqlite::{Connection, TransactionBehavior};
 use thiserror::Error;
 
 use crate::{mapping, migrations};
+
+/// A report reads every aggregate in one SQLite snapshot, even while a mat writes results.
+pub struct ResultsSnapshot {
+    pub settings: TournamentSettings,
+    pub entries: Vec<AthleteEntry>,
+    pub teams: Vec<Team>,
+    pub divisions: Vec<ResultsDivision>,
+}
+
+pub struct ResultsDivision {
+    pub division: Division,
+    pub mat: Option<u16>,
+    pub bracket: Option<Bracket>,
+    pub scored: Option<ScoredList>,
+}
 
 #[derive(Debug, Error)]
 pub enum StoreError {
@@ -45,6 +61,9 @@ pub enum StoreError {
     /// The journal id is taken by a row with other content; the journal never changes a row.
     #[error("journal id {0} is taken by another record")]
     DuplicateJournalId(i64),
+    /// An outbox id is stored with other content: two results would share a row.
+    #[error("outbox id {0} is taken by another result")]
+    DuplicateOutboxId(String),
     /// SQLite answers with the mode it really took, so a file that cannot run WAL is seen here.
     #[error("journal mode is {found}, expected {expected}")]
     JournalMode {
@@ -122,6 +141,9 @@ const DRAFT_BRACKET_DEPTH: u8 = 1;
 #[derive(Debug)]
 pub struct Store {
     conn: Connection,
+    /// Every read fails while set, for the tests of crates that read the store.
+    #[cfg(any(test, feature = "test-support"))]
+    fail_reads: std::cell::Cell<bool>,
 }
 
 impl Store {
@@ -148,7 +170,11 @@ impl Store {
         conn.pragma_update(None, "foreign_keys", true)?;
         conn.pragma_update(None, "synchronous", "FULL")?;
         migrations::apply(&mut conn)?;
-        Ok(Store { conn })
+        Ok(Store {
+            conn,
+            #[cfg(any(test, feature = "test-support"))]
+            fail_reads: std::cell::Cell::new(false),
+        })
     }
 
     pub fn schema_version(&self) -> Result<u32, StoreError> {
@@ -175,8 +201,18 @@ impl Store {
         &self,
         work: impl FnOnce(&Connection) -> Result<T, StoreError>,
     ) -> Result<T, StoreError> {
+        #[cfg(any(test, feature = "test-support"))]
+        if self.fail_reads.get() {
+            return Err(StoreError::Corrupt("reads made to fail".into()));
+        }
         let tx = self.conn.unchecked_transaction()?;
         work(&tx)
+    }
+
+    /// Makes every read fail, or read again.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn fail_reads(&self, on: bool) {
+        self.fail_reads.set(on);
     }
 
     /// Settings that do not validate are refused and nothing changes.
@@ -207,6 +243,22 @@ impl Store {
 
     pub fn save_entries(&mut self, e: &[AthleteEntry]) -> Result<(), StoreError> {
         self.write(|c| mapping::write_entries(c, e))
+    }
+
+    /// Save secretary corrections and their displayed audit history together.
+    pub fn save_entries_with_secretary_document(
+        &mut self,
+        entries: &[AthleteEntry],
+        document: &str,
+    ) -> Result<(), StoreError> {
+        self.write(|connection| {
+            mapping::write_entries(connection, entries)?;
+            connection.execute(
+                "UPDATE secretary_document SET json = ?1 WHERE id = 1",
+                [document],
+            )?;
+            Ok(())
+        })
     }
 
     pub fn load_entries(&self) -> Result<Vec<AthleteEntry>, StoreError> {
@@ -259,8 +311,68 @@ impl Store {
         })
     }
 
+    /// Publish a secretary bracket edit and its displayed document in the same transaction.
+    pub fn save_division_with_secretary_document(
+        &mut self,
+        division: &Division,
+        bracket: &Bracket,
+        document: &str,
+        entries: &[AthleteEntry],
+        delegations: &[Delegation],
+    ) -> Result<(), StoreError> {
+        self.write(|connection| {
+            mapping::write_delegations(connection, delegations)?;
+            mapping::write_entries(connection, entries)?;
+            mapping::write_division(connection, division)?;
+            mapping::write_bracket(connection, division.id, Some(bracket))?;
+            connection.execute(
+                "UPDATE secretary_document SET json = ?1 WHERE id = 1",
+                [document],
+            )?;
+            Ok(())
+        })
+    }
+
     pub fn list_divisions(&self) -> Result<Vec<DivisionId>, StoreError> {
         self.read(mapping::read_division_ids)
+    }
+
+    pub fn load_results_snapshot(&self) -> Result<ResultsSnapshot, StoreError> {
+        self.read(|c| {
+            let settings = mapping::read_settings(c)?;
+            let entries = mapping::read_entries(c)?;
+            let teams = mapping::read_teams(c)?;
+            let divisions = mapping::read_division_ids(c)?
+                .into_iter()
+                .map(|id| {
+                    Ok(ResultsDivision {
+                        division: mapping::read_division(c, id)?,
+                        mat: c.query_row(
+                            "SELECT mat_id FROM division WHERE id = ?1",
+                            [id.0],
+                            |r| r.get(0),
+                        )?,
+                        bracket: mapping::read_bracket(c, id)?,
+                        scored: mapping::read_scored(c, id)?,
+                    })
+                })
+                .collect::<Result<_, StoreError>>()?;
+            Ok(ResultsSnapshot {
+                settings,
+                entries,
+                teams,
+                divisions,
+            })
+        })
+    }
+
+    pub fn list_divisions_on_mat(&self, mat: u16) -> Result<Vec<DivisionId>, StoreError> {
+        self.read(|c| {
+            let mut query =
+                c.prepare("SELECT id FROM division WHERE mat_id = ?1 ORDER BY seq, id")?;
+            let ids = query.query_map([mat], |row| row.get(0).map(DivisionId))?;
+            Ok(ids.collect::<Result<_, _>>()?)
+        })
     }
 
     pub fn delete_division(&mut self, id: DivisionId) -> Result<(), StoreError> {
@@ -306,7 +418,8 @@ impl Store {
         })
     }
 
-    /// Loads the list, applies the core operation and saves, in one transaction.
+    /// Loads the list, applies the core operation and saves, in one transaction with `row`, the
+    /// outbox row of the result (as `save_bout_result` writes it).
     pub fn set_strike(
         &mut self,
         id: DivisionId,
@@ -314,12 +427,35 @@ impl Store {
         round_no: u16,
         strike_no: u8,
         r: StrikeResult,
+        row: Option<&OutboxItem>,
     ) -> Result<(), StoreError> {
         self.write(|c| {
             let mut list = mapping::read_scored(c, id)?
                 .ok_or_else(|| StoreError::NotFound(format!("scored list of division {}", id.0)))?;
             list.set_strike(entrant, round_no, strike_no, r)?;
-            mapping::write_scored(c, id, Some(&list))
+            mapping::write_scored(c, id, Some(&list))?;
+            row.map_or(Ok(false), |row| insert_outbox_row(c, row))
+                .map(|_| ())
+        })
+    }
+
+    /// Opens the next round using the current standings, within the same transaction as the save
+    /// and `row`, as in `set_strike`.
+    pub fn open_scored_reround(
+        &mut self,
+        id: DivisionId,
+        contested_place: u16,
+        basis: ReroundBasis,
+        target_boards: Option<u8>,
+        row: Option<&OutboxItem>,
+    ) -> Result<(), StoreError> {
+        self.write(|c| {
+            let mut list = mapping::read_scored(c, id)?
+                .ok_or_else(|| StoreError::NotFound(format!("scored list of division {}", id.0)))?;
+            list.open_reround(contested_place, basis, target_boards)?;
+            mapping::write_scored(c, id, Some(&list))?;
+            row.map_or(Ok(false), |row| insert_outbox_row(c, row))
+                .map(|_| ())
         })
     }
 
@@ -533,6 +669,171 @@ impl Store {
             Ok(top + 1)
         })
     }
+}
+
+/// One result of a mat, kept for whoever carries results on. `id` is
+/// `{division}-{round or 3rd}-{pair}-{attempt_seq}` and stays the same when the bout is replayed.
+/// `journal` is the file name of the bout journal the row came from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OutboxItem {
+    pub id: String,
+    pub at: UnixMillis,
+    pub division: DivisionId,
+    pub bout: BoutKey,
+    pub attempt_seq: u8,
+    pub journal: String,
+    pub payload_json: String,
+}
+
+impl OutboxItem {
+    /// Equal but for `at`: a replay writes the same row later.
+    fn same_row(&self, other: &OutboxItem) -> bool {
+        OutboxItem {
+            at: other.at,
+            ..self.clone()
+        } == *other
+    }
+}
+
+/// The bout a mat has selected or on the board, and the journal it writes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MatState {
+    pub division: DivisionId,
+    pub bout: BoutKey,
+    /// Relative to the mat's journals folder; absolute only for a journal outside it.
+    pub journal_path: PathBuf,
+    pub on_board: bool,
+}
+
+impl Store {
+    /// One result: its rows and the bracket after it, in one transaction. A row whose id is stored
+    /// with the same content (`at` aside) is a replay and is skipped; when every row is, nothing is
+    /// written. A stored id with other content is `DuplicateOutboxId` and nothing changes.
+    pub fn save_bout_result(
+        &mut self,
+        d: &Division,
+        b: &Bracket,
+        items: &[OutboxItem],
+    ) -> Result<(), StoreError> {
+        self.write(|c| {
+            let known: i64 = c.query_row(
+                "SELECT count(*) FROM division WHERE id = ?1",
+                [d.id.0],
+                |row| row.get(0),
+            )?;
+            if known == 0 {
+                return Err(division_not_found(d.id));
+            }
+            let mut fresh = false;
+            for item in items {
+                fresh |= insert_outbox_row(c, item)?;
+            }
+            if fresh {
+                mapping::write_bracket(c, d.id, Some(b))?;
+            }
+            Ok(())
+        })
+    }
+
+    /// In the order saved.
+    pub fn load_outbox(&self) -> Result<Vec<OutboxItem>, StoreError> {
+        self.read(|c| {
+            let mut statement = c.prepare(&format!("{OUTBOX_SELECT} ORDER BY pos"))?;
+            let mut rows = statement.query([])?;
+            let mut out = Vec::new();
+            while let Some(row) = rows.next()? {
+                out.push(outbox_item(row)?);
+            }
+            Ok(out)
+        })
+    }
+
+    /// `None` clears it.
+    pub fn save_mat_state(&mut self, s: Option<&MatState>) -> Result<(), StoreError> {
+        self.write(|c| {
+            c.execute("DELETE FROM mat_state", [])?;
+            if let Some(s) = s {
+                let path = s
+                    .journal_path
+                    .to_str()
+                    .ok_or_else(|| StoreError::Corrupt("mat_state.journal_path".to_string()))?;
+                c.execute(
+                    "INSERT INTO mat_state (id, division_id, bout, journal_path, on_board)
+                     VALUES (1, ?1, ?2, ?3, ?4)",
+                    rusqlite::params![
+                        s.division.0,
+                        mapping::format_bout_key(s.bout),
+                        path,
+                        s.on_board
+                    ],
+                )?;
+            }
+            Ok(())
+        })
+    }
+
+    pub fn load_mat_state(&self) -> Result<Option<MatState>, StoreError> {
+        self.read(|c| {
+            let mut statement = c.prepare(
+                "SELECT division_id, bout, journal_path, on_board FROM mat_state WHERE id = 1",
+            )?;
+            let mut rows = statement.query([])?;
+            let Some(row) = rows.next()? else {
+                return Ok(None);
+            };
+            Ok(Some(MatState {
+                division: DivisionId(row.get("division_id")?),
+                bout: mapping::bout_key_col(row, "bout")?,
+                journal_path: PathBuf::from(row.get::<_, String>("journal_path")?),
+                on_board: row.get("on_board")?,
+            }))
+        })
+    }
+}
+
+const OUTBOX_SELECT: &str =
+    "SELECT id, \"at\", division_id, bout, attempt_seq, journal, payload_json FROM mat_outbox";
+
+fn outbox_item(row: &rusqlite::Row) -> Result<OutboxItem, StoreError> {
+    Ok(OutboxItem {
+        id: row.get("id")?,
+        at: UnixMillis(row.get("at")?),
+        division: DivisionId(row.get("division_id")?),
+        bout: mapping::bout_key_col(row, "bout")?,
+        attempt_seq: row.get("attempt_seq")?,
+        journal: row.get("journal")?,
+        payload_json: row.get("payload_json")?,
+    })
+}
+
+/// Writes `item` unless it is stored already; true when written. A stored id with other content
+/// (`at` aside) is `DuplicateOutboxId`.
+fn insert_outbox_row(c: &Connection, item: &OutboxItem) -> Result<bool, StoreError> {
+    match read_outbox_item(c, &item.id)? {
+        Some(stored) if stored.same_row(item) => return Ok(false),
+        Some(_) => return Err(StoreError::DuplicateOutboxId(item.id.clone())),
+        None => {}
+    }
+    c.execute(
+        "INSERT INTO mat_outbox (id, \"at\", division_id, bout, attempt_seq, journal, payload_json)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        rusqlite::params![
+            item.id,
+            item.at.0,
+            item.division.0,
+            mapping::format_bout_key(item.bout),
+            item.attempt_seq,
+            item.journal,
+            item.payload_json,
+        ],
+    )?;
+    Ok(true)
+}
+
+fn read_outbox_item(c: &Connection, id: &str) -> Result<Option<OutboxItem>, StoreError> {
+    let mut statement = c.prepare(&format!("{OUTBOX_SELECT} WHERE id = ?1"))?;
+    let mut rows = statement.query([id])?;
+    rows.next()?.map(outbox_item).transpose()
 }
 
 fn division_not_found(id: DivisionId) -> StoreError {

@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use crate::decision;
 use crate::engine::{Engine, Outcome, Phase, WinBy};
 use crate::input::{IgnoreReason, Output};
-use crate::setup::RuleSet;
+use crate::setup::{BoutSetup, RuleSet};
 use crate::team;
 use crate::types::{Mode, Side, SoundCue, Votes};
 
@@ -31,6 +31,36 @@ pub enum PenaltyKind {
 /// сразу».
 pub fn effective(points: u8, remarks: u8, warnings: u8) -> i16 {
     i16::from(points) - i16::from(remarks / REMARKS_PER_POINT) - i16::from(warnings)
+}
+
+/// How sets of three remarks cost points in full-light and light-low: each set, or the first set
+/// only. Standard sparring always takes each set. The tournament's choice, champ-core's
+/// `FlRemarkDeduction`; `EachTime` by default.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum RemarkDeduction {
+    #[default]
+    EachTime,
+    Once,
+}
+
+/// The points a side's penalties take from each of its cards under these rules.
+pub fn penalty_points(
+    rules: RuleSet,
+    deduction: RemarkDeduction,
+    remarks: u8,
+    warnings: u8,
+) -> i16 {
+    let sets = remarks / REMARKS_PER_POINT;
+    let sets = match (rules, deduction) {
+        (RuleSet::FullLight | RuleSet::LightLow, RemarkDeduction::Once) => sets.min(1),
+        _ => sets,
+    };
+    i16::from(sets) + i16::from(warnings)
+}
+
+/// `effective` under the setup's rules and remark deduction.
+pub fn effective_in(setup: &BoutSetup, points: u8, remarks: u8, warnings: u8) -> i16 {
+    i16::from(points) - penalty_points(setup.rules, setup.remark_deduction, remarks, warnings)
 }
 
 pub fn penalty_disqualifies(rules: RuleSet, remarks: u8, warnings: u8) -> bool {
@@ -588,5 +618,71 @@ mod tests {
             rk(&mut e, Side::Red);
         }
         assert_eq!(e.state().red.points[0], 2);
+    }
+
+    // ---- the tournament's remark deduction ----
+
+    #[test]
+    fn once_takes_the_first_three_remarks_only_and_only_in_full_light() {
+        use RemarkDeduction::{EachTime, Once};
+        for (rules, deduction, remarks, warnings, taken) in [
+            (RuleSet::FullLight, Once, 2, 0, 0),
+            (RuleSet::FullLight, Once, 3, 0, 1),
+            (RuleSet::FullLight, Once, 6, 1, 2),
+            (RuleSet::LightLow, Once, 9, 0, 1),
+            (RuleSet::FullLight, EachTime, 6, 1, 3),
+            (RuleSet::Standard, Once, 6, 0, 2),
+        ] {
+            assert_eq!(
+                penalty_points(rules, deduction, remarks, warnings),
+                taken,
+                "{rules:?} {deduction:?} {remarks} {warnings}"
+            );
+        }
+        // The disqualification counts every set whatever the deduction (core's
+        // `penalties_disqualify`).
+        assert!(penalty_disqualifies(RuleSet::FullLight, 9, 0));
+    }
+
+    /// Red 2 on judge 1 and six remarks: under `Once` judge 1 stays Red's, under `EachTime` level.
+    fn full_light_cards(deduction: RemarkDeduction) -> (Votes, crate::DerivedResult) {
+        let setup = BoutSetup::sparring(ROUND_PRESETS[0])
+            .with_rules(RuleSet::FullLight)
+            .with_remark_deduction(deduction);
+        let mut e = Engine::new(setup.clone()).unwrap();
+        tk(&mut e, TkButton::Start);
+        pt(&mut e, 1, Side::Red, 2);
+        for _ in 0..6 {
+            rk(&mut e, Side::Red);
+        }
+        assert_eq!(e.phase(), Phase::Running);
+        let states = vec![e.state().clone()];
+        let derived = crate::derive(&setup, crate::DevicePointStorage::Raw, &states);
+        (e.state().votes, derived)
+    }
+
+    /// The engine models the box, whose firmware knows no rules: its votes take every set. The
+    /// rules layer, which writes the result, follows the tournament.
+    #[test]
+    fn once_is_the_rules_layers_and_the_engine_keeps_each_time() {
+        let votes = |red, draw, blue| Votes { red, draw, blue };
+        let (engine, derived) = full_light_cards(RemarkDeduction::Once);
+        assert_eq!(engine, votes(0, 1, 3));
+        assert_eq!(derived.votes, votes(1, 0, 3));
+        assert_eq!(derived.true_points[0], [1, -1, -1, -1]);
+        assert_eq!(derived.raw_points[0], [2, 0, 0, 0]);
+        let (engine, derived) = full_light_cards(RemarkDeduction::EachTime);
+        assert_eq!(engine, votes(0, 1, 3));
+        assert_eq!(derived.votes, votes(0, 1, 3));
+    }
+
+    #[test]
+    fn a_setup_written_before_the_deduction_reads_as_each_time() {
+        let setup = BoutSetup::sparring(ROUND_PRESETS[0]).with_rules(RuleSet::FullLight);
+        let mut json = serde_json::to_value(&setup).unwrap();
+        json.as_object_mut().unwrap().remove("remark_deduction");
+        let back: BoutSetup = serde_json::from_value(json).unwrap();
+        assert_eq!(back.remark_deduction, RemarkDeduction::EachTime);
+        assert_eq!(back, setup);
     }
 }

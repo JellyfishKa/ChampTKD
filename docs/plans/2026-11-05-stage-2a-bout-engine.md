@@ -731,7 +731,7 @@ Rules (manual «ТУЛЬ», «КОМАНДНЫЙ ТУЛЬ»; 09 §3, §5.3):
 - `Start` in `Awaiting(AnotherTul)` → the current performance goes to `memory`; new performance `number + 1`, board 10.0, `votes` zero; if `TUL_TIEBREAK_COUNTS_ALONE`, `tuls_to_count = 1` and `counted_from = memory.len()`, otherwise `tuls_to_count += 1`; phase `Running`. Which tul is performed is drawn outside the engine (09 §3.2) and journalled as `OperatorAction::TulChosen` (Task 15).
 - `TUL_CLEAR_BUTTON` in `Running`/`Ready` → current performance back to 10.0, number unchanged, memory untouched (§6 "в режимах туль — очистка"); in `Finished` → new bout with the same setup (manual "для обнуления очков"); elsewhere `Ignored { NotInThisPhase }`.
 - `state.round` is the performance number; firmware's `37h–39h` in that field is a stage 2b matter (§4.3).
-- `restore(state)` in a tul-like mode: `current.scores` rebuilt from `state` as `restored_deduction`, presses zero; memory is kept only if the same engine stays alive (see open question 11).
+- `restore(state)` in a tul-like mode: `current.scores` rebuilt from `state` as `restored_deduction`, presses zero; memory is kept only if the same engine stays alive (open question 11, closed by `rules::derive_tul`, stage 2b Task 6).
 
 - [ ] **Step 1: Write the failing tests** in `tul.rs` (`fn started(mode, tuls)` builds, presses `Start`; `fn td(e, j, perf, b)` sends `JudgeButton::Tul`; `fn tc(e, j, perf, b)` sends `TulCancel`):
 
@@ -1002,7 +1002,7 @@ Rules. `derive` looks at the current scoring period only: the states from the la
 - Otherwise: concluded when `round_kind == FirstTechnical` and `decide` has a winner, or when the timer is zero, not running, not in a break and `round == setup.rounds` or `round_kind == Extra`. Then `decide(votes)`: a winner → `Winner` with `Votes`, `ExtraRound` or `FirstTechnical`; none → `ExtraRoundDue` in `Regular`, `FirstTechnicalDue` in `Extra`. Not concluded → `Undecided`.
 - `device_votes` is the last state's `votes`; different from `votes` → `ResultDiffersFromDevice`. Each `true_points` below zero → `TrueScoreBelowZero`.
 - `derive_team_match`: groups states by `round`, each group through the same period logic, votes (or the 4–0–0 of a disqualification) summed with the missing-member penalty. Round `TEAM_EXTRA_BOUT_ROUND` decides if present; a tie otherwise means `extra_bout_due`. The device's own tally is reported only: a different `state.team` → `TeamTallyDiffersFromDevice`, so a `+15` pressed on the device cannot change the result. Fight boundaries in real frames are confirmed in stage 2b.
-- Tul results use `tul::decide_tul` on judge scores; splitting real tul snapshots into performances waits for the capture (open question 11).
+- Tul results use `tul::decide_tul` on judge scores; splitting real tul snapshots into performances is `rules::derive_tul` (open question 11, closed by stage 2b Task 6).
 
 - [ ] **Step 1: Write the failing tests** in `rules.rs` (`fn st(red: [u8; 4], blue: [u8; 4], rr: u8, rw: u8, br: u8, bw: u8) -> BoutState` sets the cells, timer 1:00, running; `fn ended(s)` sets timer 0:00, not running; `fn one_round()` = setup with `ROUND_PRESETS[5]`):
 
