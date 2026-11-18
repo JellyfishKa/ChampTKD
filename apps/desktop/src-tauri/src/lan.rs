@@ -488,7 +488,44 @@ mod tests {
         crate::secretary::prepare(&secretary, input).unwrap();
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let host = Host::serve(secretary.clone(), listener, "127.0.0.1".parse().unwrap()).unwrap();
-        let client = join(&host.info.address, &host.info.code, 2, operator.clone()).unwrap();
+        let original = Store::open(&secretary).unwrap();
+        let division = original.list_divisions_on_mat(2).unwrap()[0];
+        let (_, Some(bracket), _) = original.load_division(division).unwrap() else {
+            panic!()
+        };
+        let bout = bracket.pending_bouts()[0];
+        drop(original);
+        let child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "lan::tests::lan_mat_child", "--ignored"])
+            .env("CHAMPTKD_LAN_TEST_ADDRESS", &host.info.address)
+            .env("CHAMPTKD_LAN_TEST_CODE", &host.info.code)
+            .env("CHAMPTKD_LAN_TEST_PATH", operator)
+            .output()
+            .unwrap();
+        assert!(
+            child.status.success(),
+            "{}",
+            String::from_utf8_lossy(&child.stdout)
+        );
+        let saved = Store::open(&secretary).unwrap();
+        let (_, Some(final_bracket), _) = saved.load_division(division).unwrap() else {
+            panic!()
+        };
+        assert_eq!(final_bracket.bouts[&bout].winner, Some(Side::Red));
+        assert_eq!(final_bracket.bouts[&bout].attempts.len(), 1);
+        assert_eq!(saved.load_outbox().unwrap().len(), 1);
+        let visible = crate::secretary::load_live_brackets(&secretary).unwrap();
+        let visible = serde_json::to_string(&visible).unwrap();
+        assert!(visible.contains("\"winner\":\""));
+    }
+
+    #[test]
+    #[ignore = "spawned by connected_mat_returns_one_winner_to_secretary_bracket"]
+    fn lan_mat_child() {
+        let address = std::env::var("CHAMPTKD_LAN_TEST_ADDRESS").unwrap();
+        let code = std::env::var("CHAMPTKD_LAN_TEST_CODE").unwrap();
+        let operator = PathBuf::from(std::env::var_os("CHAMPTKD_LAN_TEST_PATH").unwrap());
+        let client = join(&address, &code, 2, operator.clone()).unwrap();
         assert!(crate::secretary::load(&operator).is_err());
         let mut mat = Store::open(&operator).unwrap();
         let division = mat.list_divisions_on_mat(2).unwrap()[0];
@@ -530,15 +567,5 @@ mod tests {
             request(client.server, &retry).unwrap().1,
             0u32.to_be_bytes()
         );
-        let saved = Store::open(&secretary).unwrap();
-        let (_, Some(final_bracket), _) = saved.load_division(division).unwrap() else {
-            panic!()
-        };
-        assert_eq!(final_bracket.bouts[&bout].winner, Some(Side::Red));
-        assert_eq!(final_bracket.bouts[&bout].attempts.len(), 1);
-        assert_eq!(saved.load_outbox().unwrap().len(), 1);
-        let visible = crate::secretary::load_live_brackets(&secretary).unwrap();
-        let visible = serde_json::to_string(&visible).unwrap();
-        assert!(visible.contains("\"winner\":\""));
     }
 }
