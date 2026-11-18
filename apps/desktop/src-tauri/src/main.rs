@@ -192,6 +192,7 @@ fn main() {
             commands::get_board_view,
             commands::list_monitors,
             commands::choose_board_monitor,
+            commands::set_winner_display,
             commands::show_board_preview,
             commands::equipment_status,
             commands::set_equipment_picture,

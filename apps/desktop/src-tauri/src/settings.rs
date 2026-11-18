@@ -25,6 +25,7 @@ pub struct Settings {
     /// Advanced override for the automatic FTDI port scan.
     pub port_override: Option<String>,
     pub animations: bool,
+    pub winner_display: WinnerDisplay,
     pub device: DeviceChoice,
     /// The tournament file opened last, opened again at startup.
     pub last_tournament: Option<PathBuf>,
@@ -40,6 +41,33 @@ pub struct Settings {
 pub struct BoardSettings {
     pub language: Language,
     pub animations: bool,
+    #[serde(
+        rename = "winnerDisplay",
+        skip_serializing_if = "WinnerDisplay::is_default"
+    )]
+    pub winner_display: WinnerDisplay,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct WinnerDisplay {
+    pub seconds: Option<u8>,
+    pub show_score: bool,
+}
+
+impl Default for WinnerDisplay {
+    fn default() -> Self {
+        Self {
+            seconds: None,
+            show_score: true,
+        }
+    }
+}
+
+impl WinnerDisplay {
+    fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
 }
 
 impl BoardSettings {
@@ -47,6 +75,7 @@ impl BoardSettings {
         BoardSettings {
             language: settings.language,
             animations: settings.animations,
+            winner_display: settings.winner_display,
         }
     }
 }
@@ -66,6 +95,7 @@ impl Default for Settings {
             board_monitor: None,
             port_override: None,
             animations: true,
+            winner_display: WinnerDisplay::default(),
             device: DeviceChoice::Auto,
             last_tournament: None,
             secretary_tournament: None,

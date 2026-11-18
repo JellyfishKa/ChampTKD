@@ -28,7 +28,16 @@ export function getSettings(): Promise<Settings> {
 }
 
 /** What the hall's board reads of the settings, and all it may read of them. */
-export type BoardSettings = Pick<Settings, "language" | "animations">;
+export interface WinnerDisplay {
+  seconds: number | null;
+  showScore: boolean;
+}
+
+export type BoardSettings = Pick<Settings, "language" | "animations"> & { winnerDisplay?: WinnerDisplay };
+
+export function setWinnerDisplay(display: WinnerDisplay): Promise<void> {
+  return invoke("set_winner_display", { display });
+}
 
 export function getBoardSettings(): Promise<BoardSettings> {
   return invoke<BoardSettings>("get_board_settings");

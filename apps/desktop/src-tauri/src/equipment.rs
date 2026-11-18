@@ -31,6 +31,7 @@ pub struct EquipmentStatus {
     pub active_judges: Vec<JudgeId>,
     pub test_picture: bool,
     pub simulation_allowed: bool,
+    pub winner_display: crate::settings::WinnerDisplay,
 }
 
 #[derive(Debug, Clone, Copy, Serialize)]

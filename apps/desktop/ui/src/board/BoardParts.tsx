@@ -1,7 +1,20 @@
-import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import type { BoardHeader, BoardSide, Side } from "../lib/view";
 import { fitLines } from "./fitFont";
+import type { WinnerDisplay } from "../api";
+
+export const WinnerDisplayContext = createContext<WinnerDisplay | undefined>(undefined);
+
+function TimedWinner({ children, seconds }: { children: ReactNode; seconds?: number | null }) {
+  const [expired, setExpired] = useState(false);
+  useEffect(() => {
+    if (seconds == null) return;
+    const timer = setTimeout(() => setExpired(true), seconds * 1000);
+    return () => clearTimeout(timer);
+  }, [seconds]);
+  return expired ? null : children;
+}
 
 // Pieces shared by the boards. Sizes are in the design's pixels at 1280×720; `--u` in
 // board.css turns them into the screen's.
@@ -235,6 +248,7 @@ export interface DuelProps {
 export function DuelBoard(props: DuelProps) {
   const { t } = useTranslation();
   const { header, red, blue, winner, animations } = props;
+  const winnerDisplay = useContext(WinnerDisplayContext);
   const bout = boutKey(header, red, blue);
   const next = useChangeCount(bout);
   const wins = useChangeCount(winner ?? "");
@@ -318,6 +332,8 @@ export function DuelBoard(props: DuelProps) {
           </div>
         </div>
         {winner && champion && (
+          <TimedWinner key={JSON.stringify([header, red.name, blue.name, winner, winnerDisplay?.seconds])}
+            seconds={winnerDisplay?.seconds}>
           <div
             className={`board-win board-${winner} ${motion("win", animations, wins)}`}
             data-testid="winner"
@@ -331,12 +347,13 @@ export function DuelBoard(props: DuelProps) {
               min={48}
               floor={floorOf(props.perspective)}
             />
-            {props.score && props.score.winner >= props.score.loser && (
+            {winnerDisplay?.showScore !== false && props.score && props.score.winner >= props.score.loser && (
               <div className="board-win-text board-win-score">
                 {t("board.votes", { winner: props.score.winner, loser: props.score.loser })}
               </div>
             )}
           </div>
+          </TimedWinner>
         )}
       </div>
     </div>

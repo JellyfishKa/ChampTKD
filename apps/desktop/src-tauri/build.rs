@@ -36,6 +36,7 @@ const COMMANDS: &[&str] = &[
     "get_board_view",
     "list_monitors",
     "choose_board_monitor",
+    "set_winner_display",
     "show_board_preview",
     "equipment_status",
     "set_equipment_picture",

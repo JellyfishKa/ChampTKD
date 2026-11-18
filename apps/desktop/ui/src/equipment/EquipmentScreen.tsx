@@ -8,9 +8,11 @@ import {
   logUiError,
   setEquipmentPicture,
   setPortOverride,
+  setWinnerDisplay,
   showBoardPreview,
   simulateHandset,
   testSound,
+  type WinnerDisplay,
 } from "../api";
 import type { JudgeId } from "../lib/view";
 import { EQUIPMENT_JUDGES, type EquipmentStatus } from "./equipment";
@@ -23,6 +25,7 @@ interface EquipmentActions {
   onTestPicture: (on: boolean) => void;
   onPress: (judge: JudgeId) => void;
   onPort: (port: string | null) => void;
+  onWinnerDisplay?: (display: WinnerDisplay) => void;
 }
 
 export function EquipmentPanel({
@@ -34,6 +37,7 @@ export function EquipmentPanel({
   onTestPicture,
   onPress,
   onPort,
+  onWinnerDisplay,
 }: EquipmentActions & { status: EquipmentStatus; busy?: boolean }) {
   const { t } = useTranslation();
   const { link } = status;
@@ -51,6 +55,9 @@ export function EquipmentPanel({
   const absentMonitor = status.boardMonitor && !status.monitors.some((monitor) => monitor.name === status.boardMonitor);
   const primaryBoard = status.monitors.some((monitor) => monitor.primary && monitor.name === status.boardOn);
   const preview = status.previewOn || primaryBoard;
+  const winner = status.winnerDisplay;
+  const winnerDurations = [3, 5, 10, 20, 30];
+  if (winner?.seconds != null && !winnerDurations.includes(winner.seconds)) winnerDurations.push(winner.seconds);
   return (
     <div className="equipment-panels">
       <section className="equipment-card">
@@ -111,6 +118,25 @@ export function EquipmentPanel({
             ))}
           </select>
         </label>
+        {winner && onWinnerDisplay && (
+          <>
+            <label className="equipment-field">
+              {t("equipment.winnerDuration")}
+              <select value={winner.seconds ?? ""} disabled={busy}
+                onChange={(event) => onWinnerDisplay({ ...winner, seconds: Number(event.target.value) || null })}>
+                <option value="">{t("equipment.winnerUntilNext")}</option>
+                {winnerDurations.map((seconds) => <option key={seconds} value={seconds}>
+                  {t("equipment.winnerSeconds", { seconds })}
+                </option>)}
+              </select>
+            </label>
+            <label className="equipment-field">
+              <input type="checkbox" checked={winner.showScore} disabled={busy}
+                onChange={(event) => onWinnerDisplay({ ...winner, showScore: event.target.checked })} />
+              {t("equipment.winnerShowScore")}
+            </label>
+          </>
+        )}
         <div className="equipment-controls">
           {(status.monitors.length === 1 || primaryBoard) && (
             <button type="button" disabled={busy} onClick={() => onPreview(!preview)}>
@@ -261,6 +287,7 @@ export default function EquipmentScreen() {
           onTestPicture={(on) => run(() => setEquipmentPicture(on))}
           onPress={(judge) => run(() => simulateHandset(judge))}
           onPort={(port) => run(() => setPortOverride(port))}
+          onWinnerDisplay={(display) => run(() => setWinnerDisplay(display))}
         />
       ) : !unavailable && <p role="status">{t("equipment.loading")}</p>}
     </main>

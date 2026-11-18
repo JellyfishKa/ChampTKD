@@ -48,6 +48,7 @@ export default function App() {
   const [version, setVersion] = useState("");
   const [hash, setHash] = useState(window.location.hash);
   const [animations, setAnimations] = useState(true);
+  const [winnerDisplay, setWinnerDisplay] = useState<BoardSettings["winnerDisplay"]>();
   /** `null` until the shell has said whether a tournament is open. */
   const [status, setStatus] = useState<TournamentStatus | null>(null);
   // An open mat stays the same state: every view of the mat says it is open, and a new object
@@ -101,6 +102,7 @@ export default function App() {
         logUiError(`Failed to load settings: ${String(e)}`);
       }
       if (!cancelled) setAnimations(settings.animations !== false);
+      if (!cancelled) setWinnerDisplay(settings.winnerDisplay);
       try {
         await initI18n(settings.language);
       } catch (e) {
@@ -123,6 +125,7 @@ export default function App() {
         onBoardSettings((next) => {
           if (cancelled) return;
           setAnimations(next.animations !== false);
+          setWinnerDisplay(next.winnerDisplay);
           i18n.changeLanguage(next.language).catch((e) => logUiError(`Failed to change the language: ${String(e)}`));
         }),
         "the settings",
@@ -153,7 +156,8 @@ export default function App() {
 
   if (!ready) return <LoadingScreen />;
   const route = routeOf(hash);
-  if (route === "board") return <Suspense fallback={<LoadingScreen />}><BoardWindow animations={animations} /></Suspense>;
+  if (route === "board") return <Suspense fallback={<LoadingScreen />}><BoardWindow animations={animations}
+    {...(winnerDisplay ? { winnerDisplay } : {})} /></Suspense>;
   if (route === "equipment") return <Suspense fallback={<LoadingScreen />}><EquipmentScreen /></Suspense>;
   if (route === "secretary") {
     return <Suspense fallback={<LoadingScreen />}><SecretaryScreen onOpened={() => {

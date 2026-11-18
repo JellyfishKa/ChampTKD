@@ -1,7 +1,8 @@
-import { cleanup, render, screen, within } from "@testing-library/react";
+import { act, cleanup, render, screen, within } from "@testing-library/react";
 import { initI18n } from "../../i18n";
 import type { BoardView } from "../../lib/view";
 import Board from "../Board";
+import { WinnerDisplayContext } from "../BoardParts";
 import sparringJson from "../../fixtures/board-sparring.json";
 import pausedJson from "../../fixtures/board-sparring-paused.json";
 import winnerJson from "../../fixtures/board-sparring-winner.json";
@@ -92,6 +93,26 @@ test("winner_is_marked", () => {
   expect(within(win).getByText("голоса судей 3 : 0")).toBeInTheDocument();
   // The header and the names stay above the winner.
   expect(screen.getByTestId("header")).toBeInTheDocument();
+});
+
+test("the hall can hide the winner score and expire the overlay without affecting the bout", () => {
+  vi.useFakeTimers();
+  try {
+    render(<WinnerDisplayContext.Provider value={{ seconds: 5, showScore: false }}>
+      <Board view={winner} />
+    </WinnerDisplayContext.Provider>);
+    const overlay = within(screen.getByTestId("winner"));
+    expect(overlay.getByText("Небывалов Илья")).toBeInTheDocument();
+    expect(overlay.queryByText("голоса судей 3 : 0")).not.toBeInTheDocument();
+    act(() => vi.advanceTimersByTime(4999));
+    expect(screen.getByTestId("winner")).toBeInTheDocument();
+    act(() => vi.advanceTimersByTime(1));
+    expect(screen.queryByTestId("winner")).not.toBeInTheDocument();
+    expect(screen.getByTestId("header")).toBeInTheDocument();
+  } finally {
+    cleanup();
+    vi.useRealTimers();
+  }
 });
 
 test("team_shows_tally_and_differences", () => {

@@ -39,6 +39,7 @@
     "allow-get-board-view",
     "allow-list-monitors",
     "allow-choose-board-monitor",
+    "allow-set-winner-display",
     "allow-show-board-preview",
     "allow-equipment-status",
     "allow-set-equipment-picture",

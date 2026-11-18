@@ -1,9 +1,10 @@
 import type { ComponentType } from "react";
 import { useTranslation } from "react-i18next";
+import type { WinnerDisplay } from "../api";
 import EquipmentPicture from "../equipment/EquipmentPicture";
 import { useBoardView } from "../lib/useView";
 import type { BoardScreen, BoardView } from "../lib/view";
-import type { Perspective } from "./BoardParts";
+import { WinnerDisplayContext, type Perspective } from "./BoardParts";
 import { LeadersBoard } from "./LeadersBoard";
 import SparringBoard from "./SparringBoard";
 import TeamBoard from "./TeamBoard";
@@ -54,7 +55,7 @@ export default function Board({
  * The board window: the mat's current view, kept up to date. `animations` is the setting the
  * shell reads; the board does not read settings itself.
  */
-export function BoardWindow({ animations = true }: { animations?: boolean }) {
+export function BoardWindow({ animations = true, winnerDisplay }: { animations?: boolean; winnerDisplay?: WinnerDisplay }) {
   const { t } = useTranslation();
   const { view, error } = useBoardView();
   return (
@@ -62,7 +63,9 @@ export function BoardWindow({ animations = true }: { animations?: boolean }) {
       {view?.screen === "equipment" ? (
         <EquipmentPicture {...view} />
       ) : view ? (
-        <Board view={view} animations={animations} />
+        <WinnerDisplayContext.Provider value={winnerDisplay}>
+          <Board view={view} animations={animations} />
+        </WinnerDisplayContext.Provider>
       ) : (
         <div className="board board-no-view">{error ? t("board.noView") : ""}</div>
       )}

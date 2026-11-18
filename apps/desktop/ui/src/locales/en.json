@@ -611,6 +611,10 @@
     "simulationOff": "Handset simulation is off while a bout is on the board.",
     "simulateJudge": "Simulate judge {{judge}} pressing a button",
     "pictureTitle": "BOARD TEST",
+    "winnerDuration": "Winner announcement duration",
+    "winnerUntilNext": "Until the next bout",
+    "winnerSeconds": "{{seconds}} s",
+    "winnerShowScore": "Show the score with the winner’s name",
     "live": { "red": "Red", "blue": "Blue" },
     "pictureIdle": "Waiting for a simulated handset press",
     "picturePress": "Signal from judge {{judge}}"

@@ -1,4 +1,5 @@
 import type { BoardView, JudgeId, LinkLine } from "../lib/view";
+import type { WinnerDisplay } from "../api";
 
 export interface MonitorInfo {
   name: string;
@@ -20,6 +21,7 @@ export interface EquipmentStatus {
   activeJudges: JudgeId[];
   testPicture: boolean;
   simulationAllowed: boolean;
+  winnerDisplay?: WinnerDisplay;
 }
 
 export interface EquipmentPicture {

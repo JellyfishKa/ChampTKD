@@ -611,6 +611,10 @@
     "simulationOff": "Пока бой на табло, имитация пультов отключена.",
     "simulateJudge": "Имитировать нажатие судьи {{judge}}",
     "pictureTitle": "ПРОВЕРКА ТАБЛО",
+    "winnerDuration": "Длительность показа победителя",
+    "winnerUntilNext": "До следующего боя",
+    "winnerSeconds": "{{seconds}} с",
+    "winnerShowScore": "Показывать счёт рядом с именем победителя",
     "live": { "red": "Красный", "blue": "Синий" },
     "pictureIdle": "Ожидание тестового нажатия",
     "picturePress": "Сигнал судьи {{judge}}"

@@ -70,6 +70,7 @@ pub const COMMANDS: &[&str] = &[
     "get_board_view",
     "list_monitors",
     "choose_board_monitor",
+    "set_winner_display",
     "show_board_preview",
     "equipment_status",
     "set_equipment_picture",
@@ -542,6 +543,25 @@ pub fn get_settings(state: tauri::State<AppState>) -> Settings {
 #[tauri::command(async)]
 pub fn get_board_settings(state: tauri::State<AppState>) -> BoardSettings {
     BoardSettings::of(&state.current())
+}
+
+#[tauri::command(async)]
+pub fn set_winner_display(
+    app: AppHandle,
+    state: tauri::State<AppState>,
+    display: settings::WinnerDisplay,
+) -> Result<(), String> {
+    if display
+        .seconds
+        .is_some_and(|seconds| !(1..=60).contains(&seconds))
+    {
+        return Err("winner display duration must be between 1 and 60 seconds".into());
+    }
+    let saved = clean(state.update(|settings| settings.winner_display = display))?;
+    if let Err(error) = app.emit_to(BOARD_LABEL, BOARD_SETTINGS_EVENT, BoardSettings::of(&saved)) {
+        tracing::warn!("the board was not told the winner display settings: {error}");
+    }
+    Ok(())
 }
 
 #[tauri::command(async)]
@@ -1128,6 +1148,7 @@ pub fn equipment_status(app: AppHandle, state: tauri::State<AppState>) -> Equipm
         active_judges,
         test_picture,
         simulation_allowed,
+        winner_display: settings.winner_display,
     }
 }
 
@@ -1438,8 +1459,8 @@ mod tests {
         assert!(api.contains(&format!("listen<BoardSettings>(\"{BOARD_SETTINGS_EVENT}\"")));
     }
     #[test]
-    fn the_board_reads_only_its_language_and_animations() {
-        let settings = Settings {
+    fn the_board_reads_only_its_display_settings() {
+        let mut settings = Settings {
             language: Language::En,
             animations: false,
             board_monitor: Some("DISPLAY2".into()),
@@ -1450,6 +1471,15 @@ mod tests {
         assert_eq!(
             serde_json::to_value(BoardSettings::of(&settings)).unwrap(),
             serde_json::json!({"language": "en", "animations": false})
+        );
+        settings.winner_display = settings::WinnerDisplay {
+            seconds: Some(5),
+            show_score: false,
+        };
+        assert_eq!(
+            serde_json::to_value(BoardSettings::of(&settings)).unwrap(),
+            serde_json::json!({"language": "en", "animations": false,
+                "winnerDisplay": {"seconds": 5, "showScore": false}})
         );
     }
     #[test]
