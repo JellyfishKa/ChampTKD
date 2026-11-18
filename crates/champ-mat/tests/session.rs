@@ -1149,6 +1149,49 @@ fn tul_board(seconds: u8, red: [u8; 5], blue: [u8; 5]) -> BoutState {
 }
 
 #[test]
+fn explicit_hardware_tul_only_confirms_after_both_regular_performances() {
+    let mut store = Store::open_in_memory().unwrap();
+    let entrants = ids(500, 2);
+    let mut d = division(5, 1, Discipline::Tul, &entrants);
+    d.tuls_per_meeting = TulsPerMeeting::Two;
+    save(&mut store, &d, &drawn(&entrants));
+    let mut mat = open(store);
+    mat.session = mat.session.with_explicit_hardware_tul();
+    mat.cmd(MatCommand::ShowOnBoard).unwrap();
+    mat.frame(tul_board(0, [0; 5], [0; 5]));
+    mat.frame(tul_board(1, [100; 5], [90; 5]));
+    mat.cmd(MatCommand::CaptureTul).unwrap();
+    assert!(matches!(
+        mat.cmd(MatCommand::CaptureTul),
+        Err(MatError::TulCaptureUnavailable)
+    ));
+    mat.frame(tul_board(3, [100, 100, 100, 100, 0], [90, 90, 90, 90, 0]));
+    mat.frame(tul_board(0, [0; 5], [0; 5]));
+    assert!(matches!(
+        mat.cmd(confirm(Side::Red, WinBy::Votes)),
+        Err(MatError::TulCaptureUnavailable)
+    ));
+    assert!(session_outbox_seqs(&mat.session).is_empty());
+    mat.frame(tul_board(1, [100; 5], [92; 5]));
+    mat.cmd(MatCommand::CaptureTul).unwrap();
+    mat.frame(tul_board(0, [0; 5], [0; 5]));
+    assert!(matches!(
+        mat.session.operator_view().primary_action,
+        champ_mat::views::PrimaryAction::ConfirmWinner {
+            winner: Side::Red,
+            ..
+        }
+    ));
+    let (_, key) = mat.session.on_board().unwrap();
+    mat.cmd(confirm(Side::Red, WinBy::Votes)).unwrap();
+    assert_eq!(session_outbox_seqs(&mat.session), vec![1, 2]);
+    let bracket = bracket_of(&mat.session, 5);
+    let bout = bracket.bout(key).unwrap();
+    assert_eq!(bout.winner, Some(champ_core::Side::Red));
+    assert_eq!(bout.tuls_required, Some(TulsPerMeeting::Two));
+}
+
+#[test]
 fn an_early_stopped_two_tul_meeting_is_confirmed_after_its_tie_break() {
     let mut store = Store::open_in_memory().unwrap();
     let entrants = ids(500, 2);
