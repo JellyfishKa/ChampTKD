@@ -25,6 +25,15 @@ export interface EquipmentStatus {
 export interface EquipmentPicture {
   screen: "equipment";
   judge: JudgeId | null;
+  live?: {
+    mode: "sparring" | "tul";
+    minutes: number;
+    seconds: number;
+    round: number;
+    red: number[];
+    blue: number[];
+    activeJudges: JudgeId[];
+  };
 }
 
 /** A diagnostic picture is only sent to the hall window, outside the mat's view model. */

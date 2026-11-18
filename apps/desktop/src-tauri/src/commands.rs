@@ -1104,6 +1104,9 @@ pub fn equipment_status(app: AppHandle, state: tauri::State<AppState>) -> Equipm
             });
         let mut equipment = equipment::lock(&state.equipment);
         let link = equipment.input_link(&state.ports, idle);
+        if equipment.has_picture() {
+            mat::emit_board(&app, equipment.presentation());
+        }
         (
             link,
             equipment.active_judges(),

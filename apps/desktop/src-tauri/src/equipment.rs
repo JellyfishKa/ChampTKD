@@ -4,7 +4,7 @@ use std::ops::{Deref, DerefMut};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-use champ_bout::{BoutState, DeviceEvent, JudgeId, JudgingDevice, LinkEvent, JUDGE_COUNT};
+use champ_bout::{BoutState, DeviceEvent, JudgeId, JudgingDevice, LinkEvent, Mode, JUDGE_COUNT};
 use champ_mat::{BoardView, LinkLine};
 use champ_rachok::serial::{ftdi_connected_without_port, port_names, SelectedPorts};
 use champ_rachok::RachokDevice;
@@ -39,10 +39,24 @@ pub enum EquipmentScreen {
     Equipment,
 }
 
-#[derive(Debug, Clone, Copy, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 pub struct EquipmentPicture {
     screen: EquipmentScreen,
     pub judge: Option<JudgeId>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub live: Option<EquipmentLive>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EquipmentLive {
+    mode: &'static str,
+    minutes: u8,
+    seconds: u8,
+    red: [u8; JUDGE_COUNT],
+    blue: [u8; JUDGE_COUNT],
+    round: u8,
+    active_judges: Vec<JudgeId>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -171,7 +185,23 @@ impl EquipmentState {
     }
 
     pub(crate) fn presentation(&self) -> Option<PresentedBoard> {
-        if let Some(picture) = self.picture {
+        if let Some(mut picture) = self.picture.clone() {
+            picture.live = self.lamps.last_frame.as_ref().and_then(|frame| {
+                let mode = match frame.mode {
+                    Mode::Sparring | Mode::TeamSparring => "sparring",
+                    Mode::Tul | Mode::TeamTul => "tul",
+                    Mode::TraditionalSparring => return None,
+                };
+                Some(EquipmentLive {
+                    mode,
+                    minutes: frame.timer.minutes,
+                    seconds: frame.timer.seconds,
+                    red: frame.red.points,
+                    blue: frame.blue.points,
+                    round: frame.round,
+                    active_judges: self.active_judges(),
+                })
+            });
             return Some(PresentedBoard::Equipment(picture));
         }
         self.live_board
@@ -228,6 +258,7 @@ impl EquipmentState {
         self.picture = Some(EquipmentPicture {
             screen: EquipmentScreen::Equipment,
             judge,
+            live: None,
         });
         Ok(())
     }
@@ -292,7 +323,43 @@ impl EquipmentState {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use champ_bout::Mode;
+
+    #[test]
+    fn the_test_board_follows_hardware_mode_and_clears_on_link_loss() {
+        let mut equipment = EquipmentState::default();
+        equipment.set_picture(true).unwrap();
+        let mut frame = BoutState::blank(Mode::Sparring);
+        equipment
+            .lamps
+            .observe(&DeviceEvent::State(frame.clone()), Instant::now());
+        frame.red.points[0] = 1;
+        equipment
+            .lamps
+            .observe(&DeviceEvent::State(frame), Instant::now());
+        let Some(PresentedBoard::Equipment(picture)) = equipment.presentation() else {
+            panic!("expected equipment presentation");
+        };
+        let live = picture.live.unwrap();
+        assert_eq!(live.mode, "sparring");
+        assert_eq!(live.red[0], 1);
+        assert_eq!(live.active_judges, vec![JudgeId::ALL[0]]);
+
+        equipment.lamps.observe(
+            &DeviceEvent::State(BoutState::blank(Mode::Tul)),
+            Instant::now(),
+        );
+        assert!(
+            matches!(equipment.presentation(), Some(PresentedBoard::Equipment(picture))
+            if picture.live.as_ref().is_some_and(|live| live.mode == "tul"))
+        );
+        equipment
+            .lamps
+            .observe(&DeviceEvent::Link(LinkEvent::Lost), Instant::now());
+        assert!(
+            matches!(equipment.presentation(), Some(PresentedBoard::Equipment(picture))
+            if picture.live.is_none())
+        );
+    }
     use champ_rachok::{Port, Ports};
     use std::io;
     use std::sync::mpsc::{self, Sender};

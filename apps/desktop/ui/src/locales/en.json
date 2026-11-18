@@ -611,6 +611,7 @@
     "simulationOff": "Handset simulation is off while a bout is on the board.",
     "simulateJudge": "Simulate judge {{judge}} pressing a button",
     "pictureTitle": "BOARD TEST",
+    "live": { "red": "Red", "blue": "Blue" },
     "pictureIdle": "Waiting for a simulated handset press",
     "picturePress": "Signal from judge {{judge}}"
   },
