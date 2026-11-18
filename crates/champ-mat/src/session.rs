@@ -67,6 +67,7 @@ pub enum MatCommand {
         kind: RuleTimerKind,
         side: Side,
     },
+    CaptureTul,
     ChooseTul {
         pass_no: u8,
         tul: TulName,
@@ -139,6 +140,8 @@ pub enum MatError {
     UnknownFighter(String),
     #[error("this tul cannot be chosen for the selected bout")]
     TulUnavailable,
+    #[error("no new tul performance is ready to save")]
+    TulCaptureUnavailable,
     #[error("select a scored event before showing its leaders")]
     ScoredNotSelected,
     #[error("set up the team match before showing it on the board")]
@@ -277,6 +280,7 @@ impl OnBoard {
             return false;
         };
         recovery::going_on(state)
+            || self.journal.captured_tuls().next().is_some()
             || self
                 .journal
                 .derived_tul()
@@ -307,6 +311,7 @@ struct Selected {
 }
 
 pub struct MatSession {
+    explicit_hardware_tul: bool,
     store: Store,
     journals: PathBuf,
     slot: DeviceSlot,
@@ -383,6 +388,7 @@ impl MatSession {
             Err(e) => return Err(e.into()),
         };
         let mut session = MatSession {
+            explicit_hardware_tul: false,
             store,
             journals,
             slot,
@@ -427,6 +433,12 @@ impl MatSession {
 
     pub fn store(&self) -> &Store {
         &self.store
+    }
+
+    /// Use the operator's capture control for newly opened individual hardware tul bouts.
+    pub fn with_explicit_hardware_tul(mut self) -> Self {
+        self.explicit_hardware_tul = true;
+        self
     }
 
     /// The selected bout: on the board or not.
@@ -691,6 +703,7 @@ impl MatSession {
                 self.rule_second_at = Some(now);
                 Ok(())
             }
+            MatCommand::CaptureTul => self.capture_tul(now),
             MatCommand::ChooseTul {
                 pass_no,
                 tul,
@@ -1155,6 +1168,12 @@ impl MatSession {
                 bout_number: setup.bout_number,
             },
         );
+        if self.explicit_hardware_tul
+            && setup.mode == Mode::Tul
+            && self.slot.kind() == DeviceKind::Hardware
+        {
+            journal.record_operator(now, OperatorAction::TulCaptureStarted);
+        }
         for chosen in &self.chosen_tuls {
             journal.record_operator(
                 now,
@@ -1666,6 +1685,49 @@ impl MatSession {
 
     // ---- results ----
 
+    fn capture_tul(&mut self, now: UnixMillis) -> Result<(), MatError> {
+        if !self
+            .tul_capture_status()
+            .is_some_and(|status| status.can_capture)
+        {
+            return Err(MatError::TulCaptureUnavailable);
+        }
+        let board = self.board.as_mut().ok_or(MatError::NotOnBoard)?;
+        let (stage, cards) = board
+            .journal
+            .available_tul_capture()
+            .ok_or(MatError::TulCaptureUnavailable)?;
+        board.record_operator(now, OperatorAction::TulCaptured { stage, cards });
+        if board.writer.is_none() {
+            return Err(MatError::JournalNotWriting);
+        }
+        Ok(())
+    }
+
+    pub(crate) fn tul_capture_status(&self) -> Option<crate::views::TulCaptureStatus> {
+        let board = self.board.as_ref()?;
+        if !board.journal.uses_tul_capture() {
+            return None;
+        }
+        let captured = u8::try_from(board.journal.captured_tuls().count()).unwrap_or(u8::MAX);
+        let required = board.setup.tuls_per_meeting;
+        let meeting = board.journal.derived_tul()?;
+        Some(crate::views::TulCaptureStatus {
+            captured,
+            required,
+            can_capture: captured < u8::MAX
+                && meeting.winner.is_none()
+                && board.gate_open
+                && board.writer.is_some()
+                && matches!(
+                    self.slot.link_line(),
+                    Some(crate::device_slot::LinkLine::Connected { .. })
+                )
+                && self.restarted.is_none()
+                && board.journal.available_tul_capture().is_some(),
+        })
+    }
+
     fn confirm(&mut self, winner: Side, by: WinBy, now: UnixMillis) -> Result<(), MatError> {
         let Some(board) = &self.board else {
             return match &self.last_confirmed {
@@ -1679,6 +1741,16 @@ impl MatSession {
         // Before the box was cleared nothing is journaled, so there are no cards to vote on.
         if !board.gate_open && by_votes(by) {
             return Err(MatError::BoardNotCleared);
+        }
+        if board.journal.uses_tul_capture()
+            && by_votes(by)
+            && board
+                .journal
+                .derived_tul()
+                .and_then(|meeting| meeting.winner)
+                != Some(winner)
+        {
+            return Err(MatError::TulCaptureUnavailable);
         }
         let (division, key) = (board.division, board.key);
         let journal = journal_name(&board.path);

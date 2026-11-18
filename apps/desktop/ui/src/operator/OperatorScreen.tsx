@@ -306,6 +306,15 @@ export function OperatorPanels({ view, send, notices, footer }: { view: Operator
               {!!view.tulPicker?.length && bout && (
                 <TulPicker key={JSON.stringify([bout.division, bout.key])} picks={view.tulPicker} commands={commands} />
               )}
+              {view.tulCapture && bout && (
+                <section aria-label={t("operator.tul.capture")}>
+                  <p role="status">{t("operator.tul.captureProgress", view.tulCapture)}</p>
+                  <button type="button" className="op-button" disabled={busy || !view.tulCapture.canCapture}
+                    onClick={() => void commands.run("CaptureTul")}>
+                    {t("operator.tul.capture")}
+                  </button>
+                </section>
+              )}
               <BoutPanel view={view} commands={commands} notice={notice?.where === "bout" ? notice : null} />
               {view.device.kind === "Emulator" && <EmulatorPanel board={handsetBoard} commands={commands} />}
               {view.device.kind === "Manual" && (

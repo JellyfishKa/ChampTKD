@@ -975,6 +975,34 @@ fn traditional_attempts<'a>(
     }
 }
 
+/// A meeting from the operator's saved cards. The configured regular count is mandatory.
+pub(crate) fn derive_captured_tul(
+    setup: &BoutSetup,
+    mut cards: impl Iterator<Item = TulCards>,
+) -> TulMeeting {
+    let required = usize::from(setup.tuls_per_meeting);
+    let regular: Vec<_> = cards.by_ref().take(required).collect();
+    let mut attempts = Vec::new();
+    if !regular.is_empty() {
+        attempts.push(tul_attempt(1, regular.clone(), regular.len() == required));
+        for card in cards {
+            if decisive_tul_attempt(&attempts).is_some() {
+                break;
+            }
+            let number = u8::try_from(attempts.len() + 1).unwrap_or(u8::MAX);
+            attempts.push(tul_attempt(number, vec![card], true));
+        }
+    }
+    let winner = decisive_tul_attempt(&attempts).map(|(_, side)| side);
+    TulMeeting {
+        another_tul_due: winner.is_none() && attempts.last().is_some_and(|a| a.concluded),
+        attempts,
+        winner,
+        prompts: Vec::new(),
+        runs_ended: 0,
+    }
+}
+
 /// A tul-like meeting from its snapshots; stage 2a's `derive` keeps returning `Undecided` for these modes.
 /// Sums are added from the cards of each stage. In traditional the board decides once both runs are done,
 /// or a side is out of time (`traditional_attempts`). Neither mode infers who ran: both sides are read

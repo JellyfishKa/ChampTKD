@@ -406,6 +406,7 @@ export interface OperatorView {
   primaryAction: PrimaryAction;
   canUndo: boolean;
   tulPicker?: TulPick[];
+  tulCapture?: { captured: number; required: number; canCapture: boolean };
   teamMatch?: TeamMatchView;
 }
 
@@ -469,6 +470,7 @@ export type MatCommand =
   | { ManualEdit: Edit }
   | { RuleTimer: { kind: RuleTimerKind; side: Side } }
   | { ChooseTul: { pass_no: number; tul: string; selection: TulSelection } }
+  | "CaptureTul"
   | { DrawTul: { pass_no: number; seed: number } }
   | {
       StartTeamMatch: {

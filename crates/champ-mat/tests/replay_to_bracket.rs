@@ -327,7 +327,8 @@ fn replayed(
         no_reopen,
         now(),
     )
-    .unwrap();
+    .unwrap()
+    .with_explicit_hardware_tul();
     // The setup reaches the tracker before the first packet.
     session.handle(MatCommand::ShowOnBoard, now()).unwrap();
     let began = Instant::now();
@@ -343,6 +344,13 @@ fn replayed(
             std::thread::yield_now();
         }
         session.pump(now());
+        if session
+            .operator_view()
+            .tul_capture
+            .is_some_and(|capture| capture.can_capture)
+        {
+            session.handle(MatCommand::CaptureTul, now()).unwrap();
+        }
     }
     // The reader has handled the last read before the clock got there.
     std::thread::sleep(Duration::from_millis(50));

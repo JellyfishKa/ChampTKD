@@ -473,7 +473,17 @@ pub struct OperatorView {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub tul_picker: Vec<TulPick>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub tul_capture: Option<TulCaptureStatus>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub team_match: Option<TeamMatchView>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TulCaptureStatus {
+    pub captured: u8,
+    pub required: u8,
+    pub can_capture: bool,
 }
 
 // ---- builders ----
@@ -536,6 +546,7 @@ impl MatSession {
             primary_action: self.primary_action(data),
             can_undo: self.can_undo(),
             tul_picker: self.tul_picker(),
+            tul_capture: self.tul_capture_status(),
             team_match: self.team_match_view(data),
         }
     }
@@ -767,9 +778,18 @@ impl MatSession {
             },
             Mode::Tul | Mode::TeamTul => {
                 let meeting = r.journal.and_then(Journal::derived_tul);
-                let pass = meeting.as_ref().map_or(1, tul_pass_count).max(1);
-                let stage = r.tul_stage(setup, meeting.as_ref(), pass);
-                let cells = r.tul_cells(meeting.as_ref());
+                let captured = self.tul_capture_status();
+                let (pass, stage, cells) =
+                    if let (Some(status), Some(meeting)) = (captured, meeting.as_ref()) {
+                        r.captured_tul_screen(setup, &status, meeting)
+                    } else {
+                        let pass = meeting.as_ref().map_or(1, tul_pass_count).max(1);
+                        (
+                            pass,
+                            r.tul_stage(setup, meeting.as_ref(), pass),
+                            r.tul_cells(meeting.as_ref()),
+                        )
+                    };
                 BoardView::Tul {
                     header,
                     team: setup.mode == Mode::TeamTul,
@@ -1153,7 +1173,7 @@ impl<'a> Reading<'a> {
             && state.timer != ClockTime::ZERO
             && Some(state.timer.total_seconds()) != period_seconds(setup, &state);
         let winner = journal
-            .filter(|_| shown)
+            .filter(|journal| shown || journal.uses_tul_capture())
             .and_then(|j| rules_winner(setup.mode, j));
         // A decided bout stands still for its result, not for a pause.
         let paused = countdown
@@ -1202,6 +1222,53 @@ impl<'a> Reading<'a> {
             tie_break: attempt > 1,
             tuls: setup.tuls_per_meeting,
         }
+    }
+
+    fn captured_tul_screen(
+        &self,
+        setup: &BoutSetup,
+        status: &TulCaptureStatus,
+        meeting: &TulMeeting,
+    ) -> (u8, TulStageView, Option<[[u16; 5]; 2]>) {
+        let last = meeting.attempts.last();
+        let showing_next = status.can_capture;
+        let pass = if showing_next {
+            status.captured.saturating_add(1)
+        } else {
+            status.captured.max(1)
+        };
+        let attempt = if showing_next && meeting.another_tul_due {
+            last.map_or(1, |last| last.number.saturating_add(1))
+        } else {
+            last.map_or(1, |last| last.number)
+        };
+        let stage = if !showing_next && last.is_some_and(|attempt| attempt.concluded) {
+            TulStage::Result
+        } else if showing_next && pass == 2 && attempt == 1 {
+            TulStage::SecondTul
+        } else if showing_next || status.captured > 0 {
+            TulStage::FirstTul
+        } else {
+            TulStage::Ready
+        };
+        let cells = if showing_next {
+            Some([
+                self.state.red.points.map(u16::from),
+                self.state.blue.points.map(u16::from),
+            ])
+        } else {
+            last.map(|last| last.result_cells(attempt > 1))
+        };
+        (
+            pass,
+            TulStageView {
+                stage,
+                attempt,
+                tie_break: attempt > 1,
+                tuls: setup.tuls_per_meeting,
+            },
+            cells,
+        )
     }
 
     /// At the result, the per-judge regular sum or the cards of the deciding extra tul.

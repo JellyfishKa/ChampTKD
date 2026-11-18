@@ -3,7 +3,8 @@ use serde::{Deserialize, Serialize};
 use crate::diff::{apply, diff as diff_states};
 use crate::guesses::DEVICE_POINT_STORAGE;
 use crate::rules::{
-    derive, derive_team_match, derive_tul, DerivedResult, TeamMatchResult, TulMeeting,
+    derive, derive_captured_tul, derive_team_match, derive_tul, DerivedResult, TeamMatchResult,
+    TulCards, TulMeeting,
 };
 use crate::{
     effective, effective_in, BoutSetup, BoutState, Change, ClockTime, DeviceRaw, JudgeId,
@@ -26,6 +27,11 @@ pub enum OperatorAction {
     },
     ResultCancelled,
     Manual(ManualAction),
+    TulCaptureStarted,
+    TulCaptured {
+        stage: u8,
+        cards: TulCards,
+    },
     TulChosen {
         number: u8,
         name: String,
@@ -196,7 +202,68 @@ impl Journal {
     /// last attempt holds the cards of the attempt in progress.
     pub fn derived_tul(&self) -> Option<TulMeeting> {
         let setup = self.setup().filter(|s| s.mode.is_tul_like())?;
+        if self.uses_tul_capture() {
+            return Some(derive_captured_tul(setup, self.captured_tuls()));
+        }
         Some(derive_tul(setup, &self.snapshots()))
+    }
+
+    pub fn uses_tul_capture(&self) -> bool {
+        self.records.iter().any(|record| {
+            matches!(
+                record.body,
+                RecordBody::Operator(OperatorAction::TulCaptureStarted)
+            )
+        })
+    }
+
+    pub fn captured_tuls(&self) -> impl Iterator<Item = TulCards> + '_ {
+        self.records.iter().filter_map(|record| match &record.body {
+            RecordBody::Operator(OperatorAction::TulCaptured { cards, .. }) => Some(cards.clone()),
+            _ => None,
+        })
+    }
+
+    /// Use a running or stopped performance board, never the device's aggregate result.
+    /// Another capture requires a device transition away from the previously saved stage.
+    pub fn available_tul_capture(&self) -> Option<(u8, TulCards)> {
+        let latest = self.last_state()?;
+        let stage = latest.timer.seconds;
+        if latest.mode != Mode::Tul || latest.timer.minutes != 0 || !matches!(stage, 1 | 2) {
+            return None;
+        }
+        let mut new_performance = false;
+        let mut initialized = false;
+        for record in self.records.iter().rev() {
+            match &record.body {
+                RecordBody::Operator(OperatorAction::TulCaptured {
+                    stage: previous, ..
+                }) => {
+                    if !new_performance && *previous == stage {
+                        return None;
+                    }
+                    break;
+                }
+                RecordBody::Snapshot { state, .. } if state.mode == Mode::Tul => {
+                    if state.timer != latest.timer {
+                        new_performance = true;
+                    } else if !new_performance
+                        && (state.red.points != [0; crate::JUDGE_COUNT]
+                            || state.blue.points != [0; crate::JUDGE_COUNT])
+                    {
+                        initialized = true;
+                    }
+                }
+                _ => {}
+            }
+        }
+        initialized.then_some((
+            stage,
+            TulCards {
+                red: latest.red.points,
+                blue: latest.blue.points,
+            },
+        ))
     }
 
     pub fn protocol(&self) -> Protocol {
@@ -803,6 +870,51 @@ mod tests {
         let meeting = j.derived_tul().unwrap();
         assert_eq!(meeting.winner, Some(Side::Red));
         assert_eq!(meeting.attempts[0].sums[1], [90; 5]);
+    }
+
+    #[test]
+    fn captured_tuls_survive_device_reset_require_two_and_resolve_a_tie_separately() {
+        let board = |seconds, red, blue| {
+            let mut state = BoutState::blank(Mode::Tul);
+            state.timer = ClockTime::from_seconds(seconds);
+            state.red.points = red;
+            state.blue.points = blue;
+            state
+        };
+        let mut j = Journal::new();
+        let now = UnixMillis(1);
+        j.record_setup(now, setup().with_mode(Mode::Tul).with_tuls(2));
+        j.record_operator(now, OperatorAction::TulCaptureStarted);
+        j.record_snapshot(now, board(1, [100; 5], [90; 5]));
+        let (stage, cards) = j.available_tul_capture().unwrap();
+        j.record_operator(now, OperatorAction::TulCaptured { stage, cards });
+        j.record_snapshot(now, board(1, [100; 5], [88; 5]));
+        assert!(
+            j.available_tul_capture().is_none(),
+            "same complex cannot be saved twice"
+        );
+        j.record_snapshot(now, board(3, [100; 5], [88; 5]));
+        assert!(j.available_tul_capture().is_none());
+        j.record_snapshot(now, board(0, [0; 5], [0; 5]));
+        j = Journal::replay(j.records().to_vec()).unwrap();
+        let first = j.derived_tul().unwrap();
+        assert_eq!(first.winner, None);
+        assert!(!first.attempts[0].concluded);
+        assert_eq!(first.attempts[0].performances[0].blue, [90; 5]);
+
+        j.record_snapshot(now, board(1, [90; 5], [100; 5]));
+        let (stage, cards) = j.available_tul_capture().unwrap();
+        j.record_operator(now, OperatorAction::TulCaptured { stage, cards });
+        let tied = j.derived_tul().unwrap();
+        assert!(tied.another_tul_due);
+        assert_eq!(tied.attempts[0].sums, [[190; 5]; 2]);
+        j.record_snapshot(now, board(0, [0; 5], [0; 5]));
+        j.record_snapshot(now, board(1, [100; 5], [82; 5]));
+        let (stage, cards) = j.available_tul_capture().unwrap();
+        j.record_operator(now, OperatorAction::TulCaptured { stage, cards });
+        let decided = j.derived_tul().unwrap();
+        assert_eq!(decided.winner, Some(Side::Red));
+        assert_eq!(decided.attempts[1].sums, [[100; 5], [82; 5]]);
     }
 
     fn confirmed(winner: Side) -> OperatorAction {

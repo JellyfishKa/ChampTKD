@@ -40,6 +40,13 @@ test("the extra tul dialog explains when every eligible pattern has been used", 
   expect(dialog.getByRole("button", { name: "Use tul" })).toBeDisabled();
 });
 
+test("the operator can save the next hardware tul performance", async () => {
+  const send = panels({ ...tul, tulCapture: { captured: 1, required: 2, canCapture: true } });
+  expect(screen.getByText("Saved performances: 1. Required by the meeting format: 2.")).toBeInTheDocument();
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Save tul scores" })); });
+  expect(send).toHaveBeenCalledWith("CaptureTul");
+});
+
 test("an operator names the extra-bout fighters from their respective teams", async () => {
   const send = panels({
     ...team,

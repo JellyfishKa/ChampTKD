@@ -275,6 +275,7 @@ fn open_session(
         SystemClock.now(),
         place.queue_mat,
     )
+    .map(MatSession::with_explicit_hardware_tul)
 }
 
 /// Opens the store, the device and the session; called again by the worker after a fault.

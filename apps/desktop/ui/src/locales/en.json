@@ -678,6 +678,8 @@
     },
     "tul": {
       "choose": "Choose tul {{pass}}",
+      "capture": "Save tul scores",
+      "captureProgress": "Saved performances: {{captured}}. Required by the meeting format: {{required}}.",
       "extra": "Choose the tie-break tul",
       "chosen": "{{title}} · {{name}}",
       "pending": "TUL TO BE CHOSEN",
