@@ -16,6 +16,7 @@ use tauri::{AppHandle, Emitter, Manager};
 
 use crate::board_window::{self, BoardControl, MonitorInfo, BOARD_LABEL, MAIN_LABEL};
 use crate::equipment::{self, EquipmentStatus, PortInventory, PresentedBoard, SharedEquipment};
+use crate::lan;
 use crate::mat::{self, CommandError, MatPlace, OpenMat, StartupNotice};
 use crate::paths;
 use crate::secretary::{self, SecretaryDocument, SecretaryInput, SecretaryPlan, SecretaryPreview};
@@ -47,6 +48,9 @@ pub const COMMANDS: &[&str] = &[
     "secretary_prepare",
     "secretary_has_prepared",
     "secretary_open_mat",
+    "start_lan_host",
+    "join_lan_mat",
+    "sync_lan_results",
     "secretary_load",
     "secretary_open_tournament",
     "secretary_save_plan",
@@ -105,6 +109,8 @@ pub struct AppState {
     /// The question before closing is on screen.
     asking_to_close: AtomicBool,
     secretary_unsaved: AtomicBool,
+    lan_host: Mutex<Option<lan::Host>>,
+    lan_client: Mutex<Option<lan::Client>>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -140,6 +146,8 @@ impl AppState {
             started: (Mutex::new(false), Condvar::new()),
             asking_to_close: AtomicBool::new(false),
             secretary_unsaved: AtomicBool::new(false),
+            lan_host: Mutex::new(None),
+            lan_client: Mutex::new(None),
         }
     }
 
@@ -648,13 +656,93 @@ pub fn secretary_open_mat(
 }
 
 #[tauri::command(async)]
+pub fn start_lan_host(state: tauri::State<AppState>) -> Result<lan::HostInfo, String> {
+    let path = state
+        .current()
+        .secretary_tournament
+        .ok_or("Prepare a tournament first")?;
+    let mut active = lock(&state.lan_host);
+    if let Some(host) = active.as_ref().filter(|host| host.path == path) {
+        return Ok(host.info.clone());
+    }
+    drop(active.take());
+    let host = lan::Host::start(path)?;
+    let info = host.info.clone();
+    *active = Some(host);
+    Ok(info)
+}
+
+#[tauri::command(async)]
+pub fn join_lan_mat(
+    app: AppHandle,
+    state: tauri::State<AppState>,
+    address: String,
+    code: String,
+    mat: u16,
+) -> Result<(), String> {
+    let _action = lock(&state.mat_actions);
+    if !(1..=50).contains(&mat) {
+        return Err("Invalid mat number".into());
+    }
+    if state.bout_on_board() {
+        return Err("A bout is still on the board".into());
+    }
+    let path = state.new_secretary_path()?;
+    let joined = (|| {
+        let joined = lan::join(&address, &code, mat, path.clone())?;
+        state.update(|s| {
+            s.last_tournament = Some(path.clone());
+            s.last_mat = Some(mat);
+            s.last_mat_practice = Some(false);
+            s.practice_source = None;
+        })?;
+        Ok::<_, String>(joined)
+    })();
+    let joined = match joined {
+        Ok(joined) => joined,
+        Err(error) => {
+            let _ = crate::mat::remove_tournament(&path);
+            return Err(error);
+        }
+    };
+    *lock(&state.lan_client) = Some(joined);
+    *lock(&state.notice) = None;
+    state.open_in(&mut lock(&state.mat), app, path);
+    Ok(())
+}
+
+fn current_lan_client(state: &AppState) -> Option<lan::Client> {
+    let path = state.current().last_tournament?;
+    lock(&state.lan_client)
+        .as_ref()
+        .filter(|client| client.path == path)
+        .cloned()
+}
+
+#[tauri::command(async)]
+pub fn sync_lan_results(state: tauri::State<AppState>) -> Result<u32, String> {
+    current_lan_client(&state)
+        .ok_or("This mat is not connected over the LAN")?
+        .send()
+}
+
+#[tauri::command(async)]
 pub fn secretary_load(state: tauri::State<AppState>) -> Result<Option<SecretaryDocument>, String> {
     let _actions = lock(&state.mat_actions);
     state
         .current()
         .secretary_tournament
         .filter(|path| path.is_file())
-        .map(|path| secretary::load(&path))
+        .map(|path| {
+            if lock(&state.lan_host)
+                .as_ref()
+                .is_some_and(|host| host.path == path)
+            {
+                secretary::load_live_brackets(&path)
+            } else {
+                secretary::load(&path)
+            }
+        })
         .transpose()
 }
 
@@ -1004,6 +1092,7 @@ pub fn mat_command(
         .mat_handle()
         .map_err(|e| CommandError::new("NotOpen", &e))?;
     let placing_bout = matches!(cmd, MatCommand::ShowOnBoard);
+    let result_confirmed = matches!(cmd, MatCommand::ConfirmResult { .. });
     if placing_bout
         || matches!(
             cmd,
@@ -1015,6 +1104,15 @@ pub fn mat_command(
         equipment::lock(&state.equipment).stop_probe();
     }
     handle.command(cmd)?;
+    if result_confirmed {
+        if let Some(client) = current_lan_client(&state) {
+            tauri::async_runtime::spawn_blocking(move || {
+                if let Err(error) = client.send() {
+                    tracing::warn!("the mat's result could not reach the secretary: {error}");
+                }
+            });
+        }
+    }
     if placing_bout {
         // The command may return before the coalesced operator event is sent.
         let mut equipment = equipment::lock(&state.equipment);

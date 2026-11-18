@@ -190,6 +190,7 @@ pub fn correct_entry(
                         round,
                         red: red.and_then(name),
                         blue: blue.and_then(name),
+                        winner: None,
                     })
                 })
                 .collect();

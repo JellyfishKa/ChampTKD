@@ -1,5 +1,6 @@
-import { act, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import App from "../App";
+import StartScreen from "../components/StartScreen";
 import * as api from "../api";
 import * as i18nModule from "../i18n";
 import LanguageSwitch from "../components/LanguageSwitch";
@@ -31,6 +32,19 @@ beforeEach(() => {
   vi.mocked(api.onBoardView).mockResolvedValue(() => {});
   vi.mocked(api.onBoardSettings).mockResolvedValue(() => {});
   vi.mocked(api.getBoardView).mockReturnValue(new Promise(() => {}));
+});
+
+test("a mat operator joins with the secretary's address, code and mat number", async () => {
+  await initI18n("en");
+  vi.mocked(api.joinLanMat).mockResolvedValue();
+  const onStarted = vi.fn();
+  render(<StartScreen notice={null} trainingExists={false} onStarted={onStarted} />);
+  fireEvent.change(screen.getByLabelText("Secretary address"), { target: { value: "192.168.1.10:47831" } });
+  fireEvent.change(screen.getByLabelText("Connection code"), { target: { value: "test-code" } });
+  fireEvent.change(screen.getByLabelText("Mat number"), { target: { value: "2" } });
+  fireEvent.click(screen.getByRole("button", { name: "Connect mat" }));
+  await waitFor(() => expect(onStarted).toHaveBeenCalledOnce());
+  expect(api.joinLanMat).toHaveBeenCalledWith("192.168.1.10:47831", "test-code", 2);
 });
 
 test("if loading settings fails the app renders in Russian and logs the error", async () => {

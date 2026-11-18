@@ -40,6 +40,11 @@ body { margin: 0; }
 .home-equipment h3 { font-size: 18px; margin-bottom: 5px; }
 .home-equipment p { color: #526175; margin: 0; }
 .home-equipment .home-button { flex-shrink: 0; }
+.lan-join { display: flex; flex-wrap: wrap; align-items: end; gap: 12px; }
+.lan-join label { display: grid; gap: 4px; }
+.lan-join input { width: 10rem; max-width: 100%; padding: .45rem; }
+.lan-join input[type="number"] { width: 5rem; }
+.lan-join p { flex-basis: 100%; }
 .home-footer { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding-top: 20px; color: #526175; font-size: 14px; }
 .home-footer p { margin: 0; }
 .home-notice, .app-home .mat-notice { padding: 14px 18px; background: #fff4dc; border: 1px solid #d5b976; border-radius: 5px; overflow-wrap: anywhere; }

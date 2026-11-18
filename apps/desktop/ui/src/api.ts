@@ -247,7 +247,7 @@ export interface SecretarySummary {
     order?: number;
     reporting?: boolean;
     blackBelt?: boolean;
-    matches?: { number: number; round: number; red: string | null; blue: string | null }[];
+    matches?: { number: number; round: number; red: string | null; blue: string | null; winner?: string | null }[];
   }[];
 }
 
@@ -311,6 +311,20 @@ export function prepareSecretaryTournament(input: SecretaryInput): Promise<Secre
 export function openSecretaryMat(mat?: number, practice = true): Promise<void> {
   return invoke<void>("secretary_open_mat", { mat, practice });
 }
+
+export interface LanHost {
+  address: string;
+  code: string;
+}
+
+export function startLanHost(): Promise<LanHost> {
+  return invoke("start_lan_host");
+}
+
+export function joinLanMat(address: string, code: string, mat: number): Promise<void> {
+  return invoke("join_lan_mat", { address, code, mat });
+}
+
 
 export function getSecretaryCallSheet(mat: number, limit: number | null): Promise<CallSheetView> {
   return invoke<CallSheetView>("secretary_call_sheet", { mat, limit });

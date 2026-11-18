@@ -3,6 +3,7 @@
 pub mod board_window;
 pub mod commands;
 pub mod equipment;
+mod lan;
 pub mod logging;
 pub mod mat;
 pub mod paths;

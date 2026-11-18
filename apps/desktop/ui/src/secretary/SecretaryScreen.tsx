@@ -17,6 +17,8 @@ import {
   prepareSecretaryTournament,
   previewSecretaryTournament,
   saveSecretaryPlan,
+  startLanHost,
+  type LanHost,
   type SecretaryInput,
   type SecretarySummary,
   type SecretaryWorkbook,
@@ -63,6 +65,7 @@ export default function SecretaryScreen({ onOpened }: { onOpened: () => void }) 
   const [saved, setSaved] = useState(false);
   const [tab, setTab] = useState<Tab>("entries");
   const [hasWorkspace, setHasWorkspace] = useState(false);
+  const [lanHost, setLanHost] = useState<LanHost | null>(null);
   const [planDirty, setPlanDirty] = useState(false);
   const [draftDirty, setDraftDirty] = useState(false);
   const [editorDirty, setEditorDirty] = useState(false);
@@ -119,6 +122,7 @@ export default function SecretaryScreen({ onOpened }: { onOpened: () => void }) 
   }, []);
 
   function startWorkspace(workspace: SecretaryWorkspace, preservePlan = false) {
+    if (!preservePlan) setLanHost(null);
     const keepPlan = preservePlan && planDirty;
     setInput(keepPlan ? { ...workspace.input, matByDivision: input.matByDivision,
       orderByDivision: input.orderByDivision, reportingByDivision: input.reportingByDivision,
@@ -333,8 +337,26 @@ export default function SecretaryScreen({ onOpened }: { onOpened: () => void }) 
         {saved && <button type="button" className="secretary-button" disabled={busy} onClick={() => setPrivateExport("tournament")}>
           {t("secretary.backup")}
         </button>}
+        {saved && <button type="button" className="secretary-button" disabled={busy || unsaved} onClick={() => void run(async () => {
+          setLanHost(await startLanHost());
+        })}>{t("lan.host")}</button>}
         <button type="button" className="secretary-button" disabled={busy} onClick={back}>{t("secretary.back")}</button>
       </header>
+      {saved && lanHost && <section className="secretary-panel" aria-label={t("lan.host")}>
+        <h2>{t("lan.host")}</h2>
+        <p>{t("lan.hostHint")}</p>
+        <dl className="secretary-counts">
+          <div><dt>{t("lan.address")}</dt><dd><code>{lanHost.address}</code></dd></div>
+          <div><dt>{t("lan.code")}</dt><dd><code>{lanHost.code}</code></dd></div>
+        </dl>
+        <button type="button" className="secretary-button" disabled={busy || unsaved} onClick={() => void run(async () => {
+          const workspace = await loadSecretaryTournament();
+          if (workspace) {
+            setSummary(workspace.preview);
+            setTab("groups");
+          }
+        })}>{t("lan.refresh")}</button>
+      </section>}
       <nav className="secretary-tabs" aria-label={t("route.secretary")}>
         {tabs.filter((step) => !["results", "statistics"].includes(step) || saved).map((step) => <button type="button" key={step} className="secretary-button" disabled={busy}
           aria-current={tab === step ? "step" : undefined} onClick={() => changeTab(step)}>{t(step === "results" || step === "statistics" ? `${step}.title` : `secretary.tabs.${step}`)}</button>)}
@@ -547,9 +569,9 @@ export default function SecretaryScreen({ onOpened }: { onOpened: () => void }) 
                     {drawnDivisions.map((division) => <option key={division.id} value={division.id}>{division.name}</option>)}
                   </select></label>
                   <table className="secretary-table">
-                    <thead><tr><th>{t("secretary.draw.bout")}</th><th>{t("secretary.draw.round")}</th><th>{t("secretary.draw.red")}</th><th>{t("secretary.draw.blue")}</th></tr></thead>
+                    <thead><tr><th>{t("secretary.draw.bout")}</th><th>{t("secretary.draw.round")}</th><th>{t("secretary.draw.red")}</th><th>{t("secretary.draw.blue")}</th>{lanHost && <th>{t("lan.winner")}</th>}</tr></thead>
                     <tbody>{drawn.matches?.map((bout, index) => <tr key={`${bout.round}-${bout.number}-${index}`}>
-                      <td>{bout.number || "—"}</td><td>{bout.round}</td><td>{bout.red || "—"}</td><td>{bout.blue || "—"}</td>
+                      <td>{bout.number || "—"}</td><td>{bout.round}</td><td>{bout.red || "—"}</td><td>{bout.blue || "—"}</td>{lanHost && <td>{bout.winner || "—"}</td>}
                     </tr>)}</tbody>
                   </table>
                 </section>

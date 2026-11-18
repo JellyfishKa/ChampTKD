@@ -318,6 +318,8 @@ pub struct SecretaryMatch {
     round: u8,
     red: Option<String>,
     blue: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    winner: Option<String>,
 }
 
 struct Draft {
@@ -506,6 +508,76 @@ pub fn load(path: &Path) -> Result<SecretaryDocument, String> {
         rusqlite::Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
             .map_err(report_failure)?;
     read_document(&connection)
+}
+
+/// Refresh the displayed pairs after a remote mat wrote results to the canonical bracket.
+pub(crate) fn load_live_brackets(path: &Path) -> Result<SecretaryDocument, String> {
+    let mut document = load(path)?;
+    let snapshot = Store::open(path)
+        .and_then(|store| store.load_results_snapshot())
+        .map_err(report_failure)?;
+    let names: BTreeMap<_, _> = snapshot
+        .entries
+        .iter()
+        .map(|entry| (Participant::Athlete(entry.id), entry.full_name.as_str()))
+        .chain(
+            snapshot
+                .teams
+                .iter()
+                .map(|team| (Participant::Team(team.id), team.name.as_str())),
+        )
+        .collect();
+    for entry in snapshot.divisions {
+        let group = crate::secretary_groups::key(&entry.division);
+        let Some(displayed) = document
+            .preview
+            .divisions
+            .iter_mut()
+            .find(|division| division.id == group)
+        else {
+            continue;
+        };
+        let Some(bracket) = entry.bracket else {
+            continue;
+        };
+        let participants: BTreeMap<_, _> = entry
+            .division
+            .entrants
+            .iter()
+            .filter_map(|entrant| {
+                names
+                    .get(&entrant.participant)
+                    .map(|name| (entrant.id, *name))
+            })
+            .collect();
+        let name = |id| participants.get(&id).map(|name| (*name).to_owned());
+        displayed.matches = bracket
+            .bouts
+            .iter()
+            .filter_map(|(&key, bout)| {
+                let champ_core::BoutKey::Main { round, .. } = key else {
+                    return None;
+                };
+                let (red, blue) = bracket.bout_entrants(key).ok()?;
+                let winner = bout
+                    .winner
+                    .and_then(|side| match side {
+                        champ_core::Side::Red => red,
+                        champ_core::Side::Blue => blue,
+                    })
+                    .and_then(name);
+                Some(SecretaryMatch {
+                    number: bout.number,
+                    round,
+                    red: red.and_then(name),
+                    blue: blue.and_then(name),
+                    winner,
+                })
+            })
+            .collect();
+        displayed.matches.sort_by_key(|bout| bout.number);
+    }
+    Ok(document)
 }
 
 fn read_document(connection: &rusqlite::Connection) -> Result<SecretaryDocument, String> {
@@ -1346,6 +1418,7 @@ fn draft(input: SecretaryInput) -> Result<Draft, String> {
                     round,
                     red: red.and_then(name),
                     blue: blue.and_then(name),
+                    winner: None,
                 })
             })
             .collect();
@@ -3369,6 +3442,7 @@ fn edit_bracket_with_signup(
                 round,
                 red: red.and_then(name),
                 blue: blue.and_then(name),
+                winner: None,
             })
         })
         .collect();

@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
-import { isCommandError, logUiError, startTrainingTournament, type StartupNotice } from "../api";
+import { isCommandError, joinLanMat, logUiError, startTrainingTournament, type StartupNotice } from "../api";
 
 /**
  * No tournament is open. Stage 3 has the training tournament here: it goes on from its file, or
@@ -19,6 +19,24 @@ export default function StartScreen({
   const { t, i18n } = useTranslation();
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState<string | null>(null);
+  const [address, setAddress] = useState("");
+  const [code, setCode] = useState("");
+  const [mat, setMat] = useState("1");
+  const [joining, setJoining] = useState(false);
+  const [joinError, setJoinError] = useState(false);
+
+  async function join() {
+    setJoining(true);
+    setJoinError(false);
+    try {
+      await joinLanMat(address.trim(), code.trim(), Number(mat));
+      onStarted();
+    } catch {
+      setJoinError(true);
+    } finally {
+      setJoining(false);
+    }
+  }
 
   async function start(fresh: boolean) {
     setBusy(true);
@@ -52,15 +70,26 @@ export default function StartScreen({
           <h3 id="training-heading">{t("home.trainingTitle")}</h3>
           <p>{t("home.trainingDescription")}</p>
           <div className="home-training-buttons">
-            <button className="home-button" type="button" disabled={busy} onClick={() => void start(false)}>
+            <button className="home-button" type="button" disabled={busy || joining} onClick={() => void start(false)}>
               {t(trainingExists ? "home.continueTraining" : "start.training")}
             </button>
-            {trainingExists && <button className="home-button home-button-subtle" type="button" disabled={busy} onClick={() => void start(true)}>{t("start.again")}</button>}
+            {trainingExists && <button className="home-button home-button-subtle" type="button" disabled={busy || joining} onClick={() => void start(true)}>{t("start.again")}</button>}
           </div>
           {busy && <p className="home-action-note" role="status">{t("home.starting")}</p>}
           {failed !== null && <p className="home-error" role="alert">{t(failed)}</p>}
         </section>
       </div>
+      <section className="home-equipment" aria-labelledby="lan-mat-heading">
+        <div><h3 id="lan-mat-heading">{t("lan.matRole")}</h3><p>{t("lan.joinHint")}</p></div>
+        <form className="lan-join" onSubmit={(event) => { event.preventDefault(); void join(); }} aria-busy={joining}>
+          <label>{t("lan.address")}<input value={address} onChange={(event) => setAddress(event.target.value)} required autoComplete="off" spellCheck={false} /></label>
+          <label>{t("lan.code")}<input value={code} onChange={(event) => setCode(event.target.value)} required autoComplete="off" spellCheck={false} /></label>
+          <label>{t("lan.matNumber")}<input type="number" min={1} max={50} value={mat} onChange={(event) => setMat(event.target.value)} required /></label>
+          <button className="home-button" type="submit" disabled={busy || joining}>{t("lan.join")}</button>
+          {joining && <p role="status">{t("lan.joining")}</p>}
+          {joinError && <p className="home-error" role="alert">{t("lan.joinError")}</p>}
+        </form>
+      </section>
       <section className="home-equipment" aria-labelledby="equipment-heading">
         <div><h3 id="equipment-heading">{t("route.equipment")}</h3><p>{t("home.equipmentDescription")}</p></div>
         <a className="home-button" href="#/equipment">{t("home.checkEquipment")}</a>

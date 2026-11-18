@@ -148,6 +148,20 @@
     "title": "ChampTKD",
     "version": "Version {{version}}"
   },
+  "lan": {
+    "matRole": "Mat on the local network",
+    "joinHint": "Enter the connection details shown by the secretary.",
+    "address": "Secretary address",
+    "code": "Connection code",
+    "matNumber": "Mat number",
+    "join": "Connect mat",
+    "joining": "Downloading mat bouts…",
+    "joinError": "Could not connect. Check the address, code and mat number.",
+    "host": "Connect mats over the network",
+    "hostHint": "Give the address and code to the mat operator. Both laptops must be on the same local network.",
+    "refresh": "Refresh brackets",
+    "winner": "Winner"
+  },
   "home": {
     "loading": "Loading",
     "preparing": "Preparing your workspace…",
