@@ -609,9 +609,9 @@ export default function SecretaryScreen({ onOpened }: { onOpened: () => void }) 
                     {drawnDivisions.map((division) => <option key={division.id} value={division.id}>{division.name}</option>)}
                   </select></label>
                   <table className="secretary-table">
-                    <thead><tr><th>{t("secretary.draw.bout")}</th><th>{t("secretary.draw.round")}</th><th>{t("secretary.draw.red")}</th><th>{t("secretary.draw.blue")}</th>{lanHost && <th>{t("lan.winner")}</th>}</tr></thead>
+                    <thead><tr><th>{t("secretary.draw.bout")}</th><th>{t("secretary.draw.round")}</th><th>{t("secretary.draw.red")}</th><th>{t("secretary.draw.blue")}</th><th scope="col">{t("lan.winner")}</th></tr></thead>
                     <tbody>{drawn.matches?.map((bout, index) => <tr key={`${bout.round}-${bout.number}-${index}`}>
-                      <td>{bout.number || "—"}</td><td>{bout.round}</td><td>{bout.red || "—"}</td><td>{bout.blue || "—"}</td>{lanHost && <td>{bout.winner || "—"}</td>}
+                      <td>{bout.number || "—"}</td><td>{bout.round}</td><td>{bout.red || "—"}</td><td>{bout.blue || "—"}</td><td>{bout.winner || "—"}</td>
                     </tr>)}</tbody>
                   </table>
                 </section>

@@ -781,7 +781,11 @@ impl MatSession {
                 let captured = self.tul_capture_status();
                 let (pass, stage, cells) =
                     if let (Some(status), Some(meeting)) = (captured, meeting.as_ref()) {
-                        r.captured_tul_screen(setup, &status, meeting)
+                        let next_pass = status.captured.saturating_add(1);
+                        let next_selected = status.captured > 0
+                            && meeting.winner.is_none()
+                            && self.chosen_tul(next_pass).is_some();
+                        r.captured_tul_screen(setup, &status, meeting, next_selected)
                     } else {
                         let pass = meeting.as_ref().map_or(1, tul_pass_count).max(1);
                         (
@@ -1229,9 +1233,10 @@ impl<'a> Reading<'a> {
         setup: &BoutSetup,
         status: &TulCaptureStatus,
         meeting: &TulMeeting,
+        next_selected: bool,
     ) -> (u8, TulStageView, Option<[[u16; 5]; 2]>) {
         let last = meeting.attempts.last();
-        let showing_next = status.can_capture;
+        let showing_next = status.can_capture || next_selected;
         let pass = if showing_next {
             status.captured.saturating_add(1)
         } else {
@@ -1251,11 +1256,13 @@ impl<'a> Reading<'a> {
         } else {
             TulStage::Ready
         };
-        let cells = if showing_next {
+        let cells = if status.can_capture {
             Some([
                 self.state.red.points.map(u16::from),
                 self.state.blue.points.map(u16::from),
             ])
+        } else if showing_next {
+            None
         } else {
             last.map(|last| last.result_cells(attempt > 1))
         };

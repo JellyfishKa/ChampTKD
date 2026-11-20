@@ -43,6 +43,24 @@ beforeEach(async () => {
   vi.mocked(api.registeredSecretaryWorkbooks).mockResolvedValue([]);
 });
 
+test("reopened brackets show saved winners before enabling the network", async () => {
+  vi.mocked(api.loadSecretaryTournament).mockResolvedValue({
+    input: { name: "Saved", signups: "" },
+    preview: {
+      ...summary,
+      divisions: [{
+        ...summary.divisions[0],
+        matches: [{ number: 1, round: 1, red: "Red athlete", blue: "Blue athlete", winner: "Blue athlete" }],
+      }],
+    },
+  });
+  render(<SecretaryScreen onOpened={vi.fn()} />);
+  const header = await screen.findByRole("columnheader", { name: "Winner" });
+  const table = within(header.closest("table")!);
+  expect(table.getAllByRole("cell", { name: "Blue athlete" })).toHaveLength(2);
+  expect(api.startLanHost).not.toHaveBeenCalled();
+});
+
 test("secretary shows connection instructions before saving and live details for a saved tournament", async () => {
   const { unmount } = render(<SecretaryScreen onOpened={vi.fn()} />);
   fireEvent.click(await screen.findByText("How to connect another laptop", { selector: "summary" }));
