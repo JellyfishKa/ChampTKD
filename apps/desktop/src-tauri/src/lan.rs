@@ -224,10 +224,16 @@ impl Host {
                 while !server_stopping.load(Ordering::Acquire) {
                     match listener.accept() {
                         Ok((mut stream, peer)) if lan_ip(peer.ip()) => {
+                            tracing::info!(%peer, "Secretary LAN accepted TCP connection");
                             if let Err(error) = configure(&stream).map_err(message).and_then(|()| {
                                 handle(&mut stream, &server_path, &server_code, &mut mats)
                             }) {
-                                let _ = write_response(&mut stream, false, error.as_bytes());
+                                tracing::warn!(%peer, %error, "Secretary LAN request failed");
+                                if let Err(reply_error) =
+                                    write_response(&mut stream, false, error.as_bytes())
+                                {
+                                    tracing::warn!(%peer, %reply_error, "Secretary LAN error reply failed");
+                                }
                             }
                         }
                         Ok(_) => {}
@@ -321,6 +327,7 @@ fn handle(
             code: submitted,
             mat,
         } => {
+            tracing::info!(peer = ?stream.peer_addr(), mat, "Secretary LAN received pairing request");
             if submitted != code {
                 thread::sleep(Duration::from_secs(1));
                 return Err("Invalid pairing code".into());
@@ -363,6 +370,7 @@ fn handle(
             write_response(stream, true, session.as_bytes()).map_err(message)?;
             write_packet(stream, &bytes).map_err(message)?;
             mats.insert(mat, session);
+            tracing::info!(peer = ?stream.peer_addr(), mat, bytes = bytes.len(), "Secretary LAN sent tournament snapshot");
         }
         Request::Results { token, mat, rows } => {
             if mats.get(&mat) != Some(&token) {
