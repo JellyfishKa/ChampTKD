@@ -81,6 +81,7 @@ export function OperatorPanels({ view, send, notices, footer }: { view: Operator
   const [asking, setAsking] = useState<MatCommand | null>(null);
   /** The played bout whose details are open; looked up in each new view by its key. */
   const [detailsKey, setDetailsKey] = useState<BoutKey | null>(null);
+  const [confirmReopen, setConfirmReopen] = useState(false);
   /** The played bout whose protocol is open over its details. */
   const [journalKey, setJournalKey] = useState<BoutKey | null>(null);
   const [notice, setNotice] = useState<(Notice & { where: Where }) | null>(null);
@@ -97,6 +98,7 @@ export function OperatorPanels({ view, send, notices, footer }: { view: Operator
     dialogClosedAt.current = performance.now();
     setAsking(null);
     setDetailsKey(null);
+    setConfirmReopen(false);
     setJournalKey(null);
   }, []);
 
@@ -181,7 +183,10 @@ export function OperatorPanels({ view, send, notices, footer }: { view: Operator
   );
   const openDetails = useCallback(
     (cell: BracketCell) => {
-      if (ready()) setDetailsKey(cell.key);
+      if (ready()) {
+        setConfirmReopen(false);
+        setDetailsKey(cell.key);
+      }
     },
     [ready],
   );
@@ -351,7 +356,7 @@ export function OperatorPanels({ view, send, notices, footer }: { view: Operator
         </Dialog>
       )}
 
-      {details && !journalKey && (
+      {details && !journalKey && (!confirmReopen || inProgress) && (
         <Dialog
           title={t("operator.details.title", { number: details.number ?? "", stage: stageOf(details) })}
           onClose={closeDialog}
@@ -365,9 +370,8 @@ export function OperatorPanels({ view, send, notices, footer }: { view: Operator
                     // It takes a result back, as the undo does.
                     tone: "danger" as const,
                     onClick: () => {
-                      closeDialog();
-                      // The dialog itself is the confirmation: it says what the correction does.
-                      void run({ ReopenBout: { key: details.key, confirmed: true } });
+                      dialogClosedAt.current = performance.now();
+                      setConfirmReopen(true);
                     },
                   },
                 ]),
@@ -390,6 +394,27 @@ export function OperatorPanels({ view, send, notices, footer }: { view: Operator
                 : t("operator.details.reopenText")}
             </div>
           </div>
+        </Dialog>
+      )}
+
+      {details && !journalKey && confirmReopen && !inProgress && (
+        <Dialog
+          title={t("operator.details.confirmReopen")}
+          onClose={closeDialog}
+          actions={[
+            { label: t("operator.details.keepResult"), onClick: closeDialog, tone: "main", hotkey: "Esc" },
+            {
+              label: t("operator.details.removeResult"),
+              tone: "danger",
+              onClick: () => {
+                if (!ready()) return;
+                closeDialog();
+                void run({ ReopenBout: { key: details.key, confirmed: true } });
+              },
+            },
+          ]}
+        >
+          {t("operator.details.removeResultText")}
         </Dialog>
       )}
 
