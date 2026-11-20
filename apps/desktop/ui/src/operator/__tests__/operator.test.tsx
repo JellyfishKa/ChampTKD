@@ -148,6 +148,7 @@ test("played_opens_details", () => {
 });
 
 test("a_played_bout_reopens_from_its_details", () => {
+  const clock = fakeClock();
   const send = renderPanels(withBracket);
   fireEvent.click(pairOf(2));
   const reopen = within(screen.getByRole("dialog")).getByRole("button", { name: "Открыть для правки" });
@@ -155,7 +156,27 @@ test("a_played_bout_reopens_from_its_details", () => {
   expect(reopen).toHaveClass("op-button-danger");
   expect(reopen).not.toHaveClass("op-button-main");
   fireEvent.click(reopen);
+  const confirm = within(screen.getByRole("dialog")).getByRole("button", { name: "Отменить результат и открыть бой" });
+  fireEvent.click(confirm);
+  expect(send).not.toHaveBeenCalled();
+  clock.later();
+  fireEvent.click(confirm);
   expect(send).toHaveBeenCalledWith({ ReopenBout: { key: { Main: { round: 3, pair: 2 } }, confirmed: true } });
+});
+
+test("leaving the correction confirmation keeps the saved winner", () => {
+  const clock = fakeClock();
+  const send = renderPanels(withBracket);
+  fireEvent.click(pairOf(1));
+  fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Открыть для правки" }));
+  const keep = within(screen.getByRole("dialog")).getByRole("button", { name: /Оставить прежний результат/ });
+  expect(keep).toHaveFocus();
+  fireEvent.click(keep);
+  expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  expect(send).not.toHaveBeenCalled();
+  clock.later();
+  fireEvent.click(pairOf(1));
+  expect(screen.getByRole("dialog")).toHaveTextContent("Победил Небывалов Илья");
 });
 
 test("a_played_bout_is_not_reopened_while_a_bout_runs", () => {

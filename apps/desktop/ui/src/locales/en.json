@@ -864,6 +864,10 @@
       "title": "Bout {{number}}, {{stage}}",
       "won": "{{name}} won",
       "reopenText": "If the result changes, another entrant may stand in the next round. The correction goes to the journal and the secretary sees it.",
+      "confirmReopen": "Cancel the saved result?",
+      "keepResult": "Keep the saved result",
+      "removeResult": "Cancel result and reopen bout",
+      "removeResultText": "Confirming removes the current winner from the bracket and may reset later bouts. Select “Keep the saved result” to leave the bracket as it is.",
       "notNow": "A played bout can be changed between bouts: bout {{number}} is on the board now.",
       "reopen": "Open for correction",
       "close": "Close"
