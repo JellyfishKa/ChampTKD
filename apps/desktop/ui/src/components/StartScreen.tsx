@@ -2,6 +2,8 @@ import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { isCommandError, joinLanMat, logUiError, startTrainingTournament, type StartupNotice } from "../api";
 
+const GUIDE_SEEN = "champtkd.quickStartSeen";
+
 /**
  * No tournament is open. Stage 3 has the training tournament here: it goes on from its file, or
  * starts again; stage 4 adds creating and opening tournaments. `notice` says why the last
@@ -19,23 +21,18 @@ export default function StartScreen({
   const { t, i18n } = useTranslation();
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState<string | null>(null);
-  const [address, setAddress] = useState("");
-  const [code, setCode] = useState("");
-  const [mat, setMat] = useState("1");
   const [joining, setJoining] = useState(false);
-  const [joinError, setJoinError] = useState(false);
-
-  async function join() {
-    setJoining(true);
-    setJoinError(false);
+  const [showGuide, setShowGuide] = useState(() => {
     try {
-      await joinLanMat(address.trim(), code.trim(), Number(mat));
-      onStarted();
+      return localStorage.getItem(GUIDE_SEEN) !== "1";
     } catch {
-      setJoinError(true);
-    } finally {
-      setJoining(false);
+      return true;
     }
+  });
+
+  function closeGuide() {
+    try { localStorage.setItem(GUIDE_SEEN, "1"); } catch { /* The guide can still be closed. */ }
+    setShowGuide(false);
   }
 
   async function start(fresh: boolean) {
@@ -57,6 +54,23 @@ export default function StartScreen({
     <section className="start-screen">
       {notice && <p className="home-notice" role="status">{t(`start.notice.${notice.kind}`, { path: notice.path })}</p>}
       <div className="home-intro"><h2>{t("home.title")}</h2><p>{t("home.intro")}</p></div>
+      {showGuide ? (
+        <section className="home-equipment home-quick-start" aria-labelledby="quick-start-heading">
+          <div>
+            <h3 id="quick-start-heading">{t("home.quickStart.title")}</h3>
+            <ol>
+              <li><strong>{t("route.secretary")}. </strong>{t("home.quickStart.secretary")}</li>
+              <li><strong>{t("lan.matRole")}. </strong>{t("home.quickStart.mat")}</li>
+              <li><strong>{t("home.trainingTitle")}. </strong>{t("home.quickStart.training")}</li>
+            </ol>
+          </div>
+          <button className="home-button" type="button" onClick={closeGuide}>{t("home.quickStart.close")}</button>
+        </section>
+      ) : (
+        <button className="home-button home-button-subtle" type="button" onClick={() => setShowGuide(true)}>
+          {t("home.quickStart.open")}
+        </button>
+      )}
       <div className="home-actions">
         <section className="home-secretary" aria-labelledby="secretary-heading">
           <svg className="home-section-icon" viewBox="0 0 48 48" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true"><rect x="10" y="6" width="28" height="36" rx="3"/><path d="M17 16h14M17 24h14M17 32h8"/></svg>
@@ -79,21 +93,51 @@ export default function StartScreen({
           {failed !== null && <p className="home-error" role="alert">{t(failed)}</p>}
         </section>
       </div>
+      <LanJoin onStarted={onStarted} disabled={busy} onJoiningChange={setJoining} />
+      <section className="home-equipment" aria-labelledby="equipment-heading">
+        <div><h3 id="equipment-heading">{t("route.equipment")}</h3><p>{t("home.equipmentDescription")}</p></div>
+        <a className="home-button" href="#/equipment">{t("home.checkEquipment")}</a>
+      </section>
+    </section>
+  );
+}
+
+export function LanJoin({ onStarted, disabled = false, onJoiningChange }: {
+  onStarted: () => void; disabled?: boolean; onJoiningChange?: (joining: boolean) => void;
+}) {
+  const { t } = useTranslation();
+  const [address, setAddress] = useState("");
+  const [code, setCode] = useState("");
+  const [mat, setMat] = useState("1");
+  const [joining, setJoining] = useState(false);
+  const [joinError, setJoinError] = useState<"joinError" | "activeBout" | null>(null);
+
+  async function join() {
+    setJoining(true);
+    onJoiningChange?.(true);
+    setJoinError(null);
+    try {
+      await joinLanMat(address.trim(), code.trim(), Number(mat));
+      onStarted();
+    } catch (error) {
+      setJoinError(error === "A bout is still on the board" ? "activeBout" : "joinError");
+    } finally {
+      setJoining(false);
+      onJoiningChange?.(false);
+    }
+  }
+
+  return (
       <section className="home-equipment" aria-labelledby="lan-mat-heading">
         <div><h3 id="lan-mat-heading">{t("lan.matRole")}</h3><p>{t("lan.joinHint")}</p></div>
         <form className="lan-join" onSubmit={(event) => { event.preventDefault(); void join(); }} aria-busy={joining}>
           <label>{t("lan.address")}<input value={address} onChange={(event) => setAddress(event.target.value)} required autoComplete="off" spellCheck={false} /></label>
           <label>{t("lan.code")}<input value={code} onChange={(event) => setCode(event.target.value)} required autoComplete="off" spellCheck={false} /></label>
           <label>{t("lan.matNumber")}<input type="number" min={1} max={50} value={mat} onChange={(event) => setMat(event.target.value)} required /></label>
-          <button className="home-button" type="submit" disabled={busy || joining}>{t("lan.join")}</button>
+          <button className="home-button" type="submit" disabled={disabled || joining}>{t("lan.join")}</button>
           {joining && <p role="status">{t("lan.joining")}</p>}
-          {joinError && <p className="home-error" role="alert">{t("lan.joinError")}</p>}
+          {joinError && <p className="home-error" role="alert">{t(`lan.${joinError}`)}</p>}
         </form>
       </section>
-      <section className="home-equipment" aria-labelledby="equipment-heading">
-        <div><h3 id="equipment-heading">{t("route.equipment")}</h3><p>{t("home.equipmentDescription")}</p></div>
-        <a className="home-button" href="#/equipment">{t("home.checkEquipment")}</a>
-      </section>
-    </section>
   );
 }

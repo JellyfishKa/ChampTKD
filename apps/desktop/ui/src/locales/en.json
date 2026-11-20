@@ -157,12 +157,21 @@
     "join": "Connect mat",
     "joining": "Downloading mat bouts…",
     "joinError": "Could not connect. Check the address, code and mat number.",
+    "activeBout": "Finish the current bout or take it off the board before connecting the mat.",
     "host": "Connect mats over the network",
     "hostHint": "Give the address and code to the mat operator. Both laptops must be on the same local network.",
     "refresh": "Refresh brackets",
     "winner": "Winner"
   },
   "home": {
+    "quickStart": {
+      "title": "Getting started",
+      "secretary": "Open or create a tournament and assign categories to mats. To connect other laptops, turn on network access and give the operators the address and code.",
+      "mat": "Enter the address, code and your mat number. Choose a bout from the queue and confirm its result when it ends.",
+      "training": "Try a bout with fictional participants. Use the equipment screen to check the judging device and scoreboard.",
+      "close": "Got it",
+      "open": "Getting started"
+    },
     "loading": "Loading",
     "preparing": "Preparing your workspace…",
     "loadingMat": "Loading the mat…",
@@ -279,7 +288,7 @@
     },
     "new": "New tournament",
     "savedEntryHint": "This tournament is saved. Use entry corrections or accreditation to edit athletes, and the Groups tab to add late entrants to a bracket.",
-    "newSavedHint": "Start an empty tournament? The current tournament and its results will remain in the saved file.",
+    "newDraftReady": "New draft opened. Enter the tournament name and add entries.",
     "newDraftHint": "Start an empty tournament? Unsaved entries and settings in this draft will be lost.",
     "open": "Open tournament",
     "backup": "Backup",

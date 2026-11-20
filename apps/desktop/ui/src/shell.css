@@ -40,6 +40,9 @@ body { margin: 0; }
 .home-equipment h3 { font-size: 18px; margin-bottom: 5px; }
 .home-equipment p { color: #526175; margin: 0; }
 .home-equipment .home-button { flex-shrink: 0; }
+.home-quick-start { align-items: start; margin-bottom: 20px; }
+.home-quick-start ol { margin: 12px 0 0; padding-inline-start: 1.35em; }
+.home-quick-start li + li { margin-top: .5em; }
 .lan-join { display: flex; flex-wrap: wrap; align-items: end; gap: 12px; }
 .lan-join label { display: grid; gap: 4px; }
 .lan-join input { width: 10rem; max-width: 100%; padding: .45rem; }

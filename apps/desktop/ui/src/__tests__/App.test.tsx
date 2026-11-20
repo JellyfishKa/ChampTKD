@@ -47,6 +47,37 @@ test("a mat operator joins with the secretary's address, code and mat number", a
   expect(api.joinLanMat).toHaveBeenCalledWith("192.168.1.10:47831", "test-code", 2);
 });
 
+test("the connection screen opens even if a local tournament is already open", async () => {
+  getSettings.mockResolvedValue({ schema: 1, language: "en" } as api.Settings);
+  window.location.hash = "#/lan";
+  try {
+    render(<App />);
+    expect(await screen.findByRole("button", { name: "Connect mat" })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: /back/i })).toHaveAttribute("href", "#/");
+  } finally {
+    window.location.hash = "";
+  }
+});
+
+test("the quick start is shown once and can be opened again", async () => {
+  await initI18n("en");
+  const props = { notice: null, trainingExists: false, onStarted: vi.fn() };
+  localStorage.removeItem("champtkd.quickStartSeen");
+  try {
+    const first = render(<StartScreen {...props} />);
+    expect(screen.getByRole("heading", { name: "Getting started" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Got it" }));
+    first.unmount();
+
+    render(<StartScreen {...props} />);
+    expect(screen.queryByRole("heading", { name: "Getting started" })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Getting started" }));
+    expect(screen.getByRole("heading", { name: "Getting started" })).toBeInTheDocument();
+  } finally {
+    localStorage.removeItem("champtkd.quickStartSeen");
+  }
+});
+
 test("if loading settings fails the app renders in Russian and logs the error", async () => {
   const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
   getSettings.mockRejectedValue("settings broken");

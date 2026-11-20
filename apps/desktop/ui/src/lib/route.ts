@@ -1,4 +1,4 @@
-export type Route = "operator" | "board" | "equipment" | "secretary";
+export type Route = "operator" | "board" | "equipment" | "secretary" | "lan";
 
 /** Named screens, with the operator as the fallback. */
 export function routeOf(hash: string): Route {
@@ -9,6 +9,8 @@ export function routeOf(hash: string): Route {
       return "equipment";
     case "#/secretary":
       return "secretary";
+    case "#/lan":
+      return "lan";
     default:
       return "operator";
   }

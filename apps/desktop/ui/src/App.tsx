@@ -15,7 +15,7 @@ import {
 import i18n, { initI18n } from "./i18n";
 import LanguageSwitch from "./components/LanguageSwitch";
 import MatNotices, { useMatNotices } from "./components/MatNotices";
-import StartScreen from "./components/StartScreen";
+import StartScreen, { LanJoin } from "./components/StartScreen";
 import "./shell.css";
 import { routeOf } from "./lib/route";
 import ru from "./locales/ru.json";
@@ -159,6 +159,14 @@ export default function App() {
   if (route === "board") return <Suspense fallback={<LoadingScreen />}><BoardWindow animations={animations}
     {...(winnerDisplay ? { winnerDisplay } : {})} /></Suspense>;
   if (route === "equipment") return <Suspense fallback={<LoadingScreen />}><EquipmentScreen /></Suspense>;
+  if (route === "lan") return (
+    <main className="app-home" data-route="lan">
+      <div className="home-workspace">
+        <a className="shell-nav-button" href="#/">{t("secretary.back")}</a>
+        <LanJoin onStarted={() => { opened(); window.location.hash = "#/"; }} />
+      </div>
+    </main>
+  );
   if (route === "secretary") {
     return <Suspense fallback={<LoadingScreen />}><SecretaryScreen onOpened={() => {
       opened();
@@ -178,6 +186,7 @@ export default function App() {
             <>
               <LanguageSwitch />
               <a className="shell-nav-button" href="#/secretary">{t("route.secretary")}</a>
+              <a className="shell-nav-button" href="#/lan">{t("lan.join")}</a>
               {versionLine}
             </>
           }

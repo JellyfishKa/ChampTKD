@@ -5,7 +5,7 @@ import SecretaryScreen from "../SecretaryScreen";
 
 vi.mock("../../api");
 
-test("a new draft cannot silently replace a saved tournament", async () => {
+test("New tournament opens a fresh entry form without replacing the saved tournament", async () => {
   vi.mocked(api.loadSecretaryTournament).mockResolvedValue({ input: { name: "Saved", signups: "" }, preview: summary });
   vi.mocked(api.registeredSecretaryWorkbooks).mockResolvedValue([]);
   render(<SecretaryScreen onOpened={vi.fn()} />);
@@ -14,10 +14,11 @@ test("a new draft cannot silently replace a saved tournament", async () => {
   expect(screen.queryByRole("button", { name: "Create groups" })).toBeNull();
   expect(screen.queryByRole("button", { name: "Load sample entries" })).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "New tournament" }));
-  const dialog = screen.getByRole("dialog");
-  expect(dialog).toHaveTextContent("results will remain in the saved file");
-  fireEvent.click(within(dialog).getByRole("button", { name: "New tournament" }));
+  expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  expect(screen.getByText(/New draft opened\./)).toHaveAttribute("role", "status");
   expect(screen.getByRole("button", { name: "Create groups" })).toBeEnabled();
+  expect(screen.getByRole("button", { name: "Open last prepared tournament" })).toBeEnabled();
+  await vi.waitFor(() => expect(screen.getByRole("textbox", { name: "Tournament name" })).toHaveFocus());
   expect(api.prepareSecretaryTournament).not.toHaveBeenCalled();
 });
 
@@ -112,7 +113,6 @@ test("a row error is localized and a saved tournament can be reopened", async ()
   render(<SecretaryScreen onOpened={vi.fn()} />);
   expect(await screen.findByRole("button", { name: "Open the training mat" })).toBeEnabled();
   fireEvent.click(screen.getByRole("button", { name: "New tournament" }));
-  fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "New tournament" }));
   expect(screen.getByRole("button", { name: "Open last prepared tournament" })).toBeEnabled();
   fireEvent.click(await screen.findByRole("button", { name: "Load sample entries" }));
   fireEvent.click(screen.getByRole("button", { name: "Create groups" }));

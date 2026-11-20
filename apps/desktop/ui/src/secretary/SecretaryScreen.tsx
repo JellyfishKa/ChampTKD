@@ -99,6 +99,7 @@ export default function SecretaryScreen({ onOpened }: { onOpened: () => void }) 
   const inFlight = useRef(false);
   const edited = useRef(false);
   const summaryHeading = useRef<HTMLHeadingElement>(null);
+  const tournamentName = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     if (!lanHost || !saved || unsaved || busy || tab !== "groups") return;
@@ -209,7 +210,13 @@ export default function SecretaryScreen({ onOpened }: { onOpened: () => void }) 
     setDraftDirty(false);
     setEditorDirty(false);
     setWeightDirty(false);
+    setLanHost(null);
+    setDrawDivision("");
+    setMat(1);
+    setPractice(true);
     setTab("entries");
+    setNotice(t("secretary.newDraftReady"));
+    requestAnimationFrame(() => tournamentName.current?.focus());
   }
 
   async function run(action: () => Promise<void>): Promise<boolean> {
@@ -344,7 +351,7 @@ export default function SecretaryScreen({ onOpened }: { onOpened: () => void }) 
         <div className="secretary-identity"><h1>{t("route.secretary")}</h1>{input.name && <p>{input.name}</p>}</div>
         <LanguageSwitch />
         <button type="button" className="secretary-button" disabled={busy} onClick={() => {
-          if (input.name || input.signups || input.signupRows?.length || input.ldjFiles?.length || draftDirty || planDirty || editorDirty) setConfirmNew(true);
+          if (unsaved) setConfirmNew(true);
           else clearDraft();
         }}>{t("secretary.new")}</button>
         <button type="button" className="secretary-button" disabled={busy} onClick={() => transition(() => void run(async () => {
@@ -406,7 +413,7 @@ export default function SecretaryScreen({ onOpened }: { onOpened: () => void }) 
           <form className="secretary-form" onSubmit={preview}>
             <label>
               {t("secretary.name")}
-              <input required disabled={busy} value={input.name} onChange={(event) => editDraft({
+              <input ref={tournamentName} required disabled={busy} value={input.name} onChange={(event) => editDraft({
                 ...input, name: event.target.value,
               })} />
             </label>
@@ -677,7 +684,7 @@ export default function SecretaryScreen({ onOpened }: { onOpened: () => void }) 
         { label: t("secretary.new"), onClick: () => {
           setConfirmNew(false); clearDraft();
         } },
-      ]}><p>{t(saved && !planDirty && !editorDirty ? "secretary.newSavedHint" : "secretary.newDraftHint")}</p></Dialog>}
+      ]}><p>{t("secretary.newDraftHint")}</p></Dialog>}
       {pendingTransition && <Dialog title={t("secretary.unsaved.title")} onClose={() => setPendingTransition(null)} actions={[
         { label: t("secretary.unsaved.stay"), onClick: () => setPendingTransition(null) },
         { label: t("secretary.unsaved.discard"), tone: "danger", onClick: () => {
