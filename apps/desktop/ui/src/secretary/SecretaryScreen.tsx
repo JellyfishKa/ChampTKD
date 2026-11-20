@@ -66,6 +66,9 @@ export default function SecretaryScreen({ onOpened }: { onOpened: () => void }) 
   const [tab, setTab] = useState<Tab>("entries");
   const [hasWorkspace, setHasWorkspace] = useState(false);
   const [lanHost, setLanHost] = useState<LanHost | null>(null);
+  const assignedMats = [...new Set(summary?.divisions.map((division) => division.mat))]
+    .filter((number) => number >= 1 && number <= 50)
+    .sort((a, b) => a - b);
   const [planDirty, setPlanDirty] = useState(false);
   const [draftDirty, setDraftDirty] = useState(false);
   const [editorDirty, setEditorDirty] = useState(false);
@@ -365,26 +368,35 @@ export default function SecretaryScreen({ onOpened }: { onOpened: () => void }) 
         {saved && <button type="button" className="secretary-button" disabled={busy} onClick={() => setPrivateExport("tournament")}>
           {t("secretary.backup")}
         </button>}
-        {saved && <button type="button" className="secretary-button" disabled={busy || unsaved} onClick={() => void run(async () => {
-          setLanHost(await startLanHost());
-        })}>{t("lan.host")}</button>}
         <button type="button" className="secretary-button" disabled={busy} onClick={back}>{t("secretary.back")}</button>
       </header>
-      {saved && lanHost && <section className="secretary-panel" aria-label={t("lan.host")}>
-        <h2>{t("lan.host")}</h2>
-        <p>{t("lan.hostHint")}</p>
-        <dl className="secretary-counts">
-          <div><dt>{t("lan.address")}</dt><dd><code>{lanHost.address}</code></dd></div>
-          <div><dt>{t("lan.code")}</dt><dd><code>{lanHost.code}</code></dd></div>
-        </dl>
-        <button type="button" className="secretary-button" disabled={busy || unsaved} onClick={() => void run(async () => {
+      <details className="secretary-panel secretary-lan">
+        <summary>{t("lan.host")}</summary>
+        <ol>
+          <li>{t("lan.hostNetwork")}</li>
+          <li>{t("lan.hostOpen", { section: t("lan.matRole") })}</li>
+          <li>{t("lan.hostEnter", { button: t("lan.join") })}</li>
+        </ol>
+        {(!saved || unsaved) && <p>{t("lan.hostSave")}</p>}
+        <button type="button" className="secretary-button" disabled={!saved || unsaved || busy} onClick={() => void run(async () => {
+          setLanHost(await startLanHost());
+        })}>{t("lan.hostShow")}</button>
+        <div role="status">
+          {saved && lanHost && <dl className="secretary-counts">
+            <div><dt>{t("lan.address")}</dt><dd><code>{lanHost.address}</code></dd></div>
+            <div><dt>{t("lan.code")}</dt><dd><code>{lanHost.code}</code></dd></div>
+            <div><dt>{t("lan.matNumber")}</dt><dd>{assignedMats.length ? assignedMats.join(", ") : t("lan.hostNoMats")}</dd></div>
+          </dl>}
+          {saved && lanHost?.address.startsWith("127.") && <p>{t("lan.hostLocalOnly")}</p>}
+        </div>
+        {saved && lanHost && <button type="button" className="secretary-button" disabled={busy || unsaved} onClick={() => void run(async () => {
           const workspace = await loadSecretaryTournament();
           if (workspace) {
             setSummary(workspace.preview);
             setTab("groups");
           }
-        })}>{t("lan.refresh")}</button>
-      </section>}
+        })}>{t("lan.refresh")}</button>}
+      </details>
       <nav className="secretary-tabs" aria-label={t("route.secretary")}>
         {tabs.filter((step) => !["results", "statistics"].includes(step) || saved).map((step) => <button type="button" key={step} className="secretary-button" disabled={busy}
           aria-current={tab === step ? "step" : undefined} onClick={() => changeTab(step)}>{t(step === "results" || step === "statistics" ? `${step}.title` : `secretary.tabs.${step}`)}</button>)}

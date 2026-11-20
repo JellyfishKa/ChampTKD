@@ -43,6 +43,29 @@ beforeEach(async () => {
   vi.mocked(api.registeredSecretaryWorkbooks).mockResolvedValue([]);
 });
 
+test("secretary shows connection instructions before saving and live details for a saved tournament", async () => {
+  const { unmount } = render(<SecretaryScreen onOpened={vi.fn()} />);
+  fireEvent.click(await screen.findByText("How to connect another laptop", { selector: "summary" }));
+  expect(screen.getByText(/Mat on the local network/)).toBeVisible();
+  expect(screen.getByRole("button", { name: "Enable network and show details" })).toBeDisabled();
+  unmount();
+
+  vi.mocked(api.loadSecretaryTournament).mockResolvedValue({
+    input: { name: "Saved", signups: "" },
+    preview: { ...summary, divisions: [...summary.divisions, { ...summary.divisions[0], id: "3", mat: 3 }] },
+  });
+  vi.mocked(api.startLanHost).mockResolvedValue({ address: "192.168.1.10:47831", code: "test-code" });
+  render(<SecretaryScreen onOpened={vi.fn()} />);
+  fireEvent.click(await screen.findByText("How to connect another laptop", { selector: "summary" }));
+  fireEvent.click(screen.getByRole("button", { name: "Enable network and show details" }));
+
+  const address = await screen.findByText("192.168.1.10:47831");
+  const details = within(address.closest("dl")!);
+  expect(details.getByText("test-code")).toBeVisible();
+  expect(details.getByText("1, 3")).toBeVisible();
+  expect(api.startLanHost).toHaveBeenCalledOnce();
+});
+
 test("sample entries go from group preview and mat assignment to a saved draw and training mat", async () => {
   const opened = vi.fn();
   render(<SecretaryScreen onOpened={opened} />);
