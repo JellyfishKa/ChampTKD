@@ -101,6 +101,27 @@ export default function SecretaryScreen({ onOpened }: { onOpened: () => void }) 
   const summaryHeading = useRef<HTMLHeadingElement>(null);
 
   useEffect(() => {
+    if (!lanHost || !saved || unsaved || busy || tab !== "groups") return;
+    let active = true;
+    let timer: ReturnType<typeof setTimeout>;
+    async function refresh() {
+      try {
+        const workspace = await loadSecretaryTournament();
+        if (active && workspace) setSummary(workspace.preview);
+      } catch {
+        // Keep the last valid bracket and retry on the next poll.
+      } finally {
+        if (active) timer = setTimeout(() => void refresh(), 2_000);
+      }
+    }
+    timer = setTimeout(() => void refresh(), 2_000);
+    return () => {
+      active = false;
+      clearTimeout(timer);
+    };
+  }, [lanHost, saved, unsaved, busy, tab]);
+
+  useEffect(() => {
     document.documentElement.scrollTop = 0;
     document.body.scrollTop = 0;
   }, [tab]);
