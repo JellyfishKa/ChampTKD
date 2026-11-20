@@ -261,6 +261,8 @@ impl Host {
 }
 
 fn configure(stream: &TcpStream) -> io::Result<()> {
+    // On Windows, an accepted socket inherits the listener's non-blocking mode.
+    stream.set_nonblocking(false)?;
     stream.set_read_timeout(Some(TIMEOUT))?;
     stream.set_write_timeout(Some(TIMEOUT))
 }
@@ -528,6 +530,30 @@ mod tests {
     use super::*;
     use champ_core::{AttemptOutcome, AttemptScores};
     use serde_json::json;
+
+    #[test]
+    fn accepted_stream_waits_for_a_delayed_request() {
+        let dir = tempfile::tempdir().unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let _host = Host::serve(dir.path().join("unused.champ"), listener, address.ip()).unwrap();
+        let mut stream = TcpStream::connect(address).unwrap();
+        configure(&stream).unwrap();
+        thread::sleep(Duration::from_millis(150));
+        stream.write_all(MAGIC).unwrap();
+        let request = Request::Join {
+            code: "invalid".into(),
+            mat: 2,
+        };
+        write_packet(&mut stream, &serde_json::to_vec(&request).unwrap()).unwrap();
+        let mut status = [1];
+        stream.read_exact(&mut status).unwrap();
+        assert_eq!(status, [0]);
+        assert_eq!(
+            read_packet(&mut stream, MAX_REQUEST).unwrap(),
+            b"Invalid pairing code"
+        );
+    }
 
     #[test]
     fn connected_mat_returns_one_winner_to_secretary_bracket() {
