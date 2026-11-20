@@ -27,6 +27,25 @@ const T0: i64 = 1_762_300_000_000;
 const FINAL: BoutKey = BoutKey::Main { round: 1, pair: 0 };
 
 #[test]
+fn a_private_tul_draw_reaches_the_board_only_after_confirmation() {
+    let mut mat = Mat::open(tul_store(TulsPerMeeting::One));
+    mat.cmd(MatCommand::ShowOnBoard);
+    mat.cmd(MatCommand::PreviewTulDraw {
+        pass_no: 1,
+        seed: 15,
+    });
+    let draw = mat.operator_json()["tulPicker"][0]["preview"].clone();
+    assert!(draw.is_string());
+    assert!(mat.operator_json()["tulPicker"][0]["chosen"].is_null());
+    assert!(mat.board_json()["tulName"].is_null());
+
+    mat.cmd(MatCommand::ConfirmTulDraw { pass_no: 1 });
+    assert_eq!(mat.board_json()["tulName"], draw);
+    assert_eq!(mat.operator_json()["tulPicker"][0]["chosen"], draw);
+    assert!(mat.operator_json()["tulPicker"][0].get("preview").is_none());
+}
+
+#[test]
 fn drawn_tul_reaches_the_board() {
     let mut mat = Mat::open(tul_store(TulsPerMeeting::One));
     mat.cmd(

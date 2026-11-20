@@ -723,6 +723,8 @@
       "chosen": "{{title}} · {{name}}",
       "pending": "TUL TO BE CHOSEN",
       "picked": "TUL",
+      "preview": "Only the operator can see this draw",
+      "announce": "Confirm {{name}} and show on the board",
       "exhausted": "No patterns available",
       "redFirst": "The red side performs first.",
       "draw": "Draw at random",
