@@ -464,6 +464,7 @@ export type MatCommand =
   | { SelectBout: { division: DivisionId; key: BoutKey; confirmed: boolean } }
   | "ShowOnBoard"
   | { ConfirmResult: { winner: Side; by: WinBy } }
+  | { AwardVictory: { winner: Side; by: WinBy } }
   | { UndoResult: { confirmed: boolean } }
   | { ReopenBout: { key: BoutKey; confirmed: boolean } }
   | { Press: Input }

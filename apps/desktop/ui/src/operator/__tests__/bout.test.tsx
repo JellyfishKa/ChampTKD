@@ -32,6 +32,15 @@ const journalFailed = fixture(journalFailedJson);
 const traditional = fixture(traditionalJson);
 const tul = fixture(tulJson);
 
+test("an operator can award victory before putting the bout on the board", () => {
+  const { send } = renderPanels(selected);
+  fireEvent.click(screen.getByRole("button", { name: "Присудить победу" }));
+  const dialog = screen.getByRole("dialog");
+  fireEvent.change(within(dialog).getByRole("combobox"), { target: { value: "NoShow" } });
+  fireEvent.click(within(dialog).getAllByRole("button", { name: /^Победа:/ })[1]);
+  expect(send).toHaveBeenCalledExactlyOnceWith({ AwardVictory: { winner: "Blue", by: "NoShow" } });
+});
+
 vi.mock("../../api", async (importActual) => {
   const actual = await importActual<typeof import("../../api")>();
   return { ...actual, logUiError: vi.fn() };

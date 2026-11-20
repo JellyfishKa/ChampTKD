@@ -51,6 +51,10 @@ pub enum MatCommand {
         winner: Side,
         by: WinBy,
     },
+    AwardVictory {
+        winner: Side,
+        by: WinBy,
+    },
     UndoResult {
         confirmed: bool,
     },
@@ -126,6 +130,8 @@ pub enum MatError {
     NothingSelected,
     #[error("there is no result to confirm or cancel")]
     NothingToConfirm,
+    #[error("this reason cannot be used to award a victory")]
+    InvalidVictoryReason,
     #[error("the bout's journal is not being written, so its result cannot be saved")]
     JournalNotWriting,
     #[error("the result is saved, but its journal is behind: it is written when the disk is back")]
@@ -614,6 +620,7 @@ impl MatSession {
             cmd,
             MatCommand::ConfirmResult { .. }
                 | MatCommand::UndoResult { .. }
+                | MatCommand::AwardVictory { .. }
                 | MatCommand::ReopenBout { .. }
                 | MatCommand::StartTeamMatch { .. }
                 | MatCommand::SetStrike { .. }
@@ -669,6 +676,7 @@ impl MatSession {
             } => self.select(division, Some(key), confirmed, now),
             MatCommand::ShowOnBoard => self.show_on_board(now),
             MatCommand::ConfirmResult { winner, by } => self.confirm(winner, by, now),
+            MatCommand::AwardVictory { winner, by } => self.award_victory(winner, by, now),
             MatCommand::UndoResult { confirmed } => {
                 if !confirmed {
                     return Err(MatError::NeedsConfirmation);
@@ -1728,6 +1736,32 @@ impl MatSession {
         })
     }
 
+    fn award_victory(&mut self, winner: Side, by: WinBy, now: UnixMillis) -> Result<(), MatError> {
+        if !by.is_operator_declared() {
+            return Err(MatError::InvalidVictoryReason);
+        }
+        let (division, key) = self.selected_bout()?;
+        if let Some(board) = &self.board {
+            if (board.division, board.key) != (division, key) {
+                return Err(MatError::BoutRunning);
+            }
+            if matches!(board.setup.mode, Mode::TeamSparring | Mode::TeamTul) {
+                return Err(MatError::TeamSetupUnavailable);
+            }
+            return self.confirm(winner, by, now);
+        }
+        let setup = self.build_setup(division, key)?;
+        if matches!(setup.mode, Mode::TeamSparring | Mode::TeamTul) {
+            return Err(MatError::TeamSetupUnavailable);
+        }
+        self.board = Some(self.new_board(division, key, setup, now));
+        let result = self.confirm(winner, by, now);
+        if result.is_err() && self.board.is_some() {
+            self.drop_board()?;
+        }
+        result
+    }
+
     fn confirm(&mut self, winner: Side, by: WinBy, now: UnixMillis) -> Result<(), MatError> {
         let Some(board) = &self.board else {
             return match &self.last_confirmed {
@@ -1973,7 +2007,7 @@ impl MatSession {
         let rows = self.standing_rows(last.division, last.key, Some(&journal))?;
         self.save_cancellation(&d, &b, last.key, &rows, journal, now)?;
         self.cancel_in_journal(&last.path, now)?;
-        self.set_selected(last.division, Some(last.key));
+        self.set_selected(last.division, None);
         Ok(())
     }
 
@@ -2031,7 +2065,7 @@ impl MatSession {
         {
             self.last_confirmed = None;
         }
-        self.set_selected(division, Some(key));
+        self.set_selected(division, None);
         Ok(())
     }
 }
