@@ -4,7 +4,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
     io::{self, Read, Write},
-    net::{IpAddr, SocketAddr, TcpListener, TcpStream, UdpSocket},
+    net::{IpAddr, SocketAddr, TcpListener, TcpStream},
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, Ordering},
@@ -150,8 +150,43 @@ fn pairing_code() -> Result<String, String> {
     }
 }
 
+#[cfg(windows)]
 fn local_ip() -> IpAddr {
-    let primary = UdpSocket::bind("0.0.0.0:0").and_then(|sock| {
+    use std::{os::windows::process::CommandExt, process::Command};
+
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let script = r#"
+        $adapters = Get-NetAdapter -Physical | Where-Object Status -eq Up
+        $addresses = foreach ($adapter in $adapters) {
+            $config = Get-NetIPConfiguration -InterfaceIndex $adapter.ifIndex
+            foreach ($ip in $config.IPv4Address) {
+                if ($ip.AddressState -eq 'Preferred' -and
+                    $ip.IPAddress -notlike '169.254.*') {
+                    [pscustomobject]@{
+                        Address = $ip.IPAddress
+                        NoGateway = !$config.IPv4DefaultGateway
+                        Metric = $config.NetIPv4Interface.InterfaceMetric
+                        Index = $adapter.ifIndex
+                    }
+                }
+            }
+        }
+        $addresses | Sort-Object NoGateway, Metric, Index, Address |
+            Select-Object -First 1 -ExpandProperty Address
+    "#;
+    let address = Command::new("powershell.exe")
+        .args(["-NoProfile", "-NonInteractive", "-Command", script])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .ok()
+        .filter(|output| output.status.success())
+        .and_then(|output| String::from_utf8_lossy(&output.stdout).trim().parse().ok());
+    address.unwrap_or(IpAddr::V4(std::net::Ipv4Addr::LOCALHOST))
+}
+
+#[cfg(not(windows))]
+fn local_ip() -> IpAddr {
+    let primary = std::net::UdpSocket::bind("0.0.0.0:0").and_then(|sock| {
         sock.connect("192.0.2.1:80")?;
         sock.local_addr()
     });
@@ -169,8 +204,9 @@ fn lan_ip(ip: IpAddr) -> bool {
 
 impl Host {
     pub(crate) fn start(path: PathBuf) -> Result<Self, String> {
-        let listener = TcpListener::bind(("0.0.0.0", PORT)).map_err(message)?;
-        Self::serve(path, listener, local_ip())
+        let address = local_ip();
+        let listener = TcpListener::bind((address, PORT)).map_err(message)?;
+        Self::serve(path, listener, address)
     }
 
     fn serve(path: PathBuf, listener: TcpListener, address: IpAddr) -> Result<Self, String> {
