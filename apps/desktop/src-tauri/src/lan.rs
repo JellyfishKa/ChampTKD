@@ -138,6 +138,18 @@ fn token() -> Result<String, String> {
     Ok(value)
 }
 
+fn pairing_code() -> Result<String, String> {
+    const LIMIT: u32 = 1_000_000;
+    loop {
+        let mut bytes = [0; 4];
+        getrandom::fill(&mut bytes).map_err(message)?;
+        let value = u32::from_le_bytes(bytes);
+        if value < u32::MAX / LIMIT * LIMIT {
+            return Ok(format!("{:06}", value % LIMIT));
+        }
+    }
+}
+
 fn local_ip() -> IpAddr {
     let primary = UdpSocket::bind("0.0.0.0:0").and_then(|sock| {
         sock.connect("192.0.2.1:80")?;
@@ -163,7 +175,7 @@ impl Host {
 
     fn serve(path: PathBuf, listener: TcpListener, address: IpAddr) -> Result<Self, String> {
         let address = SocketAddr::new(address, listener.local_addr().map_err(message)?.port());
-        let code = token()?;
+        let code = pairing_code()?;
         listener.set_nonblocking(true).map_err(message)?;
         let stopping = Arc::new(AtomicBool::new(false));
         let server_stopping = stopping.clone();
@@ -274,6 +286,7 @@ fn handle(
             mat,
         } => {
             if submitted != code {
+                thread::sleep(Duration::from_secs(1));
                 return Err("Invalid pairing code".into());
             }
             if mats.contains_key(&mat) {
@@ -488,6 +501,8 @@ mod tests {
         crate::secretary::prepare(&secretary, input).unwrap();
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let host = Host::serve(secretary.clone(), listener, "127.0.0.1".parse().unwrap()).unwrap();
+        assert_eq!(host.info.code.len(), 6);
+        assert!(host.info.code.bytes().all(|digit| digit.is_ascii_digit()));
         let original = Store::open(&secretary).unwrap();
         let division = original.list_divisions_on_mat(2).unwrap()[0];
         let (_, Some(bracket), _) = original.load_division(division).unwrap() else {

@@ -645,6 +645,7 @@ dependencies = [
  "champ-rachok",
  "champ-store",
  "chrono",
+ "getrandom 0.4.3",
  "rfd",
  "rodio",
  "rusqlite",

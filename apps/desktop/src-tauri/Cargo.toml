@@ -16,6 +16,7 @@ path = "src/main.rs"
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
+getrandom = "0.4"
 champ-bout = { path = "../../../crates/champ-bout" }
 champ-core = { path = "../../../crates/champ-core" }
 champ-mat = { path = "../../../crates/champ-mat" }
