@@ -2,7 +2,7 @@
 //! tested without a running app. Every command runs off the main thread.
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -111,6 +111,8 @@ pub struct AppState {
     secretary_unsaved: AtomicBool,
     lan_host: Mutex<Option<lan::Host>>,
     lan_client: Mutex<Option<lan::Client>>,
+    /// Which mat connection the sending thread belongs to; a new one stops the older thread.
+    lan_epoch: Arc<AtomicU64>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -148,6 +150,7 @@ impl AppState {
             secretary_unsaved: AtomicBool::new(false),
             lan_host: Mutex::new(None),
             lan_client: Mutex::new(None),
+            lan_epoch: Arc::new(AtomicU64::new(0)),
         }
     }
 
@@ -156,7 +159,10 @@ impl AppState {
     pub fn start(&self, app: AppHandle) {
         if let Some(db) = self.current().last_tournament {
             match mat::probe(&db) {
-                Ok(()) => self.open_in(&mut lock(&self.mat), app.clone(), db),
+                Ok(()) => {
+                    self.open_in(&mut lock(&self.mat), app.clone(), db.clone());
+                    self.restore_lan_client(&db);
+                }
                 Err(notice) => *lock(&self.notice) = Some(notice),
             }
         }
@@ -217,6 +223,9 @@ impl AppState {
         change(&mut next);
         std::fs::create_dir_all(&self.dir).map_err(|e| e.to_string())?;
         settings::save(&self.dir, &next).map_err(|e| e.to_string())?;
+        if guard.last_tournament != next.last_tournament {
+            self.lan_epoch.fetch_add(1, Ordering::AcqRel);
+        }
         *guard = next.clone();
         Ok(next)
     }
@@ -227,6 +236,33 @@ impl AppState {
 
     pub fn board(&self) -> Arc<BoardControl> {
         self.board.clone()
+    }
+
+    /// Sends the mat's results every few seconds for as long as this connection is the current
+    /// one: results confirmed while the link was down go out by themselves, and a restarted
+    /// secretary needs no one at the mat. Refusals are kept for the next try.
+    fn start_lan_sending(&self, client: lan::Client) {
+        let epoch = self.lan_epoch.fetch_add(1, Ordering::AcqRel) + 1;
+        let shared = self.lan_epoch.clone();
+        std::thread::spawn(move || loop {
+            std::thread::sleep(Duration::from_secs(5));
+            if shared.load(Ordering::Acquire) != epoch {
+                return;
+            }
+            if let Err(error) = client.send() {
+                tracing::debug!("LAN results wait for the secretary: {error}");
+            }
+        });
+    }
+
+    /// The mat this app was last working as, if the tournament beside it still knows its
+    /// secretary: the results go on being sent after a restart of the app.
+    fn restore_lan_client(&self, db: &Path) {
+        let Some(client) = lan::Client::restored(db.to_path_buf()) else {
+            return;
+        };
+        *lock(&self.lan_client) = Some(client.clone());
+        self.start_lan_sending(client);
     }
 
     /// The player, once it has started.
@@ -705,7 +741,8 @@ pub fn join_lan_mat(
             return Err(error);
         }
     };
-    *lock(&state.lan_client) = Some(joined);
+    *lock(&state.lan_client) = Some(joined.clone());
+    state.start_lan_sending(joined);
     *lock(&state.notice) = None;
     state.open_in(&mut lock(&state.mat), app, path);
     Ok(())
@@ -1092,7 +1129,10 @@ pub fn mat_command(
         .mat_handle()
         .map_err(|e| CommandError::new("NotOpen", &e))?;
     let placing_bout = matches!(cmd, MatCommand::ShowOnBoard);
-    let result_confirmed = matches!(cmd, MatCommand::ConfirmResult { .. });
+    let result_confirmed = matches!(
+        cmd,
+        MatCommand::ConfirmResult { .. } | MatCommand::AwardVictory { .. }
+    );
     if placing_bout
         || matches!(
             cmd,

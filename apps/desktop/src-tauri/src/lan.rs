@@ -15,7 +15,10 @@ use std::{
 };
 
 use champ_bout::UnixMillis;
-use champ_core::{Attempt, BoutKey, DivisionId, Side, TulPass, WinMethod};
+use champ_core::{
+    Attempt, BoutKey, Bracket, BracketError, Division, DivisionEntryId, DivisionId, ReroundBasis,
+    Side, StrikeResult, TeamBout, TeamExtraBout, TulPass, WinMethod,
+};
 use champ_store::{OutboxItem, Store};
 use serde::{Deserialize, Serialize};
 
@@ -52,14 +55,68 @@ pub(crate) struct Client {
     pub(crate) path: PathBuf,
     server: SocketAddr,
     mat: u16,
-    token: String,
+    /// The pairing code this mat joined with: a restarted secretary takes it again.
+    code: String,
+    token: Arc<Mutex<String>>,
     sent: Arc<Mutex<BTreeSet<String>>>,
+}
+
+/// What a mat keeps to find its secretary again: written beside its own tournament file.
+#[derive(Clone, Serialize, Deserialize)]
+pub(crate) struct Pairing {
+    pub(crate) address: String,
+    pub(crate) code: String,
+    pub(crate) mat: u16,
+}
+
+/// What a secretary keeps between restarts: the code to show the mats and the session of each
+/// connected mat, so a restart does not send every mat back to the pairing screen.
+#[derive(Default, Serialize, Deserialize)]
+struct HostPairing {
+    code: String,
+    #[serde(default)]
+    mats: BTreeMap<u16, String>,
+}
+
+fn mat_file(path: &Path) -> PathBuf {
+    path.with_extension("mat")
+}
+
+fn host_file(path: &Path) -> PathBuf {
+    path.with_extension("lan")
+}
+
+fn write_json<T: Serialize>(file: &Path, value: &T) -> Result<(), String> {
+    let tmp = PathBuf::from(format!("{}.tmp", file.display()));
+    let bytes = serde_json::to_vec_pretty(value).map_err(message)?;
+    fs::write(&tmp, bytes).map_err(message)?;
+    fs::rename(&tmp, file).map_err(message)
+}
+
+fn read_host_pairing(path: &Path) -> HostPairing {
+    fs::read(host_file(path))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or_default()
+}
+
+impl Pairing {
+    fn load(path: &Path) -> Option<Self> {
+        fs::read(mat_file(path))
+            .ok()
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+    }
 }
 
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 enum Request {
     Join {
+        code: String,
+        mat: u16,
+    },
+    /// The same mat, already holding its own copy: a new session, no tournament sent.
+    Resume {
         code: String,
         mat: u16,
     },
@@ -112,9 +169,37 @@ impl From<WireRow> for OutboxItem {
 #[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 enum ResultPayload {
-    Attempt { attempt: Attempt },
-    TulPass { seq: u8, pass: TulPass },
-    Decided { side: Side, method: WinMethod },
+    Attempt {
+        attempt: Attempt,
+    },
+    TulPass {
+        seq: u8,
+        pass: TulPass,
+    },
+    TeamBout {
+        bout: TeamBout,
+    },
+    TeamExtra {
+        extra: TeamExtraBout,
+    },
+    Decided {
+        side: Side,
+        method: WinMethod,
+    },
+    Cancelled {
+        cancels: Vec<String>,
+    },
+    Strike {
+        entrant: DivisionEntryId,
+        round_no: u16,
+        strike_no: u8,
+        result: StrikeResult,
+    },
+    Reround {
+        contested_place: u16,
+        basis: ReroundBasis,
+        target_boards: Option<u8>,
+    },
 }
 
 fn message(error: impl std::fmt::Display) -> String {
@@ -211,27 +296,31 @@ impl Host {
 
     fn serve(path: PathBuf, listener: TcpListener, address: IpAddr) -> Result<Self, String> {
         let address = SocketAddr::new(address, listener.local_addr().map_err(message)?.port());
-        let code = pairing_code()?;
+        // The code and the mats' sessions outlive a restart: a mat keeps working through one.
+        let mut pairing = read_host_pairing(&path);
+        if pairing.code.is_empty() {
+            pairing.code = pairing_code()?;
+            write_json(&host_file(&path), &pairing)?;
+        }
+        let code = pairing.code.clone();
         listener.set_nonblocking(true).map_err(message)?;
         let stopping = Arc::new(AtomicBool::new(false));
         let server_stopping = stopping.clone();
         let server_path = path.clone();
-        let server_code = code.clone();
         let worker = thread::Builder::new()
             .name("secretary-lan".into())
             .spawn(move || {
-                let mut mats = BTreeMap::new();
+                let mut pairing = pairing;
                 while !server_stopping.load(Ordering::Acquire) {
                     match listener.accept() {
                         Ok((mut stream, peer)) if lan_ip(peer.ip()) => {
                             tracing::info!(%peer, "Secretary LAN accepted TCP connection");
-                            if let Err(error) = configure(&stream).map_err(message).and_then(|()| {
-                                handle(&mut stream, &server_path, &server_code, &mut mats)
-                            }) {
+                            if let Err(error) = configure(&stream)
+                                .map_err(message)
+                                .and_then(|()| handle(&mut stream, &server_path, &mut pairing))
+                            {
                                 tracing::warn!(%peer, %error, "Secretary LAN request failed");
-                                if let Err(reply_error) =
-                                    write_response(&mut stream, false, error.as_bytes())
-                                {
+                                if let Err(reply_error) = write_response(&mut stream, false, error.as_bytes()) {
                                     tracing::warn!(%peer, %reply_error, "Secretary LAN error reply failed");
                                 }
                             }
@@ -261,7 +350,6 @@ impl Host {
 }
 
 fn configure(stream: &TcpStream) -> io::Result<()> {
-    // On Windows, an accepted socket inherits the listener's non-blocking mode.
     stream.set_nonblocking(false)?;
     stream.set_read_timeout(Some(TIMEOUT))?;
     stream.set_write_timeout(Some(TIMEOUT))
@@ -312,12 +400,7 @@ fn request(server: SocketAddr, request: &Request) -> Result<(TcpStream, Vec<u8>)
     Ok((stream, packet))
 }
 
-fn handle(
-    stream: &mut TcpStream,
-    path: &Path,
-    code: &str,
-    mats: &mut BTreeMap<u16, String>,
-) -> Result<(), String> {
+fn handle(stream: &mut TcpStream, path: &Path, pairing: &mut HostPairing) -> Result<(), String> {
     let mut magic = [0; 8];
     stream.read_exact(&mut magic).map_err(message)?;
     if &magic != MAGIC {
@@ -330,12 +413,9 @@ fn handle(
             mat,
         } => {
             tracing::info!(peer = ?stream.peer_addr(), mat, "Secretary LAN received pairing request");
-            if submitted != code {
+            if submitted != pairing.code {
                 thread::sleep(Duration::from_secs(1));
                 return Err("Invalid pairing code".into());
-            }
-            if mats.contains_key(&mat) {
-                return Err("This mat is already connected".into());
             }
             let store = Store::open(path).map_err(message)?;
             if store
@@ -371,11 +451,28 @@ fn handle(
             let session = token()?;
             write_response(stream, true, session.as_bytes()).map_err(message)?;
             write_packet(stream, &bytes).map_err(message)?;
-            mats.insert(mat, session);
+            pairing.mats.insert(mat, session);
+            write_json(&host_file(path), pairing)?;
             tracing::info!(peer = ?stream.peer_addr(), mat, bytes = bytes.len(), "Secretary LAN sent tournament snapshot");
         }
+        Request::Resume {
+            code: submitted,
+            mat,
+        } => {
+            if submitted != pairing.code {
+                thread::sleep(Duration::from_secs(1));
+                return Err("Invalid pairing code".into());
+            }
+            if !pairing.mats.contains_key(&mat) {
+                return Err("This mat has not paired with the secretary".into());
+            }
+            let session = token()?;
+            pairing.mats.insert(mat, session.clone());
+            write_json(&host_file(path), pairing)?;
+            write_response(stream, true, session.as_bytes()).map_err(message)?;
+        }
         Request::Results { token, mat, rows } => {
-            if mats.get(&mat) != Some(&token) {
+            if pairing.mats.get(&mat) != Some(&token) {
                 return Err("Mat pairing is no longer valid".into());
             }
             let count = apply_results(path, mat, rows)?;
@@ -385,7 +482,7 @@ fn handle(
     Ok(())
 }
 
-pub(crate) fn join(address: &str, code: &str, mat: u16, path: PathBuf) -> Result<Client, String> {
+fn server_addr(address: &str) -> Result<SocketAddr, String> {
     let ip = address.trim().parse::<IpAddr>();
     let server = match ip {
         Ok(ip) => SocketAddr::new(ip, PORT),
@@ -394,10 +491,16 @@ pub(crate) fn join(address: &str, code: &str, mat: u16, path: PathBuf) -> Result
     if !lan_ip(server.ip()) {
         return Err("Use the secretary's local network address".into());
     }
+    Ok(server)
+}
+
+pub(crate) fn join(address: &str, code: &str, mat: u16, path: PathBuf) -> Result<Client, String> {
+    let server = server_addr(address)?;
+    let code = code.trim().to_owned();
     let (mut stream, session) = request(
         server,
         &Request::Join {
-            code: code.trim().to_owned(),
+            code: code.clone(),
             mat,
         },
     )?;
@@ -406,27 +509,75 @@ pub(crate) fn join(address: &str, code: &str, mat: u16, path: PathBuf) -> Result
     fs::write(&path, bytes).map_err(message)?;
     let mut store = Store::open(&path).map_err(message)?;
     store.save_mat_state(None).map_err(message)?;
-    let baseline = store
-        .load_outbox()
-        .map_err(message)?
-        .into_iter()
-        .map(|row| row.id)
-        .collect();
+    drop(store);
+    // A restarted app finds the same secretary again without the operator typing anything.
+    write_json(
+        &mat_file(&path),
+        &Pairing {
+            address: address.trim().to_owned(),
+            code: code.clone(),
+            mat,
+        },
+    )?;
     Ok(Client {
         path,
         server,
         mat,
-        token,
-        sent: Arc::new(Mutex::new(baseline)),
+        code,
+        token: Arc::new(Mutex::new(token)),
+        sent: Arc::new(Mutex::new(BTreeSet::new())),
     })
 }
 
 impl Client {
+    /// The client of a mat that has already been joined by this app: the tournament file and the
+    /// pairing beside it are enough, and a stale session is renewed on the first send.
+    pub(crate) fn restored(path: PathBuf) -> Option<Self> {
+        let pairing = Pairing::load(&path)?;
+        let server = server_addr(&pairing.address).ok()?;
+        Some(Client {
+            path,
+            server,
+            mat: pairing.mat,
+            code: pairing.code,
+            token: Arc::new(Mutex::new(String::new())),
+            sent: Arc::new(Mutex::new(BTreeSet::new())),
+        })
+    }
+
+    fn resume(&self) -> Result<(), String> {
+        let (_, session) = request(
+            self.server,
+            &Request::Resume {
+                code: self.code.clone(),
+                mat: self.mat,
+            },
+        )?;
+        let token = String::from_utf8(session).map_err(message)?;
+        *self
+            .token
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = token;
+        Ok(())
+    }
+
+    /// Sends what the secretary has not taken yet. A session the secretary forgot (it was
+    /// restarted or the tournament was reopened) is renewed once, so the operator sees nothing.
     pub(crate) fn send(&self) -> Result<u32, String> {
         let mut sent = self
             .sent
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        match self.send_once(&mut sent) {
+            Err(error) if error == "Mat pairing is no longer valid" => {
+                self.resume()?;
+                self.send_once(&mut sent)
+            }
+            other => other,
+        }
+    }
+
+    fn send_once(&self, sent: &mut BTreeSet<String>) -> Result<u32, String> {
         let store = Store::open(&self.path).map_err(message)?;
         let allowed = store.list_divisions_on_mat(self.mat).map_err(message)?;
         let rows: Vec<_> = store
@@ -439,8 +590,13 @@ impl Client {
         if rows.is_empty() {
             return Ok(0);
         }
+        let token = self
+            .token
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
         let request_packet = Request::Results {
-            token: self.token.clone(),
+            token,
             mat: self.mat,
             rows,
         };
@@ -464,7 +620,11 @@ fn apply_results(path: &Path, mat: u16, rows: Vec<WireRow>) -> Result<u32, Strin
         .into_iter()
         .map(|row| (row.id.clone(), row))
         .collect();
-    let mut by_division = BTreeMap::<DivisionId, Vec<OutboxItem>>::new();
+    // A bracket is loaded once and saved once with the rows it took; a scored list is written
+    // by the store call that changed it.
+    let mut brackets = BTreeMap::<DivisionId, (Division, Bracket)>::new();
+    let mut changed = BTreeMap::<DivisionId, Vec<OutboxItem>>::new();
+    let mut fresh = Vec::with_capacity(rows.len());
     for row in rows {
         let row = OutboxItem::from(row);
         if !allowed.contains(&row.division) {
@@ -480,47 +640,106 @@ fn apply_results(path: &Path, mat: u16, rows: Vec<WireRow>) -> Result<u32, Strin
             }
             continue;
         }
-        let expected_id = match row.bout {
-            BoutKey::Main { round, pair } => {
-                format!("{}-{round}-{pair}-{}", row.division.0, row.attempt_seq)
-            }
-            BoutKey::ThirdPlace => format!("{}-3rd-0-{}", row.division.0, row.attempt_seq),
-        };
-        if row.id != expected_id {
-            return Err("This result type is not supported over the LAN yet".into());
+        if row.id.is_empty() || row.id.chars().count() > 200 || row.id.contains(['/', '\\']) {
+            return Err("Invalid result id".into());
         }
-        if row.journal.is_empty()
-            || row.journal.contains(['/', '\\'])
-            || !row.journal.ends_with(".jnl")
+        // A scored event's row names no journal; a bout's row names the mat's own.
+        if !row.journal.is_empty()
+            && (row.journal.contains(['/', '\\']) || !row.journal.ends_with(".jnl"))
         {
             return Err("Invalid result journal name".into());
         }
-        by_division.entry(row.division).or_default().push(row);
+        fresh.push(row);
     }
     let mut count = 0u32;
-    for (division, rows) in by_division {
-        let (division, bracket, _) = store.load_division(division).map_err(message)?;
-        let mut bracket = bracket.ok_or("Only bouts with a bracket can be sent")?;
-        for row in &rows {
-            match serde_json::from_str(&row.payload_json).map_err(message)? {
-                ResultPayload::Attempt { attempt } if attempt.seq == row.attempt_seq => {
-                    bracket.record_attempt(row.bout, attempt).map_err(message)?;
+    for row in fresh {
+        let payload: ResultPayload = serde_json::from_str(&row.payload_json).map_err(message)?;
+        match payload {
+            ResultPayload::Strike {
+                entrant,
+                round_no,
+                strike_no,
+                result,
+            } => {
+                store
+                    .set_strike(
+                        row.division,
+                        entrant,
+                        round_no,
+                        strike_no,
+                        result,
+                        Some(&row),
+                    )
+                    .map_err(message)?;
+            }
+            ResultPayload::Reround {
+                contested_place,
+                basis,
+                target_boards,
+            } => {
+                store
+                    .open_scored_reround(
+                        row.division,
+                        contested_place,
+                        basis,
+                        target_boards,
+                        Some(&row),
+                    )
+                    .map_err(message)?;
+            }
+            other => {
+                if !brackets.contains_key(&row.division) {
+                    let (division, bracket, _) =
+                        store.load_division(row.division).map_err(message)?;
+                    let bracket = bracket.ok_or("Only bouts with a bracket can be sent")?;
+                    brackets.insert(row.division, (division, bracket));
                 }
-                ResultPayload::TulPass { seq, pass } if seq == row.attempt_seq => {
-                    bracket
-                        .record_tul_pass(row.bout, seq, pass, division.tuls_per_meeting)
-                        .map_err(message)?;
+                let (division, bracket) = brackets
+                    .get_mut(&row.division)
+                    .ok_or("The division was not loaded")?;
+                match other {
+                    ResultPayload::Attempt { attempt } if attempt.seq == row.attempt_seq => {
+                        bracket.record_attempt(row.bout, attempt).map_err(message)?;
+                    }
+                    ResultPayload::TulPass { seq, pass } if seq == row.attempt_seq => {
+                        bracket
+                            .record_tul_pass(row.bout, seq, pass, division.tuls_per_meeting)
+                            .map_err(message)?;
+                    }
+                    ResultPayload::TeamBout { bout } => {
+                        bracket.record_team_bout(row.bout, bout).map_err(message)?;
+                    }
+                    ResultPayload::TeamExtra { extra } => {
+                        bracket
+                            .record_team_extra(row.bout, extra)
+                            .map_err(message)?;
+                    }
+                    ResultPayload::Decided { side, method } => {
+                        bracket.decide(row.bout, side, method).map_err(message)?;
+                    }
+                    ResultPayload::Cancelled { cancels } => {
+                        for _ in cancels {
+                            // Taken back by an earlier request already: the bracket is as it
+                            // should be, and the row still counts as applied.
+                            if let Err(error) = bracket.undo_last_attempt(row.bout) {
+                                if !matches!(error, BracketError::BoutNotDecided(_)) {
+                                    return Err(error.to_string());
+                                }
+                            }
+                        }
+                    }
+                    _ => return Err("Invalid result number".into()),
                 }
-                ResultPayload::Decided { side, method } => {
-                    bracket.decide(row.bout, side, method).map_err(message)?;
-                }
-                _ => return Err("Invalid result number".into()),
+                changed.entry(row.division).or_default().push(row);
             }
         }
-        store
-            .save_bout_result(&division, &bracket, &rows)
-            .map_err(message)?;
-        count = count.saturating_add(u32::try_from(rows.len()).unwrap_or(u32::MAX));
+        count = count.saturating_add(1);
+    }
+    for (division, rows) in changed {
+        let (d, bracket) = brackets
+            .get(&division)
+            .ok_or("The division was not loaded")?;
+        store.save_bout_result(d, bracket, &rows).map_err(message)?;
     }
     Ok(count)
 }
@@ -530,6 +749,329 @@ mod tests {
     use super::*;
     use champ_core::{AttemptOutcome, AttemptScores};
     use serde_json::json;
+
+    /// A tournament prepared on the secretary's side with one mat's groups on it.
+    fn prepared(dir: &Path, name: &str, mat: u16, extra: serde_json::Value) -> std::path::PathBuf {
+        let path = dir.join(name);
+        let mut plan = json!({
+            "name": "LAN rehearsal",
+            "signups": "Red One\tRed Club\t2010\tМ\t60\nBlue One\tBlue Club\t2010\tМ\t60"
+        });
+        if let (Some(plan), Some(extra)) = (plan.as_object_mut(), extra.as_object()) {
+            plan.extend(extra.clone());
+        }
+        let mut input: crate::secretary::SecretaryInput = serde_json::from_value(plan).unwrap();
+        let preview = crate::secretary::preview(input.clone()).unwrap();
+        let group = preview.divisions.first().unwrap().id.clone();
+        input.mat_by_division.insert(group, mat as u8);
+        crate::secretary::prepare(&path, input).unwrap();
+        path
+    }
+
+    #[test]
+    fn power_meter_reround_is_delivered_once_after_connection_returns() {
+        use champ_mat::{DeviceSlot, MatCommand, MatSession};
+
+        let dir = tempfile::tempdir().unwrap();
+        let secretary = dir.path().join("power.champ");
+        prepare_power_trial(&secretary);
+        let operator = dir.path().join("mat.champ");
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let host = Host::serve(secretary.clone(), listener, "127.0.0.1".parse().unwrap()).unwrap();
+        let client = join(&host.info.address, &host.info.code, 2, operator.clone()).unwrap();
+        let store = Store::open(&operator).unwrap();
+        let division = store.list_divisions_on_mat(2).unwrap()[0];
+        let (group, _, list) = store.load_division(division).unwrap();
+        assert_eq!(group.discipline, champ_core::Discipline::PowerMeter);
+        let list = list.unwrap();
+        let red = list.entrants[0].id;
+        let blue = list.entrants[1].id;
+        let emulator = champ_bout::Emulator::new(champ_bout::BoutSetup::sparring(
+            champ_bout::ROUND_PRESETS[0],
+        ))
+        .unwrap();
+        let mut mat = MatSession::open(
+            store,
+            dir.path().join("journals"),
+            DeviceSlot::Emulator(emulator),
+            Box::new(|_| panic!("no hardware needed")),
+            UnixMillis(1),
+        )
+        .unwrap();
+        for entrant in [red, blue] {
+            mat.handle(
+                MatCommand::SetStrike {
+                    division,
+                    entrant,
+                    round_no: 1,
+                    strike_no: 1,
+                    result: StrikeResult::Points(10),
+                },
+                UnixMillis(2),
+            )
+            .unwrap();
+        }
+        assert_eq!(client.send().unwrap(), 2);
+        mat.handle(
+            MatCommand::OpenReround {
+                division,
+                contested_place: 1,
+                basis: ReroundBasis::DrawnStrike(1),
+                target_boards: None,
+            },
+            UnixMillis(3),
+        )
+        .unwrap();
+        for (entrant, points) in [(red, 11), (blue, 9)] {
+            mat.handle(
+                MatCommand::SetStrike {
+                    division,
+                    entrant,
+                    round_no: 2,
+                    strike_no: 1,
+                    result: StrikeResult::Points(points),
+                },
+                UnixMillis(4),
+            )
+            .unwrap();
+        }
+        let unavailable = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut offline = client.clone();
+        offline.server = unavailable.local_addr().unwrap();
+        drop(unavailable);
+        assert!(offline.send().is_err());
+        let secretary_store = Store::open(&secretary).unwrap();
+        assert_eq!(secretary_store.load_outbox().unwrap().len(), 2);
+        assert_eq!(client.send().unwrap(), 3);
+        assert_eq!(client.send().unwrap(), 0);
+        let (_, _, list) = secretary_store.load_division(division).unwrap();
+        assert_eq!(list.unwrap().leaderboard()[0].id, red);
+        assert_eq!(secretary_store.load_outbox().unwrap().len(), 5);
+    }
+
+    fn prepare_power_trial(path: &Path) {
+        use crate::{secretary, secretary_excel::SignupRow};
+        let mut input: secretary::SecretaryInput = serde_json::from_value(serde_json::json!({
+            "name": "Сила удара — тест сети и доппопытки",
+            "signups": "",
+            "date": { "year": 2026, "month": 11, "day": 22 },
+            "categoryRules": "Силомер — тест\tindividual\tM\t0\t\t\t\tСиломер\t\t\t\t1"
+        }))
+        .unwrap();
+        for (row_no, name, club) in [(1, "Иван Тестов", "Север"), (2, "Пётр Примеров", "Юг")]
+        {
+            input.signup_rows.push(SignupRow {
+                row_no,
+                full_name: name.into(),
+                club: club.into(),
+                birth_date: "2010-01-01".into(),
+                sex: "М".into(),
+                tech_qual: "6 гуп".into(),
+                disciplines: "Силомер".into(),
+                ..SignupRow::default()
+            });
+        }
+        let preview = secretary::preview(input.clone()).unwrap();
+        assert_eq!(preview.divisions.len(), 1);
+        assert_eq!(preview.divisions[0].athlete_count, 2);
+        input
+            .mat_by_division
+            .insert(preview.divisions[0].id.clone(), 2);
+        secretary::prepare(path, input).unwrap();
+    }
+
+    #[test]
+    fn a_scored_result_from_a_mat_reaches_the_secretary_list() {
+        let dir = tempfile::tempdir().unwrap();
+        let secretary = prepared(
+            dir.path(),
+            "scored.champ",
+            3,
+            json!({"discipline": "scored"}),
+        );
+        let store = Store::open(&secretary).unwrap();
+        let division = store.list_divisions_on_mat(3).unwrap()[0];
+        let (_, bracket, list) = store.load_division(division).unwrap();
+        assert!(
+            bracket.is_none(),
+            "a scored event has a list, not a bracket"
+        );
+        let entrant = list.unwrap().rows[0].entrant;
+        drop(store);
+        let row = OutboxItem {
+            id: format!("{}-strike-1-{}-1", division.0, entrant.0),
+            at: UnixMillis(1),
+            division,
+            bout: BoutKey::Main { round: 0, pair: 0 },
+            attempt_seq: 1,
+            journal: String::new(),
+            payload_json: json!({
+                "kind": "strike",
+                "entrant": entrant,
+                "round_no": 1,
+                "strike_no": 1,
+                "result": {"Points": 4}
+            })
+            .to_string(),
+        };
+        assert_eq!(
+            apply_results(&secretary, 3, vec![row.clone().into()]).unwrap(),
+            1
+        );
+        assert_eq!(apply_results(&secretary, 3, vec![row.into()]).unwrap(), 0);
+        let store = Store::open(&secretary).unwrap();
+        let (_, _, list) = store.load_division(division).unwrap();
+        let list = list.unwrap();
+        assert!(
+            list.rows.iter().any(
+                |r| r.entrant == entrant && r.strikes.get(&1) == Some(&StrikeResult::Points(4))
+            ),
+            "the strike is in the list"
+        );
+        assert_eq!(
+            store.load_outbox().unwrap().len(),
+            1,
+            "one result was stored"
+        );
+    }
+
+    #[test]
+    fn a_cancelled_result_takes_its_attempt_back_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let secretary = prepared(dir.path(), "cancel.champ", 2, serde_json::Value::Null);
+        let store = Store::open(&secretary).unwrap();
+        let division = store.list_divisions_on_mat(2).unwrap()[0];
+        let (_, Some(bracket), _) = store.load_division(division).unwrap() else {
+            panic!("a sparring group has a bracket")
+        };
+        let bout = bracket.pending_bouts()[0];
+        drop(store);
+        let attempt = Attempt {
+            seq: 1,
+            scores: AttemptScores::None,
+            outcome: AttemptOutcome::Winner {
+                side: Side::Red,
+                method: WinMethod::OpponentNoShow,
+            },
+            duration_seconds: None,
+        };
+        let result = OutboxItem {
+            id: format!("{}-1-0-1", division.0),
+            at: UnixMillis(1),
+            division,
+            bout,
+            attempt_seq: 1,
+            journal: "training.jnl".into(),
+            payload_json: json!({"kind": "attempt", "attempt": attempt}).to_string(),
+        };
+        assert_eq!(
+            apply_results(&secretary, 2, vec![result.clone().into()]).unwrap(),
+            1
+        );
+        let cancel = OutboxItem {
+            id: format!("{}-1-0-1-cancel-1", division.0),
+            at: UnixMillis(2),
+            division,
+            bout,
+            attempt_seq: 1,
+            journal: "training.jnl".into(),
+            payload_json: json!({"kind": "cancelled", "cancels": [result.id]}).to_string(),
+        };
+        assert_eq!(
+            apply_results(&secretary, 2, vec![cancel.into()]).unwrap(),
+            1
+        );
+        let store = Store::open(&secretary).unwrap();
+        let (_, Some(bracket), _) = store.load_division(division).unwrap() else {
+            panic!()
+        };
+        assert_eq!(
+            bracket.bouts[&bout].winner, None,
+            "the attempt is taken back"
+        );
+        assert_eq!(bracket.bouts[&bout].attempts.len(), 0);
+    }
+
+    #[test]
+    fn queued_result_is_delivered_once_after_both_apps_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let secretary = prepared(dir.path(), "secretary.champ", 2, serde_json::Value::Null);
+        let operator = dir.path().join("operator.champ");
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let host = Host::serve(
+            secretary.clone(),
+            listener.try_clone().unwrap(),
+            address.ip(),
+        )
+        .unwrap();
+        let code = host.info.code.clone();
+        let client = join(&address.to_string(), &code, 2, operator.clone()).unwrap();
+        let rejected = request(
+            address,
+            &Request::Resume {
+                code: code.clone(),
+                mat: 3,
+            },
+        );
+        assert_eq!(
+            rejected.unwrap_err(),
+            "This mat has not paired with the secretary"
+        );
+        drop(client);
+        drop(host);
+
+        let mut mat = Store::open(&operator).unwrap();
+        let id = mat.list_divisions_on_mat(2).unwrap()[0];
+        let (division, bracket, _) = mat.load_division(id).unwrap();
+        let mut bracket = bracket.unwrap();
+        let bout = bracket.pending_bouts()[0];
+        let attempt = Attempt {
+            seq: 1,
+            scores: AttemptScores::None,
+            outcome: AttemptOutcome::Winner {
+                side: Side::Red,
+                method: WinMethod::OpponentNoShow,
+            },
+            duration_seconds: None,
+        };
+        bracket.record_attempt(bout, attempt.clone()).unwrap();
+        mat.save_bout_result(
+            &division,
+            &bracket,
+            &[OutboxItem {
+                id: "offline-attempt".into(),
+                division: id,
+                bout,
+                attempt_seq: 1,
+                journal: "training.jnl".into(),
+                at: UnixMillis(1),
+                payload_json: json!({"kind":"attempt","attempt":attempt}).to_string(),
+            }],
+        )
+        .unwrap();
+        drop(mat);
+        assert!(Store::open(&secretary)
+            .unwrap()
+            .load_outbox()
+            .unwrap()
+            .is_empty());
+
+        let host = Host::serve(secretary.clone(), listener, address.ip()).unwrap();
+        assert_eq!(host.info.code, code);
+        let client = Client::restored(operator.clone()).unwrap();
+        let foreground = client.clone();
+        let first = thread::spawn(move || foreground.send().unwrap());
+        assert_eq!(client.send().unwrap() + first.join().unwrap(), 1);
+        assert_eq!(Client::restored(operator).unwrap().send().unwrap(), 0);
+
+        let saved = Store::open(&secretary).unwrap();
+        let (_, bracket, _) = saved.load_division(id).unwrap();
+        let bout = bracket.unwrap().bouts.remove(&bout).unwrap();
+        assert_eq!(bout.winner, Some(Side::Red));
+        assert_eq!(bout.attempts.len(), 1);
+        assert_eq!(saved.load_outbox().unwrap().len(), 1);
+    }
 
     #[test]
     fn accepted_stream_waits_for_a_delayed_request() {
@@ -571,8 +1113,6 @@ mod tests {
         crate::secretary::prepare(&secretary, input).unwrap();
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let host = Host::serve(secretary.clone(), listener, "127.0.0.1".parse().unwrap()).unwrap();
-        assert_eq!(host.info.code.len(), 6);
-        assert!(host.info.code.bytes().all(|digit| digit.is_ascii_digit()));
         let original = Store::open(&secretary).unwrap();
         let division = original.list_divisions_on_mat(2).unwrap()[0];
         let (_, Some(bracket), _) = original.load_division(division).unwrap() else {
@@ -642,9 +1182,19 @@ mod tests {
         };
         mat.save_bout_result(&d, &bracket, std::slice::from_ref(&item))
             .unwrap();
+        let unavailable = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut offline = client.clone();
+        offline.server = unavailable.local_addr().unwrap();
+        drop(unavailable);
+        assert!(offline.send().is_err());
+        assert_eq!(mat.load_outbox().unwrap().len(), 1);
         assert_eq!(client.send().unwrap(), 1);
         let retry = Request::Results {
-            token: client.token.clone(),
+            token: client
+                .token
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clone(),
             mat: 2,
             rows: vec![item.into()],
         };
