@@ -9,9 +9,9 @@ function TulChoice({ pick, commands }: { pick: TulPick; commands: Commands }) {
   const [open, setOpen] = useState(false);
   const [manual, setManual] = useState("");
   const title = pick.tieBreak ? t("operator.tul.extra") : t("operator.tul.choose", { pass: pick.passNo });
-  const current = pick.chosen ?? pick.available[0];
+  const current = pick.preview ?? pick.chosen ?? pick.available[0];
   const remaining = pick.available.filter((name) => name !== current);
-  const status = pick.chosen ? "picked" : current ? "pending" : "exhausted";
+  const status = pick.preview ? "preview" : pick.chosen ? "picked" : current ? "pending" : "exhausted";
   const close = () => {
     setOpen(false);
     commands.dialogClosed();
@@ -37,7 +37,7 @@ function TulChoice({ pick, commands }: { pick: TulPick; commands: Commands }) {
           <div className="op-tul-reel" aria-live="polite">
             <small>{t(`operator.tul.${status}`)}</small>
             {remaining.slice(0, 2).map((name) => <span key={name}>{name}</span>)}
-            <strong key={pick.chosen} className={pick.chosen ? "op-tul-land" : undefined}>{current}</strong>
+            <strong key={current} className={pick.preview || pick.chosen ? "op-tul-land" : undefined}>{current}</strong>
             {remaining.slice(2, 4).map((name) => <span key={name}>{name}</span>)}
           </div>
           <p>{t("operator.tul.redFirst")}</p>
@@ -48,11 +48,18 @@ function TulChoice({ pick, commands }: { pick: TulPick; commands: Commands }) {
             onClick={() => {
               if (!commands.ready()) return;
               const [seed] = crypto.getRandomValues(new Uint32Array(1));
-              void commands.run({ DrawTul: { pass_no: pick.passNo, seed } });
+              void commands.run({ PreviewTulDraw: { pass_no: pick.passNo, seed } });
             }}
           >
             {t("operator.tul.draw")}
           </button>
+          {pick.preview && (
+            <button type="button" className="op-button" disabled={commands.busy} onClick={async () => {
+              if (commands.ready() && await commands.run({ ConfirmTulDraw: { pass_no: pick.passNo } })) close();
+            }}>
+              {t("operator.tul.announce", { name: pick.preview })}
+            </button>
+          )}
           <div className="op-event-fields">
             <label>
               {t("operator.tul.manual")}

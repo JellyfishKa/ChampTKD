@@ -341,6 +341,8 @@ pub struct TulPick {
     pub pass_no: u8,
     pub tie_break: bool,
     pub chosen: Option<TulName>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub preview: Option<TulName>,
     pub available: Vec<TulName>,
 }
 
@@ -616,7 +618,7 @@ impl MatSession {
                     .filter_map(|n| self.chosen_tul(n))
                     .map(|t| t.0.to_lowercase())
                     .collect();
-                let available = pool
+                let available: Vec<_> = pool
                     .into_iter()
                     .filter(|t| !used.contains(&t.0.to_lowercase()))
                     .collect();
@@ -624,6 +626,11 @@ impl MatSession {
                     pass_no,
                     tie_break,
                     chosen: self.chosen_tul(pass_no).cloned(),
+                    preview: self
+                        .previewed_tul(pass_no)
+                        .map(|row| &row.tul)
+                        .filter(|tul| available.contains(tul))
+                        .cloned(),
                     available,
                 }
             })

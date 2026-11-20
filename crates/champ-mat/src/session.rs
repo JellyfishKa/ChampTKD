@@ -81,6 +81,13 @@ pub enum MatCommand {
         pass_no: u8,
         seed: u64,
     },
+    PreviewTulDraw {
+        pass_no: u8,
+        seed: u64,
+    },
+    ConfirmTulDraw {
+        pass_no: u8,
+    },
     /// On the selected bout, before `ShowOnBoard`: the setup sent to the box carries the absent
     /// members. A match not started by then starts at the confirmation with the setup's values.
     StartTeamMatch {
@@ -329,6 +336,7 @@ pub struct MatSession {
     epoch: UnixMillis,
     selected: Option<Selected>,
     chosen_tuls: Vec<ChosenTul>,
+    tul_draw_preview: Option<(DivisionId, BoutKey, ChosenTul)>,
     board: Option<OnBoard>,
     last_confirmed: Option<Confirmed>,
     frame: Option<BoutState>,
@@ -405,6 +413,7 @@ impl MatSession {
             epoch: now,
             selected: None,
             chosen_tuls: Vec::new(),
+            tul_draw_preview: None,
             board: None,
             last_confirmed: None,
             frame: None,
@@ -627,6 +636,8 @@ impl MatSession {
                 | MatCommand::OpenReround { .. }
                 | MatCommand::ChooseTul { .. }
                 | MatCommand::DrawTul { .. }
+                | MatCommand::PreviewTulDraw { .. }
+                | MatCommand::ConfirmTulDraw { .. }
         );
         let done = self.apply(cmd, now);
         // A refusal may come after a write: `JournalBehind` follows a saved result.
@@ -726,6 +737,33 @@ impl MatSession {
                 let draw = champ_core::draw_meeting_tul(&options.available, &[], seed)
                     .ok_or(MatError::TulUnavailable)?;
                 self.choose_tul(pass_no, draw.tul, TulSelection::Drawn { seed }, now)
+            }
+            MatCommand::PreviewTulDraw { pass_no, seed } => {
+                let (division, key) = self.selected_bout()?;
+                let options = self
+                    .tul_picker()
+                    .into_iter()
+                    .find(|choice| choice.pass_no == pass_no)
+                    .ok_or(MatError::TulUnavailable)?;
+                let draw = champ_core::draw_meeting_tul(&options.available, &[], seed)
+                    .ok_or(MatError::TulUnavailable)?;
+                self.tul_draw_preview = Some((
+                    division,
+                    key,
+                    ChosenTul {
+                        pass_no,
+                        tul: draw.tul,
+                        selection: TulSelection::Drawn { seed },
+                    },
+                ));
+                Ok(())
+            }
+            MatCommand::ConfirmTulDraw { pass_no } => {
+                let draw = self
+                    .previewed_tul(pass_no)
+                    .cloned()
+                    .ok_or(MatError::TulUnavailable)?;
+                self.choose_tul(pass_no, draw.tul, draw.selection, now)
             }
             MatCommand::StartTeamMatch {
                 coin_winner,
@@ -947,6 +985,13 @@ impl MatSession {
         }
     }
 
+    pub(crate) fn previewed_tul(&self, pass_no: u8) -> Option<&ChosenTul> {
+        let (division, key) = self.selected_bout().ok()?;
+        let (draft_division, draft_key, draw) = self.tul_draw_preview.as_ref()?;
+        (division == *draft_division && key == *draft_key && pass_no == draw.pass_no)
+            .then_some(draw)
+    }
+
     fn choose_tul(
         &mut self,
         pass_no: u8,
@@ -990,6 +1035,9 @@ impl MatSession {
             )?;
             self.store.save_division(&d, Some(&bracket), None)?;
         }
+        if self.previewed_tul(pass_no).is_some() {
+            self.tul_draw_preview = None;
+        }
         Ok(())
     }
 
@@ -1025,6 +1073,7 @@ impl MatSession {
             }
         }
         self.selected = None;
+        self.tul_draw_preview = None;
         self.chosen_tuls.clear();
         self.leaders_on_board = None;
         Ok(())
@@ -1036,6 +1085,7 @@ impl MatSession {
             .as_ref()
             .is_some_and(|s| s.division == division && s.key == key);
         if !same {
+            self.tul_draw_preview = None;
             self.chosen_tuls.clear();
             self.leaders_on_board = None;
         }

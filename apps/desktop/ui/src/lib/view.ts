@@ -331,6 +331,7 @@ export interface ScoredRound {
 }
 
 export interface TulPick {
+  preview?: string;
   passNo: number;
   tieBreak: boolean;
   chosen: string | null;
@@ -473,6 +474,8 @@ export type MatCommand =
   | { ChooseTul: { pass_no: number; tul: string; selection: TulSelection } }
   | "CaptureTul"
   | { DrawTul: { pass_no: number; seed: number } }
+  | { PreviewTulDraw: { pass_no: number; seed: number } }
+  | { ConfirmTulDraw: { pass_no: number } }
   | {
       StartTeamMatch: {
         coin_winner: Side | null;
@@ -542,7 +545,7 @@ export const KNOWN_KEYS: ReadonlySet<string> = new Set([
   "scored", "selected", "onBoard", "bracket", "rounds", "thirdPlace", "places", "key", "number",
   "place", "entrant", "rerounds", "division", "phase", "board", "prompt", "active", "seconds",
   "medicalLeft", "action", "by", "storedAs", "mode",
-  "tulPicker", "passNo", "chosen", "available", "teamMatch", "started", "redAbsent", "blueAbsent", "absentPenalty",
+  "tulPicker", "passNo", "chosen", "preview", "available", "teamMatch", "started", "redAbsent", "blueAbsent", "absentPenalty",
   "regularFights", "extraDue", "redFighters", "blueFighters", "extraFighters", "roundNo", "contestedPlace",
   "strikeLabels", "entries", "strikes", "Points", "basis", "targetBoards", "ChairChoice", "DrawnStrike",
   // externally tagged variants and their fields

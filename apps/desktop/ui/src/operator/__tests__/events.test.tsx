@@ -28,6 +28,19 @@ test("an operator chooses the tul manually from the eligible list", async () => 
   expect(send).toHaveBeenCalledWith({ ChooseTul: { pass_no: 2, tul: "Dan-Gun", selection: "Manual" } });
 });
 
+test("drawing and confirming a tul are separate operator actions", async () => {
+  const send = vi.fn<(command: MatCommand) => Promise<void>>().mockResolvedValue();
+  const pick = { passNo: 1, tieBreak: false, chosen: null, available: ["Chon-Ji", "Dan-Gun"] };
+  const view = { ...tul, tulPicker: [pick] } as OperatorView;
+  const { rerender } = render(<OperatorPanels view={view} send={send} />);
+  fireEvent.click(screen.getByRole("button", { name: /Choose tul 1/ }));
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Draw at random" })); });
+  expect(send).toHaveBeenCalledExactlyOnceWith({ PreviewTulDraw: { pass_no: 1, seed: expect.any(Number) } });
+  rerender(<OperatorPanels view={{ ...view, tulPicker: [{ ...pick, preview: "Dan-Gun" }] }} send={send} />);
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Confirm Dan-Gun and show on the board" })); });
+  expect(send).toHaveBeenLastCalledWith({ ConfirmTulDraw: { pass_no: 1 } });
+});
+
 test("the extra tul dialog explains when every eligible pattern has been used", () => {
   panels({
     ...tul,
