@@ -243,6 +243,7 @@ export function BoutPanel({ view, commands, notice }: { view: OperatorView; comm
   const { run, busy, ready, dialogClosed } = commands;
   const [chosen, setChosen] = useState<{ prompt: PromptId; winner: Side } | null>(null);
   const [askUndo, setAskUndo] = useState(false);
+  const [award, setAward] = useState<{ bout: BoutData; by: WinBy } | null>(null);
   /** The time hint whose dialog the operator closed; the hint's button opens it again. */
   const [timeClosedFor, setTimeClosedFor] = useState<string | null>(null);
 
@@ -262,6 +263,14 @@ export function BoutPanel({ view, commands, notice }: { view: OperatorView; comm
   if (timeClosedFor !== null && timeClosedFor !== timeKey) setTimeClosedFor(null);
   const timeOpen = timeKey !== null && timeClosedFor !== timeKey;
   const inProgress = boutInProgress(bout);
+  const canAward = bout && names && (bout.board.screen === "sparring" ||
+    (bout.board.screen === "tul" && !bout.board.team));
+  const awardOpen = canAward && award && award.bout.division === bout.division &&
+    JSON.stringify(award.bout.key) === JSON.stringify(bout.key);
+  const closeAward = () => {
+    dialogClosed();
+    setAward(null);
+  };
 
   const act = () => {
     if (main.command && ready()) void run(main.command, main.confirmed);
@@ -335,11 +344,37 @@ export function BoutPanel({ view, commands, notice }: { view: OperatorView; comm
       )}
 
       <div className="op-actions-row">
+        {canAward && <button type="button" className="op-button" disabled={busy} onClick={() => {
+          if (ready()) setAward({ bout, by: "Operator" });
+        }}>{t("operator.award.open")}</button>}
         <button type="button" className="op-button op-undo" disabled={busy || !view.canUndo} onClick={askToUndo}>
           {t("operator.bout.undo")}
           <span className="op-key">Ctrl+Z</span>
         </button>
       </div>
+
+      {awardOpen && (
+        <Dialog title={t("operator.award.open")} onClose={closeAward} actions={[
+          { label: t("operator.events.close"), onClick: closeAward, hotkey: "Esc" },
+          ...(["Red", "Blue"] as const).map((winner) => ({
+            label: t("operator.award.confirm", { name: names[winner] }),
+            onClick: () => {
+              closeAward();
+              void run({ AwardVictory: { winner, by: award.by } });
+            },
+          })),
+        ]}>
+          <p>{t("operator.award.hint")}</p>
+          <label>
+            {t("operator.award.reason")}
+            <select value={award.by} onChange={(event) => setAward({ ...award, by: event.target.value as WinBy })}>
+              {(["Operator", "NoShow", "Disqualification", "MedicalTimeExceeded", "CannotContinueOwnFault", "CannotContinueOpponentAtFault"] as const).map((by) => (
+                <option value={by} key={by}>{t(`operator.bout.method.${by}`)}</option>
+              ))}
+            </select>
+          </label>
+        </Dialog>
+      )}
 
       {askUndo && (
         <Dialog

@@ -704,6 +704,12 @@
     }
   },
   "operator": {
+    "award": {
+      "open": "Award victory",
+      "confirm": "Winner: {{name}}",
+      "reason": "Reason",
+      "hint": "Choose a reason and the winner. The decision is saved in the bracket regardless of the score."
+    },
     "events": {
       "close": "Close",
       "choose": "Choose…",

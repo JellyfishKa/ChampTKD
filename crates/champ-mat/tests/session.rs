@@ -556,9 +556,15 @@ fn undo_needs_confirmation() {
         records(&path).last(),
         Some(RecordBody::Operator(OperatorAction::ResultCancelled))
     ));
-    assert_eq!(mat.session.selected(), Some((DivisionId(2), Some(key))));
+    assert_eq!(mat.session.selected(), Some((DivisionId(2), None)));
 
     // Given again, the result has outbox rows of its own.
+    mat.cmd(MatCommand::SelectBout {
+        division: DivisionId(2),
+        key,
+        confirmed: false,
+    })
+    .unwrap();
     mat.cmd(MatCommand::ShowOnBoard).unwrap();
     mat.session.pump(at(30));
     mat.fake.push(idle());
@@ -1460,9 +1466,45 @@ fn outbox_ids(session: &MatSession) -> Vec<String> {
 }
 
 #[test]
+fn award_victory_before_sparring_or_tul_does_not_start_the_bout() {
+    for store in [two_divisions(), tul_store()] {
+        let mut mat = open(store);
+        let (division, Some(key)) = mat.session.selected().unwrap() else {
+            panic!("expected a ready bout");
+        };
+        assert!(matches!(
+            mat.cmd(MatCommand::AwardVictory {
+                winner: Side::Blue,
+                by: WinBy::Votes
+            }),
+            Err(MatError::InvalidVictoryReason)
+        ));
+        mat.cmd(MatCommand::AwardVictory {
+            winner: Side::Blue,
+            by: WinBy::NoShow,
+        })
+        .unwrap();
+        assert_eq!(mat.session.on_board(), None);
+        let bracket = bracket_of(&mat.session, division.0);
+        assert_eq!(
+            bracket.bout(key).unwrap().winner,
+            Some(champ_core::Side::Blue)
+        );
+        assert_eq!(session_outbox_seqs(&mat.session), vec![1]);
+    }
+}
+
+#[test]
 fn a_tul_bout_decided_again_after_an_undo_has_rows_of_its_own() {
     let mut mat = open(tul_store());
     for (show, decide) in [(10, 20), (30, 40)] {
+        if mat.session.selected().is_some_and(|(_, key)| key.is_none()) {
+            mat.cmd(MatCommand::SelectDivision {
+                division: DivisionId(3),
+                confirmed: false,
+            })
+            .unwrap();
+        }
         mat.session
             .handle(MatCommand::ShowOnBoard, at(show))
             .unwrap();
@@ -1486,6 +1528,13 @@ fn a_tul_bout_decided_again_after_an_undo_has_rows_of_its_own() {
 fn a_second_undo_of_a_decided_tul_bout_leaves_no_winner() {
     let mut mat = open(tul_store());
     for start in [10, 30] {
+        if mat.session.selected().is_some_and(|(_, key)| key.is_none()) {
+            mat.cmd(MatCommand::SelectDivision {
+                division: DivisionId(3),
+                confirmed: false,
+            })
+            .unwrap();
+        }
         mat.session
             .handle(MatCommand::ShowOnBoard, at(start))
             .unwrap();
@@ -1556,7 +1605,7 @@ fn a_reopen_completes_when_a_cascaded_journal_cannot_be_written() {
         bracket_of(&mat.session, 2).bout(FINAL).unwrap().winner,
         None
     );
-    assert_eq!(mat.session.selected(), Some((DivisionId(2), Some(SEMI_0))));
+    assert_eq!(mat.session.selected(), Some((DivisionId(2), None)));
     assert!(matches!(
         mat.session
             .handle(MatCommand::UndoResult { confirmed: true }, at(5_000)),
@@ -1632,6 +1681,13 @@ fn reopening_a_semifinal_takes_back_the_final_it_carried() {
 fn a_clock_set_back_does_not_reuse_an_outbox_id() {
     let mut mat = open(two_divisions());
     let play = |mat: &mut Mat, start: i64| {
+        if mat.session.selected().is_some_and(|(_, key)| key.is_none()) {
+            mat.cmd(MatCommand::SelectDivision {
+                division: DivisionId(2),
+                confirmed: false,
+            })
+            .unwrap();
+        }
         mat.session
             .handle(MatCommand::ShowOnBoard, at(start))
             .unwrap();
@@ -1671,7 +1727,7 @@ fn reopen_takes_the_result_back_with_a_cancellation_row() {
     let bout = b.bout(key).unwrap();
     assert_eq!(bout.winner, None);
     assert_eq!(bout.reverted.len(), 1);
-    assert_eq!(mat.session.selected(), Some((DivisionId(2), Some(key))));
+    assert_eq!(mat.session.selected(), Some((DivisionId(2), None)));
     assert!(matches!(
         records(&path).last(),
         Some(RecordBody::Operator(OperatorAction::ResultCancelled))
@@ -2153,7 +2209,7 @@ fn undo_after_a_restart_takes_back_the_last_result() {
         records(&path).last(),
         Some(RecordBody::Operator(OperatorAction::ResultCancelled))
     ));
-    assert_eq!(session.selected(), Some((division, Some(key))));
+    assert_eq!(session.selected(), Some((division, None)));
     drop(session);
 
     // A cancelled result is not found again, and its rows stay as stored.
