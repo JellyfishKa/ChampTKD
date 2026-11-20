@@ -37,8 +37,45 @@ fn drawn_tul_reaches_the_board() {
     );
     let selected = mat.operator_json()["tulPicker"][0]["chosen"].clone();
     assert!(selected.is_string());
+    assert_eq!(mat.board_json()["screen"], "waiting");
     mat.cmd(MatCommand::ShowOnBoard);
     assert_eq!(mat.board_json()["tulName"], selected);
+}
+
+#[test]
+fn selected_second_hardware_tul_is_announced_before_new_scores_arrive() {
+    let mut store = tul_store(TulsPerMeeting::Two);
+    let mut entries = store.load_entries().unwrap();
+    for entry in &mut entries {
+        entry.tul_qual = champ_core::Qualification::gup(6);
+    }
+    store.save_entries(&entries).unwrap();
+    let mut mat = Mat::open(store);
+    mat.session = mat.session.with_explicit_hardware_tul();
+    mat.cmd(MatCommand::ShowOnBoard);
+    mat.frame(tul_board(0, [0; 5], [0; 5]));
+    mat.cmd(MatCommand::DrawTul {
+        pass_no: 1,
+        seed: 15,
+    });
+    let first = mat.operator_json()["tulPicker"][0]["chosen"].clone();
+    assert_eq!(mat.board_json()["tulName"], first);
+    mat.frame(tul_board(1, [100; 5], [90; 5]));
+    mat.cmd(MatCommand::CaptureTul);
+
+    let second = mat.operator_json()["tulPicker"][0]["available"][0]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    mat.cmd(MatCommand::ChooseTul {
+        pass_no: 2,
+        tul: champ_core::TulName(second.clone()),
+        selection: champ_core::TulSelection::Manual,
+    });
+    let board = mat.board_json();
+    assert_eq!(board["tulName"], second);
+    assert_eq!(board["stage"]["stage"], "secondTul");
+    assert!(board["votes"].is_null());
 }
 
 #[test]
