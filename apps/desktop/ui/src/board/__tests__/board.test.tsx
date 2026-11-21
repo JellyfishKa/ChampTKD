@@ -24,7 +24,7 @@ const waitingEmpty = waitingEmptyJson as unknown as BoardView;
 const tul = tulJson as unknown as BoardView;
 const tulResult = tulResultJson as unknown as BoardView;
 const traditional = traditionalJson as unknown as BoardView;
-const traditionalEnded = traditionalEndedJson as unknown as BoardView;
+const traditionalEnded = traditionalEndedJson as unknown as Extract<BoardView, { screen: "traditional" }>;
 const leaders = leadersJson as unknown as BoardView;
 
 beforeAll(async () => {
@@ -95,18 +95,19 @@ test("winner_is_marked", () => {
   expect(screen.getByTestId("header")).toBeInTheDocument();
 });
 
-test("the hall can hide the winner score and expire the overlay without affecting the bout", () => {
+test("the winner remains visible until the mat hides it, including for old timed settings", () => {
   vi.useFakeTimers();
   try {
-    render(<WinnerDisplayContext.Provider value={{ seconds: 5, showScore: false }}>
-      <Board view={winner} />
-    </WinnerDisplayContext.Provider>);
+    const board = (view: BoardView) => <WinnerDisplayContext.Provider value={{ seconds: 5, showScore: false }}>
+      <Board view={view} />
+    </WinnerDisplayContext.Provider>;
+    const { rerender } = render(board(winner));
     const overlay = within(screen.getByTestId("winner"));
     expect(overlay.getByText("Небывалов Илья")).toBeInTheDocument();
     expect(overlay.queryByText("голоса судей 3 : 0")).not.toBeInTheDocument();
-    act(() => vi.advanceTimersByTime(4999));
+    act(() => vi.advanceTimersByTime(60000));
     expect(screen.getByTestId("winner")).toBeInTheDocument();
-    act(() => vi.advanceTimersByTime(1));
+    rerender(board(sparring));
     expect(screen.queryByTestId("winner")).not.toBeInTheDocument();
     expect(screen.getByTestId("header")).toBeInTheDocument();
   } finally {
@@ -211,7 +212,8 @@ test("every screen is dispatched, none is blank", () => {
 });
 
 test("tul and traditional mark the win with motion only when animations are on", () => {
-  for (const [before, after] of [[tul, tulResult], [traditional, traditionalEnded]]) {
+  const traditionalAnnounced = { ...traditionalEnded, winner: "Red" as const, winnerHidden: false };
+  for (const [before, after] of [[tul, tulResult], [traditionalEnded, traditionalAnnounced]]) {
     expect((after as { winner: string | null }).winner).not.toBeNull();
     const off = render(<Board view={before} animations={false} />);
     off.rerender(<Board view={after} animations={false} />);
@@ -219,6 +221,7 @@ test("tul and traditional mark the win with motion only when animations are on",
     off.unmount();
     const on = render(<Board view={before} />);
     expect(motion(on.container)).toHaveLength(0);
+    expect(on.container.querySelector(".sb-tie")).toBeNull();
     on.rerender(<Board view={after} />);
     expect(on.container.querySelector(".motion-win")).not.toBeNull();
     on.unmount();

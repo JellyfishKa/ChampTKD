@@ -97,7 +97,7 @@ export default function TeamBoard({
       time={view.time}
       status={status}
       pause={view.paused}
-      running={!view.paused && !view.inBreak && view.winner === null}
+      running={!view.paused && !view.inBreak && view.winner === null && !view.winnerHidden}
       red={view.red}
       blue={view.blue}
       winner={view.winner}

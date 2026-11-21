@@ -39,6 +39,7 @@ const TOLD: string[] = [
   "BoardNotCleared",
   "BoutRunning",
   "NothingToConfirm",
+  "WinnerDisplayUnavailable",
   "RuleTimer",
   "NoAnswer",
   "CommandFault",
@@ -383,6 +384,13 @@ export function OperatorPanels({ view, send, notices, footer }: { view: Operator
             header: { mat: null, category: division?.label ?? "", position: null },
             rows: scored.rows,
           } : bout?.board ?? null} />
+          {view.winnerDisplay !== undefined && (
+            <button type="button" className="op-button op-winner-display" disabled={busy} onClick={() => {
+              if (ready()) void commands.run({ SetWinnerDisplay: { visible: !view.winnerDisplay } });
+            }}>
+              {t(view.winnerDisplay ? "operator.bout.hideWinner" : "operator.bout.showWinner")}
+            </button>
+          )}
           {!scored && (
             <>
               {!!view.tulPicker?.length && bout && (

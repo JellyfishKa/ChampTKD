@@ -41,5 +41,6 @@
   "screen": "traditional",
   "stage": "ended",
   "time": "0:76",
-  "winner": "Red"
+  "winner": null,
+  "winnerHidden": true
 }

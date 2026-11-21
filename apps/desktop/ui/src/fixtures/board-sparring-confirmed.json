@@ -52,5 +52,6 @@
     "draw": 1,
     "red": 3
   },
-  "winner": "Red"
+  "winner": null,
+  "winnerHidden": true
 }

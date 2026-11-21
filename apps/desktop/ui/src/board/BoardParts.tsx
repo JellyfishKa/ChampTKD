@@ -1,20 +1,10 @@
-import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { createContext, useContext, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import type { BoardHeader, BoardSide, Side } from "../lib/view";
 import { fitLines } from "./fitFont";
 import type { WinnerDisplay } from "../api";
 
 export const WinnerDisplayContext = createContext<WinnerDisplay | undefined>(undefined);
-
-function TimedWinner({ children, seconds }: { children: ReactNode; seconds?: number | null }) {
-  const [expired, setExpired] = useState(false);
-  useEffect(() => {
-    if (seconds == null) return;
-    const timer = setTimeout(() => setExpired(true), seconds * 1000);
-    return () => clearTimeout(timer);
-  }, [seconds]);
-  return expired ? null : children;
-}
 
 // Pieces shared by the boards. Sizes are in the design's pixels at 1280×720; `--u` in
 // board.css turns them into the screen's.
@@ -332,8 +322,6 @@ export function DuelBoard(props: DuelProps) {
           </div>
         </div>
         {winner && champion && (
-          <TimedWinner key={JSON.stringify([header, red.name, blue.name, winner, winnerDisplay?.seconds])}
-            seconds={winnerDisplay?.seconds}>
           <div
             className={`board-win board-${winner} ${motion("win", animations, wins)}`}
             data-testid="winner"
@@ -353,7 +341,6 @@ export function DuelBoard(props: DuelProps) {
               </div>
             )}
           </div>
-          </TimedWinner>
         )}
       </div>
     </div>

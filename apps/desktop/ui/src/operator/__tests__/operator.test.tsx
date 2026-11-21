@@ -75,6 +75,23 @@ test("click_on_ready_selects", () => {
   });
 });
 
+test("winner announcement is an explicit board action after confirmation", async () => {
+  const send = vi.fn<(cmd: MatCommand) => Promise<void>>().mockResolvedValue();
+  const { rerender } = render(<OperatorPanels view={withBracket} send={send} />);
+  const show = "Показать победителя на табло";
+  const hide = "Скрыть победителя с табло";
+  expect(screen.queryByRole("button", { name: show })).not.toBeInTheDocument();
+  rerender(<OperatorPanels view={{ ...withBracket, winnerDisplay: false }} send={send} />);
+  await act(async () => fireEvent.click(screen.getByRole("button", { name: show })));
+  expect(send).toHaveBeenLastCalledWith({ SetWinnerDisplay: { visible: true } });
+  rerender(<OperatorPanels view={{ ...withBracket, winnerDisplay: true }} send={send} />);
+  await act(async () => fireEvent.click(screen.getByRole("button", { name: hide })));
+  expect(send).toHaveBeenLastCalledWith({ SetWinnerDisplay: { visible: false } });
+  rerender(<OperatorPanels view={withBracket} send={send} />);
+  expect(screen.queryByRole("button", { name: hide })).not.toBeInTheDocument();
+  expect(send).toHaveBeenCalledTimes(2);
+});
+
 test("leaving_a_played_bout_asks_first", async () => {
   const send = vi
     .fn<(cmd: MatCommand) => Promise<void>>()

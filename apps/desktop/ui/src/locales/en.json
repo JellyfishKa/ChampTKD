@@ -700,9 +700,6 @@
     "simulationOff": "Handset simulation is off while a bout is on the board.",
     "simulateJudge": "Simulate judge {{judge}} pressing a button",
     "pictureTitle": "BOARD TEST",
-    "winnerDuration": "Winner announcement duration",
-    "winnerUntilNext": "Until the next bout",
-    "winnerSeconds": "{{seconds}} s",
     "winnerShowScore": "Show the score with the winner’s name",
     "live": { "red": "Red", "blue": "Blue" },
     "pictureIdle": "Waiting for a simulated handset press",
@@ -1044,6 +1041,8 @@
         "TeamSparring": "team sparring"
       },
       "undo": "Undo",
+      "showWinner": "Show winner on scoreboard",
+      "hideWinner": "Hide winner from scoreboard",
       "undoLast": {
         "title": "Undo the last confirmation?",
         "text": "The result leaves the bracket and the bout waits for a confirmation again. The journal keeps a record of the undo.",
@@ -1124,6 +1123,7 @@
         "BoardNotCleared": "The device still shows the last bout: clear it with STOP and confirm again.",
         "BoutRunning": "A bout is running: confirm its result first.",
         "NothingToConfirm": "Nothing to confirm: the bout is already confirmed or off the board.",
+        "WinnerDisplayUnavailable": "There is no finished bout on the scoreboard to announce.",
         "RuleTimer": "The timer did not start: another timer is running or the doctor's time is up.",
         "NoAnswer": "The mat did not answer in time. Look at the screen before you press again.",
         "CommandFault": "The mat had a fault. Look at the screen before you press again.",

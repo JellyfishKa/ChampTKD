@@ -215,5 +215,6 @@
     "id": 2,
     "label": "Мужчины, 14-15 лет, Спарринг",
     "scored": null
-  }
+  },
+  "winnerDisplay": false
 }

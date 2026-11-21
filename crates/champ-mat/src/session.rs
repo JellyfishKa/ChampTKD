@@ -55,6 +55,9 @@ pub enum MatCommand {
         winner: Side,
         by: WinBy,
     },
+    SetWinnerDisplay {
+        visible: bool,
+    },
     UndoResult {
         confirmed: bool,
     },
@@ -141,6 +144,8 @@ pub enum MatError {
     NothingSelected,
     #[error("there is no result to confirm or cancel")]
     NothingToConfirm,
+    #[error("there is no confirmed winner to display")]
+    WinnerDisplayUnavailable,
     #[error("this reason cannot be used to award a victory")]
     InvalidVictoryReason,
     #[error("the bout's journal is not being written, so its result cannot be saved")]
@@ -333,6 +338,11 @@ struct Selected {
     key: Option<BoutKey>,
 }
 
+struct FinishedBoard {
+    view: BoardView,
+    winner_visible: bool,
+}
+
 pub struct MatSession {
     explicit_hardware_tul: bool,
     store: Store,
@@ -369,8 +379,8 @@ pub struct MatSession {
     /// What the views read from the store, read again after the session's own writes. A read
     /// that fails keeps the last good data: the hall's board never changes for it.
     view_data: ViewData,
-    /// The bout last confirmed, with its winner, shown in the hall until the next bout is shown.
-    finished_board: Option<BoardView>,
+    /// The last confirmed bout stays on the board while the operator controls its winner overlay.
+    finished_board: Option<FinishedBoard>,
     leaders_on_board: Option<DivisionId>,
 }
 
@@ -619,8 +629,10 @@ impl MatSession {
         &self.view_data
     }
 
-    pub(crate) fn finished_board(&self) -> Option<&BoardView> {
-        self.finished_board.as_ref()
+    pub(crate) fn finished_board(&self) -> Option<(&BoardView, bool)> {
+        self.finished_board
+            .as_ref()
+            .map(|board| (&board.view, board.winner_visible))
     }
 
     pub(crate) fn leaders_on_board(&self) -> Option<DivisionId> {
@@ -664,7 +676,17 @@ impl MatSession {
             .division_ids()
             .and_then(|ids| ViewData::load(&self.store, ids))
         {
-            Ok(data) => self.view_data = data,
+            Ok(data) => {
+                if self.finished_board.is_some()
+                    && self.last_confirmed.as_ref().is_some_and(|last| {
+                        data.bout_winner(last.division, last.key)
+                            != last.outcome.map(|(winner, _)| winner)
+                    })
+                {
+                    self.finished_board = None;
+                }
+                self.view_data = data;
+            }
             Err(e) => {
                 tracing::warn!("the screens keep their last data: the store could not be read: {e}")
             }
@@ -700,6 +722,14 @@ impl MatSession {
             MatCommand::ShowOnBoard => self.show_on_board(now),
             MatCommand::ConfirmResult { winner, by } => self.confirm(winner, by, now),
             MatCommand::AwardVictory { winner, by } => self.award_victory(winner, by, now),
+            MatCommand::SetWinnerDisplay { visible } => {
+                let finished = self
+                    .finished_board
+                    .as_mut()
+                    .ok_or(MatError::WinnerDisplayUnavailable)?;
+                finished.winner_visible = visible;
+                Ok(())
+            }
             MatCommand::UndoResult { confirmed } => {
                 if !confirmed {
                     return Err(MatError::NeedsConfirmation);
@@ -1929,7 +1959,10 @@ impl MatSession {
             });
         }
         self.store.save_bout_result(&d, &bracket, &items)?;
-        self.finished_board = Some(crate::views::with_winner(self.board_view(), winner));
+        self.finished_board = self.bout_screen().map(|view| FinishedBoard {
+            view: crate::views::with_winner(view, winner),
+            winner_visible: false,
+        });
 
         let board = self.board.as_mut().ok_or(MatError::NotOnBoard)?;
         board.record_operator(now, OperatorAction::WinnerConfirmed { winner, by });

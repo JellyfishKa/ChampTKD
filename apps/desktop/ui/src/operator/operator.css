@@ -1140,6 +1140,11 @@ button.op-pair {
   white-space: nowrap;
 }
 
+.op-screen .op-winner-display {
+  width: 100%;
+  white-space: normal;
+}
+
 .op-button:hover {
   background: #dfdfd8;
 }

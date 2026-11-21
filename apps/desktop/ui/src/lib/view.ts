@@ -221,6 +221,7 @@ export type BoardView =
       blue: BoardSide;
       votes: Votes | null;
       winner: Side | null;
+      winnerHidden?: boolean;
     }
   | {
       screen: "tul";
@@ -241,6 +242,7 @@ export type BoardView =
       red: BoardSide;
       blue: BoardSide;
       winner: Side | null;
+      winnerHidden?: boolean;
     }
   | {
       screen: "teamSparring";
@@ -254,6 +256,7 @@ export type BoardView =
       tally: TeamTally;
       fights: FightLine[];
       winner: Side | null;
+      winnerHidden?: boolean;
     }
   | { screen: "leaders"; header: BoardHeader; rows: LeaderRow[] };
 
@@ -409,6 +412,7 @@ export interface OperatorView {
   ruleTimers: RuleTimersView;
   primaryAction: PrimaryAction;
   canUndo: boolean;
+  winnerDisplay?: boolean;
   tulPicker?: TulPick[];
   tulCapture?: { captured: number; required: number; canCapture: boolean };
   teamMatch?: TeamMatchView;
@@ -471,6 +475,7 @@ export type MatCommand =
   | { AwardVictory: { winner: Side; by: WinBy } }
   | { UndoResult: { confirmed: boolean } }
   | { ReopenBout: { key: BoutKey; confirmed: boolean } }
+  | { SetWinnerDisplay: { visible: boolean } }
   | { Press: Input }
   | { ManualEdit: Edit }
   | { RuleTimer: { kind: RuleTimerKind; side: Side } }
@@ -540,12 +545,12 @@ export const KNOWN_KEYS: ReadonlySet<string> = new Set([
   // boards
   "screen", "tournament", "next", "header", "mat", "category", "position", "stage", "index", "count",
   "kind", "denominator", "name", "club", "time", "round", "paused", "inBreak", "red", "blue", "votes",
-  "winner", "draw", "team", "tulName", "attempt", "tieBreak", "tuls", "cells", "remarks", "warnings",
+  "winner", "winnerHidden", "draw", "team", "tulName", "attempt", "tieBreak", "tuls", "cells", "remarks", "warnings",
   "total", "fight", "tally", "draws", "fights", "differences", "rows", "rank", "strikesDone",
   "strikesTotal", "finished", "eliminated", "withdrawn", "inReround",
   // operator
   "device", "link", "banner", "resultsBehind", "hints", "divisions", "selectedDivision", "bout",
-  "prompts", "ruleTimers", "primaryAction", "canUndo", "id", "label", "state", "played", "bouts",
+  "prompts", "ruleTimers", "primaryAction", "canUndo", "winnerDisplay", "id", "label", "state", "played", "bouts",
   "scored", "closed", "canClose", "powerMeter", "selected", "onBoard", "bracket", "rounds", "thirdPlace", "places", "key", "number",
   "place", "entrant", "rerounds", "division", "phase", "board", "prompt", "active", "seconds",
   "medicalLeft", "action", "by", "storedAs", "mode",

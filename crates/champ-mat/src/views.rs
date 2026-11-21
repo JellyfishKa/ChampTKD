@@ -187,6 +187,8 @@ pub enum BoardView {
         blue: BoardSide,
         votes: Option<Votes>,
         winner: Option<Side>,
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        winner_hidden: bool,
     },
     Tul {
         header: BoardHeader,
@@ -205,6 +207,8 @@ pub enum BoardView {
         red: BoardSide,
         blue: BoardSide,
         winner: Option<Side>,
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        winner_hidden: bool,
     },
     TeamSparring {
         header: BoardHeader,
@@ -217,6 +221,8 @@ pub enum BoardView {
         tally: TeamTally,
         fights: Vec<FightLine>,
         winner: Option<Side>,
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        winner_hidden: bool,
     },
     Leaders {
         header: BoardHeader,
@@ -478,6 +484,8 @@ pub struct OperatorView {
     pub primary_action: PrimaryAction,
     /// `UndoResult` has something to take back.
     pub can_undo: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub winner_display: Option<bool>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub tul_picker: Vec<TulPick>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -497,14 +505,18 @@ pub struct TulCaptureStatus {
 // ---- builders ----
 
 impl MatSession {
-    /// The bout on the board; after a confirmation the finished bout with its winner until the
-    /// next one is shown; leaders explicitly shown by the operator; else the waiting screen.
+    /// The bout on the board; the finished bout with an operator-controlled winner overlay;
+    /// leaders explicitly shown by the operator; else the waiting screen.
     pub fn board_view(&self) -> BoardView {
         if let Some(screen) = self.bout_screen() {
-            return screen;
+            return without_winner(screen);
         }
-        if let Some(finished) = self.finished_board() {
-            return finished.clone();
+        if let Some((finished, visible)) = self.finished_board() {
+            return if visible {
+                finished.clone()
+            } else {
+                without_winner(finished.clone())
+            };
         }
         let data = self.view_data();
         if let Some(leaders) = self.leaders_on_board().and_then(|d| self.leaders(data, d)) {
@@ -553,6 +565,7 @@ impl MatSession {
             },
             primary_action: self.primary_action(data),
             can_undo: self.can_undo(),
+            winner_display: self.finished_board().map(|(_, visible)| visible),
             tul_picker: self.tul_picker(),
             tul_capture: self.tul_capture_status(),
             team_match: self.team_match_view(data),
@@ -744,7 +757,7 @@ impl MatSession {
     }
 
     /// `None` only when no bout is on the board.
-    fn bout_screen(&self) -> Option<BoardView> {
+    pub(crate) fn bout_screen(&self) -> Option<BoardView> {
         let (division, key) = self.on_board()?;
         let (setup, reading) = self.on_board_reading()?;
         Some(self.screen(self.view_data(), division, key, setup, &reading))
@@ -772,6 +785,7 @@ impl MatSession {
                 blue: sparring_side(setup, s, Side::Blue),
                 votes: r.shown.then_some(s.votes),
                 winner,
+                winner_hidden: false,
             },
             Mode::TeamSparring => BoardView::TeamSparring {
                 header,
@@ -788,6 +802,7 @@ impl MatSession {
                 }),
                 fights: r.journal.map(fight_lines).unwrap_or_default(),
                 winner,
+                winner_hidden: false,
             },
             Mode::Tul | Mode::TeamTul => {
                 let meeting = r.journal.and_then(Journal::derived_tul);
@@ -825,6 +840,7 @@ impl MatSession {
                 red: tul_side(setup, s, Side::Red, None),
                 blue: tul_side(setup, s, Side::Blue, None),
                 winner,
+                winner_hidden: false,
             },
         }
     }
@@ -1068,6 +1084,16 @@ impl ViewData {
             .is_some_and(|entry| entry.division.round_rules.is_some())
     }
 
+    pub(crate) fn bout_winner(&self, id: DivisionId, key: BoutKey) -> Option<Side> {
+        self.division(id)?
+            .bracket
+            .as_ref()?
+            .bout(key)
+            .ok()?
+            .winner
+            .map(bout_side)
+    }
+
     pub(crate) fn planned_tuls(&self, id: DivisionId, key: BoutKey) -> Option<&[PlannedTul]> {
         Some(
             &self
@@ -1154,6 +1180,31 @@ pub(crate) fn with_winner(mut view: BoardView, side: Side) -> BoardView {
         BoardView::Tul { winner, .. } | BoardView::Traditional { winner, .. } => {
             *winner = Some(side);
         }
+        BoardView::Waiting { .. } | BoardView::Leaders { .. } => {}
+    }
+    view
+}
+
+fn without_winner(mut view: BoardView) -> BoardView {
+    match &mut view {
+        BoardView::Sparring {
+            winner,
+            winner_hidden,
+            ..
+        }
+        | BoardView::TeamSparring {
+            winner,
+            winner_hidden,
+            ..
+        }
+        | BoardView::Traditional {
+            winner,
+            winner_hidden,
+            ..
+        } => {
+            *winner_hidden = winner.take().is_some();
+        }
+        BoardView::Tul { winner, .. } => *winner = None,
         BoardView::Waiting { .. } | BoardView::Leaders { .. } => {}
     }
     view

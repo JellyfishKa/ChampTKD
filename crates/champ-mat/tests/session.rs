@@ -903,7 +903,10 @@ fn offers_a_winner(session: &MatSession) -> bool {
         session.operator_view().primary_action,
         PrimaryAction::ConfirmWinner { .. }
     );
-    assert_eq!(offered, board_winner.is_some());
+    assert_eq!(
+        board_winner, None,
+        "the hall does not see a provisional winner"
+    );
     offered
 }
 

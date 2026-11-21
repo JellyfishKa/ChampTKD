@@ -56,8 +56,6 @@ export function EquipmentPanel({
   const primaryBoard = status.monitors.some((monitor) => monitor.primary && monitor.name === status.boardOn);
   const preview = status.previewOn || primaryBoard;
   const winner = status.winnerDisplay;
-  const winnerDurations = [3, 5, 10, 20, 30];
-  if (winner?.seconds != null && !winnerDurations.includes(winner.seconds)) winnerDurations.push(winner.seconds);
   return (
     <div className="equipment-panels">
       <section className="equipment-card">
@@ -119,23 +117,11 @@ export function EquipmentPanel({
           </select>
         </label>
         {winner && onWinnerDisplay && (
-          <>
-            <label className="equipment-field">
-              {t("equipment.winnerDuration")}
-              <select value={winner.seconds ?? ""} disabled={busy}
-                onChange={(event) => onWinnerDisplay({ ...winner, seconds: Number(event.target.value) || null })}>
-                <option value="">{t("equipment.winnerUntilNext")}</option>
-                {winnerDurations.map((seconds) => <option key={seconds} value={seconds}>
-                  {t("equipment.winnerSeconds", { seconds })}
-                </option>)}
-              </select>
-            </label>
-            <label className="equipment-field">
-              <input type="checkbox" checked={winner.showScore} disabled={busy}
-                onChange={(event) => onWinnerDisplay({ ...winner, showScore: event.target.checked })} />
-              {t("equipment.winnerShowScore")}
-            </label>
-          </>
+          <label className="equipment-field">
+            <input type="checkbox" checked={winner.showScore} disabled={busy}
+              onChange={(event) => onWinnerDisplay({ ...winner, showScore: event.target.checked })} />
+            {t("equipment.winnerShowScore")}
+          </label>
         )}
         <div className="equipment-controls">
           {(status.monitors.length === 1 || primaryBoard) && (

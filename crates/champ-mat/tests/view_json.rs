@@ -1332,6 +1332,20 @@ fn operator_sees_the_bout_and_the_device() {
 fn the_finished_bout_stays_on_the_board_until_the_next_is_shown() {
     let mut mat = red_won();
     let before = mat.board();
+    assert!(mat.session.operator_view().winner_display.is_none());
+    assert!(matches!(
+        before,
+        BoardView::Sparring {
+            winner: None,
+            winner_hidden: true,
+            ..
+        }
+    ));
+    assert!(matches!(
+        mat.session
+            .handle(MatCommand::SetWinnerDisplay { visible: true }, at(5_000)),
+        Err(champ_mat::MatError::WinnerDisplayUnavailable),
+    ));
     mat.cmd(MatCommand::ConfirmResult {
         winner: Side::Red,
         by: WinBy::Votes,
@@ -1340,7 +1354,11 @@ fn the_finished_bout_stays_on_the_board_until_the_next_is_shown() {
     let board = mat.board();
     let (
         BoardView::Sparring {
-            winner, red, time, ..
+            winner,
+            winner_hidden,
+            red,
+            time,
+            ..
         },
         BoardView::Sparring {
             red: red_before, ..
@@ -1349,9 +1367,27 @@ fn the_finished_bout_stays_on_the_board_until_the_next_is_shown() {
     else {
         panic!("the finished bout, got {board:?}");
     };
-    assert_eq!(*winner, Some(Side::Red));
+    assert_eq!(*winner, None);
+    assert!(*winner_hidden);
     assert_eq!(red, red_before);
     assert_eq!(time, "0:00");
+    assert_eq!(mat.session.operator_view().winner_display, Some(false));
+    let result = mat.session.store().load_outbox().unwrap();
+    mat.cmd(MatCommand::SetWinnerDisplay { visible: true });
+    assert_eq!(mat.session.operator_view().winner_display, Some(true));
+    assert!(matches!(
+        mat.board(),
+        BoardView::Sparring {
+            winner: Some(Side::Red),
+            winner_hidden: false,
+            ..
+        }
+    ));
+    mat.cmd(MatCommand::SetWinnerDisplay { visible: false });
+    assert_eq!(mat.session.operator_view().winner_display, Some(false));
+    assert_eq!(mat.board(), board);
+    mat.cmd(MatCommand::SetWinnerDisplay { visible: true });
+    assert_eq!(mat.session.store().load_outbox().unwrap(), result);
     // The operator already has the next bout to show.
     assert_eq!(
         mat.session.operator_view().primary_action,
@@ -1362,6 +1398,7 @@ fn the_finished_bout_stays_on_the_board_until_the_next_is_shown() {
         panic!("the next bout");
     };
     assert_eq!(winner, None);
+    assert!(mat.session.operator_view().winner_display.is_none());
     assert_ne!(&red.name, &red_before.name);
 }
 
@@ -1372,8 +1409,27 @@ fn an_undone_result_leaves_the_board() {
         winner: Side::Red,
         by: WinBy::Votes,
     });
+    mat.cmd(MatCommand::SetWinnerDisplay { visible: true });
     mat.cmd(MatCommand::UndoResult { confirmed: true });
     assert_eq!(mat.board_json()["screen"], "waiting");
+    assert!(mat.session.operator_view().winner_display.is_none());
+}
+
+#[test]
+fn reopening_a_confirmed_bout_clears_its_winner_overlay() {
+    let mut mat = red_won();
+    let (_, key) = mat.session.on_board().unwrap();
+    mat.cmd(MatCommand::ConfirmResult {
+        winner: Side::Red,
+        by: WinBy::Votes,
+    });
+    mat.cmd(MatCommand::SetWinnerDisplay { visible: true });
+    mat.cmd(MatCommand::ReopenBout {
+        key,
+        confirmed: true,
+    });
+    assert_eq!(mat.board_json()["screen"], "waiting");
+    assert!(mat.session.operator_view().winner_display.is_none());
 }
 
 #[test]
@@ -1446,10 +1502,17 @@ fn a_winner_is_no_pause() {
     out.blue.warnings = 3;
     mat.frame(out);
     let board = mat.board();
-    let BoardView::Sparring { paused, winner, .. } = &board else {
+    let BoardView::Sparring {
+        paused,
+        winner,
+        winner_hidden,
+        ..
+    } = &board
+    else {
         panic!("a sparring board, got {board:?}");
     };
-    assert_eq!(*winner, Some(Side::Red), "{board:?}");
+    assert_eq!(*winner, None, "{board:?}");
+    assert!(*winner_hidden);
     assert!(!paused);
 }
 
@@ -1673,9 +1736,14 @@ fn fixtures() -> Vec<(&'static str, Value)> {
     out.push(("board-sparring-paused", mat.board_json()));
     out.push(("operator-doctor", mat.operator_json()));
 
-    let mat = red_won();
-    out.push(("board-sparring-winner", mat.board_json()));
+    let mut mat = red_won();
     out.push(("operator-confirm", mat.operator_json()));
+    mat.cmd(MatCommand::ConfirmResult {
+        winner: Side::Red,
+        by: WinBy::Votes,
+    });
+    mat.cmd(MatCommand::SetWinnerDisplay { visible: true });
+    out.push(("board-sparring-winner", mat.board_json()));
 
     let mut mat = sparring_running();
     mat.fake.set_link(LinkLine::Searching);
@@ -1718,8 +1786,13 @@ fn fixtures() -> Vec<(&'static str, Value)> {
         [193, 195, 194, 194, 0],
         [197, 197, 195, 196, 0],
     ));
-    out.push(("board-tul-result", mat.board_json()));
     out.push(("operator-tul", mat.operator_json()));
+    mat.cmd(MatCommand::ConfirmResult {
+        winner: Side::Blue,
+        by: WinBy::Votes,
+    });
+    mat.cmd(MatCommand::SetWinnerDisplay { visible: true });
+    out.push(("board-tul-result", mat.board_json()));
 
     let mut mat = Mat::open(team_store());
     mat.cmd(MatCommand::ShowOnBoard);

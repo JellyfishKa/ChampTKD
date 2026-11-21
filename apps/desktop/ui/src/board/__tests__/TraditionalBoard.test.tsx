@@ -36,10 +36,13 @@ test("traditional_runs_up_to_0_75", () => {
 });
 
 test("one_side_out_of_time_shows_zero", () => {
-  const { container } = render(<TraditionalBoard view={ended} />);
+  const { container, rerender } = render(<TraditionalBoard view={ended} />);
   expect(cells(container, "blue")).toEqual(["0.0", "0.0", "0.0", "0.0", "0.0"]);
   expect(total(container, "blue")).toBe("0.0");
   expect(total(container, "red")).toBe("47.7");
+  expect(container.querySelector("[data-winner]")).toBeNull();
+  expect(screen.queryByText("НИЧЬЯ")).not.toBeInTheDocument();
+  rerender(<TraditionalBoard view={{ ...ended, winner: "Red", winnerHidden: false }} />);
   expect(container.querySelector('[data-side="red"]')).toHaveAttribute("data-winner", "true");
   expect(container.querySelector('[data-side="blue"]')).not.toHaveAttribute("data-winner");
   expect(screen.queryByText("НИЧЬЯ")).not.toBeInTheDocument();
@@ -47,7 +50,7 @@ test("one_side_out_of_time_shows_zero", () => {
 
 test("both_out_is_a_tie", () => {
   const zero = { ...ended.red, cells: [0, 0, 0, 0, 0], total: 0 };
-  const view: TraditionalView = { ...ended, red: zero, winner: null };
+  const view: TraditionalView = { ...ended, red: zero, winner: null, winnerHidden: false };
   const { container } = render(<TraditionalBoard view={view} />);
   expect(total(container, "red")).toBe("0.0");
   expect(total(container, "blue")).toBe("0.0");

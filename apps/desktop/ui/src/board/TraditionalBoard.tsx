@@ -21,7 +21,7 @@ export function TraditionalBoard({
 }) {
   const { t } = useTranslation();
   const [left, right] = sidesInOrder(perspective).map((s) => (s === "Red" ? view.red : view.blue));
-  const tie = view.stage === "ended" && view.winner === null;
+  const tie = view.stage === "ended" && view.winner === null && !view.winnerHidden;
   return (
     <ScoreFrame screen="traditional" perspective={perspective}>
       {perspective === "hall" && <HeaderLine header={view.header} />}
