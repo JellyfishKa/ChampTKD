@@ -96,15 +96,18 @@ fn write_json<T: Serialize>(file: &Path, value: &T) -> Result<(), String> {
     fs::rename(&tmp, file).map_err(message)
 }
 
-fn read_host_pairing(path: &Path) -> HostPairing {
-    fs::read(host_file(path))
-        .ok()
-        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-        .unwrap_or_default()
+fn read_host_pairing(path: &Path) -> Option<HostPairing> {
+    let bytes = fs::read(host_file(path)).ok()?;
+    let pairing: HostPairing = serde_json::from_slice(&bytes).ok()?;
+    (!pairing.code.trim().is_empty()).then_some(pairing)
+}
+
+pub(crate) fn has_saved_host(path: &Path) -> bool {
+    path.is_file() && read_host_pairing(path).is_some()
 }
 
 pub(crate) fn was_shared(path: &Path, mat: u16) -> bool {
-    read_host_pairing(path).mats.contains_key(&mat)
+    read_host_pairing(path).is_some_and(|pairing| pairing.mats.contains_key(&mat))
 }
 
 impl Pairing {
@@ -315,16 +318,44 @@ fn lan_ip(ip: IpAddr) -> bool {
     }
 }
 
+pub(crate) fn available_host_address() -> Option<IpAddr> {
+    let address = local_ip();
+    (!address.is_loopback() && lan_ip(address)).then_some(address)
+}
+
 impl Host {
     pub(crate) fn start(path: PathBuf, actions: Arc<Mutex<()>>) -> Result<Self, String> {
         let address = local_ip();
         let listener = TcpListener::bind((address, PORT)).map_err(message)?;
-        Self::serve_with_actions(path, listener, address, actions)
+        let pairing = read_host_pairing(&path).unwrap_or_default();
+        Self::serve_with_actions(path, listener, address, actions, pairing)
+    }
+
+    pub(crate) fn restore(
+        path: PathBuf,
+        address: IpAddr,
+        actions: Arc<Mutex<()>>,
+    ) -> Result<Option<Self>, String> {
+        Self::restore_with(path, actions, || TcpListener::bind((address, PORT)))
+    }
+
+    fn restore_with(
+        path: PathBuf,
+        actions: Arc<Mutex<()>>,
+        listen: impl FnOnce() -> io::Result<TcpListener>,
+    ) -> Result<Option<Self>, String> {
+        let Some(pairing) = read_host_pairing(&path).filter(|_| path.is_file()) else {
+            return Ok(None);
+        };
+        let listener = listen().map_err(message)?;
+        let address = listener.local_addr().map_err(message)?.ip();
+        Self::serve_with_actions(path, listener, address, actions, pairing).map(Some)
     }
 
     #[cfg(test)]
     fn serve(path: PathBuf, listener: TcpListener, address: IpAddr) -> Result<Self, String> {
-        Self::serve_with_actions(path, listener, address, Arc::new(Mutex::new(())))
+        let pairing = read_host_pairing(&path).unwrap_or_default();
+        Self::serve_with_actions(path, listener, address, Arc::default(), pairing)
     }
 
     fn serve_with_actions(
@@ -332,10 +363,10 @@ impl Host {
         listener: TcpListener,
         address: IpAddr,
         actions: Arc<Mutex<()>>,
+        mut pairing: HostPairing,
     ) -> Result<Self, String> {
         let address = SocketAddr::new(address, listener.local_addr().map_err(message)?.port());
         // The code and the mats' sessions outlive a restart: a mat keeps working through one.
-        let mut pairing = read_host_pairing(&path);
         if pairing.code.is_empty() {
             pairing.code = pairing_code()?;
             write_json(&host_file(&path), &pairing)?;
@@ -1277,6 +1308,25 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn automatic_host_requires_saved_pairing() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("secretary.champ");
+        fs::write(&path, []).unwrap();
+        for invalid in [None, Some("{broken"), Some(r#"{"code":""}"#)] {
+            let file = host_file(&path);
+            if let Some(invalid) = invalid {
+                fs::write(&file, invalid).unwrap();
+            }
+            let restored = Host::restore_with(path.clone(), Arc::default(), || {
+                panic!("restore must not listen without an existing pairing")
+            })
+            .unwrap();
+            assert!(restored.is_none());
+            assert_eq!(fs::read_to_string(file).ok().as_deref(), invalid);
+        }
+    }
+
+    #[test]
     fn queued_result_is_delivered_once_after_both_apps_restart() {
         let dir = tempfile::tempdir().unwrap();
         let secretary = prepared(dir.path(), "secretary.champ", 2, serde_json::Value::Null);
@@ -1341,7 +1391,9 @@ pub(super) mod tests {
             .unwrap()
             .is_empty());
 
-        let host = Host::serve(secretary.clone(), listener, address.ip()).unwrap();
+        let host = Host::restore_with(secretary.clone(), Arc::default(), || Ok(listener))
+            .unwrap()
+            .expect("the previously enabled secretary restores itself");
         assert_eq!(host.info.code, code);
         let client = Client::restored(operator.clone()).unwrap();
         let foreground = client.clone();

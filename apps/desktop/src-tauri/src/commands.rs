@@ -179,7 +179,58 @@ impl AppState {
         if let Err(e) = app.emit_to(MAIN_LABEL, STATUS_EVENT, ()) {
             tracing::warn!("the start screen was not told the startup is done: {e}");
         }
+        self.restore_lan_host(app);
         self.start_sound();
+    }
+
+    fn saved_lan_host_path(&self) -> Option<PathBuf> {
+        let settings = self.current();
+        let path = settings.secretary_tournament?;
+        if lock(&self.notice).is_some()
+            || settings.last_mat_practice == Some(true)
+            || settings.last_tournament.is_some_and(|last| last != path)
+            || !lan::has_saved_host(&path)
+        {
+            return None;
+        }
+        Some(path)
+    }
+
+    fn restore_lan_host(&self, app: AppHandle) {
+        let Some(path) = self.saved_lan_host_path() else {
+            return;
+        };
+        std::thread::spawn(move || {
+            let mut last_error = None;
+            loop {
+                let address = lan::available_host_address();
+                let state = app.state::<AppState>();
+                {
+                    let _actions = lock(&state.mat_actions);
+                    let mut active = lock(&state.lan_host);
+                    if active.is_some() || state.saved_lan_host_path().as_ref() != Some(&path) {
+                        return;
+                    }
+                    if let Some(address) = address {
+                        match lan::Host::restore(path.clone(), address, state.mat_actions.clone()) {
+                            Ok(Some(host)) => {
+                                tracing::info!(%address, "Secretary LAN restored at startup");
+                                *active = Some(host);
+                                return;
+                            }
+                            Ok(None) => return,
+                            Err(error) => {
+                                if last_error.as_ref() != Some(&error) {
+                                    tracing::warn!(%error, "Secretary LAN will retry startup");
+                                    last_error = Some(error);
+                                }
+                            }
+                        }
+                    }
+                }
+                std::thread::sleep(Duration::from_secs(5));
+            }
+        });
     }
 
     /// Waits a while for `start`, so a window that has just loaded does not take a tournament
