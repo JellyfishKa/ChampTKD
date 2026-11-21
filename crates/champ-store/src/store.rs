@@ -19,6 +19,8 @@ use crate::{mapping, migrations};
 
 /// A report reads every aggregate in one SQLite snapshot, even while a mat writes results.
 pub struct ResultsSnapshot {
+    /// Last durable outbox position in the same database snapshot as the results.
+    pub revision: i64,
     pub settings: TournamentSettings,
     pub entries: Vec<AthleteEntry>,
     pub teams: Vec<Team>,
@@ -358,6 +360,11 @@ impl Store {
                 })
                 .collect::<Result<_, StoreError>>()?;
             Ok(ResultsSnapshot {
+                revision: c.query_row(
+                    "SELECT COALESCE(MAX(pos), 0) FROM mat_outbox",
+                    [],
+                    |row| row.get(0),
+                )?,
                 settings,
                 entries,
                 teams,

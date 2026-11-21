@@ -18,4 +18,5 @@ pub mod secretary_statistics;
 pub mod settings;
 pub mod sound;
 pub mod startup;
+mod vk_power;
 mod team_signup_template;

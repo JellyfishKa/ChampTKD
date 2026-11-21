@@ -54,7 +54,7 @@ impl Drop for Host {
 pub(crate) struct Client {
     pub(crate) path: PathBuf,
     server: SocketAddr,
-    mat: u16,
+    pub(crate) mat: u16,
     /// The pairing code this mat joined with: a restarted secretary takes it again.
     code: String,
     token: Arc<Mutex<String>>,
@@ -745,7 +745,7 @@ fn apply_results(path: &Path, mat: u16, rows: Vec<WireRow>) -> Result<u32, Strin
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use champ_core::{AttemptOutcome, AttemptScores};
     use serde_json::json;
@@ -884,7 +884,7 @@ mod tests {
         assert_eq!(restored.load_outbox().unwrap().len(), 5);
     }
 
-    fn prepare_power_trial(path: &Path) {
+    pub(crate) fn prepare_power_trial(path: &Path) {
         use crate::{secretary, secretary_excel::SignupRow};
         let mut input: secretary::SecretaryInput = serde_json::from_value(serde_json::json!({
             "name": "Сила удара — тест сети и доппопытки",

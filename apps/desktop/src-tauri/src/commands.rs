@@ -246,6 +246,13 @@ impl AppState {
     fn start_lan_sending(&self, client: lan::Client) {
         let epoch = self.lan_epoch.fetch_add(1, Ordering::AcqRel) + 1;
         let shared = self.lan_epoch.clone();
+        crate::vk_power::start(
+            &self.dir,
+            client.path.clone(),
+            client.mat,
+            shared.clone(),
+            epoch,
+        );
         std::thread::spawn(move || loop {
             std::thread::sleep(Duration::from_secs(5));
             if shared.load(Ordering::Acquire) != epoch {
