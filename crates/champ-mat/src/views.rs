@@ -1063,6 +1063,11 @@ impl ViewData {
         self.divisions.iter().find(|c| c.division.id == id)
     }
 
+    pub(crate) fn has_configured_rounds(&self, id: DivisionId) -> bool {
+        self.division(id)
+            .is_some_and(|entry| entry.division.round_rules.is_some())
+    }
+
     pub(crate) fn planned_tuls(&self, id: DivisionId, key: BoutKey) -> Option<&[PlannedTul]> {
         Some(
             &self

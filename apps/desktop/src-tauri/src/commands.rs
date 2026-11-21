@@ -935,10 +935,17 @@ pub fn secretary_open_tournament(
 #[tauri::command(async)]
 pub fn secretary_save_plan(
     state: tauri::State<AppState>,
-    plan: SecretaryPlan,
+    mut plan: SecretaryPlan,
 ) -> Result<SecretaryDocument, String> {
+    state.wait_started();
     let _actions = lock(&state.mat_actions);
-    secretary::save_plan(&state.secretary_path()?, plan)
+    let path = state.secretary_path()?;
+    if let Some(formats) = plan.take_bout_formats()? {
+        let document = secretary::save_bout_formats(&path, formats)?;
+        state.refresh_received_bracket(&path);
+        return Ok(document);
+    }
+    secretary::save_plan(&path, plan)
 }
 
 fn is_bracket_swap(edit: &secretary::BracketEdit) -> bool {

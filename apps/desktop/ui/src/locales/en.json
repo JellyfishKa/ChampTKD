@@ -301,6 +301,22 @@
       "medical": "Medical admission",
       "document": "Athlete passport / dan card"
     },
+    "boutFormats": {
+      "title": "Bout settings",
+      "discipline": "Discipline",
+      "tul": "Tul",
+      "sparring": "Sparring",
+      "allMats": "All mats",
+      "empty": "No categories",
+      "allCategories": "All listed categories ({{count}})",
+      "tuls": "Tuls per meeting",
+      "rounds": "Number of rounds",
+      "seconds": "Round duration, seconds",
+      "rachok": "Set the rounds and time on the Rachok as shown in ChampTKD.",
+      "customTiming": "Use manual mode if the Rachok has no matching preset. Standard presets are one round of 60, 90, 120 or 180 seconds, or two rounds of 60, 90 or 120.",
+      "save": "Save settings",
+      "saved": "Bout settings saved."
+    },
     "tabs": {
       "entries": "Entries",
       "groups": "Groups and draws",
@@ -490,6 +506,7 @@
       "groupEligibility": "The athlete does not meet this group's sex, age, grade or weight criteria.",
       "noChanges": "There are no changes to save.",
       "missingName": "Enter a tournament name.",
+      "invalidBoutFormat": "Check the number of tuls or rounds and the round duration.",
       "undoSwapUnavailable": "This swap can no longer be undone. Refresh the bracket and check the affected pairs.",
       "sharedBracket": "You can rearrange the bracket before starting the LAN host or sharing it with another laptop.",
       "invalidCategoryCode": "Check the category code: one digit for the day, two for the assigned mat and two for the category number.",
@@ -951,6 +968,7 @@
       "moveAthlete": "Move athlete…",
       "editPair": "Edit pair…",
       "result": "View result",
+      "replay": "Replay bout…",
       "protocol": "Open bout protocol",
       "selectAthlete": "Select athlete to swap",
       "selectPair": "Select pair to swap",

@@ -495,6 +495,19 @@ test("the bracket uses different right-click actions for an athlete and a played
   expect(finished.send).not.toHaveBeenCalled();
 });
 
+test("replaying a finished bout from the bracket asks before removing its result", async () => {
+  const { send } = renderPanels(afterConfirm);
+  const played = screen.getByTestId("bracket").querySelector<HTMLElement>('[data-state="played"]')!;
+  fireEvent.contextMenu(played);
+  fireEvent.click(screen.getByRole("menuitem", { name: "Переиграть бой…" }));
+  const confirmation = within(screen.getByRole("dialog"));
+  expect(confirmation.getByRole("button", { name: /Оставить прежний результат/ })).toBeVisible();
+  expect(send).not.toHaveBeenCalled();
+  await act(async () => { fireEvent.click(confirmation.getByRole("button", { name: /Отменить результат/ })); });
+  const cell = afterConfirm.selectedDivision!.bracket!.rounds.flat().find((bout) => bout.state === "played")!;
+  expect(send).toHaveBeenCalledExactlyOnceWith({ ReopenBout: { key: cell.key, confirmed: true } });
+});
+
 test("F4 opens the selected category's bracket and saves a color swap in the window", async () => {
   const category: SecretaryDivision = {
     id: "tul", name: "Туль", mat: 1, athleteCount: 2, boutCount: 1,

@@ -160,6 +160,31 @@ test("describes the last swap and sends its revision when it is undone", async (
   expect(editor.queryByRole("button", { name: "Undo last swap" })).not.toBeInTheDocument();
 });
 
+test("secretary saves sparring timing and Tul counts by category from the bout settings dialog", async () => {
+  const workspace: api.SecretaryWorkspace = { input: { name: "Saved", signups: "" }, preview: {
+    ...summary, divisions: [
+      { ...summary.divisions[0], boutFormat: { kind: "tul", tuls: 1 } },
+      { ...summary.divisions[1], boutFormat: { kind: "sparring", rounds: 2, roundSeconds: 120 } },
+    ],
+  } };
+  vi.mocked(api.loadSecretaryTournament).mockResolvedValue(workspace);
+  vi.mocked(api.saveSecretaryBoutFormats).mockResolvedValue(workspace);
+  render(<SecretaryScreen onOpened={vi.fn()} />);
+  const button = await screen.findByRole("button", { name: "Bout settings" });
+  fireEvent.click(button);
+  let settings = within(screen.getByRole("dialog", { name: "Bout settings" }));
+  fireEvent.change(settings.getByLabelText("Tuls per meeting"), { target: { value: "2" } });
+  await act(async () => fireEvent.click(settings.getByRole("button", { name: "Save settings" })));
+  expect(api.saveSecretaryBoutFormats).toHaveBeenLastCalledWith({ "1": { kind: "tul", tuls: 2 } });
+  fireEvent.click(button);
+  settings = within(screen.getByRole("dialog", { name: "Bout settings" }));
+  fireEvent.change(settings.getByLabelText("Discipline"), { target: { value: "sparring" } });
+  fireEvent.change(settings.getByLabelText("Number of rounds"), { target: { value: "1" } });
+  fireEvent.change(settings.getByLabelText("Round duration, seconds"), { target: { value: "90" } });
+  await act(async () => fireEvent.click(settings.getByRole("button", { name: "Save settings" })));
+  expect(api.saveSecretaryBoutFormats).toHaveBeenLastCalledWith({ "2": { kind: "sparring", rounds: 1, roundSeconds: 90 } });
+});
+
 test("exports all brackets and offers separate general and final protocols", async () => {
   vi.mocked(api.loadSecretaryTournament).mockResolvedValue({ input: { name: "Saved", signups: "" }, preview: summary });
   vi.mocked(api.exportSecretaryBracketPng).mockResolvedValue(2);

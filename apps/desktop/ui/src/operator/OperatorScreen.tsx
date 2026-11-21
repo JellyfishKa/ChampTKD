@@ -235,6 +235,13 @@ export function OperatorPanels({ view, send, notices, footer }: { view: Operator
   const contextCell = context?.division === divisionId ? cells.find((cell) => keyOf(cell) === context?.key) : undefined;
   const contextActions = [];
   if (contextCell?.state === "played") {
+    if (!inProgress && !contextCell.red?.team && !contextCell.blue?.team) {
+      contextActions.push({ label: t("operator.context.replay"), run: () => {
+        if (!ready()) return;
+        setDetailsKey(contextCell.key);
+        setConfirmReopen(true);
+      } });
+    }
     contextActions.push(
       { label: t("operator.context.result"), run: () => openDetails(contextCell) },
       { label: t("operator.context.protocol"), run: () => {

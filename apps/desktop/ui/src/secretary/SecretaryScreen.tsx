@@ -20,6 +20,7 @@ import {
   prepareSecretaryTournament,
   previewSecretaryTournament,
   saveSecretaryPlan,
+  saveSecretaryBoutFormats,
   startLanHost,
   type LanHost,
   type SecretaryBracketEdit,
@@ -37,6 +38,7 @@ import { DayEstimate, defaultDayPlan } from "./DayEstimate";
 import { Mandate } from "./Mandate";
 import { GroupEditor } from "./GroupEditor";
 import { BracketEditor } from "./BracketEditor";
+import BoutFormats from "./BoutFormats";
 import { SavedEntryEditor } from "./SavedEntryEditor";
 import { RegisteredForms } from "./RegisteredForms";
 import { ApplicantEditor } from "./ApplicantEditor";
@@ -58,7 +60,7 @@ const errorKinds = new Set([
   "legacyFormat", "workbookExtension",
   "invalidTeam", "unassigned", "noChanges", "groupEdit", "groupEligibility", "boutOnBoard", "rowScheme",
   "activeBoutExport", "confirmDocuments", "conflictingAthlete",
-  "invalidCategoryCode", "duplicateCategoryCode", "sharedBracket", "undoSwapUnavailable",
+  "invalidCategoryCode", "duplicateCategoryCode", "sharedBracket", "undoSwapUnavailable", "invalidBoutFormat",
 ]);
 const tabs = ["entries", "groups", "plan", "mandate", "results", "statistics"] as const;
 type Tab = typeof tabs[number];
@@ -100,6 +102,7 @@ export default function SecretaryScreen({ onOpened }: { onOpened: () => void }) 
   const [drawDivision, setDrawDivision] = useState("");
   const [editDrawId, setEditDrawId] = useState<string | null>(null);
   const [notice, setNotice] = useState("");
+  const [showBoutFormats, setShowBoutFormats] = useState(false);
   const [busy, setBusy] = useState(false);
   const [initialLoading, setInitialLoading] = useState(true);
   const [initialLoadFailed, setInitialLoadFailed] = useState(false);
@@ -383,6 +386,10 @@ export default function SecretaryScreen({ onOpened }: { onOpened: () => void }) 
           const workspace = await loadSecretaryTournament();
           if (workspace) startWorkspace(workspace);
         }))}>{t("secretary.reopen")}</button>}
+        {saved && <button type="button" className="secretary-button" disabled={busy || unsaved} onClick={() => {
+          setError(null);
+          setShowBoutFormats(true);
+        }}>{t("secretary.boutFormats.title")}</button>}
         {saved && <button type="button" className="secretary-button" disabled={busy} onClick={() => setPrivateExport("tournament")}>
           {t("secretary.backup")}
         </button>}
@@ -702,6 +709,16 @@ export default function SecretaryScreen({ onOpened }: { onOpened: () => void }) 
         </section>
         )}
       </div>
+      {saved && showBoutFormats && <Dialog title={t("secretary.boutFormats.title")} wide
+        onClose={() => { if (!busy) setShowBoutFormats(false); }}
+        actions={[{ label: t("operator.details.close"), disabled: busy, onClick: () => setShowBoutFormats(false) }]}>
+        {error && <p className="secretary-error" role="alert">{error}</p>}
+        <BoutFormats divisions={sortedDivisions} busy={busy} onSave={(formats) => void run(async () => {
+          startWorkspace(await saveSecretaryBoutFormats(formats), true);
+          setShowBoutFormats(false);
+          setNotice(t("secretary.boutFormats.saved"));
+        })} />
+      </Dialog>}
       {saved && editDraw && <Dialog title={t("secretary.draw.editTitle", { name: editDraw.name })}
         onClose={() => setEditDrawId(null)}
         actions={[{ label: t("operator.events.close"), onClick: () => setEditDrawId(null) }]}>

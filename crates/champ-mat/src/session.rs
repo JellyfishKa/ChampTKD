@@ -292,6 +292,12 @@ impl OnBoard {
 
     /// Timer running, anything on the cards, a tul tie not yet resolved, or a traditional run ended
     /// on a board that reads idle (nothing taken from anyone).
+    fn started_sparring(&self) -> bool {
+        self.journal.records().iter().any(|record| {
+            matches!(&record.body, RecordBody::Snapshot { state, .. } if recovery::going_on(state))
+        })
+    }
+
     fn played(&self) -> bool {
         let Some(state) = self.journal.last_state() else {
             return false;
@@ -1577,12 +1583,22 @@ impl MatSession {
     }
 
     fn on_frame(&mut self, state: BoutState, now: UnixMillis) {
+        let verify_setup = self.must_verify_hardware_settings();
         if let Some(board) = &mut self.board {
             let starts = board_idle(&state)
                 && state.round_kind == RoundKind::Regular
                 && !state.flags.main_timer_running;
-            if !board.gate_open && starts {
-                board.gate_open = true;
+            if starts {
+                if verify_setup && !board.started_sparring() {
+                    // Discard frames from a bout started with the wrong settings, even if a
+                    // preceding idle frame did agree before the operator changed the box again.
+                    board.gate_open = !state.flags.extra_timer_running
+                        && !state.flags.in_break
+                        && state.mode == board.setup.mode
+                        && champ_bout::setup_differences(&board.setup, &state).is_empty();
+                } else {
+                    board.gate_open = true;
+                }
             }
             if board.gate_open && board.journal.last_state() != Some(&state) {
                 let record = board.journal.record_snapshot(now, state.clone()).clone();
@@ -1617,20 +1633,54 @@ impl MatSession {
         self.restarted = Some((last, at));
     }
 
+    fn must_verify_hardware_settings(&self) -> bool {
+        self.slot.kind() == DeviceKind::Hardware
+            && self.board.as_ref().is_some_and(|board| {
+                board.setup.mode == Mode::Sparring
+                    && self.view_data.has_configured_rounds(board.division)
+            })
+    }
+
     fn refresh_hints(&mut self) {
-        self.hints
-            .retain(|h| matches!(h, Hint::SetupNotSent(_) | Hint::SetTheTime { .. }));
-        let Some(board) = &self.board else {
-            return;
-        };
-        if !board.gate_open {
-            self.hints.push(Hint::StaleBoard);
-        }
-        if let Some(frame) = &self.frame {
-            let differences = champ_bout::setup_differences(&board.setup, frame);
-            if !differences.is_empty() && !board.played() {
-                self.hints.push(Hint::SetUpTheBox(differences));
+        let verify_setup = self.must_verify_hardware_settings();
+        let waiting_for_setup =
+            verify_setup && self.board.as_ref().is_some_and(|board| !board.gate_open);
+        let differences =
+            self.board
+                .as_ref()
+                .zip(self.frame.as_ref())
+                .and_then(|(board, frame)| {
+                    if board.played() || (verify_setup && board.started_sparring()) {
+                        return None;
+                    }
+                    // Individual and team mode are distinct for a configured sparring bout.
+                    if waiting_for_setup
+                        && frame.mode == Mode::TeamSparring
+                        && board_idle(frame)
+                        && frame.round_kind == RoundKind::Regular
+                        && !frame.flags.main_timer_running
+                        && !frame.flags.extra_timer_running
+                        && !frame.flags.in_break
+                    {
+                        return Some(vec![SetupDifference::Mode {
+                            expected_code: board.setup.mode.indicator(),
+                            shown: frame.mode,
+                        }]);
+                    }
+                    let differences = champ_bout::setup_differences(&board.setup, frame);
+                    (!differences.is_empty()).then_some(differences)
+                });
+        self.hints.retain(|h| {
+            matches!(h, Hint::SetupNotSent(_) | Hint::SetTheTime { .. })
+                || (waiting_for_setup && differences.is_none() && matches!(h, Hint::SetUpTheBox(_)))
+        });
+        if let Some(board) = &self.board {
+            if !board.gate_open {
+                self.hints.push(Hint::StaleBoard);
             }
+        }
+        if let Some(differences) = differences {
+            self.hints.push(Hint::SetUpTheBox(differences));
         }
     }
 

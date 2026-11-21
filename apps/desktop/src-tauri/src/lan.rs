@@ -1518,6 +1518,49 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn sparring_format_saved_by_the_secretary_reaches_a_paired_mat_without_redrawing() {
+        let (_dir, head, _host, client, id, _) = swap_fixture();
+        let local = Store::open(&client.path).unwrap();
+        let (division, bracket, _) = local.load_division(id).unwrap();
+        let bracket = bracket.unwrap();
+        let group = crate::secretary_groups::key(&division);
+        assert_ne!(
+            division
+                .round_rules
+                .as_ref()
+                .map(|rules| rules.round_seconds),
+            Some(90)
+        );
+
+        crate::secretary::save_bout_formats(
+            &head,
+            BTreeMap::from([(
+                group,
+                crate::secretary::SecretaryBoutFormat::Sparring {
+                    rounds: 1,
+                    round_seconds: 90,
+                    fixed_rounds: false,
+                },
+            )]),
+        )
+        .unwrap();
+
+        let actions = Mutex::new(());
+        let mut refreshed = false;
+        assert_eq!(
+            client.synchronize(&actions, || refreshed = true).unwrap(),
+            0
+        );
+        assert!(refreshed);
+        let (updated, received_bracket, _) = local.load_division(id).unwrap();
+        let rules = updated.round_rules.unwrap();
+        assert_eq!((rules.rounds, rules.round_seconds), (1, 90));
+        assert_eq!(received_bracket.unwrap(), bracket);
+        assert_eq!(local.bracket_revision(id).unwrap().0, 1);
+        assert!(local.load_outbox().unwrap().is_empty());
+    }
+
+    #[test]
     fn result_of_an_older_pair_is_kept_locally_after_a_head_edit_and_restart() {
         let (_dir, head, _host, client, id, bout) = swap_fixture();
         swap_fixture_colors(&head, id, bout);

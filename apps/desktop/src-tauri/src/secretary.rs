@@ -74,6 +74,8 @@ pub struct SecretaryInput {
     pub order_by_division: BTreeMap<String, u32>,
     #[serde(default)]
     pub reporting_by_division: BTreeMap<String, bool>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub bout_formats: BTreeMap<String, SecretaryBoutFormat>,
     pub date: Option<Date>,
     pub end_date: Option<Date>,
     pub draw_mode: Option<champ_core::DrawMode>,
@@ -194,6 +196,24 @@ pub struct SecretaryPlan {
     #[serde(default)]
     reporting_by_division: BTreeMap<String, bool>,
     day_plan: Option<DayPlan>,
+    bout_formats: Option<BTreeMap<String, SecretaryBoutFormat>>,
+}
+
+impl SecretaryPlan {
+    pub(crate) fn take_bout_formats(
+        &mut self,
+    ) -> Result<Option<BTreeMap<String, SecretaryBoutFormat>>, String> {
+        if self.bout_formats.is_some()
+            && (!self.mat_by_division.is_empty()
+                || !self.category_codes.is_empty()
+                || !self.order_by_division.is_empty()
+                || !self.reporting_by_division.is_empty()
+                || self.day_plan.is_some())
+        {
+            return Err(INVALID_BOUT_FORMAT.into());
+        }
+        Ok(self.bout_formats.take())
+    }
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -326,6 +346,8 @@ pub struct SecretaryDivision {
     pub black_belt: bool,
     #[serde(default)]
     pub performance_count: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bout_format: Option<SecretaryBoutFormat>,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -550,6 +572,98 @@ pub fn load(path: &Path) -> Result<SecretaryDocument, String> {
     read_document(&connection)
 }
 
+const INVALID_BOUT_FORMAT: &str = "secretary.errors.invalidBoutFormat";
+
+/// What the mat's normal bout setup takes from its category.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum SecretaryBoutFormat {
+    Tul {
+        tuls: u8,
+    },
+    Sparring {
+        rounds: u8,
+        round_seconds: u16,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        fixed_rounds: bool,
+    },
+}
+
+fn sparring_round_rules(division: &Division) -> champ_core::RoundRules {
+    division.round_rules.clone().unwrap_or_else(|| {
+        let preset = if division.mode == Mode::Individual {
+            champ_bout::ROUND_PRESETS[0]
+        } else {
+            champ_bout::TEAM_ROUND_PRESETS[0]
+        };
+        champ_core::RoundRules {
+            round_seconds: preset.seconds,
+            break_seconds: champ_bout::BREAK_SECONDS_FULL,
+            rounds: preset.rounds,
+            tie_break: champ_core::SparringTieBreak::default(),
+        }
+    })
+}
+
+impl SecretaryBoutFormat {
+    fn of(division: &Division) -> Option<Self> {
+        match division.discipline {
+            Discipline::Tul => Some(Self::Tul {
+                tuls: match division.tuls_per_meeting {
+                    champ_core::TulsPerMeeting::One => 1,
+                    champ_core::TulsPerMeeting::Two => 2,
+                },
+            }),
+            Discipline::Sparring(_) => {
+                let rules = sparring_round_rules(division);
+                Some(Self::Sparring {
+                    rounds: rules.rounds,
+                    round_seconds: rules.round_seconds,
+                    fixed_rounds: division.mode != Mode::Individual,
+                })
+            }
+            _ => None,
+        }
+    }
+
+    fn apply(self, division: &mut Division) -> Result<(), String> {
+        match (self, division.discipline) {
+            (Self::Tul { tuls: 1 }, Discipline::Tul) => {
+                division.tuls_per_meeting = champ_core::TulsPerMeeting::One;
+            }
+            (Self::Tul { tuls: 2 }, Discipline::Tul) => {
+                division.tuls_per_meeting = champ_core::TulsPerMeeting::Two;
+            }
+            (
+                Self::Sparring {
+                    rounds,
+                    round_seconds,
+                    ..
+                },
+                Discipline::Sparring(_),
+            ) => {
+                let mode = champ_mat::device_mode(division).map_err(|_| INVALID_BOUT_FORMAT)?;
+                let mut rules = sparring_round_rules(division);
+                let mut setup =
+                    champ_bout::BoutSetup::sparring(champ_bout::ROUND_PRESETS[0]).with_mode(mode);
+                setup.rounds = rounds;
+                setup.round_seconds = round_seconds;
+                setup.break_seconds = rules.break_seconds;
+                setup.validate().map_err(|_| INVALID_BOUT_FORMAT)?;
+                rules.rounds = rounds;
+                rules.round_seconds = round_seconds;
+                division.round_rules = Some(rules);
+            }
+            _ => return Err(INVALID_BOUT_FORMAT.into()),
+        }
+        Ok(())
+    }
+}
+
 /// Refresh displayed pairs and their editability from the canonical bracket.
 pub(crate) fn load_live_brackets(path: &Path) -> Result<SecretaryDocument, String> {
     let mut document = load(path)?;
@@ -580,6 +694,7 @@ pub(crate) fn load_live_brackets(path: &Path) -> Result<SecretaryDocument, Strin
         else {
             continue;
         };
+        displayed.bout_format = SecretaryBoutFormat::of(&entry.division);
         let Some(bracket) = entry.bracket else {
             continue;
         };
@@ -721,6 +836,61 @@ fn write_document(
         )
         .map_err(report_failure)?;
     Ok(())
+}
+
+pub fn save_bout_formats(
+    path: &Path,
+    formats: BTreeMap<String, SecretaryBoutFormat>,
+) -> Result<SecretaryDocument, String> {
+    if formats.is_empty() {
+        return load_live_brackets(path);
+    }
+    let mut store = Store::open(path).map_err(report_failure)?;
+    let mut document = load(path)?;
+    let snapshot = store.load_results_snapshot().map_err(report_failure)?;
+    let mut canonical: BTreeMap<_, _> = snapshot
+        .divisions
+        .into_iter()
+        .map(|entry| {
+            (
+                crate::secretary_groups::key(&entry.division),
+                entry.division,
+            )
+        })
+        .collect();
+    let mut updated = Vec::with_capacity(formats.len());
+    for (id, format) in formats {
+        let mut division = canonical.remove(&id).ok_or(INVALID_BOUT_FORMAT)?;
+        let displayed = document
+            .preview
+            .divisions
+            .iter_mut()
+            .find(|item| item.id == id)
+            .ok_or(INVALID_BOUT_FORMAT)?;
+        let before = SecretaryBoutFormat::of(&division);
+        let had_round_rules = division.round_rules.is_some();
+        format.apply(&mut division)?;
+        let after = SecretaryBoutFormat::of(&division).ok_or(INVALID_BOUT_FORMAT)?;
+        if before == Some(after) && had_round_rules == division.round_rules.is_some() {
+            continue;
+        }
+        displayed.bout_format = Some(after);
+        document.input.bout_formats.insert(id, after);
+        updated.push(division);
+    }
+    if !updated.is_empty() {
+        let encoded =
+            serde_json::to_string(&(&document.input, &document.preview)).map_err(report_failure)?;
+        store
+            .save_bout_formats_with_secretary_document(&updated, &encoded)
+            .map_err(|error| match error {
+                champ_store::StoreError::DivisionAlreadyStarted => {
+                    "secretary.errors.alreadyStarted".into()
+                }
+                other => report_failure(other),
+            })?;
+    }
+    load_live_brackets(path)
 }
 
 pub fn save_plan(path: &Path, plan: SecretaryPlan) -> Result<SecretaryDocument, String> {
@@ -1471,6 +1641,9 @@ fn draft(mut input: SecretaryInput) -> Result<Draft, String> {
             .get(&id)
             .filter(|code| !code.is_empty())
             .cloned();
+        if let Some(format) = input.bout_formats.get(&id) {
+            format.apply(&mut division)?;
+        }
         let name = division_name(&division, &scheme, category)?;
         let entrants: Vec<_> = division
             .entrants
@@ -1516,6 +1689,7 @@ fn draft(mut input: SecretaryInput) -> Result<Draft, String> {
                 reporting: division.reporting == Reporting::Reporting,
                 black_belt,
                 performance_count: ids.len(),
+                bout_format: None,
             });
             drawn.push((division, None, list));
             continue;
@@ -1611,6 +1785,7 @@ fn draft(mut input: SecretaryInput) -> Result<Draft, String> {
             reporting: division.reporting == Reporting::Reporting,
             black_belt,
             performance_count: 0,
+            bout_format: SecretaryBoutFormat::of(&division),
         });
         drawn.push((division, bracket, None));
     }
@@ -2796,6 +2971,7 @@ mod tests {
         let updated = save_plan(
             &path,
             SecretaryPlan {
+                bout_formats: None,
                 category_codes: exchanged,
                 mat_by_division: initial.input.mat_by_division,
                 order_by_division: initial.input.order_by_division,
@@ -2836,6 +3012,7 @@ mod tests {
         save_plan(
             &path,
             SecretaryPlan {
+                bout_formats: None,
                 category_codes: BTreeMap::new(),
                 mat_by_division: document.input.mat_by_division,
                 order_by_division: document.input.order_by_division,
@@ -2986,6 +3163,7 @@ mod tests {
             assert!(save_plan(
                 &path,
                 SecretaryPlan {
+                    bout_formats: None,
                     category_codes: codes,
                     mat_by_division: initial.input.mat_by_division.clone(),
                     order_by_division: initial.input.order_by_division.clone(),
@@ -3148,6 +3326,7 @@ mod tests {
         let plan = save_plan(
             &source,
             SecretaryPlan {
+                bout_formats: None,
                 category_codes: BTreeMap::new(),
                 mat_by_division: BTreeMap::from([(first.clone(), 2)]),
                 order_by_division: BTreeMap::from([(second.clone(), 1), (first.clone(), 2)]),
@@ -3664,6 +3843,92 @@ mod group_edit_tests {
             .collect::<Vec<_>>()
             .join("\n");
         serde_json::from_value(serde_json::json!({"name":"Правки", "signups":signups})).unwrap()
+    }
+
+    #[test]
+    fn bout_formats_reach_the_mat_without_redrawing_and_block_started_categories_atomically() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("bout-formats.champ");
+        let mut input = data(4);
+        input.discipline = SecretaryDiscipline::Both;
+        prepare(&path, input).unwrap();
+
+        let mut store = Store::open(&path).unwrap();
+        let snapshot = store.load_results_snapshot().unwrap();
+        let formats: BTreeMap<_, _> = snapshot
+            .divisions
+            .iter()
+            .filter_map(|entry| {
+                let format = match entry.division.discipline {
+                    Discipline::Tul => SecretaryBoutFormat::Tul { tuls: 2 },
+                    Discipline::Sparring(_) => SecretaryBoutFormat::Sparring {
+                        rounds: 1,
+                        round_seconds: 90,
+                        fixed_rounds: false,
+                    },
+                    _ => return None,
+                };
+                Some((crate::secretary_groups::key(&entry.division), format))
+            })
+            .collect();
+        assert_eq!(formats.len(), 2);
+        let (active, _) = formats.last_key_value().unwrap();
+        let active = snapshot
+            .divisions
+            .iter()
+            .find(|entry| &crate::secretary_groups::key(&entry.division) == active)
+            .unwrap();
+        let active_id = active.division.id;
+        let bout = active.bracket.as_ref().unwrap().pending_bouts()[0];
+        store
+            .save_mat_state(Some(&champ_store::MatState {
+                division: active_id,
+                bout,
+                journal_path: "active.jsonl".into(),
+                on_board: true,
+            }))
+            .unwrap();
+        assert_eq!(
+            save_bout_formats(&path, formats.clone()).unwrap_err(),
+            "secretary.errors.alreadyStarted"
+        );
+        assert!(load(&path).unwrap().input.bout_formats.is_empty());
+        for entry in &snapshot.divisions {
+            assert_eq!(store.bracket_revision(entry.division.id).unwrap().0, 0);
+        }
+        store.save_mat_state(None).unwrap();
+
+        assert_eq!(
+            save_bout_formats(&path, formats.clone())
+                .unwrap()
+                .input
+                .bout_formats,
+            formats
+        );
+        for entry in snapshot.divisions {
+            let id = entry.division.id;
+            let (division, bracket, _) = store.load_division(id).unwrap();
+            assert_eq!(bracket, entry.bracket);
+            assert_eq!(store.bracket_revision(id).unwrap().0, 1);
+            let bracket = bracket.unwrap();
+            let roster = champ_mat::Roster::build(&division, &snapshot.entries, &[], &[]);
+            let setup = champ_mat::bout_setup(
+                &division,
+                &bracket,
+                bracket.pending_bouts()[0],
+                &roster,
+                champ_mat::Lang::Ru,
+            )
+            .unwrap();
+            match division.discipline {
+                Discipline::Tul => assert_eq!(setup.tuls_per_meeting, 2),
+                Discipline::Sparring(_) => assert_eq!(
+                    (setup.rounds, setup.round_seconds, setup.break_seconds),
+                    (1, 90, 60)
+                ),
+                _ => unreachable!(),
+            }
+        }
     }
 
     #[test]

@@ -256,7 +256,16 @@ export interface SecretaryMatch {
   canSwap?: boolean;
 }
 
+export type SecretaryBoutFormat =
+  | { kind: "tul"; tuls: 1 | 2 }
+  | { kind: "sparring"; rounds: number; roundSeconds: number; fixedRounds?: boolean };
+
+export function saveSecretaryBoutFormats(formats: Record<string, SecretaryBoutFormat>): Promise<SecretaryWorkspace> {
+  return invoke<SecretaryWorkspace>("secretary_save_plan", { plan: { boutFormats: formats } });
+}
+
 export interface SecretaryDivision {
+  boutFormat?: SecretaryBoutFormat;
   compatibleGroupIds?: string[];
   code?: string | null;
   entrants?: { id: number; participant: SecretaryParticipant; name: string }[];

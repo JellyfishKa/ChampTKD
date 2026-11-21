@@ -894,6 +894,26 @@ pub(crate) fn read_teams(c: &Connection) -> Result<Vec<Team>, StoreError> {
 
 // --- Division ---
 
+pub(crate) fn write_bout_format(c: &Connection, d: &Division) -> Result<(), StoreError> {
+    let rules = d.round_rules.as_ref();
+    let count = c.execute(
+        "UPDATE division SET round_seconds = ?2, break_seconds = ?3,
+         rounds = ?4, tie_break = ?5, tuls_per_meeting = ?6 WHERE id = ?1",
+        params![
+            d.id.0,
+            rules.map(|r| r.round_seconds),
+            rules.map(|r| r.break_seconds),
+            rules.map(|r| r.rounds),
+            rules.map(|r| r.tie_break.to_text()),
+            d.tuls_per_meeting.to_text(),
+        ],
+    )?;
+    if count == 0 {
+        return Err(StoreError::NotFound("category for bout settings".into()));
+    }
+    Ok(())
+}
+
 /// An upsert, not a replace: `mat_id` is not in the aggregate and has to stay (ruling P18).
 pub(crate) fn write_division(c: &Connection, d: &Division) -> Result<(), StoreError> {
     let rules = d.round_rules.as_ref();

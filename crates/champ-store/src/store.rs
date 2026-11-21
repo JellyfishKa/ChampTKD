@@ -66,6 +66,8 @@ pub enum StoreError {
     /// An outbox id is stored with other content: two results would share a row.
     #[error("outbox id {0} is taken by another result")]
     DuplicateOutboxId(String),
+    #[error("the category has already started")]
+    DivisionAlreadyStarted,
     /// SQLite answers with the mode it really took, so a file that cannot run WAL is seen here.
     #[error("journal mode is {found}, expected {expected}")]
     JournalMode {
@@ -328,14 +330,43 @@ impl Store {
             }
             mapping::write_division(connection, division)?;
             mapping::write_bracket(connection, division.id, Some(bracket))?;
-            let (sequence, _) = read_bracket_revision(connection, division.id)?;
-            let next = sequence
-                .checked_add(1)
-                .ok_or_else(|| StoreError::Corrupt("bracket revision".to_owned()))?;
-            // A separate token distinguishes histories forked from the same backup.
-            let token =
-                connection.query_row("SELECT lower(hex(randomblob(16)))", [], |row| row.get(0))?;
-            write_bracket_revision(connection, division.id, &(next, token))?;
+            advance_bracket_revision(connection, division.id)?;
+            connection.execute(
+                "UPDATE secretary_document SET json = ?1 WHERE id = 1",
+                [document],
+            )?;
+            Ok(())
+        })
+    }
+
+    /// Save the changed timing/count fields. Publish the whole batch and its network revisions
+    /// together, while leaving the draw and roster physically untouched.
+    pub fn save_bout_formats_with_secretary_document(
+        &mut self,
+        divisions: &[Division],
+        document: &str,
+    ) -> Result<(), StoreError> {
+        self.write(|connection| {
+            for division in divisions {
+                let recorded: bool = connection.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM mat_state WHERE division_id = ?1 AND on_board = 1)
+                        OR EXISTS(SELECT 1 FROM mat_outbox WHERE division_id = ?1)",
+                    [division.id.0],
+                    |row| row.get(0),
+                )?;
+                let bracket = mapping::read_bracket(connection, division.id)?;
+                if recorded
+                    || bracket
+                        .as_ref()
+                        .is_some_and(|bracket| bracket.has_played_bouts())
+                {
+                    return Err(StoreError::DivisionAlreadyStarted);
+                }
+                mapping::write_bout_format(connection, division)?;
+                if bracket.is_some() {
+                    advance_bracket_revision(connection, division.id)?;
+                }
+            }
             connection.execute(
                 "UPDATE secretary_document SET json = ?1 WHERE id = 1",
                 [document],
@@ -761,6 +792,19 @@ fn read_bracket_revision(
         )
         .optional()?
         .unwrap_or_default())
+}
+
+fn advance_bracket_revision(
+    connection: &Connection,
+    division: DivisionId,
+) -> Result<(), StoreError> {
+    let (sequence, _) = read_bracket_revision(connection, division)?;
+    let next = sequence
+        .checked_add(1)
+        .ok_or_else(|| StoreError::Corrupt("bracket revision".to_owned()))?;
+    // A separate token distinguishes histories forked from the same backup.
+    let token = connection.query_row("SELECT lower(hex(randomblob(16)))", [], |row| row.get(0))?;
+    write_bracket_revision(connection, division, &(next, token))
 }
 
 fn write_bracket_revision(

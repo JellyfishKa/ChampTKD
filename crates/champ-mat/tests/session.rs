@@ -314,6 +314,81 @@ fn next_bout_is_selected_on_open() {
 }
 
 #[test]
+fn configured_hardware_sparring_waits_for_the_correct_preset() {
+    let mut store = two_divisions();
+    let (mut division, bracket, scored) = store.load_division(DivisionId(2)).unwrap();
+    division.round_rules = Some(champ_core::RoundRules {
+        rounds: 1,
+        round_seconds: 90,
+        break_seconds: 60,
+        tie_break: SparringTieBreak::default(),
+    });
+    store
+        .save_division(&division, bracket.as_ref(), scored.as_ref())
+        .unwrap();
+    let mut mat = open(store);
+    mat.cmd(MatCommand::ShowOnBoard).unwrap();
+
+    let wrong = idle();
+    mat.frame(wrong.clone());
+    let mismatch = mat
+        .session
+        .hints()
+        .iter()
+        .find(|hint| matches!(hint, Hint::SetUpTheBox(_)))
+        .cloned()
+        .unwrap();
+    assert!(snapshots(&mat.session).is_empty());
+    mat.frame(board([1, 1, 0, 0], [0; 4], true));
+    assert!(snapshots(&mat.session).is_empty());
+    assert!(mat.session.hints().contains(&mismatch));
+    assert!(matches!(
+        mat.cmd(confirm(Side::Red, WinBy::Votes)),
+        Err(MatError::BoardNotCleared)
+    ));
+
+    let mut correct = idle();
+    correct.timer = ClockTime::from_seconds(90);
+    correct.round = 1;
+    let mut wrong_mode = correct.clone();
+    wrong_mode.mode = champ_bout::Mode::TeamSparring;
+    mat.frame(wrong_mode);
+    assert!(snapshots(&mat.session).is_empty());
+    assert!(matches!(
+        mat.session.hints().iter().find(|hint| matches!(hint, Hint::SetUpTheBox(_))),
+        Some(Hint::SetUpTheBox(differences)) if matches!(differences.as_slice(),
+            [champ_bout::SetupDifference::Mode { shown: champ_bout::Mode::TeamSparring, .. }])
+    ));
+
+    mat.frame(correct.clone());
+    assert_eq!(snapshots(&mat.session), [correct.clone()]);
+    assert!(!mat.session.hints().contains(&mismatch));
+
+    mat.frame(wrong);
+    mat.frame(board([1, 1, 0, 0], [0; 4], true));
+    assert_eq!(snapshots(&mat.session), [correct.clone()]);
+    assert!(mat.session.hints().contains(&mismatch));
+
+    mat.frame(correct);
+    let mut running = board([0; 4], [0; 4], true);
+    running.timer = ClockTime::from_seconds(85);
+    mat.frame(running.clone());
+    let mut paused = running;
+    paused.flags.main_timer_running = false;
+    mat.frame(paused.clone());
+    mat.frame(paused);
+    assert!(!mat.session.hints().contains(&Hint::StaleBoard));
+    assert!(!mat
+        .session
+        .hints()
+        .iter()
+        .any(|hint| matches!(hint, Hint::SetUpTheBox(_))));
+
+    mat.frame(board([1, 1, 1, 0], [0, 0, 0, 1], false));
+    assert!(mat.cmd(confirm(Side::Red, WinBy::Votes)).is_ok());
+}
+
+#[test]
 fn show_on_board_writes_setup_first() {
     let mut mat = open(two_divisions());
     mat.cmd(MatCommand::ShowOnBoard).unwrap();
@@ -714,7 +789,10 @@ fn full_light_once_comes_from_the_tournament() {
     assert_eq!(setup.rules, champ_bout::RuleSet::FullLight);
     assert_eq!(setup.remark_deduction, RemarkDeduction::Once);
     // Red 2 on judge 1 and six remarks: judge 1 stays Red's under `Once`.
-    mat.frame(idle());
+    let mut matching_idle = idle();
+    matching_idle.round = 1;
+    matching_idle.timer = ClockTime::from_seconds(60);
+    mat.frame(matching_idle);
     let mut cards = board([2, 0, 0, 0], [0, 0, 0, 0], false);
     cards.red.remarks = 6;
     mat.frame(cards);
