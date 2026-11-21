@@ -12,7 +12,7 @@ use champ_core::{
     SchemeId, ScoredList, Side, StrikeResult, Team, Timestamp, TournamentSettings,
     TulMeetingStatus, TulPass, WeighIn,
 };
-use rusqlite::{Connection, TransactionBehavior};
+use rusqlite::{Connection, OpenFlags, TransactionBehavior};
 use thiserror::Error;
 
 use crate::{mapping, migrations};
@@ -24,6 +24,7 @@ pub struct ResultsSnapshot {
     pub settings: TournamentSettings,
     pub entries: Vec<AthleteEntry>,
     pub teams: Vec<Team>,
+    pub delegations: Vec<Delegation>,
     pub divisions: Vec<ResultsDivision>,
 }
 
@@ -155,6 +156,17 @@ impl Store {
     /// newer version is refused before anything in it changes.
     pub fn open(path: &Path) -> Result<Store, StoreError> {
         Store::prepare(Connection::open(path)?, JOURNAL_MODE_FILE)
+    }
+
+    /// Opens an existing tournament without creating or migrating the file.
+    pub fn open_read_only(path: &Path) -> Result<Store, StoreError> {
+        let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        migrations::check_supported(&conn)?;
+        Ok(Store {
+            conn,
+            #[cfg(any(test, feature = "test-support"))]
+            fail_reads: std::cell::Cell::new(false),
+        })
     }
 
     pub fn open_in_memory() -> Result<Store, StoreError> {
@@ -415,6 +427,7 @@ impl Store {
             let settings = mapping::read_settings(c)?;
             let entries = mapping::read_entries(c)?;
             let teams = mapping::read_teams(c)?;
+            let delegations = mapping::read_delegations(c)?;
             let divisions = mapping::read_division_ids(c)?
                 .into_iter()
                 .map(|id| {
@@ -439,6 +452,7 @@ impl Store {
                 settings,
                 entries,
                 teams,
+                delegations,
                 divisions,
             })
         })

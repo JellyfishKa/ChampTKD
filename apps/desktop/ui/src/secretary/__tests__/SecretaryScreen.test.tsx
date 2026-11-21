@@ -1,6 +1,8 @@
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import * as api from "../../api";
+import bracket32 from "../../fixtures/print/bracket-32.json";
 import { initI18n } from "../../i18n";
+import type { BracketView } from "../../lib/view";
 import SecretaryScreen from "../SecretaryScreen";
 
 vi.mock("../../api");
@@ -41,6 +43,82 @@ beforeEach(async () => {
   vi.mocked(api.prepareSecretaryTournament).mockResolvedValue(summary);
   vi.mocked(api.openSecretaryMat).mockResolvedValue(undefined);
   vi.mocked(api.registeredSecretaryWorkbooks).mockResolvedValue([]);
+});
+
+test("prints selected brackets across mats in one job with complete sets in tournament order", async () => {
+  const bracket = bracket32.bracket as unknown as BracketView;
+  const entrant = bracket.rounds[0][0].red!;
+  const single: BracketView = { rounds: [], thirdPlace: null, places: [{ place: { Exact: 1 }, entrant }] };
+  const divisions: api.SecretaryDivision[] = [
+    { ...summary.divisions[0], code: "10101", hasBracket: true, discipline: "sparring", order: 1 },
+    { ...summary.divisions[1], code: "10201", mat: 2, hasBracket: true, discipline: "tul", order: 2 },
+    { ...summary.divisions[0], id: "3", name: "Unselected", code: "10202", mat: 2, hasBracket: true, order: 3 },
+    { ...summary.divisions[0], id: "4", name: "Undrawn", code: "10203", mat: 2, order: 4 },
+  ];
+  vi.mocked(api.loadSecretaryTournament).mockResolvedValue({
+    input: { name: "Saved", signups: "" },
+    preview: { ...summary, divisions },
+  });
+  vi.mocked(api.loadSecretaryPrintBrackets).mockResolvedValue([
+    { id: "1", title: "10101 · Junior boys", bracket },
+    { id: "2", title: "10201 · Junior girls", bracket: single },
+  ]);
+  const print = vi.spyOn(window, "print").mockImplementation(() => {});
+  try {
+    render(<SecretaryScreen onOpened={vi.fn()} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Print brackets" }));
+    const dialog = within(screen.getByRole("dialog", { name: "Print brackets" }));
+    const submit = dialog.getByRole("button", { name: "Open print dialog" });
+    expect(submit).toBeDisabled();
+    expect(dialog.queryByRole("checkbox", { name: /Undrawn/ })).not.toBeInTheDocument();
+
+    fireEvent.change(dialog.getByRole("combobox", { name: "Mat" }), { target: { value: "2" } });
+    fireEvent.click(dialog.getByRole("checkbox", { name: /10201/ }));
+    fireEvent.change(dialog.getByRole("combobox", { name: "Mat" }), { target: { value: "1" } });
+    expect(dialog.queryByRole("checkbox", { name: /10201/ })).not.toBeInTheDocument();
+    fireEvent.click(dialog.getByRole("button", { name: "Select all shown" }));
+    expect(dialog.getByRole("status")).toHaveTextContent("Selected 2 of 3");
+    fireEvent.change(dialog.getByRole("spinbutton"), { target: { value: "2" } });
+    await act(async () => { fireEvent.click(submit); });
+
+    expect(api.loadSecretaryPrintBrackets).toHaveBeenCalledExactlyOnceWith(["1", "2"]);
+    expect(print).toHaveBeenCalledTimes(1);
+    const pages = within(screen.getByTestId("print-sheet")).getAllByTestId("printed-bracket");
+    expect(pages.map((page) => page.querySelector(".pr-title")?.textContent)).toEqual([
+      "10101 · Junior boys", "10101 · Junior boys", "10101 · Junior boys", "10201 · Junior girls",
+      "10101 · Junior boys", "10101 · Junior boys", "10101 · Junior boys", "10201 · Junior girls",
+    ]);
+    expect(pages[3]).toHaveTextContent(entrant.club);
+    expect(submit).toBeDisabled();
+    act(() => { window.dispatchEvent(new Event("afterprint")); });
+    expect(screen.queryByTestId("print-sheet")).not.toBeInTheDocument();
+    expect(submit).toBeEnabled();
+  } finally {
+    print.mockRestore();
+  }
+});
+
+test("keeps the batch print dialog retryable if selected brackets cannot be loaded", async () => {
+  vi.mocked(api.loadSecretaryTournament).mockResolvedValue({
+    input: { name: "Saved", signups: "" },
+    preview: { ...summary, divisions: [{ ...summary.divisions[0], hasBracket: true }] },
+  });
+  vi.mocked(api.loadSecretaryPrintBrackets).mockRejectedValue(new Error("Bracket changed"));
+  const print = vi.spyOn(window, "print").mockImplementation(() => {});
+  try {
+    render(<SecretaryScreen onOpened={vi.fn()} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Print brackets" }));
+    const dialog = within(screen.getByRole("dialog"));
+    fireEvent.click(dialog.getByRole("button", { name: "Select all shown" }));
+    const submit = dialog.getByRole("button", { name: "Open print dialog" });
+    await act(async () => { fireEvent.click(submit); });
+    expect(dialog.getByRole("alert")).toHaveTextContent("Could not prepare the brackets.");
+    expect(dialog.getByRole("checkbox")).toBeChecked();
+    expect(submit).toBeEnabled();
+    expect(print).not.toHaveBeenCalled();
+  } finally {
+    print.mockRestore();
+  }
 });
 
 test("reopened brackets show saved winners before enabling the network", async () => {

@@ -1208,6 +1208,19 @@
     "dismiss": "OK"
   },
   "print": {
+    "batch": {
+      "title": "Print brackets",
+      "allDisciplines": "All disciplines",
+      "mat": "Mat {{mat}}",
+      "noMatches": "No brackets match these filters.",
+      "empty": "No brackets are ready. Draw the brackets first.",
+      "copies": "Number of complete sets",
+      "copiesHint": "Select a printer and leave Copies set to 1 in the print dialog. The document already includes all sets.",
+      "submit": "Open print dialog",
+      "preparing": "Preparing brackets…",
+      "failed": "Could not prepare the brackets. Try again.",
+      "selectionChanged": "The available brackets have changed. Close this dialog, refresh the category list and select the brackets again."
+    },
     "sideRed": "R",
     "sideBlue": "B",
     "printedAt": "Printed at {{time}}",

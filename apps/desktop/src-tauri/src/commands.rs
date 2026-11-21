@@ -65,6 +65,7 @@ pub const COMMANDS: &[&str] = &[
     "import_mapped_secretary_workbook",
     "secretary_export_xlsx",
     "secretary_export_bracket_png",
+    "secretary_print_brackets",
     "secretary_export_vk_coach",
     "secretary_export_protocol",
     "secretary_registered_workbooks",
@@ -1176,6 +1177,18 @@ pub fn secretary_export_bracket_png(
         return Ok(None);
     };
     crate::secretary_bracket_png::export(&source, &folder).map(Some)
+}
+
+#[tauri::command(async)]
+pub fn secretary_print_brackets(
+    state: tauri::State<AppState>,
+    division_ids: Vec<String>,
+) -> Result<Vec<secretary::PrintableBracket>, String> {
+    let lang = match state.current().language {
+        Language::Ru => Lang::Ru,
+        Language::En => Lang::En,
+    };
+    secretary::print_brackets(&state.secretary_path()?, division_ids, lang)
 }
 
 #[tauri::command(async)]

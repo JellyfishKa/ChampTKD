@@ -1667,6 +1667,11 @@ fn scored_state(list: &ScoredList, discipline: Discipline) -> DivisionState {
     }
 }
 
+/// A saved bracket laid out for printing, without highlighting the operator's current selection.
+pub fn printable_bracket(bracket: &Bracket, roster: &Roster) -> BracketView {
+    bracket_view(bracket, roster, None, None)
+}
+
 fn bracket_view(
     b: &Bracket,
     roster: &Roster,

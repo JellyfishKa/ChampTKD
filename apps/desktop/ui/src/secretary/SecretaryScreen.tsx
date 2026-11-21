@@ -39,6 +39,7 @@ import { Mandate } from "./Mandate";
 import { GroupEditor } from "./GroupEditor";
 import { BracketEditor } from "./BracketEditor";
 import BoutFormats from "./BoutFormats";
+import { BracketPrintDialog } from "./BracketPrintDialog";
 import { SavedEntryEditor } from "./SavedEntryEditor";
 import { RegisteredForms } from "./RegisteredForms";
 import { ApplicantEditor } from "./ApplicantEditor";
@@ -103,6 +104,7 @@ export default function SecretaryScreen({ onOpened }: { onOpened: () => void }) 
   const [editDrawId, setEditDrawId] = useState<string | null>(null);
   const [notice, setNotice] = useState("");
   const [showBoutFormats, setShowBoutFormats] = useState(false);
+  const [showBracketPrint, setShowBracketPrint] = useState(false);
   const [busy, setBusy] = useState(false);
   const [initialLoading, setInitialLoading] = useState(true);
   const [initialLoadFailed, setInitialLoadFailed] = useState(false);
@@ -390,6 +392,8 @@ export default function SecretaryScreen({ onOpened }: { onOpened: () => void }) 
           setError(null);
           setShowBoutFormats(true);
         }}>{t("secretary.boutFormats.title")}</button>}
+        {saved && <button type="button" className="secretary-button" disabled={busy || unsaved}
+          onClick={() => setShowBracketPrint(true)}>{t("print.batch.title")}</button>}
         {saved && <button type="button" className="secretary-button" disabled={busy} onClick={() => setPrivateExport("tournament")}>
           {t("secretary.backup")}
         </button>}
@@ -709,6 +713,7 @@ export default function SecretaryScreen({ onOpened }: { onOpened: () => void }) 
         </section>
         )}
       </div>
+      {saved && showBracketPrint && <BracketPrintDialog divisions={sortedDivisions} onClose={() => setShowBracketPrint(false)} />}
       {saved && showBoutFormats && <Dialog title={t("secretary.boutFormats.title")} wide
         onClose={() => { if (!busy) setShowBoutFormats(false); }}
         actions={[{ label: t("operator.details.close"), disabled: busy, onClick: () => setShowBoutFormats(false) }]}>

@@ -33,6 +33,7 @@
     "allow-import-mapped-secretary-workbook",
     "allow-secretary-export-xlsx",
     "allow-secretary-export-bracket-png",
+    "allow-secretary-print-brackets",
     "allow-secretary-export-vk-coach",
     "allow-secretary-export-protocol",
     "allow-secretary-registered-workbooks",

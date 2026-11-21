@@ -338,6 +338,8 @@ pub struct SecretaryDivision {
     pub discipline: SecretaryDiscipline,
     #[serde(default)]
     pub matches: Vec<SecretaryMatch>,
+    #[serde(default)]
+    pub has_bracket: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_swap: Option<SecretaryLastSwap>,
     #[serde(default)]
@@ -695,6 +697,7 @@ pub(crate) fn load_live_brackets(path: &Path) -> Result<SecretaryDocument, Strin
             continue;
         };
         displayed.bout_format = SecretaryBoutFormat::of(&entry.division);
+        displayed.has_bracket = entry.bracket.is_some();
         let Some(bracket) = entry.bracket else {
             continue;
         };
@@ -709,6 +712,58 @@ pub(crate) fn load_live_brackets(path: &Path) -> Result<SecretaryDocument, Strin
         }
     }
     Ok(document)
+}
+
+#[derive(Debug, Serialize)]
+pub struct PrintableBracket {
+    id: String,
+    title: String,
+    bracket: champ_mat::views::BracketView,
+}
+
+/// Reads the selected brackets and their rosters from one snapshot of the saved tournament.
+pub(crate) fn print_brackets(
+    path: &Path,
+    ids: Vec<String>,
+    lang: champ_mat::Lang,
+) -> Result<Vec<PrintableBracket>, String> {
+    const INVALID_SELECTION: &str = "print.bracket.selectionChanged";
+    if ids.is_empty() {
+        return Err(INVALID_SELECTION.into());
+    }
+    let snapshot = Store::open_read_only(path)
+        .and_then(|store| store.load_results_snapshot())
+        .map_err(report_failure)?;
+    let mut available: BTreeMap<_, _> = snapshot
+        .divisions
+        .iter()
+        .filter_map(|data| {
+            data.bracket.as_ref().map(|bracket| {
+                (
+                    crate::secretary_groups::key(&data.division),
+                    (&data.division, bracket),
+                )
+            })
+        })
+        .collect();
+    ids.into_iter()
+        .map(|id| {
+            let (division, bracket) = available
+                .remove(&id)
+                .ok_or_else(|| INVALID_SELECTION.to_owned())?;
+            let roster = champ_mat::Roster::build(
+                division,
+                &snapshot.entries,
+                &snapshot.teams,
+                &snapshot.delegations,
+            );
+            Ok(PrintableBracket {
+                id,
+                title: champ_mat::category_label(division, lang),
+                bracket: champ_mat::views::printable_bracket(bracket, &roster),
+            })
+        })
+        .collect()
 }
 
 /// The current drawn category, for the secretary and the local mat's bracket editor.
@@ -819,7 +874,24 @@ fn read_document(connection: &rusqlite::Connection) -> Result<SecretaryDocument,
             |row| row.get(0),
         )
         .map_err(report_failure)?;
-    let (input, preview) = serde_json::from_str(&json).map_err(report_failure)?;
+    let (input, mut preview): (SecretaryInput, SecretaryPreview) =
+        serde_json::from_str(&json).map_err(report_failure)?;
+    // Older secretary documents have no hasBracket field. The saved bracket itself decides
+    // whether an available category can be printed, even when it contains no bout.
+    let mut statement = connection
+        .prepare(
+            "SELECT COALESCE(CAST(d.source_category_id AS TEXT), 'manual-' || d.id)
+             FROM division d JOIN bracket b ON b.division_id = d.id",
+        )
+        .map_err(report_failure)?;
+    let bracket_groups = statement
+        .query_map([], |row| row.get::<_, String>(0))
+        .map_err(report_failure)?
+        .collect::<Result<BTreeSet<_>, _>>()
+        .map_err(report_failure)?;
+    for division in &mut preview.divisions {
+        division.has_bracket = bracket_groups.contains(&division.id);
+    }
     Ok(SecretaryDocument { input, preview })
 }
 
@@ -1685,6 +1757,7 @@ fn draft(mut input: SecretaryInput) -> Result<Draft, String> {
                 order: division.seq,
                 discipline: SecretaryDiscipline::Scored,
                 matches: vec![],
+                has_bracket: false,
                 last_swap: None,
                 reporting: division.reporting == Reporting::Reporting,
                 black_belt,
@@ -1781,6 +1854,7 @@ fn draft(mut input: SecretaryInput) -> Result<Draft, String> {
                 SecretaryDiscipline::Sparring
             },
             matches,
+            has_bracket: bracket.is_some(),
             last_swap: None,
             reporting: division.reporting == Reporting::Reporting,
             black_belt,
@@ -2922,6 +2996,90 @@ mod tests {
     fn input(signups: &str) -> SecretaryInput {
         serde_json::from_value(serde_json::json!({ "name":"Учебный кубок", "signups":signups }))
             .unwrap()
+    }
+
+    #[test]
+    fn print_brackets_reads_selected_live_brackets_in_order_without_writes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("print.champ");
+        let rows = SIGNUPS.rsplit_once('\n').unwrap().0;
+        let preview = prepare(&path, input(rows)).unwrap();
+        assert_eq!(preview.divisions.len(), 2);
+        assert!(preview
+            .divisions
+            .iter()
+            .all(|division| division.has_bracket));
+        let first = &preview.divisions[0];
+        let second = &preview.divisions[1];
+        let legacy = rusqlite::Connection::open(&path).unwrap();
+        let payload: String = legacy
+            .query_row("SELECT json FROM secretary_document", [], |row| row.get(0))
+            .unwrap();
+        let mut payload: serde_json::Value = serde_json::from_str(&payload).unwrap();
+        for category in payload[1]["divisions"].as_array_mut().unwrap() {
+            category.as_object_mut().unwrap().remove("hasBracket");
+        }
+        legacy
+            .execute(
+                "UPDATE secretary_document SET json = ?1",
+                [payload.to_string()],
+            )
+            .unwrap();
+        drop(legacy);
+        assert!(load(&path)
+            .unwrap()
+            .preview
+            .divisions
+            .iter()
+            .all(|division| division.has_bracket));
+        let mut store = Store::open(&path).unwrap();
+        let (division, bracket, _) = store
+            .load_division(store.list_divisions().unwrap()[0])
+            .unwrap();
+        assert_eq!(crate::secretary_groups::key(&division), first.id);
+        let key = bracket.unwrap().pending_bouts()[0];
+        store
+            .record_attempt(
+                division.id,
+                key,
+                champ_core::Attempt {
+                    seq: 1,
+                    scores: champ_core::AttemptScores::None,
+                    outcome: champ_core::AttemptOutcome::Winner {
+                        side: champ_core::Side::Red,
+                        method: champ_core::WinMethod::ManualEntry,
+                    },
+                    duration_seconds: None,
+                },
+            )
+            .unwrap();
+        drop(store);
+        let before = fs::read(&path).unwrap();
+        let lang = champ_mat::Lang::Ru;
+        let printed =
+            print_brackets(&path, vec![second.id.clone(), first.id.clone()], lang).unwrap();
+        assert_eq!((&printed[0].id, &printed[1].id), (&second.id, &first.id));
+        assert!(printed[0].bracket.rounds.is_empty());
+        let played = &printed[1].bracket.rounds[0][0];
+        assert_eq!(played.winner, Some(champ_bout::Side::Red));
+        assert!(!played.red.as_ref().unwrap().club.is_empty());
+        assert_eq!(
+            print_brackets(&path, vec![first.id.clone()], lang)
+                .unwrap()
+                .len(),
+            1
+        );
+        for ids in [
+            vec![],
+            vec![first.id.clone(), "missing".into()],
+            vec![first.id.clone(), first.id.clone()],
+        ] {
+            assert_eq!(
+                print_brackets(&path, ids, lang).unwrap_err(),
+                "print.bracket.selectionChanged"
+            );
+        }
+        assert_eq!(fs::read(&path).unwrap(), before);
     }
 
     #[test]

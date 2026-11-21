@@ -3,6 +3,7 @@ import { listen } from "@tauri-apps/api/event";
 import type { BoardPresentation, EquipmentStatus } from "./equipment/equipment";
 import type {
   BoutKey,
+  BracketView,
   CallSheetView,
   DivisionId,
   JudgeId,
@@ -213,6 +214,16 @@ export function exportSecretaryBracketPng(): Promise<number | null> {
   return invoke<number | null>("secretary_export_bracket_png");
 }
 
+export interface SecretaryPrintBracket {
+  id: string;
+  title: string;
+  bracket: BracketView;
+}
+
+export function loadSecretaryPrintBrackets(divisionIds: string[]): Promise<SecretaryPrintBracket[]> {
+  return invoke("secretary_print_brackets", { divisionIds });
+}
+
 export function exportSecretaryProtocol(finalResults: boolean, confirmed: boolean): Promise<boolean> {
   return invoke<boolean>("secretary_export_protocol", { finalResults, confirmed });
 }
@@ -266,6 +277,7 @@ export function saveSecretaryBoutFormats(formats: Record<string, SecretaryBoutFo
 
 export interface SecretaryDivision {
   boutFormat?: SecretaryBoutFormat;
+  hasBracket?: boolean;
   compatibleGroupIds?: string[];
   code?: string | null;
   entrants?: { id: number; participant: SecretaryParticipant; name: string }[];
