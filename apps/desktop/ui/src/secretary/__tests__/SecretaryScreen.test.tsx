@@ -173,16 +173,71 @@ test("secretary saves sparring timing and Tul counts by category from the bout s
   const button = await screen.findByRole("button", { name: "Bout settings" });
   fireEvent.click(button);
   let settings = within(screen.getByRole("dialog", { name: "Bout settings" }));
+  expect(settings.getByRole("button", { name: "Save settings" })).toBeDisabled();
+  fireEvent.click(settings.getByRole("checkbox", { name: /Junior boys/ }));
   fireEvent.change(settings.getByLabelText("Tuls per meeting"), { target: { value: "2" } });
   await act(async () => fireEvent.click(settings.getByRole("button", { name: "Save settings" })));
   expect(api.saveSecretaryBoutFormats).toHaveBeenLastCalledWith({ "1": { kind: "tul", tuls: 2 } });
   fireEvent.click(button);
   settings = within(screen.getByRole("dialog", { name: "Bout settings" }));
   fireEvent.change(settings.getByLabelText("Discipline"), { target: { value: "sparring" } });
+  fireEvent.click(settings.getByRole("checkbox", { name: /Junior girls/ }));
   fireEvent.change(settings.getByLabelText("Number of rounds"), { target: { value: "1" } });
   fireEvent.change(settings.getByLabelText("Round duration, seconds"), { target: { value: "90" } });
   await act(async () => fireEvent.click(settings.getByRole("button", { name: "Save settings" })));
   expect(api.saveSecretaryBoutFormats).toHaveBeenLastCalledWith({ "2": { kind: "sparring", rounds: 1, roundSeconds: 90 } });
+});
+
+test.each([
+  ["tul", { kind: "tul", tuls: 1 }, { kind: "tul", tuls: 2 }],
+  ["sparring", { kind: "sparring", rounds: 2, roundSeconds: 120 }, { kind: "sparring", rounds: 1, roundSeconds: 90 }],
+] as const)("applies %s settings only to checked categories on the selected mat", async (discipline, existing, updated) => {
+  const divisions = [
+    { id: "1", code: "10201", name: "First category", mat: 2 },
+    { id: "2", code: "10202", name: "Second category", mat: 2 },
+    { id: "3", code: "10203", name: "Third category", mat: 2 },
+    { id: "4", code: "10101", name: "Other mat category", mat: 1 },
+  ].map((division) => ({ ...division, athleteCount: 4, boutCount: 3, boutFormat: existing }));
+  const workspace = { input: { name: "Saved", signups: "" }, preview: { ...summary, divisions } };
+  vi.mocked(api.loadSecretaryTournament).mockResolvedValue(workspace);
+  vi.mocked(api.saveSecretaryBoutFormats).mockResolvedValue(workspace);
+  render(<SecretaryScreen onOpened={vi.fn()} />);
+  fireEvent.click(await screen.findByRole("button", { name: "Bout settings" }));
+
+  const settings = within(screen.getByRole("dialog", { name: "Bout settings" }));
+  const disciplineField = settings.getByLabelText("Discipline");
+  const mat = settings.getByLabelText("Mat");
+  const save = settings.getByRole("button", { name: "Save settings" });
+  fireEvent.change(disciplineField, { target: { value: discipline } });
+  fireEvent.click(settings.getByRole("checkbox", { name: /10101/ }));
+  expect(save).toBeEnabled();
+  fireEvent.change(disciplineField, { target: { value: discipline === "tul" ? "sparring" : "tul" } });
+  fireEvent.change(disciplineField, { target: { value: discipline } });
+  expect(settings.getByRole("checkbox", { name: /10101/ })).not.toBeChecked();
+  fireEvent.click(settings.getByRole("checkbox", { name: /10101/ }));
+  fireEvent.change(mat, { target: { value: "2" } });
+  expect(settings.queryByRole("checkbox", { name: /10101/ })).not.toBeInTheDocument();
+  expect(save).toBeDisabled();
+
+  fireEvent.click(settings.getByRole("button", { name: "Select all shown" }));
+  for (const code of ["10201", "10202", "10203"]) {
+    expect(settings.getByRole("checkbox", { name: new RegExp(code) })).toBeChecked();
+  }
+  fireEvent.click(settings.getByRole("button", { name: "Clear selection" }));
+  expect(save).toBeDisabled();
+  fireEvent.click(settings.getByRole("checkbox", { name: /10201/ }));
+  fireEvent.click(settings.getByRole("checkbox", { name: /10203/ }));
+  expect(settings.getByRole("checkbox", { name: /10202/ })).not.toBeChecked();
+
+  if (updated.kind === "tul") {
+    fireEvent.change(settings.getByLabelText("Tuls per meeting"), { target: { value: String(updated.tuls) } });
+  } else {
+    fireEvent.change(settings.getByLabelText("Number of rounds"), { target: { value: String(updated.rounds) } });
+    fireEvent.change(settings.getByLabelText("Round duration, seconds"), { target: { value: String(updated.roundSeconds) } });
+  }
+  expect(api.saveSecretaryBoutFormats).not.toHaveBeenCalled();
+  await act(async () => fireEvent.click(save));
+  expect(api.saveSecretaryBoutFormats).toHaveBeenCalledExactlyOnceWith({ "1": updated, "3": updated });
 });
 
 test("exports all brackets and offers separate general and final protocols", async () => {
