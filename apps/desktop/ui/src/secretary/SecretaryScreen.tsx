@@ -116,9 +116,9 @@ export default function SecretaryScreen({ onOpened }: { onOpened: () => void }) 
   const tournamentName = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
-    if (!lanHost || !saved || unsaved || busy || tab !== "groups") return;
+    if (!saved || unsaved || busy || (tab !== "plan" && !(lanHost && tab === "groups"))) return;
     let active = true;
-    let timer: ReturnType<typeof setTimeout>;
+    let timer: ReturnType<typeof setTimeout> | undefined;
     async function refresh() {
       try {
         const workspace = await loadSecretaryTournament();
@@ -126,10 +126,11 @@ export default function SecretaryScreen({ onOpened }: { onOpened: () => void }) 
       } catch {
         // Keep the last valid bracket and retry on the next poll.
       } finally {
-        if (active) timer = setTimeout(() => void refresh(), 2_000);
+        if (active && lanHost) timer = setTimeout(() => void refresh(), 2_000);
       }
     }
-    timer = setTimeout(() => void refresh(), 2_000);
+    if (tab === "plan") void refresh();
+    else timer = setTimeout(() => void refresh(), 2_000);
     return () => {
       active = false;
       clearTimeout(timer);

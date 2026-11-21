@@ -238,6 +238,7 @@ export interface SecretaryDayPlan {
   breakMinutes: number;
   minutesPerBout: number;
   minutesPerTul: number;
+  tulOverheadSeconds?: number;
   openingMinutes: number;
 }
 
@@ -277,6 +278,7 @@ export function saveSecretaryBoutFormats(formats: Record<string, SecretaryBoutFo
 
 export interface SecretaryDivision {
   boutFormat?: SecretaryBoutFormat;
+  tulTiming?: { meetings: { tuls: 1 | 2; programs: string[][] }[] };
   hasBracket?: boolean;
   compatibleGroupIds?: string[];
   code?: string | null;

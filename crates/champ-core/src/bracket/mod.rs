@@ -659,6 +659,26 @@ impl Bracket {
             .collect()
     }
 
+    /// The meetings scheduled by the draw, including pairs whose entrants are yet to be decided
+    /// and excluding walkovers into an empty subtree.
+    pub fn scheduled_bouts(&self) -> Vec<BoutKey> {
+        let mut real = self.real_pairs();
+        if self.has_third_place_bout(&real) {
+            real.push(BoutKey::ThirdPlace);
+        }
+        real
+    }
+
+    fn has_third_place_bout(&self, real: &[BoutKey]) -> bool {
+        self.third_place.is_some()
+            && real
+                .iter()
+                .filter(|key| matches!(key, BoutKey::Main { round: 2, .. }))
+                .count()
+                == 2
+            && !self.semifinal_side_withdrawn()
+    }
+
     /// Manual toggle per division, off by default [З]. A played third-place bout cannot be turned
     /// off, decided or not: its record would be lost; nor one with a withdrawn side, whose
     /// withdrawal would be. A festival bracket whose round 2 are part finals has no semifinals to
@@ -720,11 +740,7 @@ impl Bracket {
             |wanted: u8| in_round(wanted).filter(move |&&k| self.bout_part(k) == part);
         let round = match key {
             BoutKey::Main { round, .. } => round,
-            BoutKey::ThirdPlace
-                if self.third_place.is_some()
-                    && in_round(2).count() == 2
-                    && !self.semifinal_side_withdrawn() =>
-            {
+            BoutKey::ThirdPlace if self.has_third_place_bout(&real) => {
                 return Ok(BoutPosition {
                     stage: RoundStage::ThirdPlace,
                     index: 1,

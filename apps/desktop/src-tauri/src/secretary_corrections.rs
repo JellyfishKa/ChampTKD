@@ -175,6 +175,8 @@ pub fn correct_entry(
             continue;
         };
         displayed.entrants = group_entrants(stored, &names);
+        displayed.tul_timing =
+            super::tul_timing::project(stored, bracket.as_ref(), &entries, &teams);
         displayed.late_entries = late_entries(stored, &all, &eligibility, &document.input, &names);
         if let Some(bracket) = bracket {
             displayed.matches = match_lines(stored, bracket, &names);

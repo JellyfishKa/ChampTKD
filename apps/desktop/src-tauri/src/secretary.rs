@@ -6,6 +6,9 @@ use custom_categories::custom_scheme;
 #[path = "secretary_legacy_groups.rs"]
 mod legacy_groups;
 pub use legacy_groups::LegacyGroup;
+#[path = "secretary_tul_timing.rs"]
+mod tul_timing;
+pub use tul_timing::TulTiming;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, OpenOptions};
@@ -139,6 +142,8 @@ pub struct DayPlan {
     break_minutes: u16,
     minutes_per_bout: u16,
     minutes_per_tul: u16,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    tul_overhead_seconds: Option<u16>,
     #[serde(default)]
     opening_minutes: u16,
 }
@@ -350,6 +355,8 @@ pub struct SecretaryDivision {
     pub performance_count: usize,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bout_format: Option<SecretaryBoutFormat>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tul_timing: Option<TulTiming>,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -697,6 +704,12 @@ pub(crate) fn load_live_brackets(path: &Path) -> Result<SecretaryDocument, Strin
             continue;
         };
         displayed.bout_format = SecretaryBoutFormat::of(&entry.division);
+        displayed.tul_timing = tul_timing::project(
+            &entry.division,
+            entry.bracket.as_ref(),
+            &snapshot.entries,
+            &snapshot.teams,
+        );
         displayed.has_bracket = entry.bracket.is_some();
         let Some(bracket) = entry.bracket else {
             continue;
@@ -1763,6 +1776,7 @@ fn draft(mut input: SecretaryInput) -> Result<Draft, String> {
                 black_belt,
                 performance_count: ids.len(),
                 bout_format: None,
+                tul_timing: None,
             });
             drawn.push((division, None, list));
             continue;
@@ -1860,6 +1874,7 @@ fn draft(mut input: SecretaryInput) -> Result<Draft, String> {
             black_belt,
             performance_count: 0,
             bout_format: SecretaryBoutFormat::of(&division),
+            tul_timing: tul_timing::project(&division, bracket.as_ref(), &entries, &teams),
         });
         drawn.push((division, bracket, None));
     }
@@ -2007,6 +2022,9 @@ fn validate_plan(input: &SecretaryInput) -> Result<(), String> {
         if duration.is_none_or(|duration| duration == 0)
             || plan.minutes_per_bout == 0
             || plan.minutes_per_tul == 0
+            || plan
+                .tul_overhead_seconds
+                .is_some_and(|seconds| seconds > 3600)
         {
             return Err("secretary.errors.invalidPlan".into());
         }
@@ -2999,6 +3017,97 @@ mod tests {
     }
 
     #[test]
+    fn tul_timing_uses_real_meetings_confirmation_and_round_overrides() {
+        let mut data = input("");
+        data.signup_rows = (1..=3)
+            .map(|i| SignupRow {
+                row_no: i,
+                full_name: format!("Участник Номер{i}"),
+                birth_date: "01.01.2010".into(),
+                sex: "М".into(),
+                tech_qual: "II гып".into(),
+                tul_qual: "VIII гып".into(),
+                disciplines: "туль".into(),
+                ..SignupRow::default()
+            })
+            .collect();
+        data.legacy_groups = Some(vec![LegacyGroup {
+            id: 42,
+            name: "Подробная подпись из старой базы".into(),
+            discipline: Discipline::Tul,
+            mat: 1,
+            code: Some("10101".into()),
+            order: 1,
+            athletes: vec![1, 2, 3],
+            sex: None,
+            age: None,
+            qualification: None,
+            weight_grams: None,
+            reporting: None,
+            strikes: None,
+        }]);
+        let undrawn = draft(data.clone()).unwrap();
+        let draft_meetings = &undrawn.preview.divisions[0]
+            .tul_timing
+            .as_ref()
+            .unwrap()
+            .meetings;
+        assert_eq!(draft_meetings.len(), 2);
+        assert_eq!(
+            draft_meetings[0].programs,
+            vec![vec![champ_core::TulName("Чон-Джи".into())]]
+        );
+
+        data.legacy_draw = true;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("timing.champ");
+        let preview = prepare(&path, data).unwrap();
+        let drawn_meetings = &preview.divisions[0].tul_timing.as_ref().unwrap().meetings;
+        assert_eq!(drawn_meetings.len(), 2, "one semifinal and the final");
+        let mut store = Store::open(&path).unwrap();
+        let (division, bracket, _) = store
+            .load_division(store.list_divisions().unwrap()[0])
+            .unwrap();
+        let mut bracket = bracket.unwrap();
+        let semifinal = bracket.pending_bouts()[0];
+        bracket
+            .plan_tul(
+                semifinal,
+                champ_core::PlannedTul {
+                    pass_no: 1,
+                    tul: champ_core::TulName("Доб-профиль".into()),
+                    selection: champ_core::TulSelection::Assigned,
+                },
+            )
+            .unwrap();
+        bracket
+            .change_tul_count(
+                champ_core::TulCountScope::Round(1),
+                champ_core::TulsPerMeeting::Two,
+                champ_core::Timestamp {
+                    date: DEMO_DATE,
+                    time: champ_core::TimeOfDay::new(10, 0).unwrap(),
+                },
+                "Секретарь".into(),
+                String::new(),
+            )
+            .unwrap();
+        store
+            .save_division(&division, Some(&bracket), None)
+            .unwrap();
+        let document = load_live_brackets(&path).unwrap();
+        let timing = document.preview.divisions[0].tul_timing.as_ref().unwrap();
+        assert_eq!(timing.meetings.len(), 2);
+        assert_eq!(timing.meetings[0].tuls, 1);
+        assert_eq!(timing.meetings[0].programs[0][0].0, "Доб-профиль");
+        assert_eq!(timing.meetings[1].tuls, 2);
+        assert_eq!(
+            timing.meetings[1].programs,
+            vec![vec![champ_core::TulName("Чон-Джи".into())]; 2]
+        );
+    }
+
+    #[test]
     fn print_brackets_reads_selected_live_brackets_in_order_without_writes() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("print.champ");
@@ -3496,6 +3605,7 @@ mod tests {
                     break_minutes: 45,
                     minutes_per_bout: 5,
                     minutes_per_tul: 4,
+                    tul_overhead_seconds: None,
                 }),
             },
         )
@@ -3966,6 +4076,7 @@ fn edit_bracket_with_signup(
             .find(|(d, _, _)| crate::secretary_groups::key(d) == displayed.id)
             .ok_or(FAILED)?;
         displayed.late_entries = late_entries(current, &all, &eligibility, &document.input, &names);
+        displayed.tul_timing = tul_timing::project(current, bracket.as_ref(), &entries, &teams);
         if let Some(bracket) = bracket {
             displayed.matches = match_lines(current, bracket, &names);
             displayed.last_swap =

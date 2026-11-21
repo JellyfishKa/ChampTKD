@@ -1,13 +1,19 @@
 import { useTranslation } from "react-i18next";
 import type { SecretaryDayPlan, SecretaryInput, SecretarySummary } from "../api";
+import { defaultTulOverheadSeconds, estimateDivisionTime, tulTimings, tulTimeVariation, type TimeEstimate } from "./tulTiming";
 
 export const defaultDayPlan: SecretaryDayPlan = {
   start: "10:00", end: "17:00", minutesPerBout: 5, minutesPerTul: 4, openingMinutes: 0, breakMinutes: 30,
+  tulOverheadSeconds: defaultTulOverheadSeconds,
 };
 
 function minutesOf(time: string): number {
   const [hours, minutes] = time.split(":").map(Number);
   return 60 * hours + minutes;
+}
+
+function clockAt(minutes: number): string {
+  return `${String(Math.floor(minutes / 60)).padStart(2, "0")}:${String(minutes % 60).padStart(2, "0")}`;
 }
 
 export function DayEstimate({ divisions, assignments, codes, plan, onChange, busy }: {
@@ -19,22 +25,28 @@ export function DayEstimate({ divisions, assignments, codes, plan, onChange, bus
   busy: boolean;
 }) {
   const { t } = useTranslation();
-  const byDayMat = new Map<string, { day: number; mat: number; minutes: number }>();
+  const byDayMat = new Map<string, { day: number; mat: number } & TimeEstimate>();
   for (const division of divisions) {
     const mat = assignments?.[division.id] ?? division.mat;
     const code = codes?.[division.id] ?? division.code ?? "";
     const day = /^[1-9]\d{4}$/.test(code) ? Number(code[0]) : 1;
-    const duration = division.discipline === "tul" ? plan.minutesPerTul : plan.minutesPerBout;
-    const count = division.discipline === "scored" ? division.performanceCount ?? 0 : division.boutCount;
+    const estimate = estimateDivisionTime(division, plan);
     const key = `${day}:${mat}`;
-    byDayMat.set(key, { day, mat, minutes: (byDayMat.get(key)?.minutes ?? 0) + count * duration });
+    const previous = byDayMat.get(key);
+    byDayMat.set(key, { day, mat, seconds: (previous?.seconds ?? 0) + estimate.seconds,
+      variation: (previous?.variation ?? 0) + estimate.variation });
   }
   const mats = [...byDayMat.values()].sort((a, b) => a.day - b.day || a.mat - b.mat);
   const multipleDays = mats.some((row) => row.day !== 1);
-  const busiest = mats.reduce((max, row) => row.minutes > max.minutes ? row : max, mats[0] ?? { day: 1, mat: 1, minutes: 0 });
-  const available = minutesOf(plan.end) - minutesOf(plan.start) - plan.breakMinutes - plan.openingMinutes;
-  const required = busiest.minutes;
-  const valid = plan.minutesPerBout > 0 && plan.minutesPerTul > 0 && available >= 0;
+  const busiest = mats.reduce((max, row) => row.seconds > max.seconds ? row : max,
+    mats[0] ?? { day: 1, mat: 1, seconds: 0, variation: 0 });
+  const workStart = minutesOf(plan.start) + plan.breakMinutes + plan.openingMinutes;
+  const available = minutesOf(plan.end) - workStart;
+  const required = Math.ceil(busiest.seconds / 60);
+  const risk = mats.some(({ seconds, variation }) => seconds + variation > available * 60);
+  const overhead = plan.tulOverheadSeconds ?? defaultTulOverheadSeconds;
+  const valid = plan.minutesPerBout > 0 && plan.minutesPerTul > 0 && Number.isInteger(overhead)
+    && overhead >= 0 && overhead <= 3600 && available >= 0;
 
   const numberFields = [
     ["opening", "openingMinutes", 0], ["break", "breakMinutes", 0],
@@ -54,20 +66,52 @@ export function DayEstimate({ divisions, assignments, codes, plan, onChange, bus
             })} />
           </label>
         ))}
+        <label>{t("secretary.day.tulOverhead")}
+          <input type="number" min={0} max={3600} step={1} disabled={busy} value={overhead}
+            onChange={(e) => onChange({ ...plan, tulOverheadSeconds: Number(e.target.value) })} />
+        </label>
       </div>
       <div className="secretary-day-result" aria-live="polite">
         {valid ? (
           <>
-            <p><strong>{t(required <= available ? "secretary.day.fits" : "secretary.day.over")}</strong>{" "}
+            <p><strong>{t(required > available ? "secretary.day.over" : risk ? "secretary.day.risk" : "secretary.day.fits")}</strong>{" "}
               {t(multipleDays ? "secretary.day.busiestDay" : "secretary.day.busiest", { day: busiest.day, mat: busiest.mat, required, available })}
             </p>
             {multipleDays && <p>{t("secretary.day.sameHours")}</p>}
-            <ul>{mats.map(({ day, mat, minutes }) => (
-              <li key={`${day}:${mat}`}>{t(multipleDays ? "secretary.day.dayMatTime" : "secretary.day.matTime", { day, mat, minutes })}</li>
+            <ul>{mats.map(({ day, mat, seconds, variation }) => (
+              <li key={`${day}:${mat}`}>
+                {t(multipleDays ? "secretary.day.dayMatTime" : "secretary.day.matTime", { day, mat, minutes: Math.ceil(seconds / 60) })}
+                {variation > 0 && (seconds < 300
+                  ? ` ${t("secretary.day.rangeSeconds", { min: Math.floor(seconds - variation), max: Math.ceil(seconds + variation) })}`
+                  : ` ${t("secretary.day.range", {
+                    min: Math.floor((seconds - variation) / 60), max: Math.ceil((seconds + variation) / 60),
+                  })}`)}
+                {variation > 0 && ` · ${t("secretary.day.finish", {
+                  from: clockAt(workStart + Math.floor((seconds - variation) / 60)),
+                  to: clockAt(workStart + Math.ceil((seconds + variation) / 60)),
+                })}`}
+              </li>
             ))}</ul>
           </>
         ) : <p>{t("secretary.day.invalid")}</p>}
       </div>
+      <details>
+        <summary>{t("secretary.day.tulTiming")}</summary>
+        <p>{t("secretary.day.tulTimingHelp", { percent: tulTimeVariation * 100 })}</p>
+        <table className="secretary-table">
+          <thead><tr>
+            <th scope="col">{t("secretary.boutFormats.tul")}</th>
+            <th scope="col">{t("secretary.day.executionSeconds")}</th>
+            <th scope="col">{t("secretary.day.executionRange")}</th>
+          </tr></thead>
+          <tbody>{tulTimings.map(({ name, seconds }) => (
+            <tr key={name}>
+              <th scope="row">{name}</th><td>{seconds}</td>
+              <td>{Math.floor(seconds - seconds * tulTimeVariation)}–{Math.ceil(seconds + seconds * tulTimeVariation)}</td>
+            </tr>
+          ))}</tbody>
+        </table>
+      </details>
     </section>
   );
 }

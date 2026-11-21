@@ -1,9 +1,66 @@
 import { render, screen } from "@testing-library/react";
+import type { SecretaryDivision } from "../../api";
 import { initI18n } from "../../i18n";
 import { DayEstimate, defaultDayPlan } from "../DayEstimate";
 import { changedRoster } from "../roster";
+import { estimateDivisionTime } from "../tulTiming";
 
 beforeEach(async () => { await initI18n("en"); });
+
+const tulDivision: SecretaryDivision = {
+  id: "3", name: "Tul", discipline: "tul", mat: 1, code: "10101", athleteCount: 2, boutCount: 1,
+};
+
+function tulWith(meetings: NonNullable<SecretaryDivision["tulTiming"]>["meetings"]): SecretaryDivision {
+  return { ...tulDivision, tulTiming: { meetings } };
+}
+
+test("the execution estimate uses each supplied Tul duration in seconds", () => {
+  const durations = [
+    ["чонджи", 27], ["дангун", 33], ["досан", 35], ["вонхе", 40], ["юльгок", 50], ["джунгун", 47],
+    ["тэге", 55], ["хваранг", 45], ["чунгму", 42], ["кванге", 75], ["поун", 45], ["гэбэк", 65],
+    ["ийам", 65], ["джуджан", 80], ["джуче", 85], ["самил", 45], ["юсин", 90], ["чоййонг", 70],
+    ["йонге", 70], ["улдзи", 55], ["мунму", 100], ["сосан", 105], ["сэдзонг", 39], ["тонгил", 95],
+  ] as const;
+  for (const [name, seconds] of durations) {
+    const estimate = estimateDivisionTime(tulWith([{ tuls: 1, programs: [[name]] }]), defaultDayPlan);
+    expect(estimate.seconds, name).toBe(60 + seconds);
+    expect(estimate.variation, name).toBeCloseTo(seconds / 10);
+  }
+});
+
+test("an unchosen pattern averages the pool and two patterns share one meeting overhead", () => {
+  const division = tulWith([{ tuls: 2, programs: [["Чон-Джи", "Дан-Гун"], ["До-Сан"]] }]);
+  const estimate = estimateDivisionTime(division, { ...defaultDayPlan, tulOverheadSeconds: 40 });
+  expect(estimate.seconds).toBe(40 + (27 + 33) / 2 + 35);
+  expect(estimate.variation).toBeCloseTo(6.5);
+});
+
+test("base forms fall back without adding uncertainty to the fixed reserve", () => {
+  const division = tulWith([{ tuls: 2, programs: [["Са Джу Макги"], ["Мун-Му"]] }]);
+  expect(estimateDivisionTime(division, defaultDayPlan)).toEqual({
+    seconds: 240 + 100,
+    variation: 10,
+  });
+  const { tulOverheadSeconds: _overhead, ...legacyPlan } = defaultDayPlan;
+  expect(estimateDivisionTime(tulDivision, legacyPlan)).toEqual({ seconds: 240, variation: 0 });
+  expect(estimateDivisionTime(tulWith([]), legacyPlan)).toEqual({ seconds: 0, variation: 0 });
+});
+
+test("execution uncertainty can overrun an otherwise adequate window", () => {
+  const known = tulWith([{ tuls: 1, programs: [["Чон-Джи"]] }]);
+  const plan = { ...defaultDayPlan, start: "10:00", end: "10:01", breakMinutes: 0, tulOverheadSeconds: 33 };
+  const { rerender } = render(
+    <DayEstimate divisions={[known]} assignments={undefined} plan={plan} busy={false} onChange={vi.fn()} />,
+  );
+  expect(screen.getByText("May run over time.")).toBeInTheDocument();
+  expect(screen.getByText(/range 57–63 sec/)).toBeInTheDocument();
+  rerender(
+    <DayEstimate divisions={[known]} assignments={undefined} plan={{ ...plan, tulOverheadSeconds: 20 }} busy={false} onChange={vi.fn()} />,
+  );
+  expect(screen.queryByText("May run over time.")).not.toBeInTheDocument();
+  expect(screen.queryByText("Runs over time.")).not.toBeInTheDocument();
+});
 
 test("different days on the same mat do not add together against one day's capacity", () => {
   render(<DayEstimate divisions={[

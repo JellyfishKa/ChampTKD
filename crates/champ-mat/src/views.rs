@@ -1129,37 +1129,46 @@ impl ViewData {
     }
 
     fn tul_qualification(&self, d: &Division, id: DivisionEntryId) -> Qualification {
-        let fallback = |range: &champ_core::QualRange| range.from.or(range.to);
-        let athlete = |e: &AthleteEntry| e.qual_for(champ_core::Discipline::Tul);
-        let known = d
-            .entrants
-            .iter()
-            .find(|e| e.id == id)
-            .and_then(|e| match e.participant {
-                Participant::Athlete(id) => {
-                    self.entries.iter().find(|e| e.id == id).and_then(athlete)
-                }
-                Participant::Team(team) => self
-                    .team_members(d, id)
-                    .filter_map(athlete)
-                    .min()
-                    .or_else(|| {
-                        self.teams
-                            .iter()
-                            .find(|t| t.id == team)?
-                            .qual
-                            .as_ref()
-                            .and_then(fallback)
-                    }),
-            });
-        known
-            .or_else(|| d.qual.as_ref().and_then(fallback))
-            .unwrap_or_else(|| Qualification::gup(10).expect("valid base qualification"))
+        entrant_tul_qualification(d, id, &self.entries, &self.teams)
     }
 
     fn roster(&self, d: &Division) -> Roster {
         Roster::build(d, &self.entries, &self.teams, &self.delegations)
     }
+}
+
+/// Qualification used by the operator's tul picker and by the secretary before the draw.
+pub fn entrant_tul_qualification(
+    division: &Division,
+    entrant: DivisionEntryId,
+    entries: &[AthleteEntry],
+    teams: &[Team],
+) -> Qualification {
+    let fallback = |range: &champ_core::QualRange| range.from.or(range.to);
+    let athlete = |id| {
+        entries
+            .iter()
+            .find(|entry| entry.id == id)?
+            .qual_for(Discipline::Tul)
+    };
+    let known = division
+        .entrants
+        .iter()
+        .find(|entry| entry.id == entrant)
+        .and_then(|entry| match entry.participant {
+            Participant::Athlete(id) => athlete(id),
+            Participant::Team(id) => {
+                let team = teams.iter().find(|team| team.id == id)?;
+                team.members
+                    .iter()
+                    .filter_map(|member| athlete(member.entry_id))
+                    .min()
+                    .or_else(|| team.qual.as_ref().and_then(fallback))
+            }
+        });
+    known
+        .or_else(|| division.qual.as_ref().and_then(fallback))
+        .unwrap_or_else(|| Qualification::gup(10).expect("valid base qualification"))
 }
 
 /// The pending bout with the lowest number, as `SelectDivision` picks it.
