@@ -18,7 +18,9 @@ vi.mock("../board/Board", () => ({
 }));
 
 vi.mock("../operator/OperatorScreen", () => ({
-  default: ({ notices }: { notices?: React.ReactNode }) => <div data-testid="operator-screen">{notices}</div>,
+  default: ({ notices, footer }: { notices?: React.ReactNode; footer?: React.ReactNode }) => (
+    <div data-testid="operator-screen">{notices}{footer}</div>
+  ),
 }));
 
 const settings: api.Settings = {
@@ -186,6 +188,17 @@ test("an open tournament shows no start screen", async () => {
   await screen.findByRole("main");
   await act(async () => {});
   expect(screen.queryByRole("button", { name: START })).toBeNull();
+});
+
+test("the home page is reachable from an open mat without closing it", async () => {
+  vi.mocked(api.tournamentOpen).mockResolvedValue({ ...closed, open: true });
+  const user = userEvent.setup();
+  render(<App />);
+  await user.click(await screen.findByRole("link", { name: "Home" }));
+  expect(await screen.findByRole("main")).toHaveAttribute("data-route", "home");
+  await user.click(screen.getByRole("link", { name: "Back to the mat" }));
+  expect(await screen.findByTestId("operator-screen")).toBeInTheDocument();
+  expect(api.startTrainingTournament).not.toHaveBeenCalled();
 });
 
 test("the mat's first view leaves the start screen", async () => {
