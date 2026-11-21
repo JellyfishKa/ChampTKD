@@ -812,6 +812,16 @@ mod tests {
             .unwrap();
         }
         assert_eq!(client.send().unwrap(), 2);
+        let interim = crate::secretary_reports::load(&secretary, champ_mat::Lang::Ru).unwrap();
+        assert!(interim.provisional);
+        assert_eq!(
+            interim.divisions[0].state,
+            champ_core::DivisionState::Running
+        );
+        assert!(interim.divisions[0]
+            .rows
+            .iter()
+            .all(|row| row.place.is_none()));
         mat.handle(
             MatCommand::OpenReround {
                 division,
@@ -845,8 +855,33 @@ mod tests {
         assert_eq!(client.send().unwrap(), 3);
         assert_eq!(client.send().unwrap(), 0);
         let (_, _, list) = secretary_store.load_division(division).unwrap();
-        assert_eq!(list.unwrap().leaderboard()[0].id, red);
+        let list = list.unwrap();
+        assert_eq!(list.leaderboard()[0].id, red);
         assert_eq!(secretary_store.load_outbox().unwrap().len(), 5);
+        let report = crate::secretary_reports::load(&secretary, champ_mat::Lang::Ru).unwrap();
+        assert!(!report.provisional);
+        assert_eq!(
+            report.divisions[0].state,
+            champ_core::DivisionState::Finished
+        );
+        let stats = crate::secretary_statistics::load(&secretary, champ_mat::Lang::Ru).unwrap();
+        assert_eq!(stats.categories[0].discipline, "powerMeter");
+        assert_eq!(stats.categories[0].mat, Some(2));
+        assert_eq!(
+            stats.categories[0]
+                .rows
+                .iter()
+                .filter(|row| row.medal.is_some())
+                .count(),
+            2
+        );
+
+        let backup = dir.path().join("power-backup.champ");
+        crate::commands::copy_tournament(&secretary, &backup).unwrap();
+        let restored = Store::open(&backup).unwrap();
+        let (_, _, restored_list) = restored.load_division(division).unwrap();
+        assert_eq!(restored_list.unwrap(), list);
+        assert_eq!(restored.load_outbox().unwrap().len(), 5);
     }
 
     fn prepare_power_trial(path: &Path) {
