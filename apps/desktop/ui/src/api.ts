@@ -103,7 +103,7 @@ export interface SecretaryInput {
   date?: { year: number; month: number; day: number };
   endDate?: { year: number; month: number; day: number };
   drawMode?: "Spread" | "Legacy";
-  separation?: "None" | "Club" | "Region" | "ClubAndRegion" | "Department" | "District" | "Coach";
+  separation?: "Hierarchy" | "None" | "Club" | "Region" | "ClubAndRegion" | "Department" | "District" | "Coach";
   ageRule?: "ByYear" | "FullYearsOnDate" | "ItfMinusOne";
   tiedThird?: "ShareTwoBronzes" | "Reround";
   pairQuota?: "one" | "two" | "russiancup";

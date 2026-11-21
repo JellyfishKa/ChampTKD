@@ -12,6 +12,7 @@ use crate::{DivisionEntryId, DivisionState, Side};
 
 pub mod draw;
 pub mod festival;
+pub(crate) mod hierarchy;
 pub mod places;
 pub mod result;
 pub mod separation;

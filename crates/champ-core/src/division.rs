@@ -1,12 +1,14 @@
 //! Division: one competition group with its entrants, plus manual merge, split and move operations.
 
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    draw, draw_festival, AgeRange, Bracket, BracketError, CategoryId, Discipline, DivisionEntryId,
-    DivisionId, DrawEntrant, DrawMode, DrawReport, EntryId, Mode, QualRange, Reporting, RoundRules,
-    ScoredFormat, Sex, SlotRef, TeamId, TulCountChange, TulCountScope, TulFormat, TulsPerMeeting,
-    WeightClass,
+    draw, draw_festival, Affiliation, AgeRange, Bracket, BracketError, CategoryId, Discipline,
+    DivisionEntryId, DivisionId, DrawEntrant, DrawMode, DrawReport, EntryId, Mode, QualRange,
+    Reporting, RoundRules, ScoredFormat, Sex, SlotRef, TeamId, TulCountChange, TulCountScope,
+    TulFormat, TulsPerMeeting, WeightClass,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -270,12 +272,42 @@ pub fn draw_division(
     seed: u64,
     previous: Option<&Bracket>,
 ) -> Result<DivisionDraw, BracketError> {
+    draw_division_inner(d, entrants, mode, seed, previous, None)
+}
+
+/// Draws a spread bracket using coach, club and federation/region in that order.
+/// Legacy mode keeps its historical layout and ignores the additional affiliation criteria.
+pub fn draw_division_with_affiliations(
+    d: &Division,
+    entrants: &[DrawEntrant],
+    mode: DrawMode,
+    seed: u64,
+    previous: Option<&Bracket>,
+    affiliations: &BTreeMap<DivisionEntryId, &Affiliation>,
+) -> Result<DivisionDraw, BracketError> {
+    draw_division_inner(d, entrants, mode, seed, previous, Some(affiliations))
+}
+
+fn draw_division_inner(
+    d: &Division,
+    entrants: &[DrawEntrant],
+    mode: DrawMode,
+    seed: u64,
+    previous: Option<&Bracket>,
+    affiliations: Option<&BTreeMap<DivisionEntryId, &Affiliation>>,
+) -> Result<DivisionDraw, BracketError> {
     let festival = d.discipline == Discipline::Tul && d.tul_format == TulFormat::Festival;
-    let (mut bracket, numbers, report) = if festival {
+    let drawn = if festival {
         draw_festival(entrants, seed)?
     } else {
         draw(entrants, mode, seed)?
     };
+    let (mut bracket, numbers, report) =
+        if let Some(affiliations) = affiliations.filter(|_| mode == DrawMode::Spread) {
+            crate::bracket::hierarchy::improve_draw(drawn, entrants, affiliations, seed)?
+        } else {
+            drawn
+        };
     if d.third_place_match {
         match bracket.set_third_place_match(true) {
             Ok(()) | Err(BracketError::NoSemifinals) => {}
@@ -737,6 +769,28 @@ mod tests {
         sparring.tul_format = TulFormat::Festival;
         let sparring = draw_division(&sparring, &entrants, DrawMode::Spread, 3, None).unwrap();
         assert_eq!(sparring.bracket.festival, None);
+    }
+
+    #[test]
+    fn legacy_division_draw_is_unchanged_with_affiliations() {
+        let division = base(1);
+        let entrants = draw_entrants(7);
+        let affinity = Affiliation {
+            coach: "Тренер".into(),
+            ..Affiliation::default()
+        };
+        let affiliations = entrants.iter().map(|entry| (entry.id, &affinity)).collect();
+        let original = draw_division(&division, &entrants, DrawMode::Legacy, 100, None).unwrap();
+        let enhanced = draw_division_with_affiliations(
+            &division,
+            &entrants,
+            DrawMode::Legacy,
+            100,
+            None,
+            &affiliations,
+        )
+        .unwrap();
+        assert_eq!(enhanced, original);
     }
 
     #[test]

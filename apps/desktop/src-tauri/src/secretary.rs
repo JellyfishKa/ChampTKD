@@ -15,11 +15,12 @@ use std::path::Path;
 use crate::secretary_excel::{discipline_named, SignupRow};
 pub use crate::secretary_groups::BracketEdit;
 use champ_core::{
-    assign, draw_division, separation_key, tidy_name, weight_table_templates, Affiliation,
-    AgeGroup, AgeGroupId, AgeRange, AthleteEntry, Bracket, Category, CategoryId, CategoryScheme,
-    Date, Delegation, DelegationId, Discipline, Division, DrawEntrant, EntryId, GroupingInput, Mat,
-    MatId, MatchKey, Mode, Participant, QualRange, Qualification, Reporting, SchemeId,
-    SeparationLevel, Sex, SparringVariant, TournamentSettings, Weight, WeightAgeGroup,
+    assign, draw_division, draw_division_with_affiliations, separation_key, tidy_name,
+    weight_table_templates, Affiliation, AgeGroup, AgeGroupId, AgeRange, AthleteEntry, Bracket,
+    Category, CategoryId, CategoryScheme, Date, Delegation, DelegationId, Discipline, Division,
+    DrawEntrant, EntryId, GroupingInput, Mat, MatId, MatchKey, Mode, Participant, QualRange,
+    Qualification, Reporting, SchemeId, SeparationLevel, Sex, SparringVariant, TournamentSettings,
+    Weight, WeightAgeGroup,
 };
 use champ_store::Store;
 use serde::{Deserialize, Serialize};
@@ -1161,7 +1162,7 @@ fn draft(mut input: SecretaryInput) -> Result<Draft, String> {
         start_date: date,
         end_date: input.end_date.unwrap_or(date),
         scheme_id: scheme.id,
-        separation: input.separation.unwrap_or(SeparationLevel::Club),
+        separation: input.separation.unwrap_or(SeparationLevel::Hierarchy),
         draw_mode: input.draw_mode.unwrap_or(champ_core::DrawMode::Spread),
         age_rule: input.age_rule,
         tied_third: input
@@ -1216,20 +1217,22 @@ fn draft(mut input: SecretaryInput) -> Result<Draft, String> {
         entries: &entries,
         teams: &teams,
     };
-    let keys: BTreeMap<_, _> = entries
+    // Preserve the previous default key for draws using the original layout.
+    let key_level = if settings.draw_mode == champ_core::DrawMode::Legacy
+        && settings.separation == SeparationLevel::Hierarchy
+    {
+        SeparationLevel::Club
+    } else {
+        settings.separation
+    };
+    let affiliations: BTreeMap<_, _> = entries
         .iter()
-        .map(|entry| {
-            (
-                Participant::Athlete(entry.id),
-                separation_key(&entry.affiliation, settings.separation),
-            )
-        })
-        .chain(teams.iter().map(|team| {
-            (
-                Participant::Team(team.id),
-                separation_key(&team.affiliation, settings.separation),
-            )
-        }))
+        .map(|entry| (Participant::Athlete(entry.id), &entry.affiliation))
+        .chain(
+            teams
+                .iter()
+                .map(|team| (Participant::Team(team.id), &team.affiliation)),
+        )
         .collect();
     let names: BTreeMap<_, _> = entries
         .iter()
@@ -1379,7 +1382,9 @@ fn draft(mut input: SecretaryInput) -> Result<Draft, String> {
             .iter()
             .map(|entrant| DrawEntrant {
                 id: entrant.id,
-                key: keys.get(&entrant.participant).cloned().flatten(),
+                key: affiliations
+                    .get(&entrant.participant)
+                    .and_then(|affiliation| separation_key(affiliation, key_level)),
                 seed: None,
             })
             .collect();
@@ -1420,13 +1425,33 @@ fn draft(mut input: SecretaryInput) -> Result<Draft, String> {
             continue;
         }
         let bracket = if draw {
-            let mut drawn = draw_division(
-                &division,
-                &entrants,
-                settings.draw_mode,
-                category.0 as u64,
-                None,
-            )
+            let mut drawn = if settings.separation == SeparationLevel::Hierarchy {
+                let by_entry = division
+                    .entrants
+                    .iter()
+                    .filter_map(|entrant| {
+                        affiliations
+                            .get(&entrant.participant)
+                            .map(|&affiliation| (entrant.id, affiliation))
+                    })
+                    .collect();
+                draw_division_with_affiliations(
+                    &division,
+                    &entrants,
+                    settings.draw_mode,
+                    category.0 as u64,
+                    None,
+                    &by_entry,
+                )
+            } else {
+                draw_division(
+                    &division,
+                    &entrants,
+                    settings.draw_mode,
+                    category.0 as u64,
+                    None,
+                )
+            }
             .map_err(report_failure)?;
             let draw_numbers: BTreeMap<_, _> = drawn.numbers.into_iter().collect();
             for entrant in &mut division.entrants {

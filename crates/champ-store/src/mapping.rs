@@ -94,6 +94,7 @@ text_enum!(TournamentStatus {
 });
 text_enum!(SeparationLevel {
     [SeparationLevel::None] => "none",
+    [SeparationLevel::Hierarchy] => "hierarchy",
     [SeparationLevel::Club] => "club",
     [SeparationLevel::Region] => "region",
     [SeparationLevel::ClubAndRegion] => "club_and_region",

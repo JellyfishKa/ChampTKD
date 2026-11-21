@@ -20,6 +20,8 @@ pub fn separation_key(a: &Affiliation, level: SeparationLevel) -> Option<MatchKe
         SeparationLevel::Department => key(&a.department),
         SeparationLevel::District => key(&a.district),
         SeparationLevel::Coach => key(&a.coach),
+        // The hierarchical draw compares all coach names after the initial spread.
+        SeparationLevel::Hierarchy => a.coach.split(',').find_map(key),
     }
 }
 

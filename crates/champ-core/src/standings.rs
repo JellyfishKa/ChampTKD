@@ -180,6 +180,13 @@ fn label_of(a: &Affiliation, level: SeparationLevel) -> String {
         SeparationLevel::Department => a.department.clone(),
         SeparationLevel::District => a.district.clone(),
         SeparationLevel::Coach => a.coach.clone(),
+        SeparationLevel::Hierarchy => a
+            .coach
+            .split(',')
+            .map(str::trim)
+            .find(|name| !name.is_empty())
+            .unwrap_or_default()
+            .to_owned(),
     }
 }
 

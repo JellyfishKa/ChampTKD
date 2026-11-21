@@ -19,6 +19,7 @@ pub enum TournamentStatus {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum SeparationLevel {
     None,
+    Hierarchy,
     Club,
     Region,
     ClubAndRegion,

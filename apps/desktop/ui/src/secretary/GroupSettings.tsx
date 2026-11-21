@@ -35,9 +35,11 @@ export function GroupSettings({ input, busy, onChange, onDirtyChange }: {
       <label>{t("secretary.groupSettings.drawMode")}<select value={input.drawMode ?? "Spread"} onChange={(e) => change({ drawMode: e.target.value as SecretaryInput["drawMode"] })}>
         {["Spread", "Legacy"].map((value) => <option key={value} value={value}>{t(`secretary.groupSettings.${value}`)}</option>)}
       </select></label>
-      <label>{t("secretary.groupSettings.separation")}<select value={input.separation ?? "Club"} onChange={(e) => change({ separation: e.target.value as SecretaryInput["separation"] })}>
-        {["None", "Club", "Region", "ClubAndRegion", "Department", "District", "Coach"].map((value) => <option key={value} value={value}>{t(`secretary.groupSettings.${value}`)}</option>)}
-      </select></label>
+      <label>{t("secretary.groupSettings.separation")}
+        <select name="separation" value={input.separation ?? "Hierarchy"} onChange={(e) => change({ separation: e.target.value as SecretaryInput["separation"] })}>
+          {["Hierarchy", "None", "Club", "Region", "ClubAndRegion", "Department", "District", "Coach"].map((value) => <option key={value} value={value}>{t(`secretary.groupSettings.${value}`)}</option>)}
+        </select>
+      </label>
       <label>{t("secretary.groupSettings.age")}<select value={input.ageRule ?? "ByYear"} onChange={(e) => change({ ageRule: e.target.value as SecretaryInput["ageRule"] })}>
         {["ByYear", "FullYearsOnDate", "ItfMinusOne"].map((value) => <option key={value} value={value}>{t(`secretary.groupSettings.${value}`)}</option>)}
       </select></label>
