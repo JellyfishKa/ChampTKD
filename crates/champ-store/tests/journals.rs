@@ -361,7 +361,7 @@ fn version_one_file(path: &Path) {
 
 #[test]
 fn version_one_file_upgrades_in_place() {
-    assert_eq!(SCHEMA_VERSION, 4);
+    assert_eq!(SCHEMA_VERSION, 5);
     let (_dir, path) = temp_db();
     version_one_file(&path);
 

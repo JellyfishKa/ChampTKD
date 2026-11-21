@@ -1482,13 +1482,14 @@ pub(crate) fn write_scored(
         return Ok(());
     };
     c.execute(
-        "INSERT INTO scored_list (division_id, strikes, strike_names_json, tied_third)
-         VALUES (?1, ?2, ?3, ?4)",
+        "INSERT INTO scored_list (division_id, strikes, strike_names_json, tied_third, closed)
+         VALUES (?1, ?2, ?3, ?4, ?5)",
         params![
             id.0,
             l.format.strikes,
             to_string(&l.format.strike_names)?,
             l.tied_third.to_text(),
+            l.closed,
         ],
     )?;
     for (pos, entrant) in (0i64..).zip(l.entrants.iter()) {
@@ -1554,18 +1555,20 @@ pub(crate) fn read_scored(
 ) -> Result<Option<ScoredList>, StoreError> {
     let header = c
         .query_row(
-            "SELECT strikes, strike_names_json, tied_third FROM scored_list WHERE division_id = ?1",
+            "SELECT strikes, strike_names_json, tied_third, closed
+             FROM scored_list WHERE division_id = ?1",
             [id.0],
             |row| {
                 Ok((
                     row.get::<_, u8>("strikes")?,
                     row.get::<_, String>("strike_names_json")?,
                     row.get::<_, String>("tied_third")?,
+                    row.get::<_, bool>("closed")?,
                 ))
             },
         )
         .optional()?;
-    let Some((strikes, strike_names, tied_third)) = header else {
+    let Some((strikes, strike_names, tied_third, closed)) = header else {
         return Ok(None);
     };
     let entrants = collect(
@@ -1622,6 +1625,7 @@ pub(crate) fn read_scored(
             strike_names: parse_json(&strike_names, "strike_names_json")?,
         },
         tied_third: TiedThird::from_text(&tied_third).ok_or_else(|| corrupt("tied_third"))?,
+        closed,
         entrants,
         rounds,
         rows,

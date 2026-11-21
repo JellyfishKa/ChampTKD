@@ -196,10 +196,7 @@ fn categories(snapshot: &ResultsSnapshot, mat: u16) -> Vec<(String, Category<'_>
                 .map(|e| (e.id, e.participant))
                 .collect();
             let board = scored.leaderboard();
-            let completed = !board.is_empty()
-                && board.iter().all(|row| row.finished || row.withdrawn)
-                && scored.placings().iter().all(|row| row.place.is_some())
-                && scored.required_rerounds().is_empty();
+            let completed = scored.closed;
             let athletes = board
                 .iter()
                 .filter_map(|row| {
@@ -334,9 +331,25 @@ mod tests {
         strike(&mut mat, starters[0], 2, 9);
         strike(&mut mat, starters[1], 2, 11);
         let snapshot = mat.store().load_results_snapshot().unwrap();
+        let ranked = &categories(&snapshot, 2)[0].1;
+        assert!(!ranked.completed);
+        assert_eq!(ranked.athletes[0].id, starters[1].0.to_string());
+        if let Some(config) = &config {
+            publish(&http, config, &path, &mut sent).unwrap();
+        }
+        mat.handle(
+            MatCommand::SetScoredClosed {
+                division: id,
+                closed: true,
+            },
+            UnixMillis(5),
+        )
+        .unwrap();
+        let snapshot = mat.store().load_results_snapshot().unwrap();
         let final_result = &categories(&snapshot, 2)[0].1;
         assert!(final_result.completed);
         assert!(final_result.revision > tied.revision);
+        assert!(final_result.revision > ranked.revision);
         assert_eq!(final_result.athletes.len(), 2);
         assert_eq!(final_result.athletes[0].id, starters[1].0.to_string());
         assert_eq!(final_result.athletes[0].place, Some(1));

@@ -89,7 +89,7 @@ test("a strike cell sends the entrant, round and strike number", async () => {
     },
   };
   const send = panels({ ...scored, selectedDivision: division });
-  fireEvent.click(screen.getByRole("button", { name: "Competitor, strike 3" }));
+  fireEvent.click(screen.getByRole("button", { name: /Competitor, re-round for place 1, round 2.*Strike 3/i }));
   const dialog = screen.getByRole("dialog");
   fireEvent.change(within(dialog).getByLabelText("Points"), { target: { value: "12" } });
   await act(async () => { fireEvent.click(within(dialog).getByRole("button", { name: "Save points" })); });
@@ -112,4 +112,58 @@ test("a saved hand re-round identifies the chosen limb and target", () => {
   panels({ ...scored, selectedDivision: division });
   expect(screen.getByRole("columnheader", { name: /choice: hand/ })).toBeInTheDocument();
   expect(screen.getByText("Target boards: 4")).toBeInTheDocument();
+});
+
+test("power category shows the current leading places including shared bronze", () => {
+  const ranked = [1, 2, 3, 3, 5].map((rank, index) => ({
+    ...scored.selectedDivision.scored.rows[0], rank, name: "Competitor " + (index + 1), total: 10 - rank,
+  }));
+  panels({
+    ...scored,
+    selectedDivision: { ...scored.selectedDivision, scored: { ...scored.selectedDivision.scored, rows: ranked } },
+  });
+
+  const leaders = within(screen.getByRole("region", { name: "Top three places" }));
+  for (const name of ["Competitor 1", "Competitor 2", "Competitor 3", "Competitor 4"]) {
+    expect(leaders.getByRole("rowheader", { name })).toBeVisible();
+  }
+  expect(leaders.queryByText("Competitor 5")).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Finish category" })).not.toBeInTheDocument();
+});
+
+test("an operator finishes the category and can reopen the saved results", async () => {
+  const send = vi.fn<(command: MatCommand) => Promise<void>>().mockResolvedValue();
+  const view = (state: { canClose?: boolean; closed?: boolean }) => ({
+    ...scored,
+    selectedDivision: { ...scored.selectedDivision, scored: { ...scored.selectedDivision.scored, ...state } },
+  } as OperatorView);
+  const { rerender } = render(<OperatorPanels view={view({ canClose: true })} send={send} />);
+  const division = scored.selectedDivision.id;
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Finish category" })); });
+  expect(send).toHaveBeenLastCalledWith({ SetScoredClosed: { division, closed: true } });
+
+  rerender(<OperatorPanels view={view({ closed: true })} send={send} />);
+  expect(screen.getByText("Category finished")).toBeVisible();
+  expect(screen.getAllByRole("button", { name: /strike 1/i })[0]).toBeDisabled();
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Reopen for editing" })); });
+  expect(send).toHaveBeenLastCalledWith({ SetScoredClosed: { division, closed: false } });
+});
+
+test("single-strike power opens a dedicated re-round straight away", async () => {
+  const original = scored.selectedDivision;
+  const send = panels({
+    ...scored,
+    selectedDivision: {
+      ...original,
+      scored: {
+        ...original.scored,
+        powerMeter: true, rerounds: [3],
+        rounds: [{ ...original.scored.rounds[0], strikeLabels: [{ number: 1, name: null }], entries: [] }],
+      },
+    },
+  });
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: /re-round for place 3/i })); });
+  expect(send).toHaveBeenLastCalledWith({
+    OpenReround: { division: original.id, contested_place: 3, basis: { DrawnStrike: 1 }, target_boards: null },
+  });
 });

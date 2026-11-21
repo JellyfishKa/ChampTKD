@@ -36,7 +36,11 @@ function StrikeEditor({ cell, save }: { cell: StrikeCell; save: (result: StrikeR
   );
 }
 
-function ReroundEditor({ strikes, save }: { strikes: StrikeLabel[]; save: (basis: ReroundBasis, boards: number | null) => void }) {
+function ReroundEditor({ strikes, powerMeter, save }: {
+  strikes: StrikeLabel[];
+  powerMeter?: boolean;
+  save: (basis: ReroundBasis, boards: number | null) => void;
+}) {
   const { t } = useTranslation();
   const [basis, setBasis] = useState("");
   const [boards, setBoards] = useState("");
@@ -53,7 +57,7 @@ function ReroundEditor({ strikes, save }: { strikes: StrikeLabel[]; save: (basis
       }}
     >
       <label>
-        {t("operator.scored.reroundBasis")}
+        {t(powerMeter ? "operator.scored.reroundStrike" : "operator.scored.reroundBasis")}
         <select required value={basis} onChange={(event) => setBasis(event.target.value)}>
           <option value="">{t("operator.events.choose")}</option>
           {strikes.map((strike) => (
@@ -61,14 +65,18 @@ function ReroundEditor({ strikes, save }: { strikes: StrikeLabel[]; save: (basis
               {strike.name || t("operator.scored.strike", { number: strike.number })}
             </option>
           ))}
-          <option value="Hand">{t("operator.scored.hand")}</option>
-          <option value="Foot">{t("operator.scored.foot")}</option>
+          {!powerMeter && <>
+            <option value="Hand">{t("operator.scored.hand")}</option>
+            <option value="Foot">{t("operator.scored.foot")}</option>
+          </>}
         </select>
       </label>
-      <label>
-        {t("operator.scored.target")}
-        <input type="number" min={1} max={255} value={boards} onChange={(event) => setBoards(event.target.value)} />
-      </label>
+      {!powerMeter && (
+        <label>
+          {t("operator.scored.target")}
+          <input type="number" min={1} max={255} value={boards} onChange={(event) => setBoards(event.target.value)} />
+        </label>
+      )}
       <button type="submit" className="op-button op-button-main" disabled={!basis}>{t("operator.scored.startReround")}</button>
     </form>
   );
@@ -78,12 +86,14 @@ function StrikeTable({ round, edit, busy }: { round: ScoredRound; edit: (cell: S
   const { t } = useTranslation();
   const limb = round.basis && "ChairChoice" in round.basis ? round.basis.ChairChoice : null;
   const choice = limb && t(limb === "Hand" ? "operator.scored.hand" : "operator.scored.foot");
+  const place = round.contestedPlace;
+  const strikeName = (label: StrikeLabel) => choice || label.name || t("operator.scored.strike", { number: label.number });
   return (
     <table className="op-event-table op-strikes">
       <caption>
-        {round.contestedPlace === null
+        {place === null
           ? t("operator.scored.main")
-          : t("operator.scored.round", { round: round.roundNo, place: round.contestedPlace })}
+          : t("operator.scored.round", { round: round.roundNo, place })}
         {round.targetBoards != null && <small>{t("operator.scored.boards", { count: round.targetBoards })}</small>}
       </caption>
       <thead>
@@ -91,7 +101,7 @@ function StrikeTable({ round, edit, busy }: { round: ScoredRound; edit: (cell: S
           <th scope="col">{t("operator.scored.entrant")}</th>
           {round.strikeLabels.map((label) => (
             <th key={label.number} scope="col">
-              {choice || label.name || t("operator.scored.strike", { number: label.number })}
+              {strikeName(label)}
             </th>
           ))}
         </tr>
@@ -103,8 +113,10 @@ function StrikeTable({ round, edit, busy }: { round: ScoredRound; edit: (cell: S
             {entry.strikes.map((result, index) => {
               const label = round.strikeLabels[index];
               const strikeNo = index + 1;
-              const title = choice
-                ? t("operator.scored.namedCell", { name: entry.name, strike: choice })
+              const title = place !== null
+                ? t("operator.scored.reroundCell", {
+                    name: entry.name, round: round.roundNo, place, strike: strikeName(label),
+                  })
                 : t("operator.scored.cell", { name: entry.name, number: label.number });
               const text = result === null
                 ? t("operator.events.empty")
@@ -127,6 +139,41 @@ function StrikeTable({ round, edit, busy }: { round: ScoredRound; edit: (cell: S
         ))}
       </tbody>
     </table>
+  );
+}
+
+function TopPlaces({ rows }: { rows: ScoredView["rows"] }) {
+  const { t } = useTranslation();
+  const ranked = rows.filter(({ rank }) => rank !== null && rank <= 3);
+  const sharedBronze = ranked[3]?.rank === 3 && !ranked[3].inReround;
+  const leaders = ranked.slice(0, sharedBronze ? 4 : 3);
+  return (
+    <section className="op-scored-leaders" aria-label={t("operator.scored.topPlaces")}>
+      <h3>{t("operator.scored.topPlaces")}</h3>
+      {leaders.length > 0 ? (
+        <table className="op-event-table">
+          <thead>
+            <tr>
+              <th scope="col">{t("operator.scored.place")}</th>
+              <th scope="col">{t("operator.scored.entrant")}</th>
+              <th scope="col">{t("operator.scored.points")}</th>
+            </tr>
+          </thead>
+          <tbody>
+            {leaders.map((row, index) => (
+              <tr key={index}>
+                <td>{row.rank}</td>
+                <th scope="row">
+                  {row.name}
+                  {row.inReround && <small>{t("operator.scored.reroundPending")}</small>}
+                </th>
+                <td>{row.total}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      ) : <p>{t("operator.scored.noScores")}</p>}
+    </section>
   );
 }
 
@@ -156,25 +203,51 @@ export function ScoredPanel({
     });
   };
   const cancel = [{ label: t("operator.events.close"), onClick: close }];
+  const command = (cmd: MatCommand) => {
+    if (commands.ready()) void commands.run(cmd);
+  };
+  const mainStrikes = scored.rounds[0]?.strikeLabels ?? [];
+  const isPendingReround = (round: ScoredRound) => round.contestedPlace !== null
+    && round.entries.some((entry) => !entry.withdrawn && entry.strikes.includes(null));
+  const rounds = [...scored.rounds].sort((a, b) => Number(isPendingReround(b)) - Number(isPendingReround(a)));
+  const openReround = (contested_place: number) => {
+    if (scored.powerMeter && mainStrikes.length === 1) {
+      command({ OpenReround: { division, contested_place, basis: { DrawnStrike: mainStrikes[0].number }, target_boards: null } });
+    } else {
+      setPlace(contested_place);
+    }
+  };
   return (
-    <section className="op-scored" aria-label={t("operator.scored.title")}>
+    <section className="op-scored" aria-label={t("operator.scored.title")} tabIndex={0}>
+      {scored.powerMeter && <TopPlaces rows={scored.rows} />}
       <div className="op-event-actions">
         <button
           type="button"
           className="op-button op-button-main"
           disabled={commands.busy}
-          onClick={() => { if (commands.ready()) void commands.run({ ShowLeaders: { division } }); }}
+          onClick={() => command({ ShowLeaders: { division } })}
         >
           {t("operator.scored.leaders")}
         </button>
-        {scored.rerounds.map((p) => (
-          <button type="button" className="op-button" key={p} onClick={() => setPlace(p)} disabled={commands.busy}>
+        {scored.powerMeter && scored.closed && <span role="status">{t("operator.scored.closed")}</span>}
+        {scored.powerMeter && (scored.canClose || scored.closed) && (
+          <button
+            type="button"
+            className={scored.closed ? "op-button" : "op-button op-button-main"}
+            disabled={commands.busy}
+            onClick={() => command({ SetScoredClosed: { division, closed: !scored.closed } })}
+          >
+            {t(scored.closed ? "operator.scored.reopen" : "operator.scored.finish")}
+          </button>
+        )}
+        {!scored.closed && scored.rerounds.map((p) => (
+          <button type="button" className="op-button" key={p} onClick={() => openReround(p)} disabled={commands.busy}>
             {t("operator.scored.reround", { place: p })}
           </button>
         ))}
       </div>
-      {scored.rounds.map((round) => (
-        <StrikeTable key={round.roundNo} round={round} edit={setCell} busy={commands.busy} />
+      {rounds.map((round) => (
+        <StrikeTable key={round.roundNo} round={round} edit={setCell} busy={commands.busy || Boolean(scored.closed)} />
       ))}
       {cell && (
         <Dialog
@@ -196,7 +269,8 @@ export function ScoredPanel({
         <Dialog title={t("operator.scored.reround", { place })} onClose={close} actions={cancel}>
           {failed && <p role="alert">{t("operator.failed")}</p>}
           <fieldset disabled={commands.busy} style={{ border: 0, padding: 0 }}><ReroundEditor
-            strikes={scored.rounds[0]?.strikeLabels ?? []}
+            strikes={mainStrikes}
+            powerMeter={scored.powerMeter}
             save={(basis, target_boards) => submit({ OpenReround: { division, contested_place: place, basis, target_boards } })}
           /></fieldset>
         </Dialog>

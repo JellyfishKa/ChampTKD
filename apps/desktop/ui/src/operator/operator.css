@@ -1030,6 +1030,23 @@ button.op-pair {
   min-height: 0;
 }
 
+.op-scored-leaders {
+  padding: 8px 12px;
+  border: 1px solid var(--op-line);
+  border-radius: 8px;
+  margin: 0 0 8px;
+}
+
+.op-scored-leaders h3,
+.op-scored-leaders p {
+  margin: 4px 0;
+}
+
+.op-scored-leaders small {
+  display: block;
+  color: var(--op-muted);
+}
+
 .op-screen .op-strike {
   min-height: 36px;
   min-width: 48px;

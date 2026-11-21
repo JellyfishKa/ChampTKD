@@ -311,6 +311,9 @@ export interface BracketView {
 }
 
 export interface ScoredView {
+  closed?: boolean;
+  canClose?: boolean;
+  powerMeter?: boolean;
   rows: LeaderRow[];
   rerounds: number[];
   rounds: ScoredRound[];
@@ -497,6 +500,7 @@ export type MatCommand =
     }
   | { SwitchDevice: DeviceChoice }
   | { OpenReround: { division: DivisionId; contested_place: number; basis: ReroundBasis; target_boards: number | null } }
+  | { SetScoredClosed: { division: DivisionId; closed: boolean } }
   | { ShowLeaders: { division: DivisionId } }
   | "TakeOverManually"
   | { SetTime: ClockTime }
@@ -542,7 +546,7 @@ export const KNOWN_KEYS: ReadonlySet<string> = new Set([
   // operator
   "device", "link", "banner", "resultsBehind", "hints", "divisions", "selectedDivision", "bout",
   "prompts", "ruleTimers", "primaryAction", "canUndo", "id", "label", "state", "played", "bouts",
-  "scored", "selected", "onBoard", "bracket", "rounds", "thirdPlace", "places", "key", "number",
+  "scored", "closed", "canClose", "powerMeter", "selected", "onBoard", "bracket", "rounds", "thirdPlace", "places", "key", "number",
   "place", "entrant", "rerounds", "division", "phase", "board", "prompt", "active", "seconds",
   "medicalLeft", "action", "by", "storedAs", "mode",
   "tulPicker", "passNo", "chosen", "preview", "available", "teamMatch", "started", "redAbsent", "blueAbsent", "absentPenalty",

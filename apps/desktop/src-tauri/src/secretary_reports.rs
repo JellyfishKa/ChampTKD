@@ -75,10 +75,16 @@ pub(crate) fn build(snapshot: ResultsSnapshot, lang: Lang) -> ResultsReport {
         } else if let Some(list) = &data.scored {
             let placings = list.placings();
             let board = list.leaderboard();
-            let state = if !board.is_empty()
-                && board.iter().all(|r| r.finished || r.withdrawn)
-                && placings.iter().all(|r| r.place.is_some())
-                && list.required_rerounds().is_empty()
+            let power_meter = matches!(
+                division.discipline,
+                champ_core::Discipline::PowerMeter | champ_core::Discipline::ChildPower
+            );
+            let state = if list.closed
+                || (!power_meter
+                    && !board.is_empty()
+                    && board.iter().all(|r| r.finished || r.withdrawn)
+                    && placings.iter().all(|r| r.place.is_some())
+                    && list.required_rerounds().is_empty())
             {
                 DivisionState::Finished
             } else if board.iter().any(|r| r.strikes_done > 0 || r.withdrawn) {

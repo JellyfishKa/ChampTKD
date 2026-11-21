@@ -114,6 +114,10 @@ pub enum MatCommand {
         basis: ReroundBasis,
         target_boards: Option<u8>,
     },
+    SetScoredClosed {
+        division: DivisionId,
+        closed: bool,
+    },
     ShowLeaders {
         division: DivisionId,
     },
@@ -634,6 +638,7 @@ impl MatSession {
                 | MatCommand::StartTeamMatch { .. }
                 | MatCommand::SetStrike { .. }
                 | MatCommand::OpenReround { .. }
+                | MatCommand::SetScoredClosed { .. }
                 | MatCommand::ChooseTul { .. }
                 | MatCommand::DrawTul { .. }
                 | MatCommand::PreviewTulDraw { .. }
@@ -664,7 +669,8 @@ impl MatSession {
         if let MatCommand::SelectDivision { division, .. }
         | MatCommand::SelectBout { division, .. }
         | MatCommand::SetStrike { division, .. }
-        | MatCommand::OpenReround { division, .. } = &cmd
+        | MatCommand::OpenReround { division, .. }
+        | MatCommand::SetScoredClosed { division, .. } = &cmd
         {
             if self.queue_mat.is_some() && !self.division_ids()?.contains(division) {
                 return Err(
@@ -849,6 +855,14 @@ impl MatSession {
                     target_boards,
                     Some(&row),
                 )?;
+                Ok(())
+            }
+            MatCommand::SetScoredClosed { division, closed } => {
+                let payload = Payload::ScoredClosed { closed }.json()?;
+                let prefix = format!("{}-scored-closed", division.0);
+                let id = self.scored_row_id(&prefix, &payload)?;
+                let row = scored_row(id, division, 0, payload, now);
+                self.store.set_scored_closed(division, closed, Some(&row))?;
                 Ok(())
             }
             MatCommand::ShowLeaders { division } => {

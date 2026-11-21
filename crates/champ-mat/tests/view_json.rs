@@ -369,12 +369,80 @@ fn reround_is_offered() {
         "OpenReround": {"division": 8, "contested_place": 1, "basis": {"DrawnStrike": 2}, "target_boards": null}
     })).unwrap());
     let scored = &mat.operator_json()["selectedDivision"]["scored"];
+    assert!(scored.get("canClose").is_none());
+    let close = MatCommand::SetScoredClosed {
+        division: DivisionId(8),
+        closed: true,
+    };
+    assert!(mat.session.handle(close.clone(), at(mat.now + 1)).is_err());
     assert_eq!(scored["rerounds"], serde_json::json!([]));
     assert_eq!(scored["rounds"][1]["entries"].as_array().unwrap().len(), 2);
     assert_eq!(
         scored["rounds"][1]["strikeLabels"],
         serde_json::json!([{"number": 2, "name": null}])
     );
+    for (id, points) in [(801, 8), (802, 9)] {
+        mat.cmd(MatCommand::SetStrike {
+            division: DivisionId(8),
+            entrant: DivisionEntryId(id),
+            round_no: 2,
+            strike_no: 1,
+            result: StrikeResult::Points(points),
+        });
+    }
+    let scored = &mat.operator_json()["selectedDivision"]["scored"];
+    assert_eq!(scored["canClose"], true);
+    assert_eq!(mat.operator_json()["divisions"][0]["state"], "Running");
+    mat.cmd(close.clone());
+    mat.cmd(close);
+    let scored = &mat.operator_json()["selectedDivision"]["scored"];
+    assert_eq!(scored["closed"], true);
+    assert!(scored.get("canClose").is_none());
+    assert_eq!(mat.operator_json()["divisions"][0]["state"], "Finished");
+    let store = mat.session.store();
+    assert!(
+        store
+            .load_division(DivisionId(8))
+            .unwrap()
+            .2
+            .unwrap()
+            .closed
+    );
+    let rows = store.load_outbox().unwrap();
+    assert_eq!(
+        rows.iter()
+            .filter(|row| row.id.contains("-scored-closed-"))
+            .count(),
+        1
+    );
+    let payload: Value = serde_json::from_str(&rows.last().unwrap().payload_json).unwrap();
+    assert_eq!(
+        payload,
+        serde_json::json!({"kind": "scored_closed", "closed": true})
+    );
+    let score_change = MatCommand::SetStrike {
+        division: DivisionId(8),
+        entrant: DivisionEntryId(801),
+        round_no: 2,
+        strike_no: 1,
+        result: StrikeResult::Points(10),
+    };
+    assert!(mat
+        .session
+        .handle(score_change.clone(), at(mat.now + 1))
+        .is_err());
+    mat.cmd(MatCommand::SetScoredClosed {
+        division: DivisionId(8),
+        closed: false,
+    });
+    mat.cmd(score_change);
+    let ranked = mat.operator_json();
+    let scored = &ranked["selectedDivision"]["scored"];
+    assert_eq!(
+        scored["rounds"][1]["entries"][0]["strikes"][0],
+        serde_json::json!({"Points": 10})
+    );
+    assert!(scored.get("closed").is_none());
 }
 
 #[test]

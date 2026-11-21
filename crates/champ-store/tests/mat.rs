@@ -207,7 +207,7 @@ fn schema_2_file_migrates_to_3() {
         .unwrap();
     }
     let mut store = Store::open(&path).unwrap();
-    assert_eq!(SCHEMA_VERSION, 4);
+    assert_eq!(SCHEMA_VERSION, 5);
     assert_eq!(store.schema_version().unwrap(), SCHEMA_VERSION);
     assert_eq!(store.load_mats().unwrap().len(), 1);
     assert!(store.load_outbox().unwrap().is_empty());

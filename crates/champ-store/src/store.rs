@@ -466,6 +466,26 @@ impl Store {
         })
     }
 
+    /// Saves the explicit category state and its synchronization record together.
+    pub fn set_scored_closed(
+        &mut self,
+        id: DivisionId,
+        closed: bool,
+        row: Option<&OutboxItem>,
+    ) -> Result<(), StoreError> {
+        self.write(|c| {
+            let mut list = mapping::read_scored(c, id)?
+                .ok_or_else(|| StoreError::NotFound(format!("scored list of division {}", id.0)))?;
+            list.set_closed(closed)?;
+            c.execute(
+                "UPDATE scored_list SET closed = ?1 WHERE division_id = ?2",
+                rusqlite::params![closed, id.0],
+            )?;
+            row.map_or(Ok(false), |row| insert_outbox_row(c, row))
+                .map(|_| ())
+        })
+    }
+
     pub fn save_weigh_in(&mut self, w: &WeighIn) -> Result<(), StoreError> {
         self.write(|c| mapping::write_weigh_in(c, w))
     }

@@ -40,6 +40,7 @@
     "id": 8,
     "label": "Мужчины, 14-15 лет, Силомер",
     "scored": {
+      "powerMeter": true,
       "rerounds": [],
       "rounds": [
         {

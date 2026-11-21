@@ -200,6 +200,9 @@ enum ResultPayload {
         basis: ReroundBasis,
         target_boards: Option<u8>,
     },
+    ScoredClosed {
+        closed: bool,
+    },
 }
 
 fn message(error: impl std::fmt::Display) -> String {
@@ -655,6 +658,11 @@ fn apply_results(path: &Path, mat: u16, rows: Vec<WireRow>) -> Result<u32, Strin
     for row in fresh {
         let payload: ResultPayload = serde_json::from_str(&row.payload_json).map_err(message)?;
         match payload {
+            ResultPayload::ScoredClosed { closed } => {
+                store
+                    .set_scored_closed(row.division, closed, Some(&row))
+                    .map_err(message)?;
+            }
             ResultPayload::Strike {
                 entrant,
                 round_no,
@@ -854,10 +862,23 @@ pub(super) mod tests {
         assert_eq!(secretary_store.load_outbox().unwrap().len(), 2);
         assert_eq!(client.send().unwrap(), 3);
         assert_eq!(client.send().unwrap(), 0);
+        let report = crate::secretary_reports::load(&secretary, champ_mat::Lang::Ru).unwrap();
+        assert!(report.provisional);
+        mat.handle(
+            MatCommand::SetScoredClosed {
+                division,
+                closed: true,
+            },
+            UnixMillis(5),
+        )
+        .unwrap();
+        assert_eq!(client.send().unwrap(), 1);
+        assert_eq!(client.send().unwrap(), 0);
         let (_, _, list) = secretary_store.load_division(division).unwrap();
         let list = list.unwrap();
+        assert!(list.closed);
         assert_eq!(list.leaderboard()[0].id, red);
-        assert_eq!(secretary_store.load_outbox().unwrap().len(), 5);
+        assert_eq!(secretary_store.load_outbox().unwrap().len(), 6);
         let report = crate::secretary_reports::load(&secretary, champ_mat::Lang::Ru).unwrap();
         assert!(!report.provisional);
         assert_eq!(
@@ -881,7 +902,7 @@ pub(super) mod tests {
         let restored = Store::open(&backup).unwrap();
         let (_, _, restored_list) = restored.load_division(division).unwrap();
         assert_eq!(restored_list.unwrap(), list);
-        assert_eq!(restored.load_outbox().unwrap().len(), 5);
+        assert_eq!(restored.load_outbox().unwrap().len(), 6);
     }
 
     pub(crate) fn prepare_power_trial(path: &Path) {

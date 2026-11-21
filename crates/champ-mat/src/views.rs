@@ -10,9 +10,9 @@ use champ_bout::{
     TUL_START_TENTHS,
 };
 use champ_core::{
-    places, AthleteEntry, BoutKey, BoutPosition, Bracket, Delegation, Division, DivisionEntryId,
-    DivisionId, DivisionState, Participant, Place, PlannedTul, Qualification, ReroundBasis,
-    RoundStage, ScoredList, StrikeResult, Team, TulName, TEAM_REGULAR_BOUTS,
+    places, AthleteEntry, BoutKey, BoutPosition, Bracket, Delegation, Discipline, Division,
+    DivisionEntryId, DivisionId, DivisionState, Participant, Place, PlannedTul, Qualification,
+    ReroundBasis, RoundStage, ScoredList, StrikeResult, Team, TulName, TEAM_REGULAR_BOUTS,
 };
 use champ_store::{Store, StoreError};
 use serde::Serialize;
@@ -302,6 +302,12 @@ pub struct PlaceLine {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ScoredView {
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub closed: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub can_close: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub power_meter: bool,
     pub rows: Vec<LeaderRow>,
     /// The places a re-round is due for.
     pub rerounds: Vec<u16>,
@@ -954,7 +960,7 @@ impl MatSession {
                         let (played, bouts) = bout_counts(b);
                         (b.state(), played, bouts)
                     }
-                    (None, Some(list)) => (scored_state(list), 0, 0),
+                    (None, Some(list)) => (scored_state(list, d.discipline), 0, 0),
                     (None, None) => (DivisionState::Draft, 0, 0),
                 };
                 DivisionRow {
@@ -986,14 +992,23 @@ impl MatSession {
                 .bracket
                 .as_ref()
                 .map(|b| bracket_view(b, &roster, selected_key, on_board)),
-            scored: cached.list.as_ref().map(|list| ScoredView {
-                rows: leader_rows(list, &roster),
-                rerounds: list
-                    .available_rerounds()
-                    .into_iter()
-                    .map(|r| r.contested_place)
-                    .collect(),
-                rounds: strike_rounds(list, &roster),
+            scored: cached.list.as_ref().map(|list| {
+                let power_meter = matches!(
+                    cached.division.discipline,
+                    Discipline::PowerMeter | Discipline::ChildPower
+                );
+                ScoredView {
+                    closed: power_meter && list.closed,
+                    can_close: power_meter && list.can_close(),
+                    power_meter,
+                    rows: leader_rows(list, &roster),
+                    rerounds: list
+                        .available_rerounds()
+                        .into_iter()
+                        .map(|r| r.contested_place)
+                        .collect(),
+                    rounds: strike_rounds(list, &roster),
+                }
             }),
         })
     }
@@ -1581,11 +1596,14 @@ fn bout_counts(b: &Bracket) -> (u32, u32) {
     (count(played), count(real))
 }
 
-fn scored_state(list: &ScoredList) -> DivisionState {
+fn scored_state(list: &ScoredList, discipline: Discipline) -> DivisionState {
     let rows = list.leaderboard();
-    if !rows.is_empty() && rows.iter().all(|r| r.finished || r.withdrawn) {
+    let requires_closure = matches!(discipline, Discipline::PowerMeter | Discipline::ChildPower);
+    if list.closed
+        || (!requires_closure && !rows.is_empty() && rows.iter().all(|r| r.finished || r.withdrawn))
+    {
         DivisionState::Finished
-    } else if rows.iter().any(|r| r.strikes_done > 0) {
+    } else if rows.iter().any(|r| r.strikes_done > 0 || r.withdrawn) {
         DivisionState::Running
     } else {
         DivisionState::Drawn

@@ -76,6 +76,8 @@ pub struct ScoredList {
     pub entrants: Vec<ScoredEntrant>,
     pub rounds: Vec<ScoredRound>,
     pub rows: Vec<ScoredRow>,
+    #[serde(default)]
+    pub closed: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -118,6 +120,10 @@ pub enum ScoredError {
     NotInRound { id: DivisionEntryId, round_no: u16 },
     #[error("entrant is withdrawn")]
     Withdrawn(DivisionEntryId),
+    #[error("reopen the category before changing results")]
+    Closed,
+    #[error("all attempts and medal tie-breaks must be recorded before closing the category")]
+    NotReadyToClose,
     #[error("no tie to resolve for this place")]
     ReroundNotDue(u16),
 }
@@ -155,6 +161,7 @@ impl ScoredList {
         ScoredList {
             format,
             tied_third,
+            closed: false,
             entrants: (1u16..)
                 .zip(ordered)
                 .map(|(order, id)| ScoredEntrant {
@@ -182,6 +189,21 @@ impl ScoredList {
         }
     }
 
+    pub fn can_close(&self) -> bool {
+        !self.closed
+            && !self.entrants.is_empty()
+            && self.main_complete()
+            && self.required_rerounds().is_empty()
+    }
+
+    pub fn set_closed(&mut self, closed: bool) -> Result<(), ScoredError> {
+        if closed && !self.closed && !self.can_close() {
+            return Err(ScoredError::NotReadyToClose);
+        }
+        self.closed = closed;
+        Ok(())
+    }
+
     /// Replaces the same strike: corrections are normal.
     pub fn set_strike(
         &mut self,
@@ -190,6 +212,9 @@ impl ScoredList {
         strike_no: u8,
         result: StrikeResult,
     ) -> Result<(), ScoredError> {
+        if self.closed {
+            return Err(ScoredError::Closed);
+        }
         let entrant = self.entrant(id)?;
         if entrant.withdrawn {
             return Err(ScoredError::Withdrawn(id));
@@ -248,6 +273,9 @@ impl ScoredList {
         basis: ReroundBasis,
         target_boards: Option<u8>,
     ) -> Result<u16, ScoredError> {
+        if self.closed {
+            return Err(ScoredError::Closed);
+        }
         let not_due = ScoredError::ReroundNotDue(contested_place);
         let required = self
             .required_rerounds()
@@ -290,6 +318,9 @@ impl ScoredList {
     }
 
     pub fn withdraw(&mut self, id: DivisionEntryId) -> Result<(), ScoredError> {
+        if self.closed {
+            return Err(ScoredError::Closed);
+        }
         let entrant = self
             .entrants
             .iter_mut()

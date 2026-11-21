@@ -60,10 +60,13 @@ pub(crate) enum Payload<'a> {
         basis: &'a ReroundBasis,
         target_boards: Option<u8>,
     },
+    ScoredClosed {
+        closed: bool,
+    },
 }
 
 /// The kinds of the rows a scored event writes: no bout's result.
-pub(crate) const SCORED_KINDS: [&str; 2] = ["strike", "reround"];
+pub(crate) const SCORED_KINDS: [&str; 3] = ["strike", "reround", "scored_closed"];
 
 /// A scored event has no bouts: its rows stand on round 0, which no bracket has.
 pub(crate) const SCORED_BOUT: BoutKey = BoutKey::Main { round: 0, pair: 0 };

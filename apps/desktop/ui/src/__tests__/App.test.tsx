@@ -53,7 +53,7 @@ test("the connection screen opens even if a local tournament is already open", a
   try {
     render(<App />);
     expect(await screen.findByRole("button", { name: "Connect mat" })).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: /back/i })).toHaveAttribute("href", "#/");
+    expect(screen.getByRole("link", { name: "Home" })).toHaveAttribute("href", "#/home");
   } finally {
     window.location.hash = "";
   }

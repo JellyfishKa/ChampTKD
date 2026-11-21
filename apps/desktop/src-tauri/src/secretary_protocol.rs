@@ -135,6 +135,13 @@ fn workbook(mut snapshot: ResultsSnapshot, final_results: bool) -> Result<Workbo
                 scored
                     .placings()
                     .into_iter()
+                    .filter(|_| {
+                        scored.closed
+                            || !matches!(
+                                division.discipline,
+                                Discipline::PowerMeter | Discipline::ChildPower
+                            )
+                    })
                     .filter_map(|p| p.place.map(|place| (p.id, place)))
                     .collect()
             } else {
