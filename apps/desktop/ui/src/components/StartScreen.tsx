@@ -12,10 +12,12 @@ const GUIDE_SEEN = "champtkd.quickStartSeen";
 export default function StartScreen({
   notice,
   trainingExists,
+  matOpen = false,
   onStarted,
 }: {
   notice: StartupNotice | null;
   trainingExists: boolean;
+  matOpen?: boolean;
   onStarted: () => void;
 }) {
   const { t, i18n } = useTranslation();
@@ -54,6 +56,7 @@ export default function StartScreen({
     <section className="start-screen">
       {notice && <p className="home-notice" role="status">{t(`start.notice.${notice.kind}`, { path: notice.path })}</p>}
       <div className="home-intro"><h2>{t("home.title")}</h2><p>{t("home.intro")}</p></div>
+      {matOpen && <a className="home-button" href="#/">{t("secretary.back")}</a>}
       {showGuide ? (
         <section className="home-equipment home-quick-start" aria-labelledby="quick-start-heading">
           <div>

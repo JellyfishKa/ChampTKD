@@ -162,7 +162,7 @@ export default function App() {
   if (route === "lan") return (
     <main className="app-home" data-route="lan">
       <div className="home-workspace">
-        <a className="shell-nav-button" href="#/">{t("secretary.back")}</a>
+        <a className="shell-nav-button" href="#/home">{t("route.home")}</a>
         <LanJoin onStarted={() => { opened(); window.location.hash = "#/"; }} />
       </div>
     </main>
@@ -175,7 +175,7 @@ export default function App() {
   }
   const matNotices = <MatNotices {...notices.state} onDismiss={notices.dismiss} />;
   const versionLine = version && <p className="app-version">{t("app.version", { version })}</p>;
-  if (status?.open === true) {
+  if (route !== "home" && status?.open === true) {
     // The operator's screen fills the window: the mat's notices go over its banner, and the
     // language and the version on its bottom line.
     return (
@@ -185,6 +185,7 @@ export default function App() {
           footer={
             <>
               <LanguageSwitch />
+              <a className="shell-nav-button" href="#/home">{t("route.home")}</a>
               <a className="shell-nav-button" href="#/secretary">{t("route.secretary")}</a>
               <a className="shell-nav-button" href="#/lan">{t("lan.join")}</a>
               {versionLine}
@@ -195,7 +196,7 @@ export default function App() {
     );
   }
   return (
-    <main className="app-home" data-route="operator">
+    <main className="app-home" data-route="home">
       <div className="home-workspace">
         <header className="home-header">
           <div className="home-brand">
@@ -205,8 +206,9 @@ export default function App() {
           <LanguageSwitch />
         </header>
         {matNotices}
-        {status?.open === false ? (
-          <StartScreen notice={status.notice} trainingExists={status.trainingExists} onStarted={opened} />
+        {status ? (
+          <StartScreen notice={status.notice} trainingExists={status.trainingExists} matOpen={status.open}
+            onStarted={() => { opened(); window.location.hash = "#/"; }} />
         ) : <LoadingScreen />}
         <footer className="home-footer"><span>{t("home.offline")}</span>{versionLine}</footer>
       </div>

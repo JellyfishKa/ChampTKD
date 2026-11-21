@@ -203,8 +203,8 @@ export default function SecretaryScreen({ onOpened }: { onOpened: () => void }) 
     transition(() => { setEditorDirty(false); setWeightDirty(false); setTab(next); }, editorDirty || weightDirty);
   }
 
-  function back() {
-    transition(() => { window.location.hash = "#/"; });
+  function back(destination = "#/") {
+    transition(() => { window.location.hash = destination; });
   }
 
   function clearDraft() {
@@ -342,7 +342,7 @@ export default function SecretaryScreen({ onOpened }: { onOpened: () => void }) 
     <main className="secretary" data-route="secretary" aria-busy="true">
       <header className="secretary-header">
         <div className="secretary-identity"><h1>{t("route.secretary")}</h1></div>
-        <button type="button" className="secretary-button" onClick={back}>{t("secretary.back")}</button>
+        <button type="button" className="secretary-button" onClick={() => back("#/home")}>{t("route.home")}</button>
       </header>
       <section className="secretary-loading secretary-panel" role="status">{t("home.loading")}</section>
     </main>
@@ -368,7 +368,8 @@ export default function SecretaryScreen({ onOpened }: { onOpened: () => void }) 
         {saved && <button type="button" className="secretary-button" disabled={busy} onClick={() => setPrivateExport("tournament")}>
           {t("secretary.backup")}
         </button>}
-        <button type="button" className="secretary-button" disabled={busy} onClick={back}>{t("secretary.back")}</button>
+        <button type="button" className="secretary-button" disabled={busy} onClick={() => back("#/home")}>{t("route.home")}</button>
+        <button type="button" className="secretary-button" disabled={busy} onClick={() => back()}>{t("secretary.back")}</button>
       </header>
       <details className="secretary-panel secretary-lan">
         <summary>{t("lan.host")}</summary>
