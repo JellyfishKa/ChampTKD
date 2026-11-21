@@ -7,9 +7,11 @@ use std::{
 };
 
 use champ_core::{BoutKey, Bracket, DivisionEntryId, Participant, Side};
-use champ_mat::{category_label, Lang};
+use champ_mat::{board_category, Lang};
 use champ_store::{ResultsSnapshot, Store};
 use fontdue::{Font, FontSettings};
+
+use crate::secretary_protocol::discipline_label;
 
 type Color = [u8; 3];
 const INK: Color = [23, 35, 58];
@@ -25,7 +27,9 @@ const CARD_W: usize = 395;
 const CARD_H: usize = 79;
 const COLUMN_GAP: usize = 52;
 const PAIR_PITCH: usize = 104;
-const TOP: usize = 155;
+const HEADER_ACCENT: Color = [172, 196, 227];
+const HEADER_HEIGHT: usize = 135;
+const TOP: usize = 185;
 
 fn error(problem: impl std::fmt::Display) -> String {
     problem.to_string()
@@ -51,12 +55,14 @@ pub(crate) fn export_snapshot(
         .iter()
         .filter_map(|data| {
             let bracket = data.bracket.as_ref()?;
-            let title = category_label(&data.division, Lang::Ru);
-            let path = folder.join(file_name(data.division.id.0, &title));
-            Some((data, bracket, title, path))
+            let title = board_category(&data.division, Lang::Ru);
+            let discipline = discipline_label(data.division.discipline);
+            let name = file_title(&title, data.division.code.as_deref(), discipline);
+            let path = folder.join(file_name(data.division.id.0, &name));
+            Some((data, bracket, title, discipline, path))
         })
         .collect();
-    for (_, _, _, path) in &jobs {
+    for (_, _, _, _, path) in &jobs {
         if path.try_exists().map_err(error)? {
             return Err(format!("Файл уже существует: {}", path.display()));
         }
@@ -66,7 +72,7 @@ pub(crate) fn export_snapshot(
     }
     let font = system_font()?;
     let mut staged = Vec::with_capacity(jobs.len());
-    for (data, bracket, title, path) in jobs {
+    for (data, bracket, title, discipline, path) in jobs {
         let participants = data
             .division
             .entrants
@@ -79,6 +85,7 @@ pub(crate) fn export_snapshot(
             &participants,
             &snapshot.settings.name,
             &title,
+            discipline,
             data.mat,
         )?;
         let mut temp = tempfile::NamedTempFile::new_in(folder).map_err(error)?;
@@ -97,6 +104,16 @@ pub(crate) fn export_snapshot(
         created.push(path);
     }
     Ok(created.len())
+}
+
+fn file_title(title: &str, code: Option<&str>, discipline: &str) -> String {
+    match title
+        .split_once(" · ")
+        .filter(|(prefix, _)| Some(*prefix) == code)
+    {
+        Some((code, category)) => format!("{code} · {discipline} — {category}"),
+        None => format!("{discipline} — {title}"),
+    }
 }
 
 fn file_stem(title: &str) -> String {
@@ -174,6 +191,7 @@ fn draw<'a>(
     names: &BTreeMap<DivisionEntryId, (&str, &str)>,
     tournament: &str,
     title: &str,
+    discipline: &str,
     mat: Option<u16>,
 ) -> Result<Canvas<'a>, String> {
     let levels = usize::from(bracket.depth);
@@ -192,13 +210,15 @@ fn draw<'a>(
             0
         };
     let mut canvas = Canvas::new(font, width, height)?;
-    canvas.rect(0, 0, width, 105, INK);
-    canvas.text(tournament, PAD, 32, width - PAD * 2, 19., [172, 196, 227]);
-    let details = mat.map_or_else(
-        || title.to_owned(),
-        |mat| format!("{title}  ·  Доянг {mat}"),
+    canvas.rect(0, 0, width, HEADER_HEIGHT, INK);
+    let header_width = width - PAD * 2;
+    canvas.text(tournament, PAD, 32, header_width, 19., HEADER_ACCENT);
+    let session = mat.map_or_else(
+        || discipline.to_uppercase(),
+        |mat| format!("{} · ДОЯНГ {mat}", discipline.to_uppercase()),
     );
-    canvas.text(&details, PAD, 76, width - PAD * 2, 30., WHITE);
+    canvas.text(&session, PAD, 66, header_width, 24., HEADER_ACCENT);
+    canvas.text(title, PAD, 108, header_width, 30., WHITE);
     if levels == 0 {
         let sole = bracket
             .slots
@@ -445,6 +465,11 @@ mod tests {
         };
         let path = file_of("10130");
         assert!(file_of("10131").is_file());
+        assert!(path
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .starts_with("10130 · Спарринг — "));
         let bytes = fs::read(path).unwrap();
         let mut reader = png::Decoder::new(std::io::Cursor::new(&bytes))
             .read_info()
@@ -452,10 +477,28 @@ mod tests {
         let mut pixels = vec![0; reader.output_buffer_size().unwrap()];
         let image = reader.next_frame(&mut pixels).unwrap();
         assert_eq!(image.color_type, png::ColorType::Rgb);
-        assert!(image.width >= 850 && image.height >= 295);
+        assert!(image.width >= 850 && image.height >= 325);
         assert!(pixels[..image.buffer_size()]
             .chunks_exact(3)
             .any(|p| p == WHITE));
+        let width = image.width as usize;
+        let font = system_font().unwrap();
+        let mut expected = Canvas::new(&font, width, HEADER_HEIGHT).unwrap();
+        expected.rect(0, 0, width, HEADER_HEIGHT, INK);
+        expected.text(
+            "СПАРРИНГ · ДОЯНГ 1",
+            PAD,
+            66,
+            width - PAD * 2,
+            24.,
+            HEADER_ACCENT,
+        );
+        let discipline_line = 40 * width * 3..76 * width * 3;
+        assert_eq!(
+            &pixels[discipline_line.clone()],
+            &expected.pixels[discipline_line],
+            "the discipline and doyang must be rendered as their own header line",
+        );
         assert!(export(&source, &output).is_err());
         assert_eq!(fs::read(path).unwrap(), bytes);
 
@@ -465,9 +508,11 @@ mod tests {
         let categories = index["categories"].as_array().unwrap();
         assert_eq!(categories.len(), 2);
         for category in categories {
-            assert!(vk_folder
-                .join(category["bracketFile"].as_str().unwrap())
-                .is_file());
+            let vk_path = vk_folder.join(category["bracketFile"].as_str().unwrap());
+            assert_eq!(
+                fs::read(vk_path).unwrap(),
+                fs::read(file_of(category["code"].as_str().unwrap())).unwrap(),
+            );
         }
         let athletes = index["athletes"].as_array().unwrap();
         assert_eq!(athletes.len(), 5);
