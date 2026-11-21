@@ -147,6 +147,29 @@
   font-size: 12px;
 }
 
+.pr-power-table {
+  width: 100%;
+  margin-block: 12px;
+  border-collapse: collapse;
+}
+
+.pr-power-table caption {
+  padding-block-end: 4px;
+  text-align: start;
+  font-weight: 700;
+}
+
+.pr-power-table :is(th, td) {
+  min-inline-size: 2.5em;
+  padding: 6px;
+  border: 1px solid #8795a8;
+  text-align: start;
+}
+
+@media print {
+  .pr-power-table tr { break-inside: avoid; }
+}
+
 /* ---- the bracket: a column for each round, red on top of every pair ---- */
 
 .pr-bracket {

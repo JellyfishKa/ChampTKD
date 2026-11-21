@@ -3,6 +3,7 @@ import { useTranslation } from "react-i18next";
 import type { DivisionId, MatCommand, ReroundBasis, ScoredRound, ScoredView, StrikeLabel, StrikeResult } from "../lib/view";
 import type { Commands } from "./BoutPanel";
 import { Dialog } from "./Dialog";
+import { PowerPrintButton } from "../print/PowerPrint";
 
 interface StrikeCell {
   roundNo: number;
@@ -178,10 +179,11 @@ function TopPlaces({ rows }: { rows: ScoredView["rows"] }) {
 }
 
 export function ScoredPanel({
-  scored, division, commands,
+  scored, division, label, commands,
 }: {
   scored: ScoredView;
   division: DivisionId;
+  label: string;
   commands: Commands;
 }) {
   const { t } = useTranslation();
@@ -232,6 +234,7 @@ export function ScoredPanel({
         >
           {t("operator.scored.leaders")}
         </button>
+        {scored.powerMeter && <PowerPrintButton label={label} scored={scored} />}
         {scored.powerMeter && scored.closed && <span role="status">{t("operator.scored.closed")}</span>}
         {scored.powerMeter && (scored.canClose || scored.closed) && (
           <button

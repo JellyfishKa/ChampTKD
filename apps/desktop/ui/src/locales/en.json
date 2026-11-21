@@ -1217,6 +1217,7 @@
     "dismiss": "OK"
   },
   "print": {
+    "power": { "button": "Print power strike sheet", "title": "Power strike" },
     "batch": {
       "title": "Print brackets",
       "allDisciplines": "All disciplines",

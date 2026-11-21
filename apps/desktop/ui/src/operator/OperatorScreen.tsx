@@ -350,6 +350,7 @@ export function OperatorPanels({ view, send, notices, footer }: { view: Operator
                   key={division.id}
                   scored={scored}
                   division={division.id}
+                  label={division.label}
                   commands={{ ...commands, run }}
                 />
               ) : (

@@ -1,4 +1,4 @@
-//! Lossless public bracket images rendered from one consistent tournament snapshot.
+//! Lossless public brackets and power scorecards rendered from one tournament snapshot.
 use std::{
     collections::BTreeMap,
     fs,
@@ -6,9 +6,11 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use champ_core::{BoutKey, Bracket, DivisionEntryId, Participant, Side};
+use champ_core::{
+    BoutKey, Bracket, Discipline, DivisionEntryId, Participant, ScoredList, Side, StrikeResult,
+};
 use champ_mat::{board_category, Lang};
-use champ_store::{ResultsSnapshot, Store};
+use champ_store::{ResultsDivision, ResultsSnapshot, Store};
 use fontdue::{Font, FontSettings};
 
 use crate::secretary_protocol::discipline_label;
@@ -35,7 +37,7 @@ fn error(problem: impl std::fmt::Display) -> String {
     problem.to_string()
 }
 
-/// Exports one PNG per drawn bracket. A preflight collision rejects the batch.
+/// Exports one PNG per drawn bracket or power scorecard. A preflight collision rejects the batch.
 pub fn export(source: &Path, folder: &Path) -> Result<usize, String> {
     let snapshot = Store::open(source)
         .and_then(|store| store.load_results_snapshot())
@@ -43,6 +45,22 @@ pub fn export(source: &Path, folder: &Path) -> Result<usize, String> {
     export_snapshot(&snapshot, folder, |id, title| {
         format!("{} [{id}].png", file_stem(title))
     })
+}
+
+enum PublicSheet<'a> {
+    Bracket(&'a Bracket),
+    Power(&'a ScoredList),
+}
+
+fn public_sheet(data: &ResultsDivision) -> Option<PublicSheet<'_>> {
+    if data.division.discipline == Discipline::PowerMeter {
+        return data.scored.as_ref().map(PublicSheet::Power);
+    }
+    data.bracket.as_ref().map(PublicSheet::Bracket)
+}
+
+pub(crate) fn has_public_image(data: &ResultsDivision) -> bool {
+    public_sheet(data).is_some()
 }
 
 pub(crate) fn export_snapshot(
@@ -54,12 +72,12 @@ pub(crate) fn export_snapshot(
         .divisions
         .iter()
         .filter_map(|data| {
-            let bracket = data.bracket.as_ref()?;
+            let sheet = public_sheet(data)?;
             let title = board_category(&data.division, Lang::Ru);
             let discipline = discipline_label(data.division.discipline);
             let name = file_title(&title, data.division.code.as_deref(), discipline);
             let path = folder.join(file_name(data.division.id.0, &name));
-            Some((data, bracket, title, discipline, path))
+            Some((data, sheet, title, discipline, path))
         })
         .collect();
     for (_, _, _, _, path) in &jobs {
@@ -72,22 +90,33 @@ pub(crate) fn export_snapshot(
     }
     let font = system_font()?;
     let mut staged = Vec::with_capacity(jobs.len());
-    for (data, bracket, title, discipline, path) in jobs {
+    for (data, sheet, title, discipline, path) in jobs {
         let participants = data
             .division
             .entrants
             .iter()
             .map(|entry| (entry.id, person(snapshot, entry.participant)))
             .collect();
-        let image = draw(
-            &font,
-            bracket,
-            &participants,
-            &snapshot.settings.name,
-            &title,
-            discipline,
-            data.mat,
-        )?;
+        let image = match sheet {
+            PublicSheet::Bracket(bracket) => draw(
+                &font,
+                bracket,
+                &participants,
+                &snapshot.settings.name,
+                &title,
+                discipline,
+                data.mat,
+            ),
+            PublicSheet::Power(list) => draw_power(
+                &font,
+                list,
+                &participants,
+                &snapshot.settings.name,
+                &title,
+                discipline,
+                data.mat,
+            ),
+        }?;
         let mut temp = tempfile::NamedTempFile::new_in(folder).map_err(error)?;
         image.write(temp.as_file_mut())?;
         staged.push((temp, path));
@@ -185,6 +214,25 @@ fn card_y(pair: usize, level: usize) -> usize {
     TOP + pair * pitch + (pitch - PAIR_PITCH) / 2
 }
 
+fn draw_header(
+    canvas: &mut Canvas<'_>,
+    tournament: &str,
+    title: &str,
+    discipline: &str,
+    mat: Option<u16>,
+) {
+    let width = canvas.width;
+    canvas.rect(0, 0, width, HEADER_HEIGHT, INK);
+    let header_width = width - PAD * 2;
+    canvas.text(tournament, PAD, 32, header_width, 19., HEADER_ACCENT);
+    let session = mat.map_or_else(
+        || discipline.to_uppercase(),
+        |mat| format!("{} · ДОЯНГ {mat}", discipline.to_uppercase()),
+    );
+    canvas.text(&session, PAD, 66, header_width, 24., HEADER_ACCENT);
+    canvas.text(title, PAD, 108, header_width, 30., WHITE);
+}
+
 fn draw<'a>(
     font: &'a Font,
     bracket: &Bracket,
@@ -210,15 +258,7 @@ fn draw<'a>(
             0
         };
     let mut canvas = Canvas::new(font, width, height)?;
-    canvas.rect(0, 0, width, HEADER_HEIGHT, INK);
-    let header_width = width - PAD * 2;
-    canvas.text(tournament, PAD, 32, header_width, 19., HEADER_ACCENT);
-    let session = mat.map_or_else(
-        || discipline.to_uppercase(),
-        |mat| format!("{} · ДОЯНГ {mat}", discipline.to_uppercase()),
-    );
-    canvas.text(&session, PAD, 66, header_width, 24., HEADER_ACCENT);
-    canvas.text(title, PAD, 108, header_width, 30., WHITE);
+    draw_header(&mut canvas, tournament, title, discipline, mat);
     if levels == 0 {
         let sole = bracket
             .slots
@@ -262,6 +302,134 @@ fn draw<'a>(
         let y = TOP + first_pairs * PAIR_PITCH + 25;
         canvas.text("Третье место", x, y - 12, CARD_W, 21., INK);
         card(&mut canvas, bracket, names, BoutKey::ThirdPlace, x, y);
+    }
+    Ok(canvas)
+}
+
+fn strike_text(strike: Option<&StrikeResult>) -> String {
+    match strike {
+        Some(StrikeResult::Points(points)) => points.to_string(),
+        Some(StrikeResult::Refused) => "Отказ".into(),
+        Some(StrikeResult::Void) => "Незачёт".into(),
+        None => String::new(),
+    }
+}
+
+fn draw_power<'a>(
+    font: &'a Font,
+    list: &ScoredList,
+    names: &BTreeMap<DivisionEntryId, (&str, &str)>,
+    tournament: &str,
+    title: &str,
+    discipline: &str,
+    mat: Option<u16>,
+) -> Result<Canvas<'a>, String> {
+    const ROW: usize = 39;
+    let main_round = 1;
+    let board: BTreeMap<_, _> = list
+        .leaderboard()
+        .into_iter()
+        .map(|row| (row.id, row))
+        .collect();
+    let protocols: BTreeMap<_, _> = list
+        .rows
+        .iter()
+        .map(|row| ((row.entrant, row.round_no), &row.strikes))
+        .collect();
+    let rerounds: Vec<_> = list
+        .rounds
+        .iter()
+        .filter(|round| round.round_no != main_round)
+        .collect();
+    let mut columns = vec![
+        ("№".into(), 50),
+        ("Участник".into(), 335),
+        ("Клуб / команда".into(), 255),
+    ];
+    for attempt in 1..=list.format.strikes {
+        columns.push((
+            if list.format.strikes == 1 {
+                "Удар".into()
+            } else {
+                format!("Удар {attempt}")
+            },
+            94,
+        ));
+    }
+    columns.push(("Результат".into(), 105));
+    for (index, _) in rerounds.iter().enumerate() {
+        columns.push((format!("Перебивка {}", index + 1), 119));
+    }
+    if rerounds.is_empty() {
+        columns.push(("Перебивка".into(), 119));
+    }
+    columns.push(("Место".into(), 82));
+    let table_width = columns.iter().map(|(_, width)| width).sum::<usize>();
+    let height = TOP + (list.entrants.len() + 1) * ROW + PAD;
+    let mut canvas = Canvas::new(font, table_width + 2 * PAD, height)?;
+    draw_header(&mut canvas, tournament, title, discipline, mat);
+    let started = board
+        .values()
+        .any(|row| row.strikes_done > 0 || row.withdrawn);
+    let status = if list.closed {
+        "Итоговый протокол"
+    } else if started {
+        "Промежуточный протокол · места могут измениться"
+    } else {
+        "Стартовый лист · по порядку выступления"
+    };
+    canvas.text(status, PAD, TOP - 14, table_width, 19., INK);
+    canvas.rect(PAD, TOP, table_width, ROW, [224, 231, 243]);
+    let mut x = PAD;
+    for (label, width) in &columns {
+        canvas.text(label, x + 9, TOP + 25, width - 17, 17., INK);
+        x += width;
+    }
+    for (index, entrant) in list.entrants.iter().enumerate() {
+        let y = TOP + (index + 1) * ROW;
+        canvas.rect(
+            PAD,
+            y,
+            table_width,
+            ROW,
+            if index % 2 == 0 { WHITE } else { PAGE },
+        );
+        canvas.rect(PAD, y + ROW - 1, table_width, 1, LINE);
+        let (name, club) = names.get(&entrant.id).copied().unwrap_or(("—", ""));
+        let mut cells = vec![entrant.order.to_string(), name.into(), club.into()];
+        let main = protocols.get(&(entrant.id, main_round));
+        cells.extend(
+            (1..=list.format.strikes)
+                .map(|i| strike_text(main.and_then(|strikes| strikes.get(&i)))),
+        );
+        cells.push(
+            list.main_total(entrant.id)
+                .map(|total| total.to_string())
+                .unwrap_or_default(),
+        );
+        cells.extend(rerounds.iter().map(|round| {
+            let strike = protocols
+                .get(&(entrant.id, round.round_no))
+                .and_then(|strikes| strikes.get(&1));
+            strike_text(strike)
+        }));
+        if rerounds.is_empty() {
+            cells.push(String::new());
+        }
+        let rank = board.get(&entrant.id).and_then(|row| row.rank);
+        cells.push(rank.map(|place| place.to_string()).unwrap_or_else(|| {
+            if entrant.withdrawn {
+                "Снят".into()
+            } else {
+                String::new()
+            }
+        }));
+        let mut x = PAD;
+        for (value, (_, width)) in cells.iter().zip(&columns) {
+            canvas.text(value, x + 9, y + 26, width - 17, 18., INK);
+            x += width;
+            canvas.rect(x - 1, y, 1, ROW, LINE);
+        }
     }
     Ok(canvas)
 }
@@ -423,6 +591,88 @@ impl<'a> Canvas<'a> {
 #[cfg(all(test, windows))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn power_scorecard_is_shared_with_vk_and_updates_after_tiebreak() {
+        use champ_core::ReroundBasis;
+
+        let dir = tempfile::TempDir::new().unwrap();
+        let source = dir.path().join("power.champ");
+        crate::lan::tests::prepare_power_trial(&source);
+        let print_folder = dir.path().join("print");
+        fs::create_dir(&print_folder).unwrap();
+        assert_eq!(export(&source, &print_folder).unwrap(), 1);
+        let printable = fs::read_dir(&print_folder)
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap();
+        assert!(printable
+            .file_name()
+            .to_string_lossy()
+            .starts_with("Сила удара — "));
+        let before = fs::read(printable.path()).unwrap();
+
+        let vk_folder = crate::vk_coach_export::export(&source, dir.path()).unwrap();
+        let index: serde_json::Value =
+            serde_json::from_slice(&fs::read(vk_folder.join("index.json")).unwrap()).unwrap();
+        let categories = index["categories"].as_array().unwrap();
+        let [category] = categories.as_slice() else {
+            panic!("expected one power category");
+        };
+        let mut store = Store::open(&source).unwrap();
+        let division = store.list_divisions_on_mat(2).unwrap()[0];
+        let stable_name = format!("{}.png", division.0);
+        assert_eq!(category["bracketFile"], stable_name);
+        assert_eq!(fs::read(vk_folder.join(&stable_name)).unwrap(), before);
+
+        let (_, _, list) = store.load_division(division).unwrap();
+        let list = list.unwrap();
+        let left = list.entrants[0].id;
+        let right = list.entrants[1].id;
+        for entrant in [left, right] {
+            store
+                .set_strike(division, entrant, 1, 1, StrikeResult::Points(10), None)
+                .unwrap();
+        }
+        store
+            .open_scored_reround(division, 1, ReroundBasis::DrawnStrike(1), None, None)
+            .unwrap();
+        for (entrant, points) in [(left, 12), (right, 9)] {
+            store
+                .set_strike(division, entrant, 2, 1, StrikeResult::Points(points), None)
+                .unwrap();
+        }
+        store.set_scored_closed(division, true, None).unwrap();
+        let after_folder = dir.path().join("after");
+        fs::create_dir(&after_folder).unwrap();
+        let after_bundle = crate::vk_coach_export::export(&source, &after_folder).unwrap();
+        let after = fs::read(after_bundle.join(stable_name)).unwrap();
+        let decode = |bytes: &[u8]| {
+            let mut reader = png::Decoder::new(std::io::Cursor::new(bytes))
+                .read_info()
+                .unwrap();
+            let mut pixels = vec![0; reader.output_buffer_size().unwrap()];
+            let image = reader.next_frame(&mut pixels).unwrap();
+            (image.width as usize, image.height as usize, pixels)
+        };
+        let (width, height, before) = decode(&before);
+        let (after_width, after_height, after) = decode(&after);
+        assert_eq!((after_width, after_height), (width, height));
+        let vertical_span = (TOP + 39 + 2)..(TOP + 39 + 36);
+        for (column_start, column_width) in [(640, 94), (734, 105), (839, 119), (958, 82)] {
+            let ranges = vertical_span.clone().map(|y| {
+                let start = (y * width + PAD + column_start + 1) * 3;
+                start..(start + (column_width - 2) * 3)
+            });
+            assert!(ranges
+                .clone()
+                .all(|span| before[span].chunks_exact(3).all(|p| p == WHITE)));
+            assert!(ranges
+                .into_iter()
+                .any(|span| after[span].chunks_exact(3).any(|p| p != WHITE)));
+        }
+    }
 
     #[test]
     fn exports_a_decodable_png_and_refuses_to_replace_it() {

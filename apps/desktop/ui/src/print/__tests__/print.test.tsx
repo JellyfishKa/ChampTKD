@@ -10,6 +10,7 @@ import { OperatorPanels } from "../../operator/OperatorScreen";
 import { shortName } from "../../operator/names";
 import { CallSheetButton, CallSheetPaper } from "../CallSheet";
 import { PrintBracketButton, PrintedBracket } from "../PrintBracket";
+import { PowerPrintButton } from "../PowerPrint";
 import withBracketJson from "../../fixtures/operator-bracket.json";
 import sixteenJson from "../../fixtures/print/bracket-16.json";
 import sixteenJson32 from "../../fixtures/print/bracket-32.json";
@@ -44,6 +45,28 @@ afterEach(() => {
 function spyOnPrint() {
   return vi.spyOn(window, "print").mockImplementation(() => {});
 }
+
+test("a power sheet prints the performance queue and a separate tie-break", () => {
+  const print = spyOnPrint();
+  const strikeLabels = [{ number: 1, name: null }];
+  const athlete = { entrant: 7, name: "Спортсмен", withdrawn: false, strikes: [null] };
+  render(<PowerPrintButton label="10303" scored={{
+    powerMeter: true, rows: [], rerounds: [],
+    rounds: [
+      { roundNo: 1, contestedPlace: null, strikeLabels, entries: [athlete] },
+      { roundNo: 2, contestedPlace: 1, strikeLabels, entries: [{ ...athlete, strikes: [{ Points: 123 }] }] },
+    ],
+  }} />);
+  fireEvent.click(screen.getByRole("button", { name: "Печать листа силы удара" }));
+  const paper = within(screen.getByTestId("print-sheet"));
+  expect(paper.getByText("10303")).toBeInTheDocument();
+  const [main, tieBreak] = paper.getAllByRole("table");
+  expect(within(main).getAllByRole("cell")[1]).toBeEmptyDOMElement();
+  expect(within(tieBreak).getByText("123")).toBeInTheDocument();
+  expect(print).toHaveBeenCalledTimes(1);
+  act(() => window.dispatchEvent(new Event("afterprint")));
+  expect(screen.queryByTestId("print-sheet")).not.toBeInTheDocument();
+});
 
 test("print_keeps_red_on_top", () => {
   render(<PrintedBracket title="Категория" bracket={sixteen} printedAt="12:20" />);

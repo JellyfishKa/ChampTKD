@@ -73,7 +73,7 @@ fn manifest(snapshot: &ResultsSnapshot) -> Value {
                 "discipline": discipline_label(division.discipline),
                 "day": category_day(division.code.as_deref()),
                 "mat": data.mat,
-                "bracketFile": data.bracket.as_ref().map(|_| format!("{id}.png")),
+                "bracketFile": secretary_bracket_png::has_public_image(data).then(|| format!("{id}.png")),
             })
         })
         .collect();
