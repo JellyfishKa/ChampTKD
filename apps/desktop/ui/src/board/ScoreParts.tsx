@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 import { useTranslation } from "react-i18next";
-import type { BoardSide, Side } from "../lib/view";
+import type { BoardSide, Side, Votes } from "../lib/view";
 import { FitText, floorOf, motion, sidesInOrder, useChangeCount, type Perspective } from "./BoardParts";
 import "./board.css";
 import "./scoreBoards.css";
@@ -56,6 +56,7 @@ export function JudgesTable({
   blue,
   winner,
   centre,
+  votes,
   animations,
   perspective = "hall",
 }: {
@@ -63,6 +64,7 @@ export function JudgesTable({
   blue: BoardSide;
   winner: Side | null;
   centre: ReactNode;
+  votes?: Votes;
   animations: boolean;
   perspective?: Perspective;
 }) {
@@ -86,8 +88,8 @@ export function JudgesTable({
         </div>
         <div className="sb-total-box">
           {winner === own && <div className={`sb-win ${motion("win", animations, wins)}`}>{t("board.win")}</div>}
-          <div className="sb-total" data-total>
-            {tenths(side.total)}
+          <div className="sb-total" data-total data-vote={votes ? colour : undefined}>
+            {votes?.[colour] ?? tenths(side.total)}
           </div>
         </div>
       </div>

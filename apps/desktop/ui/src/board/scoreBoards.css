@@ -146,23 +146,8 @@
   color: #b4b7be;
 }
 
-.sb-votes-line {
-  display: flex;
-  gap: calc(28 * var(--sb-u));
-  font-size: calc(72 * var(--sb-u));
-  font-variant-numeric: tabular-nums;
-}
-
-.sb-vote-blue {
-  color: #6b86ff;
-}
-
 .sb-vote-draw {
   color: #9a9da5;
-}
-
-.sb-vote-red {
-  color: #ff5a4e;
 }
 
 .sb-tie-word {

@@ -94,7 +94,18 @@ fn selected_second_hardware_tul_is_announced_before_new_scores_arrive() {
     let board = mat.board_json();
     assert_eq!(board["tulName"], second);
     assert_eq!(board["stage"]["stage"], "secondTul");
-    assert!(board["votes"].is_null());
+    assert_eq!(
+        board["votes"],
+        serde_json::json!({"red": 0, "draw": 5, "blue": 0})
+    );
+    assert_eq!(
+        board["red"]["cells"],
+        serde_json::json!([100, 100, 100, 100, 100])
+    );
+    assert_eq!(
+        board["blue"]["cells"],
+        serde_json::json!([100, 100, 100, 100, 100])
+    );
 }
 
 #[test]

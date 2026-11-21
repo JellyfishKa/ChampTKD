@@ -1284,7 +1284,8 @@ impl<'a> Reading<'a> {
                 self.state.blue.points.map(u16::from),
             ])
         } else if showing_next {
-            None
+            // The next pattern is selected, but the device still holds the previous cards.
+            Some([[u16::from(TUL_START_TENTHS); 5]; 2])
         } else {
             last.map(|last| last.result_cells(attempt > 1))
         };

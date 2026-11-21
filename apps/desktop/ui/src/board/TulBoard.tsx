@@ -1,5 +1,5 @@
 import { useTranslation } from "react-i18next";
-import type { BoardView, Side, TulStageView, Votes } from "../lib/view";
+import type { BoardView, TulStageView, Votes } from "../lib/view";
 import { FitText, HeaderLine, floorOf, sidesInOrder, type Perspective } from "./BoardParts";
 import { JudgesTable, ScoreFrame, SideName } from "./ScoreParts";
 
@@ -24,13 +24,19 @@ function stageKey(s: TulStageView): { key: string; n?: number } {
   }
 }
 
-function vote(side: Side, votes: Votes) {
-  const colour = side === "Red" ? "red" : "blue";
-  return (
-    <span className={`sb-vote-${colour}`} data-vote={colour}>
-      {votes[colour]}
-    </span>
-  );
+function displayedVotes(view: TulView): Votes {
+  if (view.stage.stage === "ready") {
+    return { red: 0, draw: view.red.cells.length, blue: 0 };
+  }
+  if (view.votes) return view.votes;
+  const votes = { red: 0, draw: 0, blue: 0 };
+  view.red.cells.forEach((red, i) => {
+    const blue = view.blue.cells[i];
+    if (red == null || blue == null || red === blue) votes.draw++;
+    else if (red > blue) votes.red++;
+    else votes.blue++;
+  });
+  return votes;
 }
 
 /** Personal and team tul: the same screen, names are the team's in a team tul. */
@@ -46,7 +52,7 @@ export function TulBoard({
   const { t } = useTranslation();
   const { key, n } = stageKey(view.stage);
   const stage = t(key, { n });
-  const votes = view.votes;
+  const votes = displayedVotes(view);
   const order = sidesInOrder(perspective);
   const [left, right] = order.map((s) => (s === "Red" ? view.red : view.blue));
   return (
@@ -68,21 +74,14 @@ export function TulBoard({
         red={view.red}
         blue={view.blue}
         winner={view.winner}
+        votes={votes}
         animations={animations}
         perspective={perspective}
         centre={
-          votes && (
-            <div className="sb-votes" data-votes>
-              <div className="sb-votes-caption">{t("board.votesCaption")}</div>
-              <div className="sb-votes-line">
-                {vote(order[0], votes)}
-                <span className="sb-vote-draw" data-vote="draw">
-                  {votes.draw}
-                </span>
-                {vote(order[1], votes)}
-              </div>
-            </div>
-          )
+          <>
+            <div className="sb-votes-caption">{t("board.votesCaption")}</div>
+            <div className="sb-total sb-vote-draw" data-vote="draw">{votes.draw}</div>
+          </>
         }
       />
     </ScoreFrame>
