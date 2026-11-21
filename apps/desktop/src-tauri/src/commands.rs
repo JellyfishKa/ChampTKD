@@ -105,7 +105,7 @@ pub struct AppState {
     board: Arc<BoardControl>,
     equipment: SharedEquipment,
     /// The port or test picture cannot be changed in the middle of a mat command.
-    mat_actions: Mutex<()>,
+    mat_actions: Arc<Mutex<()>>,
     ports: SelectedPorts,
     port_inventory: Mutex<PortInventory>,
     /// The startup's own work is done: the last tournament is open, or it is not and `notice`
@@ -145,7 +145,7 @@ impl AppState {
             board: Arc::new(BoardControl::new(settings.board_monitor.clone())),
             ports: SelectedPorts::new(settings.port_override.clone()),
             equipment: SharedEquipment::default(),
-            mat_actions: Mutex::default(),
+            mat_actions: Arc::default(),
             port_inventory: Mutex::default(),
             settings: Mutex::new(settings),
             mat: Mutex::new(None),
@@ -168,7 +168,7 @@ impl AppState {
             match mat::probe(&db) {
                 Ok(()) => {
                     self.open_in(&mut lock(&self.mat), app.clone(), db.clone());
-                    self.restore_lan_client(&db);
+                    self.restore_lan_client(&db, app.clone());
                 }
                 Err(notice) => *lock(&self.notice) = Some(notice),
             }
@@ -248,28 +248,58 @@ impl AppState {
     /// Sends the mat's results every few seconds for as long as this connection is the current
     /// one: results confirmed while the link was down go out by themselves, and a restarted
     /// secretary needs no one at the mat. Refusals are kept for the next try.
-    fn start_lan_sending(&self, client: lan::Client) {
+    fn start_lan_sending(&self, client: lan::Client, app: AppHandle) {
         let epoch = self.lan_epoch.fetch_add(1, Ordering::AcqRel) + 1;
         let shared = self.lan_epoch.clone();
-        std::thread::spawn(move || loop {
-            std::thread::sleep(Duration::from_secs(5));
-            if shared.load(Ordering::Acquire) != epoch {
-                return;
-            }
-            if let Err(error) = client.send() {
-                tracing::debug!("LAN results wait for the secretary: {error}");
+        let actions = self.mat_actions.clone();
+        let _ = app.emit_to(MAIN_LABEL, lan::BRACKET_STATUS_EVENT, None::<&str>);
+        std::thread::spawn(move || {
+            let mut status = None;
+            loop {
+                if shared.load(Ordering::Acquire) != epoch {
+                    return;
+                }
+                let next = match client.synchronize(&actions, || {
+                    app.state::<AppState>()
+                        .refresh_received_bracket(&client.path);
+                }) {
+                    Ok(_) => None,
+                    Err(error) if error == lan::BRACKET_CONFLICT => Some(lan::BRACKET_CONFLICT),
+                    Err(error) if error == lan::BRACKET_WAITING => Some(lan::BRACKET_WAITING),
+                    Err(error) => {
+                        tracing::debug!("LAN synchronization waits for the secretary: {error}");
+                        status
+                    }
+                };
+                if (next.is_some() || next != status) && shared.load(Ordering::Acquire) == epoch {
+                    let _ = app.emit_to(MAIN_LABEL, lan::BRACKET_STATUS_EVENT, next);
+                    status = next;
+                }
+                std::thread::sleep(Duration::from_secs(5));
             }
         });
     }
 
+    /// The LAN worker calls this after committing the received bracket, under mat_actions.
+    fn refresh_received_bracket(&self, path: &Path) {
+        if self.current().last_tournament.as_deref() != Some(path) {
+            return;
+        }
+        if let Ok(handle) = self.mat_handle() {
+            if let Err(error) = handle.command(MatCommand::Refresh) {
+                tracing::warn!("the operator view will retry a received bracket refresh: {error}");
+            }
+        }
+    }
+
     /// The mat this app was last working as, if the tournament beside it still knows its
     /// secretary: the results go on being sent after a restart of the app.
-    fn restore_lan_client(&self, db: &Path) {
+    fn restore_lan_client(&self, db: &Path, app: AppHandle) {
         let Some(client) = lan::Client::restored(db.to_path_buf()) else {
             return;
         };
         *lock(&self.lan_client) = Some(client.clone());
-        self.start_lan_sending(client);
+        self.start_lan_sending(client, app);
     }
 
     /// The player, once it has started.
@@ -299,6 +329,12 @@ impl AppState {
     /// The mat on the tournament at `db`, in place of the one in `slot`, under the caller's lock.
     fn open_in(&self, slot: &mut Option<OpenMat>, app: AppHandle, db: PathBuf) {
         let settings = self.current();
+        if !lock(&self.lan_client)
+            .as_ref()
+            .is_some_and(|client| client.path == db)
+        {
+            let _ = app.emit_to(MAIN_LABEL, lan::BRACKET_STATUS_EVENT, None::<&str>);
+        }
         let demo = settings
             .last_mat_practice
             .unwrap_or_else(|| db.parent() == Some(paths::secretary_dir(&self.data_dir).as_path()));
@@ -747,7 +783,7 @@ pub fn start_lan_host(state: tauri::State<AppState>) -> Result<lan::HostInfo, St
         return Ok(host.info.clone());
     }
     drop(active.take());
-    let host = lan::Host::start(path)?;
+    let host = lan::Host::start(path, state.mat_actions.clone())?;
     let info = host.info.clone();
     *active = Some(host);
     Ok(info)
@@ -787,7 +823,7 @@ pub fn join_lan_mat(
         }
     };
     *lock(&state.lan_client) = Some(joined.clone());
-    state.start_lan_sending(joined);
+    state.start_lan_sending(joined, app.clone());
     *lock(&state.notice) = None;
     state.open_in(&mut lock(&state.mat), app, path);
     Ok(())
@@ -803,9 +839,10 @@ fn current_lan_client(state: &AppState) -> Option<lan::Client> {
 
 #[tauri::command(async)]
 pub fn sync_lan_results(state: tauri::State<AppState>) -> Result<u32, String> {
-    current_lan_client(&state)
-        .ok_or("This mat is not connected over the LAN")?
-        .send()
+    let client = current_lan_client(&state).ok_or("This mat is not connected over the LAN")?;
+    client.synchronize(&state.mat_actions, || {
+        state.refresh_received_bracket(&client.path)
+    })
 }
 
 #[tauri::command(async)]
@@ -859,6 +896,7 @@ fn is_bracket_swap(edit: &secretary::BracketEdit) -> bool {
         secretary::BracketEdit::Swap { .. }
             | secretary::BracketEdit::SwapPairs { .. }
             | secretary::BracketEdit::SwapColors { .. }
+            | secretary::BracketEdit::UndoSwap { .. }
     )
 }
 
@@ -871,7 +909,7 @@ pub fn secretary_edit_bracket(
 ) -> Result<SecretaryDocument, String> {
     state.wait_started();
     state.mutate_secretary(app, |path| {
-        if is_bracket_swap(&edit) {
+        if !is_bracket_swap(&edit) {
             let document = secretary::load(path)?;
             let category = document
                 .preview
@@ -893,9 +931,7 @@ pub fn mat_bracket_editor(
     state.wait_started();
     let _actions = lock(&state.mat_actions);
     let path = state.local_bracket_path()?;
-    let category = secretary::bracket_editor(&path, division)?;
-    state.check_bracket_shared(&path, category.mat)?;
-    Ok(category)
+    secretary::bracket_editor(&path, division)
 }
 
 #[tauri::command(async)]
@@ -925,7 +961,6 @@ pub fn mat_edit_bracket(
     if category.id != edit.group() {
         return Err("secretary.errors.groupEdit".into());
     }
-    state.check_bracket_shared(&path, category.mat)?;
     let document = secretary::edit_bracket(&path, edit, true)?;
     // A swap keeps the selected division and its bouts. Refresh the live view without restarting
     // the mat or clearing its selection.
@@ -950,6 +985,14 @@ pub fn secretary_register_late_entry(
 ) -> Result<SecretaryDocument, String> {
     state.wait_started();
     state.mutate_secretary(app, |path| {
+        let document = secretary::load(path)?;
+        let category = document
+            .preview
+            .divisions
+            .iter()
+            .find(|item| item.id == group)
+            .ok_or("secretary.errors.groupEdit")?;
+        state.check_bracket_shared(path, category.mat)?;
         secretary::register_late_entry(path, group, row, confirmed)
     })
 }

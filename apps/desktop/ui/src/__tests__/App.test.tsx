@@ -25,6 +25,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   appVersion.mockResolvedValue("0.1.0");
   vi.mocked(api.tournamentOpen).mockResolvedValue({ open: true, notice: null, trainingExists: false });
+  vi.mocked(api.onLanBracketSync).mockResolvedValue(() => {});
   vi.mocked(api.onMatPanic).mockResolvedValue(() => {});
   vi.mocked(api.onTournamentStatus).mockResolvedValue(() => {});
   vi.mocked(api.onMatUnavailable).mockResolvedValue(() => {});
@@ -117,6 +118,7 @@ describe("the hall's window", () => {
     const { container } = render(<App />);
     await waitFor(() => expect(container.querySelector('main[data-route="board"]')).not.toBeNull());
     expect(api.onOperatorView).not.toHaveBeenCalled();
+    expect(api.onLanBracketSync).not.toHaveBeenCalled();
     expect(api.tournamentOpen).not.toHaveBeenCalled();
   });
 });
@@ -154,13 +156,18 @@ test("the mat's notices, the language and the version are on the operator's scre
     unavailable = handler;
     return () => {};
   });
+  let bracketNotice: ((value: api.LanBracketNotice | null) => void) | undefined;
+  vi.mocked(api.onLanBracketSync).mockImplementation(async (handler) => {
+    bracketNotice = handler;
+    return () => {};
+  });
   let panicked: (() => void) | undefined;
   vi.mocked(api.onMatPanic).mockImplementation(async (handler) => {
     panicked = handler;
     return () => {};
   });
   const { container } = render(<App />);
-  await waitFor(() => expect(unavailable && panicked && container.querySelector(".op-screen")).toBeTruthy());
+  await waitFor(() => expect(unavailable && panicked && bracketNotice && container.querySelector(".op-screen")).toBeTruthy());
   const onScreen = (e: HTMLElement) => expect(e.closest(".op-screen")).not.toBeNull();
 
   // No view yet: the mat cannot be opened, and the screen says so above its empty middle.
@@ -176,6 +183,10 @@ test("the mat's notices, the language and the version are on the operator's scre
   const alert = screen.getByText(/В работе ковра был сбой/);
   onScreen(alert);
   expect(alert.closest(".op-notices")).not.toBeNull();
+  act(() => bracketNotice!("lan.bracketConflict"));
+  onScreen(screen.getByText(/результат записан по старой сетке/));
+  act(() => bracketNotice!(null));
+  expect(screen.queryByText(/результат записан по старой сетке/)).not.toBeInTheDocument();
   onScreen(screen.getByText("Язык"));
   onScreen(screen.getByText("Версия 0.1.0"));
 });

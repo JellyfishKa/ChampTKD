@@ -178,6 +178,8 @@ pub fn correct_entry(
         displayed.late_entries = late_entries(stored, &all, &eligibility, &document.input, &names);
         if let Some(bracket) = bracket {
             displayed.matches = match_lines(stored, bracket, &names);
+            displayed.last_swap =
+                last_swap_info(displayed, bracket, &document.input.bracket_edits, false);
         }
     }
     crate::commands::copy_tournament(source, target)?;

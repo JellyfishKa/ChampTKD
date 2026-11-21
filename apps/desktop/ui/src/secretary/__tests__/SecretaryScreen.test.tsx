@@ -139,6 +139,27 @@ test("reorders athletes, entire pairs and corners from the saved bracket window"
   expect(api.editSecretaryBracket).toHaveBeenLastCalledWith({ kind: "swap", group: "1", first: 11, second: 13 }, true);
 });
 
+test("describes the last swap and sends its revision when it is undone", async () => {
+  const division = { ...summary.divisions[0], matches: [
+    { number: 11, round: 2, red: "Red", blue: "Blue", redId: 11, blueId: 12, canSwap: true },
+  ] };
+  const input = { name: "Saved", signups: "" };
+  const lastSwap = { revision: 3, canUndo: true, kind: "colors" as const, bouts: [11] };
+  vi.mocked(api.loadSecretaryTournament).mockResolvedValue({
+    input, preview: { ...summary, divisions: [{ ...division, lastSwap }] },
+  });
+  vi.mocked(api.editSecretaryBracket).mockResolvedValue({
+    input, preview: { ...summary, divisions: [division] },
+  });
+  render(<SecretaryScreen onOpened={vi.fn()} />);
+  fireEvent.click(await screen.findByRole("button", { name: "Open bracket to edit · Junior boys" }));
+  const editor = within(screen.getByRole("dialog"));
+  expect(editor.getByText("Last corner swap · bout 11")).toBeVisible();
+  await act(async () => { fireEvent.click(editor.getByRole("button", { name: "Undo last swap" })); });
+  expect(api.editSecretaryBracket).toHaveBeenLastCalledWith({ kind: "undoSwap", group: division.id, revision: 3 }, true);
+  expect(editor.queryByRole("button", { name: "Undo last swap" })).not.toBeInTheDocument();
+});
+
 test("exports all brackets and offers separate general and final protocols", async () => {
   vi.mocked(api.loadSecretaryTournament).mockResolvedValue({ input: { name: "Saved", signups: "" }, preview: summary });
   vi.mocked(api.exportSecretaryBracketPng).mockResolvedValue(2);

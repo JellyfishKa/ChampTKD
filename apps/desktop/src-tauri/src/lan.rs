@@ -27,6 +27,9 @@ const MAX_PACKET: usize = 64 * 1024 * 1024;
 const MAX_REQUEST: usize = 1024 * 1024;
 const TIMEOUT: Duration = Duration::from_secs(5);
 const MAGIC: &[u8; 8] = b"CTKD0001";
+pub(crate) const BRACKET_CONFLICT: &str = "lan.bracketConflict";
+pub(crate) const BRACKET_WAITING: &str = "lan.bracketWaiting";
+pub(crate) const BRACKET_STATUS_EVENT: &str = "lan-bracket-sync";
 
 #[derive(Clone, Serialize)]
 pub struct HostInfo {
@@ -129,7 +132,22 @@ enum Request {
         mat: u16,
         rows: Vec<WireRow>,
     },
+    /// A legacy secretary cannot quietly ignore a nonzero draw version.
+    RevisionedResults {
+        token: String,
+        mat: u16,
+        rows: Vec<WireRow>,
+    },
+    /// Version negotiation works even when there are no results to send.
+    BracketRefresh {
+        token: String,
+        mat: u16,
+        revisions: Vec<(i64, BracketRevision)>,
+    },
 }
+
+type BracketRevision = (i64, String);
+type NetworkBracket = (Division, Bracket, BracketRevision);
 
 #[derive(Serialize, Deserialize)]
 struct WireRow {
@@ -140,6 +158,8 @@ struct WireRow {
     attempt_seq: u8,
     journal: String,
     payload_json: String,
+    #[serde(default)]
+    bracket_revision: BracketRevision,
 }
 
 impl From<OutboxItem> for WireRow {
@@ -152,6 +172,7 @@ impl From<OutboxItem> for WireRow {
             attempt_seq: row.attempt_seq,
             journal: row.journal,
             payload_json: row.payload_json,
+            bracket_revision: BracketRevision::default(),
         }
     }
 }
@@ -295,13 +316,23 @@ fn lan_ip(ip: IpAddr) -> bool {
 }
 
 impl Host {
-    pub(crate) fn start(path: PathBuf) -> Result<Self, String> {
+    pub(crate) fn start(path: PathBuf, actions: Arc<Mutex<()>>) -> Result<Self, String> {
         let address = local_ip();
         let listener = TcpListener::bind((address, PORT)).map_err(message)?;
-        Self::serve(path, listener, address)
+        Self::serve_with_actions(path, listener, address, actions)
     }
 
+    #[cfg(test)]
     fn serve(path: PathBuf, listener: TcpListener, address: IpAddr) -> Result<Self, String> {
+        Self::serve_with_actions(path, listener, address, Arc::new(Mutex::new(())))
+    }
+
+    fn serve_with_actions(
+        path: PathBuf,
+        listener: TcpListener,
+        address: IpAddr,
+        actions: Arc<Mutex<()>>,
+    ) -> Result<Self, String> {
         let address = SocketAddr::new(address, listener.local_addr().map_err(message)?.port());
         // The code and the mats' sessions outlive a restart: a mat keeps working through one.
         let mut pairing = read_host_pairing(&path);
@@ -324,7 +355,7 @@ impl Host {
                             tracing::info!(%peer, "Secretary LAN accepted TCP connection");
                             if let Err(error) = configure(&stream)
                                 .map_err(message)
-                                .and_then(|()| handle(&mut stream, &server_path, &mut pairing))
+                                .and_then(|()| handle(&mut stream, &server_path, &mut pairing, &actions))
                             {
                                 tracing::warn!(%peer, %error, "Secretary LAN request failed");
                                 if let Err(reply_error) = write_response(&mut stream, false, error.as_bytes()) {
@@ -407,7 +438,37 @@ fn request(server: SocketAddr, request: &Request) -> Result<(TcpStream, Vec<u8>)
     Ok((stream, packet))
 }
 
-fn handle(stream: &mut TcpStream, path: &Path, pairing: &mut HostPairing) -> Result<(), String> {
+fn snapshot_bytes(path: &Path) -> Result<Vec<u8>, String> {
+    let dir = tempfile::tempdir().map_err(message)?;
+    let copy = dir.path().join("mat.champ");
+    crate::commands::copy_tournament(path, &copy)?;
+    // The mat needs names and category rules, not the source workbooks or documents.
+    let db = rusqlite::Connection::open(&copy).map_err(message)?;
+    db.execute_batch(
+        "PRAGMA secure_delete = ON;
+        DROP TABLE IF EXISTS secretary_document;
+        UPDATE athlete_entry SET document_kind = NULL, document_number = NULL, source_file_id = NULL;
+        DELETE FROM ldj_row;
+        DELETE FROM ldj_file;
+        DELETE FROM medical_admission;
+        DELETE FROM entry_correction_change;
+        DELETE FROM entry_correction;
+        VACUUM;",
+    )
+    .map_err(message)?;
+    drop(db);
+    if fs::metadata(&copy).map_err(message)?.len() > MAX_PACKET as u64 {
+        return Err("Tournament is too large for direct transfer".into());
+    }
+    fs::read(copy).map_err(message)
+}
+
+fn handle(
+    stream: &mut TcpStream,
+    path: &Path,
+    pairing: &mut HostPairing,
+    actions: &Mutex<()>,
+) -> Result<(), String> {
     let mut magic = [0; 8];
     stream.read_exact(&mut magic).map_err(message)?;
     if &magic != MAGIC {
@@ -433,28 +494,7 @@ fn handle(stream: &mut TcpStream, path: &Path, pairing: &mut HostPairing) -> Res
                 return Err("This mat has no assigned groups".into());
             }
             drop(store);
-            let dir = tempfile::tempdir().map_err(message)?;
-            let copy = dir.path().join("mat.champ");
-            crate::commands::copy_tournament(path, &copy)?;
-            // The mat needs names and category rules, not the source workbooks or documents.
-            let db = rusqlite::Connection::open(&copy).map_err(message)?;
-            db.execute_batch(
-                "PRAGMA secure_delete = ON;
-                DROP TABLE IF EXISTS secretary_document;
-                UPDATE athlete_entry SET document_kind = NULL, document_number = NULL, source_file_id = NULL;
-                DELETE FROM ldj_row;
-                DELETE FROM ldj_file;
-                DELETE FROM medical_admission;
-                DELETE FROM entry_correction_change;
-                DELETE FROM entry_correction;
-                VACUUM;",
-            )
-            .map_err(message)?;
-            drop(db);
-            if fs::metadata(&copy).map_err(message)?.len() > MAX_PACKET as u64 {
-                return Err("Tournament is too large for direct transfer".into());
-            }
-            let bytes = fs::read(copy).map_err(message)?;
+            let bytes = snapshot_bytes(path)?;
             let session = token()?;
             write_response(stream, true, session.as_bytes()).map_err(message)?;
             write_packet(stream, &bytes).map_err(message)?;
@@ -478,12 +518,54 @@ fn handle(stream: &mut TcpStream, path: &Path, pairing: &mut HostPairing) -> Res
             write_json(&host_file(path), pairing)?;
             write_response(stream, true, session.as_bytes()).map_err(message)?;
         }
-        Request::Results { token, mat, rows } => {
+        Request::Results { token, mat, rows } | Request::RevisionedResults { token, mat, rows } => {
             if pairing.mats.get(&mat) != Some(&token) {
                 return Err("Mat pairing is no longer valid".into());
             }
+            // A structural edit and a result replay must see each other's committed state.
+            // Do not wait here: replacing the server can join this thread under the same lock.
+            let _actions = actions
+                .try_lock()
+                .map_err(|_| "Secretary is busy; retry results")?;
             let count = apply_results(path, mat, rows)?;
+            drop(_actions);
             write_response(stream, true, &count.to_be_bytes()).map_err(message)?;
+        }
+        Request::BracketRefresh {
+            token,
+            mat,
+            revisions,
+        } => {
+            if pairing.mats.get(&mat) != Some(&token) {
+                return Err("Mat pairing is no longer valid".into());
+            }
+            let _actions = actions
+                .try_lock()
+                .map_err(|_| "Secretary is busy; retry refresh")?;
+            let store = Store::open(path).map_err(message)?;
+            let revisions = revisions.into_iter().collect::<BTreeMap<_, _>>();
+            let mut changed = Vec::<NetworkBracket>::new();
+            for division in store.list_divisions_on_mat(mat).map_err(message)? {
+                let revision = store.bracket_revision(division).map_err(message)?;
+                let supplied = revisions.get(&division.0).cloned().unwrap_or_default();
+                if revision.0 < supplied.0 || (revision.0 == supplied.0 && revision != supplied) {
+                    return Err(BRACKET_CONFLICT.into());
+                }
+                if revision.0 > supplied.0 {
+                    let (division, bracket, _) = store.load_division(division).map_err(message)?;
+                    changed.push((
+                        division,
+                        bracket.ok_or("Updated bracket is missing")?,
+                        revision,
+                    ));
+                }
+            }
+            drop(_actions);
+            let bytes = serde_json::to_vec(&changed).map_err(message)?;
+            if bytes.len() > MAX_PACKET {
+                return Err("Updated brackets are too large for direct transfer".into());
+            }
+            write_response(stream, true, &bytes).map_err(message)?;
         }
     }
     Ok(())
@@ -587,34 +669,172 @@ impl Client {
     fn send_once(&self, sent: &mut BTreeSet<String>) -> Result<u32, String> {
         let store = Store::open(&self.path).map_err(message)?;
         let allowed = store.list_divisions_on_mat(self.mat).map_err(message)?;
-        let rows: Vec<_> = store
-            .load_outbox()
-            .map_err(message)?
-            .into_iter()
-            .filter(|row| allowed.contains(&row.division) && !sent.contains(&row.id))
-            .map(WireRow::from)
-            .collect();
-        if rows.is_empty() {
-            return Ok(0);
+        let versions = allowed
+            .iter()
+            .map(|&division| Ok((division, store.bracket_revision(division).map_err(message)?)))
+            .collect::<Result<BTreeMap<_, _>, String>>()?;
+        let mut groups = BTreeMap::<DivisionId, Vec<WireRow>>::new();
+        for item in store.load_outbox().map_err(message)? {
+            if let Some(bracket_revision) = versions.get(&item.division) {
+                if !sent.contains(&item.id) {
+                    groups.entry(item.division).or_default().push(WireRow {
+                        bracket_revision: bracket_revision.clone(),
+                        ..item.into()
+                    });
+                }
+            }
         }
         let token = self
             .token
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone();
-        let request_packet = Request::Results {
-            token,
-            mat: self.mat,
-            rows,
-        };
-        let (_, response) = request(self.server, &request_packet)?;
-        let bytes = response
-            .try_into()
-            .map_err(|_| "Invalid result acknowledgement")?;
-        if let Request::Results { rows, .. } = request_packet {
-            sent.extend(rows.into_iter().map(|row| row.id));
+        let mut count = 0u32;
+        let mut stale = false;
+        for rows in groups.into_values() {
+            let revised = rows.iter().any(|row| row.bracket_revision.0 != 0);
+            let request_packet = if revised {
+                Request::RevisionedResults {
+                    token: token.clone(),
+                    mat: self.mat,
+                    rows,
+                }
+            } else {
+                Request::Results {
+                    token: token.clone(),
+                    mat: self.mat,
+                    rows,
+                }
+            };
+            match request(self.server, &request_packet) {
+                Ok((_, response)) => {
+                    let bytes = response
+                        .try_into()
+                        .map_err(|_| "Invalid result acknowledgement")?;
+                    if let Request::Results { rows, .. } | Request::RevisionedResults { rows, .. } =
+                        request_packet
+                    {
+                        sent.extend(rows.into_iter().map(|row| row.id));
+                    }
+                    count = count.saturating_add(u32::from_be_bytes(bytes));
+                }
+                Err(error)
+                    if error == BRACKET_CONFLICT
+                        || (revised
+                            && error.contains("unknown variant")
+                            && error.contains("revisioned_results")) =>
+                {
+                    stale = true
+                }
+                Err(error) => return Err(error),
+            }
         }
-        Ok(u32::from_be_bytes(bytes))
+        if stale {
+            Err(BRACKET_CONFLICT.into())
+        } else {
+            Ok(count)
+        }
+    }
+
+    fn refresh(&self, actions: &Mutex<()>, refresh_view: impl FnOnce()) -> Result<(), String> {
+        let sent = self
+            .sent
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut local = Store::open(&self.path).map_err(message)?;
+        let assigned = local.list_divisions_on_mat(self.mat).map_err(message)?;
+        let revisions = assigned
+            .iter()
+            .map(|&division| {
+                Ok((
+                    division.0,
+                    local.bracket_revision(division).map_err(message)?,
+                ))
+            })
+            .collect::<Result<Vec<_>, String>>()?;
+        let receive = || {
+            let token = self
+                .token
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clone();
+            request(
+                self.server,
+                &Request::BracketRefresh {
+                    token,
+                    mat: self.mat,
+                    revisions: revisions.clone(),
+                },
+            )
+        };
+        let response = match receive() {
+            Err(error) if error == "Mat pairing is no longer valid" => {
+                self.resume()?;
+                receive()
+            }
+            other => other,
+        };
+        let (_, bytes) = match response {
+            // An older secretary understands results but does not have draw updates.
+            Err(error)
+                if error.contains("unknown variant") && error.contains("bracket_refresh") =>
+            {
+                return Ok(())
+            }
+            other => other?,
+        };
+        let changed: Vec<NetworkBracket> = serde_json::from_slice(&bytes).map_err(message)?;
+        if changed.is_empty() {
+            return Ok(());
+        }
+        let _actions = actions.try_lock().map_err(|_| BRACKET_WAITING.to_owned())?;
+        if local
+            .load_mat_state()
+            .map_err(message)?
+            .is_some_and(|state| state.on_board)
+        {
+            return Err(BRACKET_WAITING.into());
+        }
+        let ids: BTreeSet<_> = changed.iter().map(|(division, _, _)| division.id).collect();
+        if !ids.iter().all(|division| assigned.contains(division)) {
+            return Err(BRACKET_CONFLICT.into());
+        }
+        // A historical result holds only its own division on the previous revision.
+        let pending: BTreeSet<_> = local
+            .load_outbox()
+            .map_err(message)?
+            .into_iter()
+            .filter(|row| !sent.contains(&row.id))
+            .map(|row| row.division)
+            .collect();
+        let conflict = !ids.is_disjoint(&pending);
+        let ready: Vec<_> = changed
+            .into_iter()
+            .filter(|(division, _, _)| !pending.contains(&division.id))
+            .collect();
+        if !ready.is_empty() {
+            local.receive_brackets(&ready).map_err(message)?;
+            refresh_view();
+        }
+        if conflict {
+            Err(BRACKET_CONFLICT.into())
+        } else {
+            Ok(())
+        }
+    }
+
+    pub(crate) fn synchronize(
+        &self,
+        actions: &Mutex<()>,
+        refresh_view: impl FnOnce(),
+    ) -> Result<u32, String> {
+        let sent = self.send();
+        let refreshed = self.refresh(actions, refresh_view);
+        match (sent, refreshed) {
+            (Err(error), _) if error == BRACKET_CONFLICT => Err(error),
+            (Ok(count), Ok(())) => Ok(count),
+            (Err(error), _) | (_, Err(error)) => Err(error),
+        }
     }
 }
 
@@ -633,6 +853,7 @@ fn apply_results(path: &Path, mat: u16, rows: Vec<WireRow>) -> Result<u32, Strin
     let mut changed = BTreeMap::<DivisionId, Vec<OutboxItem>>::new();
     let mut fresh = Vec::with_capacity(rows.len());
     for row in rows {
+        let revision = row.bracket_revision.clone();
         let row = OutboxItem::from(row);
         if !allowed.contains(&row.division) {
             return Err("Result is for a different mat".into());
@@ -646,6 +867,9 @@ fn apply_results(path: &Path, mat: u16, rows: Vec<WireRow>) -> Result<u32, Strin
                 return Err("A different result is already recorded".into());
             }
             continue;
+        }
+        if store.bracket_revision(row.division).map_err(message)? != revision {
+            return Err(BRACKET_CONFLICT.into());
         }
         if row.id.is_empty() || row.id.chars().count() > 200 || row.id.contains(['/', '\\']) {
             return Err("Invalid result id".into());
@@ -1131,6 +1355,241 @@ pub(super) mod tests {
         assert_eq!(bout.winner, Some(Side::Red));
         assert_eq!(bout.attempts.len(), 1);
         assert_eq!(saved.load_outbox().unwrap().len(), 1);
+    }
+
+    fn swap_fixture() -> (
+        tempfile::TempDir,
+        PathBuf,
+        Host,
+        Client,
+        DivisionId,
+        BoutKey,
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let head = prepared(dir.path(), "secretary.champ", 2, json!({}));
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let host = Host::serve(head.clone(), listener, "127.0.0.1".parse().unwrap()).unwrap();
+        let client = join(
+            &host.info.address,
+            &host.info.code,
+            2,
+            dir.path().join("mat.champ"),
+        )
+        .unwrap();
+        let store = Store::open(&head).unwrap();
+        let division = store.list_divisions_on_mat(2).unwrap()[0];
+        let (_, bracket, _) = store.load_division(division).unwrap();
+        let bout = bracket.unwrap().pending_bouts()[0];
+        (dir, head, host, client, division, bout)
+    }
+
+    fn swap_fixture_colors(path: &Path, id: DivisionId, bout: BoutKey) {
+        let store = Store::open(path).unwrap();
+        let (division, bracket, _) = store.load_division(id).unwrap();
+        let number = bracket.unwrap().bouts[&bout].number;
+        let group = crate::secretary_groups::key(&division);
+        drop(store);
+        crate::secretary::edit_bracket(
+            path,
+            crate::secretary::BracketEdit::SwapColors { group, number },
+            true,
+        )
+        .unwrap();
+    }
+
+    fn finish_fixture_bout(client: &Client, id: DivisionId, bout: BoutKey) {
+        let mut store = Store::open(&client.path).unwrap();
+        let (division, bracket, _) = store.load_division(id).unwrap();
+        let mut bracket = bracket.unwrap();
+        let method = WinMethod::OpponentNoShow;
+        bracket.decide(bout, Side::Red, method.clone()).unwrap();
+        store
+            .save_bout_result(
+                &division,
+                &bracket,
+                &[OutboxItem {
+                    id: "color-test-result".into(),
+                    at: UnixMillis(1),
+                    division: id,
+                    bout,
+                    attempt_seq: 1,
+                    journal: "training.jnl".into(),
+                    payload_json: json!({"kind": "decided", "side": Side::Red, "method": method})
+                        .to_string(),
+                }],
+            )
+            .unwrap();
+    }
+
+    #[test]
+    fn changed_colors_refresh_when_the_mat_is_idle_then_result_reaches_new_pair() {
+        let (_dir, head, _host, client, id, bout) = swap_fixture();
+        let mut local = Store::open(&client.path).unwrap();
+        let (_, bracket, _) = local.load_division(id).unwrap();
+        let (old_red, old_blue) = bracket.unwrap().bout_entrants(bout).unwrap();
+        local
+            .save_mat_state(Some(&champ_store::MatState {
+                division: id,
+                bout,
+                journal_path: "training.jnl".into(),
+                on_board: true,
+            }))
+            .unwrap();
+        swap_fixture_colors(&head, id, bout);
+
+        let actions = Mutex::new(());
+        assert_eq!(
+            client.synchronize(&actions, || {}).unwrap_err(),
+            BRACKET_WAITING
+        );
+        assert_eq!(
+            local.bracket_revision(id).unwrap(),
+            BracketRevision::default()
+        );
+        local.save_mat_state(None).unwrap();
+        assert_eq!(client.synchronize(&actions, || {}).unwrap(), 0);
+        let (_, bracket, _) = local.load_division(id).unwrap();
+        assert_eq!(
+            bracket.unwrap().bout_entrants(bout).unwrap(),
+            (old_blue, old_red)
+        );
+
+        finish_fixture_bout(&client, id, bout);
+        assert_eq!(client.synchronize(&actions, || {}).unwrap(), 1);
+        assert_eq!(client.synchronize(&actions, || {}).unwrap(), 0);
+        let stored = Store::open(&head).unwrap();
+        let (_, bracket, _) = stored.load_division(id).unwrap();
+        let bracket = bracket.unwrap();
+        assert_eq!(bracket.bout_entrants(bout).unwrap().0, old_blue);
+        assert_eq!(bracket.bouts[&bout].winner, Some(Side::Red));
+        assert_eq!(stored.load_outbox().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn result_of_an_older_pair_is_kept_locally_after_a_head_edit_and_restart() {
+        let (_dir, head, _host, client, id, bout) = swap_fixture();
+        swap_fixture_colors(&head, id, bout);
+        finish_fixture_bout(&client, id, bout);
+        let actions = Mutex::new(());
+        assert_eq!(
+            client.synchronize(&actions, || {}).unwrap_err(),
+            BRACKET_CONFLICT
+        );
+
+        let restored = Client::restored(client.path.clone()).unwrap();
+        assert_eq!(
+            restored.synchronize(&actions, || {}).unwrap_err(),
+            BRACKET_CONFLICT
+        );
+        let local = Store::open(&client.path).unwrap();
+        assert_eq!(
+            local.bracket_revision(id).unwrap(),
+            BracketRevision::default()
+        );
+        assert_eq!(local.load_outbox().unwrap().len(), 1);
+        let stored = Store::open(&head).unwrap();
+        assert!(stored.load_outbox().unwrap().is_empty());
+        let (_, bracket, _) = stored.load_division(id).unwrap();
+        assert!(bracket.unwrap().bouts[&bout].winner.is_none());
+    }
+
+    #[test]
+    fn a_conflicting_category_does_not_block_an_unrelated_draw_update_on_the_same_mat() {
+        let dir = tempfile::tempdir().unwrap();
+        let head = dir.path().join("head.champ");
+        let mut input: crate::secretary::SecretaryInput = serde_json::from_value(json!({
+            "name": "LAN rehearsal",
+            "signups": "Red One	Red Club	2010	М	60
+Blue One	Blue Club	2010	М	60
+Red Two	Red Club	2010	Ж	60
+Blue Two	Blue Club	2010	Ж	60",
+        }))
+        .unwrap();
+        let preview = crate::secretary::preview(input.clone()).unwrap();
+        assert_eq!(preview.divisions.len(), 2);
+        for category in preview.divisions {
+            input.mat_by_division.insert(category.id, 2);
+        }
+        crate::secretary::prepare(&head, input).unwrap();
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let host = Host::serve(head.clone(), listener, "127.0.0.1".parse().unwrap()).unwrap();
+        let client = join(
+            &host.info.address,
+            &host.info.code,
+            2,
+            dir.path().join("mat.champ"),
+        )
+        .unwrap();
+        let store = Store::open(&head).unwrap();
+        let ids = store.list_divisions_on_mat(2).unwrap();
+        for &id in &ids {
+            let bracket = store.load_division(id).unwrap().1.unwrap();
+            swap_fixture_colors(&head, id, bracket.pending_bouts()[0]);
+        }
+        let local = Store::open(&client.path).unwrap();
+        let old_bracket = local.load_division(ids[0]).unwrap().1.unwrap();
+        finish_fixture_bout(&client, ids[0], old_bracket.pending_bouts()[0]);
+        let mut refreshed = false;
+        let actions = Mutex::new(());
+        assert_eq!(
+            client
+                .synchronize(&actions, || {
+                    assert!(actions.try_lock().is_err());
+                    assert_eq!(
+                        local.bracket_revision(ids[1]).unwrap(),
+                        store.bracket_revision(ids[1]).unwrap()
+                    );
+                    refreshed = true;
+                })
+                .unwrap_err(),
+            BRACKET_CONFLICT
+        );
+        assert!(refreshed);
+        assert_eq!(
+            local.bracket_revision(ids[0]).unwrap(),
+            BracketRevision::default()
+        );
+        assert_eq!(local.load_outbox().unwrap().len(), 1);
+        assert_eq!(
+            local.bracket_revision(ids[1]).unwrap(),
+            store.bracket_revision(ids[1]).unwrap()
+        );
+        assert_eq!(
+            local.load_division(ids[1]).unwrap().1,
+            store.load_division(ids[1]).unwrap().1
+        );
+        assert!(store.load_outbox().unwrap().is_empty());
+    }
+
+    #[test]
+    fn active_mat_sends_revisioned_results_only_in_a_distinct_request() {
+        let (_dir, head, _host, mut client, id, bout) = swap_fixture();
+        swap_fixture_colors(&head, id, bout);
+        client.synchronize(&Mutex::new(()), || {}).unwrap();
+        finish_fixture_bout(&client, id, bout);
+        let old_host = TcpListener::bind("127.0.0.1:0").unwrap();
+        client.server = old_host.local_addr().unwrap();
+        let old_worker = thread::spawn(move || {
+            let (mut stream, _) = old_host.accept().unwrap();
+            configure(&stream).unwrap();
+            let mut magic = [0; 8];
+            stream.read_exact(&mut magic).unwrap();
+            let packet = read_packet(&mut stream, MAX_REQUEST).unwrap();
+            let request: serde_json::Value = serde_json::from_slice(&packet).unwrap();
+            assert_eq!(request["kind"], "revisioned_results");
+            write_response(&mut stream, false, b"unknown variant 'revisioned_results'").unwrap();
+        });
+        assert_eq!(client.send().unwrap_err(), BRACKET_CONFLICT);
+        old_worker.join().unwrap();
+        assert_eq!(
+            Store::open(&client.path)
+                .unwrap()
+                .load_outbox()
+                .unwrap()
+                .len(),
+            1
+        );
     }
 
     #[test]

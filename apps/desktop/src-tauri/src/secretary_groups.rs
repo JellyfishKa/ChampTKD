@@ -51,6 +51,10 @@ pub enum BracketEdit {
         group: String,
         number: u32,
     },
+    UndoSwap {
+        group: String,
+        revision: usize,
+    },
     Remove {
         group: String,
         entrant: i64,
@@ -68,9 +72,86 @@ impl BracketEdit {
             | Self::Swap { group, .. }
             | Self::SwapPairs { group, .. }
             | Self::SwapColors { group, .. }
+            | Self::UndoSwap { group, .. }
             | Self::Remove { group, .. }
             | Self::Add { group, .. } => group,
         }
+    }
+
+    pub fn is_swap(&self) -> bool {
+        matches!(
+            self,
+            Self::Swap { .. } | Self::SwapPairs { .. } | Self::SwapColors { .. }
+        )
+    }
+
+    pub fn swap_in(&self, bracket: &mut Bracket, confirmed: bool) -> Result<(), String> {
+        match self {
+            Self::Swap { first, second, .. } => {
+                let slot = |id| {
+                    bracket
+                        .slots
+                        .iter()
+                        .enumerate()
+                        .rev()
+                        .find_map(|(round, slots)| {
+                            slots
+                                .iter()
+                                .position(|s| s.entrant == Some(DivisionEntryId(id)))
+                                .map(|position| SlotRef {
+                                    round: round as u8,
+                                    position: position as u32,
+                                })
+                        })
+                        .ok_or(INVALID)
+                };
+                let a = slot(*first)?;
+                let b = slot(*second)?;
+                bracket.swap(a, b, confirmed).map_err(|_| INVALID.into())
+            }
+            Self::SwapPairs { first, second, .. } => {
+                let first = numbered_pair(bracket, *first)?;
+                let second = numbered_pair(bracket, *second)?;
+                bracket
+                    .swap_pairs(first, second, confirmed)
+                    .map_err(|_| INVALID.into())
+            }
+            Self::SwapColors { number, .. } => {
+                let pair = numbered_pair(bracket, *number)?;
+                bracket
+                    .swap_colors(pair, confirmed)
+                    .map_err(|_| INVALID.into())
+            }
+            _ => Err(INVALID.into()),
+        }
+    }
+}
+
+pub(crate) const UNDO_UNAVAILABLE: &str = "secretary.errors.undoSwapUnavailable";
+
+/// A non-swap edit or an undo closes the previous swap in the same category.
+pub(crate) fn pending_swap<'a>(
+    edits: &'a [BracketEdit],
+    group: &str,
+) -> Option<(usize, &'a BracketEdit)> {
+    edits
+        .iter()
+        .enumerate()
+        .rfind(|(_, edit)| edit.group() == group)
+        .filter(|(_, edit)| edit.is_swap())
+        .map(|(index, edit)| (index + 1, edit))
+}
+
+pub(crate) fn resolve_bracket_edit<'a>(
+    edits: &'a [BracketEdit],
+    edit: &'a BracketEdit,
+) -> Result<&'a BracketEdit, String> {
+    match edit {
+        BracketEdit::UndoSwap { group, revision } => pending_swap(edits, group)
+            .filter(|(current, _)| current == revision)
+            .map(|(_, swap)| swap)
+            .ok_or_else(|| UNDO_UNAVAILABLE.into()),
+        _ => Ok(edit),
     }
 }
 
@@ -284,7 +365,8 @@ pub fn apply_bracket(
     confirmed: bool,
 ) -> Result<(), String> {
     let group = key(division);
-    for edit in edits.iter().filter(|e| e.group() == group) {
+    for (index, recorded) in edits.iter().enumerate().filter(|(_, e)| e.group() == group) {
+        let edit = resolve_bracket_edit(&edits[..index], recorded)?;
         if bracket.has_played_bouts() && !confirmed {
             return Err("secretary.errors.alreadyStarted".into());
         }
@@ -295,39 +377,12 @@ pub fn apply_bracket(
                     .map_err(|_| INVALID)?;
                 division.third_place_match = *enabled;
             }
-            BracketEdit::Swap { first, second, .. } => {
-                let slot = |id| {
-                    bracket
-                        .slots
-                        .iter()
-                        .enumerate()
-                        .rev()
-                        .find_map(|(round, slots)| {
-                            slots
-                                .iter()
-                                .position(|s| s.entrant == Some(DivisionEntryId(id)))
-                                .map(|position| SlotRef {
-                                    round: round as u8,
-                                    position: position as u32,
-                                })
-                        })
-                        .ok_or(INVALID)
-                };
-                let a = slot(*first)?;
-                let b = slot(*second)?;
-                bracket.swap(a, b, confirmed).map_err(|_| INVALID)?;
+            BracketEdit::Swap { .. }
+            | BracketEdit::SwapPairs { .. }
+            | BracketEdit::SwapColors { .. } => {
+                edit.swap_in(bracket, confirmed)?;
             }
-            BracketEdit::SwapPairs { first, second, .. } => {
-                let first = numbered_pair(bracket, *first)?;
-                let second = numbered_pair(bracket, *second)?;
-                bracket
-                    .swap_pairs(first, second, confirmed)
-                    .map_err(|_| INVALID)?;
-            }
-            BracketEdit::SwapColors { number, .. } => {
-                let pair = numbered_pair(bracket, *number)?;
-                bracket.swap_colors(pair, confirmed).map_err(|_| INVALID)?;
-            }
+            BracketEdit::UndoSwap { .. } => return Err(UNDO_UNAVAILABLE.into()),
             BracketEdit::Remove { entrant, .. } => {
                 champ_core::remove_drawn_entrant(
                     division,

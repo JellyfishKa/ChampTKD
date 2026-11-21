@@ -328,10 +328,49 @@ impl Store {
             }
             mapping::write_division(connection, division)?;
             mapping::write_bracket(connection, division.id, Some(bracket))?;
+            let (sequence, _) = read_bracket_revision(connection, division.id)?;
+            let next = sequence
+                .checked_add(1)
+                .ok_or_else(|| StoreError::Corrupt("bracket revision".to_owned()))?;
+            // A separate token distinguishes histories forked from the same backup.
+            let token =
+                connection.query_row("SELECT lower(hex(randomblob(16)))", [], |row| row.get(0))?;
+            write_bracket_revision(connection, division.id, &(next, token))?;
             connection.execute(
                 "UPDATE secretary_document SET json = ?1 WHERE id = 1",
                 [document],
             )?;
+            Ok(())
+        })
+    }
+
+    /// The draw version rises on structural secretary edits, never on ordinary results.
+    pub fn bracket_revision(&self, division: DivisionId) -> Result<(i64, String), StoreError> {
+        self.read(|connection| read_bracket_revision(connection, division))
+    }
+
+    /// Update only the announced brackets. Leave the mat queue, journals and outbox intact.
+    pub fn receive_brackets(
+        &mut self,
+        received: &[(Division, Bracket, (i64, String))],
+    ) -> Result<(), StoreError> {
+        self.write(|connection| {
+            if connection.query_row(
+                "SELECT EXISTS(SELECT 1 FROM mat_state WHERE on_board = 1)",
+                [],
+                |row| row.get::<_, bool>(0),
+            )? {
+                return Err(StoreError::Corrupt(
+                    "an active bout cannot receive a new bracket".into(),
+                ));
+            }
+            for (division, bracket, revision) in received {
+                if revision.0 > read_bracket_revision(connection, division.id)?.0 {
+                    mapping::write_division(connection, division)?;
+                    mapping::write_bracket(connection, division.id, Some(bracket))?;
+                    write_bracket_revision(connection, division.id, revision)?;
+                }
+            }
             Ok(())
         })
     }
@@ -697,6 +736,51 @@ impl Store {
             Ok(top + 1)
         })
     }
+}
+
+// Optional in pre-LAN-revision files. Keeping it separate preserves access to unaffected
+// tournaments and lets a previous program read a new tournament file.
+fn read_bracket_revision(
+    connection: &Connection,
+    division: DivisionId,
+) -> Result<(i64, String), StoreError> {
+    use rusqlite::OptionalExtension;
+    let exists: bool = connection.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name = 'lan_bracket_revision' AND type = 'table')",
+        [],
+        |row| row.get(0),
+    )?;
+    if !exists {
+        return Ok((0, String::new()));
+    }
+    Ok(connection
+        .query_row(
+            "SELECT revision, token FROM lan_bracket_revision WHERE division_id = ?1",
+            [division.0],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?
+        .unwrap_or_default())
+}
+
+fn write_bracket_revision(
+    connection: &Connection,
+    division: DivisionId,
+    revision: &(i64, String),
+) -> Result<(), StoreError> {
+    connection.execute_batch(
+        "CREATE TABLE IF NOT EXISTS lan_bracket_revision (
+            division_id INTEGER PRIMARY KEY REFERENCES division(id) ON DELETE CASCADE,
+            revision INTEGER NOT NULL CHECK (revision > 0),
+            token TEXT NOT NULL
+        );",
+    )?;
+    connection.execute(
+        "INSERT INTO lan_bracket_revision (division_id, revision, token) VALUES (?1, ?2, ?3)
+         ON CONFLICT(division_id) DO UPDATE SET revision = excluded.revision, token = excluded.token",
+        rusqlite::params![division.0, revision.0, revision.1],
+    )?;
+    Ok(())
 }
 
 /// One result of a mat, kept for whoever carries results on. `id` is

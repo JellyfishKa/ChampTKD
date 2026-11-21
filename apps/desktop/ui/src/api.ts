@@ -274,6 +274,7 @@ export interface SecretaryDivision {
   reporting?: boolean;
   blackBelt?: boolean;
   matches?: SecretaryMatch[];
+  lastSwap?: { revision: number; canUndo: boolean; kind: "athletes" | "pairs" | "colors"; athletes?: string[]; bouts?: number[] };
 }
 
 export interface SecretaryAthlete {
@@ -406,6 +407,12 @@ export function onBoardView(handler: (view: BoardPresentation | null) => void): 
   return listen<BoardPresentation | null>("mat-board", (e) => handler(e.payload));
 }
 
+export type LanBracketNotice = "lan.bracketConflict" | "lan.bracketWaiting";
+
+export function onLanBracketSync(handler: (notice: LanBracketNotice | null) => void): Promise<() => void> {
+  return listen<LanBracketNotice | null>("lan-bracket-sync", (event) => handler(event.payload));
+}
+
 /** The mat stopped on a fault and was opened again from its journal; the reason is in the log. */
 export function onMatPanic(handler: () => void): Promise<() => void> {
   return listen<null>("mat-panic", () => handler());
@@ -476,6 +483,7 @@ export type SecretaryBracketEdit =
   | { kind: "swap"; group: string; first: number; second: number }
   | { kind: "swapPairs"; group: string; first: number; second: number }
   | { kind: "swapColors"; group: string; number: number }
+  | { kind: "undoSwap"; group: string; revision: number }
   | { kind: "remove"; group: string; entrant: number }
   | { kind: "add"; group: string; participant: SecretaryParticipant };
 export function editSecretaryBracket(edit: SecretaryBracketEdit, confirmed: boolean): Promise<SecretaryWorkspace> {

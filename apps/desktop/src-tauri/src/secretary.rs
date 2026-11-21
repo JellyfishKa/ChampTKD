@@ -318,12 +318,31 @@ pub struct SecretaryDivision {
     pub discipline: SecretaryDiscipline,
     #[serde(default)]
     pub matches: Vec<SecretaryMatch>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_swap: Option<SecretaryLastSwap>,
     #[serde(default)]
     pub reporting: bool,
     #[serde(default)]
     pub black_belt: bool,
     #[serde(default)]
     pub performance_count: usize,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SecretaryLastSwap {
+    revision: usize,
+    can_undo: bool,
+    #[serde(flatten)]
+    summary: SecretarySwapSummary,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+enum SecretarySwapSummary {
+    Athletes { athletes: [String; 2] },
+    Pairs { bouts: [u32; 2] },
+    Colors { bouts: [u32; 1] },
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -566,6 +585,8 @@ pub(crate) fn load_live_brackets(path: &Path) -> Result<SecretaryDocument, Strin
         };
         displayed.entrants = group_entrants(&entry.division, &names);
         displayed.matches = match_lines(&entry.division, &bracket, &names);
+        displayed.last_swap =
+            last_swap_info(displayed, &bracket, &document.input.bracket_edits, on_board);
         if on_board {
             for row in &mut displayed.matches {
                 row.can_swap = false;
@@ -593,6 +614,37 @@ pub fn bracket_editor(
         .into_iter()
         .find(|item| item.id == key)
         .ok_or_else(|| "secretary.errors.groupEdit".into())
+}
+
+fn last_swap_info(
+    category: &SecretaryDivision,
+    bracket: &Bracket,
+    edits: &[BracketEdit],
+    on_board: bool,
+) -> Option<SecretaryLastSwap> {
+    let (revision, swap) = crate::secretary_groups::pending_swap(edits, &category.id)?;
+    let name = |id| {
+        category
+            .entrants
+            .iter()
+            .find(|entry| entry.id == id)
+            .map(|entry| entry.name.clone())
+    };
+    let summary = match swap {
+        BracketEdit::Swap { first, second, .. } => SecretarySwapSummary::Athletes {
+            athletes: [name(*first)?, name(*second)?],
+        },
+        BracketEdit::SwapPairs { first, second, .. } => SecretarySwapSummary::Pairs {
+            bouts: [*first, *second],
+        },
+        BracketEdit::SwapColors { number, .. } => SecretarySwapSummary::Colors { bouts: [*number] },
+        _ => return None,
+    };
+    Some(SecretaryLastSwap {
+        revision,
+        can_undo: !on_board && swap.swap_in(&mut bracket.clone(), true).is_ok(),
+        summary,
+    })
 }
 
 fn match_lines(
@@ -1460,6 +1512,7 @@ fn draft(mut input: SecretaryInput) -> Result<Draft, String> {
                 order: division.seq,
                 discipline: SecretaryDiscipline::Scored,
                 matches: vec![],
+                last_swap: None,
                 reporting: division.reporting == Reporting::Reporting,
                 black_belt,
                 performance_count: ids.len(),
@@ -1554,6 +1607,7 @@ fn draft(mut input: SecretaryInput) -> Result<Draft, String> {
                 SecretaryDiscipline::Sparring
             },
             matches,
+            last_swap: None,
             reporting: division.reporting == Reporting::Reporting,
             black_belt,
             performance_count: 0,
@@ -1561,12 +1615,14 @@ fn draft(mut input: SecretaryInput) -> Result<Draft, String> {
         drawn.push((division, bracket, None));
     }
     for displayed in &mut divisions {
-        let division = &drawn
+        let (division, bracket, _) = drawn
             .iter()
             .find(|(d, _, _)| crate::secretary_groups::key(d) == displayed.id)
-            .ok_or(FAILED)?
-            .0;
+            .ok_or(FAILED)?;
         displayed.late_entries = late_entries(division, &drawn, &eligibility, &input, &names);
+        if let Some(bracket) = bracket {
+            displayed.last_swap = last_swap_info(displayed, bracket, &input.bracket_edits, false);
+        }
     }
     let mut seen = BTreeSet::new();
     for (division, _, _) in &drawn {
@@ -3537,14 +3593,21 @@ fn edit_bracket_with_signup(
         .max()
         .unwrap_or(0)
         + 1;
-    crate::secretary_groups::apply_bracket(
+    let effective =
+        crate::secretary_groups::resolve_bracket_edit(&document.input.bracket_edits, &edit)?;
+    let applied = crate::secretary_groups::apply_bracket(
         &mut division,
         &mut bracket,
-        std::slice::from_ref(&edit),
+        std::slice::from_ref(effective),
         &allowed,
         &mut next_entry,
         confirmed,
-    )?;
+    );
+    if matches!(edit, BracketEdit::UndoSwap { .. }) {
+        applied.map_err(|_| crate::secretary_groups::UNDO_UNAVAILABLE.to_owned())?;
+    } else {
+        applied?;
+    }
     let displayed = document
         .preview
         .divisions
@@ -3559,6 +3622,7 @@ fn edit_bracket_with_signup(
     if let Some(old) = all.iter_mut().find(|(d, _, _)| d.id == division.id) {
         *old = (division.clone(), Some(bracket.clone()), None);
     }
+    document.input.bracket_edits.push(edit);
     for displayed in &mut document.preview.divisions {
         let (current, bracket, _) = all
             .iter()
@@ -3567,6 +3631,8 @@ fn edit_bracket_with_signup(
         displayed.late_entries = late_entries(current, &all, &eligibility, &document.input, &names);
         if let Some(bracket) = bracket {
             displayed.matches = match_lines(current, bracket, &names);
+            displayed.last_swap =
+                last_swap_info(displayed, bracket, &document.input.bracket_edits, false);
         }
     }
     document.preview.bout_count = document
@@ -3575,7 +3641,6 @@ fn edit_bracket_with_signup(
         .iter()
         .map(|d| d.bout_count)
         .sum();
-    document.input.bracket_edits.push(edit);
     let json =
         serde_json::to_string(&(&document.input, &document.preview)).map_err(report_failure)?;
     store
@@ -3676,6 +3741,117 @@ mod group_edit_tests {
                 .as_deref(),
             Some(winner.as_str())
         );
+
+        let current = bracket_editor(&path, id).unwrap();
+        let last_swap = current.last_swap.as_ref().unwrap();
+        assert!(last_swap.can_undo);
+        assert_eq!(
+            serde_json::to_value(last_swap).unwrap(),
+            serde_json::json!({"revision":2, "canUndo":true, "kind":"colors", "bouts":[a.number]})
+        );
+        let undo = BracketEdit::UndoSwap {
+            group: current.id.clone(),
+            revision: last_swap.revision,
+        };
+        assert_eq!(
+            edit_bracket(
+                &path,
+                BracketEdit::UndoSwap {
+                    group: current.id,
+                    revision: 1
+                },
+                true
+            )
+            .unwrap_err(),
+            crate::secretary_groups::UNDO_UNAVAILABLE
+        );
+        let restored = edit_bracket(&path, undo.clone(), true).unwrap();
+        assert!(restored.preview.divisions[0].last_swap.is_none());
+        let reloaded = bracket_editor(&path, id).unwrap();
+        assert!(reloaded.last_swap.is_none());
+        let restored_pair = reloaded
+            .matches
+            .iter()
+            .find(|row| row.number == a.number)
+            .unwrap();
+        assert_eq!(
+            (restored_pair.red_id, restored_pair.blue_id),
+            (b.red_id, b.blue_id)
+        );
+        assert_eq!(
+            reloaded
+                .matches
+                .iter()
+                .find(|row| row.number == played_number)
+                .unwrap()
+                .winner
+                .as_deref(),
+            Some(winner.as_str())
+        );
+        assert_eq!(
+            edit_bracket(&path, undo, true).unwrap_err(),
+            crate::secretary_groups::UNDO_UNAVAILABLE
+        );
+
+        let other = dir.path().join("history-replay.champ");
+        prepare(&other, restored.input).unwrap();
+        let from_history = bracket_editor(&other, id).unwrap();
+        let replayed_pair = from_history
+            .matches
+            .iter()
+            .find(|row| row.number == a.number)
+            .unwrap();
+        assert_eq!(
+            (replayed_pair.red_id, replayed_pair.blue_id),
+            (b.red_id, b.blue_id)
+        );
+        assert!(from_history.last_swap.is_none());
+    }
+
+    #[test]
+    fn undo_cannot_change_the_participants_of_a_finished_bout() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("played-pair.champ");
+        prepare(&path, data(2)).unwrap();
+        let mut store = Store::open(&path).unwrap();
+        let id = store.list_divisions().unwrap()[0];
+        let category = bracket_editor(&path, id).unwrap();
+        let pair = category.matches.iter().find(|row| row.can_swap).unwrap();
+        edit_bracket(
+            &path,
+            BracketEdit::SwapColors {
+                group: category.id.clone(),
+                number: pair.number,
+            },
+            true,
+        )
+        .unwrap();
+        let (division, bracket, _) = store.load_division(id).unwrap();
+        let mut bracket = bracket.unwrap();
+        let key = *bracket.bouts.keys().next().unwrap();
+        bracket
+            .decide(
+                key,
+                champ_core::Side::Red,
+                champ_core::WinMethod::ManualEntry,
+            )
+            .unwrap();
+        store
+            .save_division(&division, Some(&bracket), None)
+            .unwrap();
+
+        let latest = bracket_editor(&path, id).unwrap().last_swap.unwrap();
+        assert!(!latest.can_undo);
+        let undo = BracketEdit::UndoSwap {
+            group: category.id,
+            revision: latest.revision,
+        };
+        assert_eq!(
+            edit_bracket(&path, undo, true).unwrap_err(),
+            crate::secretary_groups::UNDO_UNAVAILABLE
+        );
+        let (_, saved, _) = store.load_division(id).unwrap();
+        assert_eq!(saved.unwrap(), bracket);
     }
 
     #[test]
@@ -3870,7 +4046,22 @@ mod group_edit_tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("active.champ");
         let first = prepare(&path, data(4)).unwrap();
-        assert!(first.divisions[0].matches.iter().any(|row| row.can_swap));
+        let category = &first.divisions[0];
+        let number = category
+            .matches
+            .iter()
+            .find(|row| row.can_swap)
+            .unwrap()
+            .number;
+        edit_bracket(
+            &path,
+            BracketEdit::SwapColors {
+                group: category.id.clone(),
+                number,
+            },
+            true,
+        )
+        .unwrap();
         let mut store = Store::open(&path).unwrap();
         let division = store.list_divisions().unwrap()[0];
         let bout = store
@@ -3905,6 +4096,20 @@ mod group_edit_tests {
             "secretary.errors.boutOnBoard"
         );
         assert!(!load(&path).unwrap().preview.divisions[0].third_place_match);
+        let latest = live.preview.divisions[0].last_swap.as_ref().unwrap();
+        assert!(!latest.can_undo);
+        assert_eq!(
+            edit_bracket(
+                &path,
+                BracketEdit::UndoSwap {
+                    group: category.id.clone(),
+                    revision: latest.revision
+                },
+                true
+            )
+            .unwrap_err(),
+            "secretary.errors.boutOnBoard"
+        );
     }
 
     #[test]

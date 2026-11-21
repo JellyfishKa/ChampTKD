@@ -15,6 +15,7 @@ beforeEach(() => {
   appVersion.mockResolvedValue("0.1.0");
   // Language persistence is tested on the startup screen, independent of lazy mat loading.
   vi.mocked(api.tournamentOpen).mockResolvedValue({ open: false, notice: null, trainingExists: false });
+  vi.mocked(api.onLanBracketSync).mockResolvedValue(() => {});
   vi.mocked(api.onMatPanic).mockResolvedValue(() => {});
   vi.mocked(api.onTournamentStatus).mockResolvedValue(() => {});
   vi.mocked(api.onMatUnavailable).mockResolvedValue(() => {});

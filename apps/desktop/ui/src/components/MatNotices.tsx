@@ -1,12 +1,13 @@
 import { useCallback, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { logUiError, onMatPanic, onMatUnavailable } from "../api";
+import { logUiError, onLanBracketSync, onMatPanic, onMatUnavailable, type LanBracketNotice } from "../api";
 
 export interface MatNoticeState {
   /** The mat stopped on a fault and was opened again: told until the operator has read it. */
   panicked: boolean;
   /** Why the mat cannot be opened, by kind; `null` once the mat is back. */
   unavailable: string | null;
+  lanBracket: LanBracketNotice | null;
 }
 
 /**
@@ -15,7 +16,7 @@ export interface MatNoticeState {
  * for every view of the mat: the mat is open again.
  */
 export function useMatNotices(enabled: boolean) {
-  const [state, setState] = useState<MatNoticeState>({ panicked: false, unavailable: null });
+  const [state, setState] = useState<MatNoticeState>({ panicked: false, unavailable: null, lanBracket: null });
 
   useEffect(() => {
     if (!enabled) return;
@@ -26,6 +27,7 @@ export function useMatNotices(enabled: boolean) {
         (stop) => (active ? stops.push(stop) : stop()),
         (e) => logUiError(`Failed to listen to the mat: ${String(e)}`),
       );
+    keep(onLanBracketSync((lanBracket) => active && setState((s) => s.lanBracket === lanBracket ? s : { ...s, lanBracket })));
     keep(onMatPanic(() => active && setState((s) => ({ ...s, panicked: true }))));
     keep(onMatUnavailable((u) => active && setState((s) => ({ ...s, unavailable: u.kind }))));
     return () => {
@@ -40,7 +42,7 @@ export function useMatNotices(enabled: boolean) {
 }
 
 /** The notices in words by their kind; the reasons' own text is in the log only. */
-export default function MatNotices({ panicked, unavailable, onDismiss }: MatNoticeState & { onDismiss: () => void }) {
+export default function MatNotices({ panicked, unavailable, lanBracket, onDismiss }: MatNoticeState & { onDismiss: () => void }) {
   const { t, i18n } = useTranslation();
   const unavailableKey =
     unavailable !== null && i18n.exists(`mat.unavailable.${unavailable}`)
@@ -54,6 +56,7 @@ export default function MatNotices({ panicked, unavailable, onDismiss }: MatNoti
           {t(unavailableKey)}
         </p>
       )}
+      {lanBracket && <p role="alert" className="mat-notice">{t(lanBracket)}</p>}
       {panicked && (
         <p role="alert" className="mat-notice">
           {t("mat.panic")}{" "}

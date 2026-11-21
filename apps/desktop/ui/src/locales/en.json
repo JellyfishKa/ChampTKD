@@ -149,6 +149,8 @@
     "version": "Version {{version}}"
   },
   "lan": {
+    "bracketConflict": "This result belongs to an older bracket and is still saved on this mat. Contact the secretary before continuing.",
+    "bracketWaiting": "The secretary changed the bracket. The mat will load it when the board is free.",
     "matRole": "Mat on the local network",
     "joinHint": "Enter the connection details shown by the secretary.",
     "address": "Secretary address",
@@ -376,7 +378,15 @@
       "swapColorsFor": "Swap colors in bout {{number}}",
       "swapPairs": "Swap pairs",
       "swapAthletes": "Swap athletes",
-      "swapSelected": "{{count}} of 2 selected"
+      "swapSelected": "{{count}} of 2 selected",
+      "lastSwap": {
+        "athletes": "Last athlete swap · {{affected}}",
+        "pairs": "Last pair swap · bouts {{affected}}",
+        "colors": "Last corner swap · bout {{affected}}"
+      },
+      "undoSwap": "Undo last swap",
+      "undoLocked": "An affected pair is already locked."
+
     },
     "privateExport": {
       "title": "This file may contain personal data",
@@ -480,6 +490,7 @@
       "groupEligibility": "The athlete does not meet this group's sex, age, grade or weight criteria.",
       "noChanges": "There are no changes to save.",
       "missingName": "Enter a tournament name.",
+      "undoSwapUnavailable": "This swap can no longer be undone. Refresh the bracket and check the affected pairs.",
       "sharedBracket": "You can rearrange the bracket before starting the LAN host or sharing it with another laptop.",
       "invalidCategoryCode": "Check the category code: one digit for the day, two for the assigned mat and two for the category number.",
       "duplicateCategoryCode": "Category codes must be unique. Change a duplicate code or number the categories again.",

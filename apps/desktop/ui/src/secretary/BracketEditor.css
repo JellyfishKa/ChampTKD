@@ -66,6 +66,8 @@
   margin-top: 12px;
 }
 
+.bracket-editor-undo-note { display: block; color: #456078; }
+
 .bracket-editor-actions p {
   margin: 0;
 }

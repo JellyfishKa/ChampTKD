@@ -48,6 +48,7 @@ beforeEach(() => {
   vi.mocked(api.appVersion).mockResolvedValue("0.1.0");
   vi.mocked(api.tournamentOpen).mockResolvedValue(closed);
   vi.mocked(api.startTrainingTournament).mockResolvedValue();
+  vi.mocked(api.onLanBracketSync).mockResolvedValue(() => {});
   vi.mocked(api.onMatPanic).mockImplementation(async (h) => {
     handlers.panic = h;
     return () => {};

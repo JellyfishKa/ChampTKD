@@ -11,6 +11,7 @@ beforeEach(() => {
   vi.mocked(api.getBoardSettings).mockResolvedValue({ language: "en", animations: true });
   vi.mocked(api.appVersion).mockResolvedValue("0.1.0");
   vi.mocked(api.tournamentOpen).mockResolvedValue({ open: true, notice: null, trainingExists: false });
+  vi.mocked(api.onLanBracketSync).mockResolvedValue(() => {});
   vi.mocked(api.onMatPanic).mockResolvedValue(() => {});
   vi.mocked(api.onTournamentStatus).mockResolvedValue(() => {});
   vi.mocked(api.onMatUnavailable).mockResolvedValue(() => {});

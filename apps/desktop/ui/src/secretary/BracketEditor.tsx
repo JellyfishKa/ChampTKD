@@ -39,6 +39,7 @@ export function BracketEditor({ group, busy, initialTarget, onApply }: {
     ? matches.find((match) => match.number === selection.first)?.round
     : undefined;
   const initialNumber = initialTarget?.number;
+  const lastSwap = group.lastSwap;
 
   useEffect(() => {
     initialRow.current?.scrollIntoView?.({ block: "nearest" });
@@ -203,6 +204,18 @@ export function BracketEditor({ group, busy, initialTarget, onApply }: {
       <button type="button" disabled={busy || selection?.second === undefined} onClick={() => {
         if (selection?.second !== undefined) apply({ kind: selection.kind, group: group.id, first: selection.first, second: selection.second });
       }}>{t(selection?.kind === "swapPairs" ? "secretary.draw.swapPairs" : "secretary.draw.swapAthletes")}</button>
+    </div>}
+    {lastSwap && <div className="bracket-editor-actions">
+      <p role="status">
+        {t(`secretary.draw.lastSwap.${lastSwap.kind}`, {
+          affected: lastSwap.kind === "athletes" ? lastSwap.athletes?.join(" ↔ ") : lastSwap.bouts?.join(", "),
+        })}
+        {!lastSwap.canUndo && <small className="bracket-editor-undo-note">{t("secretary.draw.undoLocked")}</small>}
+      </p>
+      <button type="button" disabled={busy || !lastSwap.canUndo}
+        onClick={() => apply({ kind: "undoSwap", group: group.id, revision: lastSwap.revision })}>
+        {t("secretary.draw.undoSwap")}
+      </button>
     </div>}
     {context && contextMatch && contextActions.length > 0 && (
       <ContextActions target={context.target}
