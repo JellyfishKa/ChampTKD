@@ -242,25 +242,38 @@ export interface SecretarySummary {
   divisionCount: number;
   boutCount: number;
   athletes?: SecretaryAthlete[];
-  divisions: {
-    compatibleGroupIds?: string[];
-    code?: string | null;
-    entrants?: { id: number; participant: SecretaryParticipant; name: string }[];
-    canRegister?: boolean;
-    thirdPlaceMatch?: boolean;
-    lateEntries?: { id: number; participant: SecretaryParticipant; name: string }[];
-    id: string;
-    name: string;
-    athleteCount: number;
-    boutCount: number;
-    mat: number;
-    discipline?: "sparring" | "tul" | "scored";
-    performanceCount?: number;
-    order?: number;
-    reporting?: boolean;
-    blackBelt?: boolean;
-    matches?: { number: number; round: number; red: string | null; blue: string | null; winner?: string | null }[];
-  }[];
+  divisions: SecretaryDivision[];
+}
+
+export interface SecretaryMatch {
+  number: number;
+  round: number;
+  red: string | null;
+  blue: string | null;
+  winner?: string | null;
+  redId?: number | null;
+  blueId?: number | null;
+  canSwap?: boolean;
+}
+
+export interface SecretaryDivision {
+  compatibleGroupIds?: string[];
+  code?: string | null;
+  entrants?: { id: number; participant: SecretaryParticipant; name: string }[];
+  canRegister?: boolean;
+  thirdPlaceMatch?: boolean;
+  lateEntries?: { id: number; participant: SecretaryParticipant; name: string }[];
+  id: string;
+  name: string;
+  athleteCount: number;
+  boutCount: number;
+  mat: number;
+  discipline?: "sparring" | "tul" | "scored";
+  performanceCount?: number;
+  order?: number;
+  reporting?: boolean;
+  blackBelt?: boolean;
+  matches?: SecretaryMatch[];
 }
 
 export interface SecretaryAthlete {
@@ -461,10 +474,20 @@ export type SecretaryGroupEdit =
 export type SecretaryBracketEdit =
   | { kind: "thirdPlace"; group: string; enabled: boolean }
   | { kind: "swap"; group: string; first: number; second: number }
+  | { kind: "swapPairs"; group: string; first: number; second: number }
+  | { kind: "swapColors"; group: string; number: number }
   | { kind: "remove"; group: string; entrant: number }
   | { kind: "add"; group: string; participant: SecretaryParticipant };
 export function editSecretaryBracket(edit: SecretaryBracketEdit, confirmed: boolean): Promise<SecretaryWorkspace> {
   return invoke<SecretaryWorkspace>("secretary_edit_bracket", { edit, confirmed });
+}
+
+export function loadMatBracketEditor(division: number): Promise<SecretaryDivision> {
+  return invoke<SecretaryDivision>("mat_bracket_editor", { division });
+}
+
+export function editMatBracket(division: number, edit: SecretaryBracketEdit): Promise<SecretaryDivision> {
+  return invoke<SecretaryDivision>("mat_edit_bracket", { division, edit });
 }
 
 export function registerSecretaryLateEntry(group: string, row: SecretarySignupRow, confirmed: boolean): Promise<SecretaryWorkspace> {

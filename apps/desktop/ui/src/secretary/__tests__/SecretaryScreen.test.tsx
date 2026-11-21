@@ -61,6 +61,57 @@ test("reopened brackets show saved winners before enabling the network", async (
   expect(api.startLanHost).not.toHaveBeenCalled();
 });
 
+test("reorders athletes, entire pairs and corners from the saved bracket window", async () => {
+  const matches: api.SecretaryMatch[] = [
+    { number: 11, round: 2, red: "Same Name", redId: 11, blue: "Blue One", blueId: 12, canSwap: true },
+    { number: 12, round: 2, red: "Same Name", redId: 13, blue: "Blue Two", blueId: 14, canSwap: true },
+    { number: 13, round: 1, red: "Winner", redId: 15, blue: "Opponent", blueId: 16, winner: "Winner", canSwap: false },
+    { number: 14, round: 3, red: "Other Round Red", redId: 17, blue: "Other Round Blue", blueId: 18, canSwap: true },
+  ];
+  const workspace = { input: { name: "Saved", signups: "" },
+    preview: { ...summary, divisions: [{ ...summary.divisions[0], matches }] } };
+  const next = { ...workspace, preview: { ...workspace.preview,
+    divisions: [{ ...workspace.preview.divisions[0], matches: [
+      { ...matches[0], blue: "Updated Blue One" }, ...matches.slice(1),
+    ] }] } };
+  vi.mocked(api.loadSecretaryTournament).mockResolvedValue(workspace);
+  vi.mocked(api.editSecretaryBracket).mockResolvedValue(next);
+  render(<SecretaryScreen onOpened={vi.fn()} />);
+  fireEvent.click(await screen.findByRole("button", { name: "Open bracket to edit · Junior boys" }));
+  const dialog = within(screen.getByRole("dialog", { name: "Bracket · Junior boys" }));
+  expect(dialog.queryByRole("button", { name: "Swap colors in bout 13" })).not.toBeInTheDocument();
+  fireEvent.click(dialog.getByRole("button", { name: "Same Name, Red, bout 11" }));
+  expect(dialog.getByRole("button", { name: "Swap athletes" })).toBeDisabled();
+  fireEvent.click(dialog.getByRole("button", { name: "Same Name, Red, bout 12" }));
+  await act(async () => { fireEvent.click(dialog.getByRole("button", { name: "Swap athletes" })); });
+  expect(api.editSecretaryBracket).toHaveBeenLastCalledWith({ kind: "swap", group: "1", first: 11, second: 13 }, true);
+  const dragSource = await dialog.findByRole("button", { name: "Updated Blue One, Blue, bout 11" });
+  const dragTarget = dialog.getByRole("button", { name: "Blue Two, Blue, bout 12" });
+  expect(dragSource).toHaveAttribute("draggable", "true");
+  const transfer = {
+    setData: vi.fn(),
+    getData: vi.fn(() => "12"),
+    effectAllowed: "none",
+    dropEffect: "none",
+  };
+  fireEvent.drop(dragTarget, { dataTransfer: transfer });
+  expect(api.editSecretaryBracket).toHaveBeenCalledTimes(1);
+  fireEvent.dragStart(dragSource, { dataTransfer: transfer });
+  fireEvent.dragOver(dragTarget, { dataTransfer: transfer });
+  expect(dragTarget).toHaveAttribute("data-drag-to", "true");
+  await act(async () => { fireEvent.drop(dragTarget, { dataTransfer: transfer }); });
+  expect(api.editSecretaryBracket).toHaveBeenLastCalledWith({ kind: "swap", group: "1", first: 12, second: 14 }, true);
+
+  fireEvent.click(dialog.getByRole("button", { name: "Select pair, bout 11" }));
+  expect(dialog.getByRole("button", { name: "Select pair, bout 14" })).toBeDisabled();
+  fireEvent.click(dialog.getByRole("button", { name: "Select pair, bout 12" }));
+  await act(async () => { fireEvent.click(dialog.getByRole("button", { name: "Swap pairs" })); });
+  expect(api.editSecretaryBracket).toHaveBeenLastCalledWith({ kind: "swapPairs", group: "1", first: 11, second: 12 }, true);
+
+  await act(async () => { fireEvent.click(dialog.getByRole("button", { name: "Swap colors in bout 12" })); });
+  expect(api.editSecretaryBracket).toHaveBeenLastCalledWith({ kind: "swapColors", group: "1", number: 12 }, true);
+});
+
 test("exports all brackets and offers separate general and final protocols", async () => {
   vi.mocked(api.loadSecretaryTournament).mockResolvedValue({ input: { name: "Saved", signups: "" }, preview: summary });
   vi.mocked(api.exportSecretaryBracketPng).mockResolvedValue(2);

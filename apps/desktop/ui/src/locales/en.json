@@ -362,7 +362,21 @@
       "bout": "Bout",
       "round": "Round",
       "red": "Red",
-      "blue": "Blue"
+      "blue": "Blue",
+      "openEditor": "Open bracket to edit",
+      "openEditorFor": "Open bracket to edit · {{name}}",
+      "editColumn": "Bracket",
+      "editTitle": "Bracket · {{name}}",
+      "editPick": "Drag one athlete card onto another, or select two athletes and press Swap athletes. To swap entire pairs, select two bouts from the same round.",
+      "editUnavailable": "Swaps are available in starting pairs without a result.",
+      "colors": "Colors and result",
+      "selectAthlete": "{{name}}, {{side}}, bout {{number}}",
+      "selectPair": "Select pair, bout {{number}}",
+      "swapColors": "Swap colors",
+      "swapColorsFor": "Swap colors in bout {{number}}",
+      "swapPairs": "Swap pairs",
+      "swapAthletes": "Swap athletes",
+      "swapSelected": "{{count}} of 2 selected"
     },
     "privateExport": {
       "title": "This file may contain personal data",
@@ -466,6 +480,7 @@
       "groupEligibility": "The athlete does not meet this group's sex, age, grade or weight criteria.",
       "noChanges": "There are no changes to save.",
       "missingName": "Enter a tournament name.",
+      "sharedBracket": "You can rearrange the bracket before starting the LAN host or sharing it with another laptop.",
       "invalidCategoryCode": "Check the category code: one digit for the day, two for the assigned mat and two for the category number.",
       "duplicateCategoryCode": "Category codes must be unique. Change a duplicate code or number the categories again.",
       "tooLong": "The tournament name or entry list is too long.",
@@ -718,6 +733,9 @@
     }
   },
   "operator": {
+    "bracketEditor": {
+      "localOnly": "You can edit this bracket on the laptop with the main tournament file."
+    },
     "award": {
       "open": "Award victory",
       "confirm": "Winner: {{name}}",

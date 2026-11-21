@@ -1,6 +1,9 @@
 import { useCallback, useRef, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
-import { isCommandError, logUiError, needsConfirmation, sendCommand } from "../api";
+import {
+  editMatBracket, isCommandError, loadMatBracketEditor, logUiError, needsConfirmation,
+  sendCommand, type SecretaryBracketEdit, type SecretaryDivision,
+} from "../api";
 import { useOperatorView } from "../lib/useView";
 import { CallSheetButton } from "../print/CallSheet";
 import { PrintBracketButton } from "../print/PrintBracket";
@@ -8,7 +11,8 @@ import type { BoutKey, BracketCell, DivisionRow, MatCommand, OperatorView } from
 import { Banner, DeviceLine } from "./Banner";
 import { BoutJournal } from "./BoutJournal";
 import { BoutPanel, boutInProgress, type Commands, type Notice } from "./BoutPanel";
-import { Bracket, EntrantCard, keyOf, showCurrent, stageOfRound, useStageText } from "./Bracket";
+import { BracketEditor } from "../secretary/BracketEditor";
+import { Bracket, EntrantCard, keyOf, stageOfRound, useStageText } from "./Bracket";
 import { Dialog } from "./Dialog";
 import { DivisionList } from "./DivisionList";
 import { EmulatorPanel } from "./EmulatorPanel";
@@ -86,6 +90,11 @@ export function OperatorPanels({ view, send, notices, footer }: { view: Operator
   const [journalKey, setJournalKey] = useState<BoutKey | null>(null);
   const [notice, setNotice] = useState<(Notice & { where: Where }) | null>(null);
   const [busy, setBusy] = useState(false);
+  const [editor, setEditor] = useState<{
+    division: number;
+    category?: SecretaryDivision;
+    error?: unknown;
+  } | null>(null);
   const inFlight = useRef(false);
   const dialogClosedAt = useRef(-Infinity);
 
@@ -150,17 +159,37 @@ export function OperatorPanels({ view, send, notices, footer }: { view: Operator
   const inProgress = boutInProgress(bout);
   const bracket = division?.bracket ?? null;
   const scored = division?.scored ?? null;
-  const bracketBox = useRef<HTMLDivElement>(null);
-
-  /** F4, as in the old program: the selected category's bracket, at the current bout. */
   const openBracket = () => {
-    const box = bracketBox.current?.querySelector<HTMLElement>('[data-testid="bracket"]');
-    if (!box) return;
-    const target = showCurrent(box, true);
-    if (target instanceof HTMLButtonElement) target.focus({ preventScroll: true });
-    else box.focus({ preventScroll: true });
+    if (!bracket || !division || !ready() || editor) return;
+    const request = { division: division.id };
+    setEditor(request);
+    void loadMatBracketEditor(request.division).then(
+      (category) => setEditor((current) => current === request ? { ...request, category } : current),
+      (error: unknown) => setEditor((current) => current === request ? { ...request, error } : current),
+    );
   };
   useHotkeys({ F4: openBracket });
+
+  const closeEditor = () => {
+    if (inFlight.current) return;
+    dialogClosedAt.current = performance.now();
+    setEditor(null);
+  };
+
+  const applyBracketEdit = async (edit: SecretaryBracketEdit) => {
+    if (!editor?.category || !ready() || bout?.onBoard) return;
+    inFlight.current = true;
+    setBusy(true);
+    try {
+      const category = await editMatBracket(editor.division, edit);
+      setEditor({ division: editor.division, category });
+    } catch (error) {
+      setEditor({ ...editor, error });
+    } finally {
+      inFlight.current = false;
+      setBusy(false);
+    }
+  };
 
   const pickDivision = (r: DivisionRow) => {
     if (r.selected || !ready()) return;
@@ -227,7 +256,7 @@ export function OperatorPanels({ view, send, notices, footer }: { view: Operator
       <div className="op-columns">
         <DivisionList rows={view.divisions} onPick={pickDivision} />
 
-        <section className="op-panel op-centre" ref={bracketBox}>
+        <section className="op-panel op-centre">
           {/* Printing: the call sheet of the mat's queue, and the selected category's bracket. */}
           <div className="pr-tools">
             <CallSheetButton />
@@ -335,6 +364,28 @@ export function OperatorPanels({ view, send, notices, footer }: { view: Operator
         </aside>
       </div>
       <div className="op-footer">{footer}</div>
+
+      {editor && division?.id === editor.division && bracket && (
+        <Dialog
+          title={division.label}
+          onClose={closeEditor}
+          actions={[{ label: t("operator.details.close"), disabled: busy, onClick: closeEditor }]}
+          wide
+        >
+          {editor.error != null && (
+            <p role="alert">
+              {typeof editor.error === "string" ? t(editor.error, { defaultValue: t("operator.failed") }) : t("operator.failed")}
+            </p>
+          )}
+          {editor.category ? (
+            <BracketEditor group={editor.category} busy={busy || Boolean(bout?.onBoard)} onApply={applyBracketEdit} />
+          ) : editor.error == null ? (
+            <p role="status">{t("home.loadingMat")}</p>
+          ) : (
+            <Bracket bracket={bracket} onSelect={pickBout} onOpen={openDetails} readOnly />
+          )}
+        </Dialog>
+      )}
 
       {asking && (
         <Dialog

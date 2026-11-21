@@ -1,0 +1,71 @@
+.bracket-editor-table {
+  max-width: 100%;
+  overflow-x: auto;
+}
+
+.bracket-editor table {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+.bracket-editor th,
+.bracket-editor td {
+  border-bottom: 1px solid #d9e1eb;
+  padding: 6px 4px;
+  text-align: left;
+  overflow-wrap: break-word;
+}
+
+.bracket-editor button {
+  min-height: 36px;
+  max-width: 100%;
+  padding: 5px 8px;
+  border: 1px solid #aab9cb;
+  border-radius: 5px;
+  background: #f4f7fc;
+  color: #18283d;
+  font: inherit;
+  text-align: left;
+  overflow-wrap: break-word;
+  cursor: pointer;
+}
+
+.bracket-editor button.bracket-editor-athlete {
+  width: 100%;
+  border-inline-start: 4px solid var(--athlete-corner);
+}
+
+.bracket-editor-athlete[data-corner="red"] { --athlete-corner: #b3261e; }
+.bracket-editor-athlete[data-corner="blue"] { --athlete-corner: #1f5fbf; }
+.bracket-editor button[draggable="true"] { cursor: grab; user-select: none; }
+.bracket-editor button[data-drag-from] { opacity: .55; cursor: grabbing; }
+.bracket-editor button[data-drag-to] { outline: 2px dashed #1f5fbf; outline-offset: -2px; background: #dceaff; }
+
+.bracket-editor button[aria-pressed="true"] {
+  border-color: #1f5fbf;
+  box-shadow: inset 0 0 0 1px #1f5fbf;
+  background: #dceaff;
+  font-weight: 600;
+}
+
+.bracket-editor button:focus-visible {
+  outline: 2px solid #1f5fbf;
+  outline-offset: -2px;
+}
+
+.bracket-editor button:disabled {
+  opacity: .55;
+  cursor: default;
+}
+
+.bracket-editor-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.bracket-editor-actions p {
+  margin: 0;
+}

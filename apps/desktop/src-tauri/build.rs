@@ -20,6 +20,8 @@ const COMMANDS: &[&str] = &[
     "secretary_open_tournament",
     "secretary_save_plan",
     "secretary_edit_bracket",
+    "mat_bracket_editor",
+    "mat_edit_bracket",
     "secretary_register_late_entry",
     "secretary_mandate",
     "secretary_correct_entry",

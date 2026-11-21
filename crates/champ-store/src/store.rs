@@ -319,12 +319,13 @@ impl Store {
         division: &Division,
         bracket: &Bracket,
         document: &str,
-        entries: &[AthleteEntry],
-        delegations: &[Delegation],
+        roster: Option<(&[AthleteEntry], &[Delegation])>,
     ) -> Result<(), StoreError> {
         self.write(|connection| {
-            mapping::write_delegations(connection, delegations)?;
-            mapping::write_entries(connection, entries)?;
+            if let Some((entries, delegations)) = roster {
+                mapping::write_delegations(connection, delegations)?;
+                mapping::write_entries(connection, entries)?;
+            }
             mapping::write_division(connection, division)?;
             mapping::write_bracket(connection, division.id, Some(bracket))?;
             connection.execute(

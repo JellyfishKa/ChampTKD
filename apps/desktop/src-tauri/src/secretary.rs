@@ -327,11 +327,18 @@ pub struct SecretaryDivision {
 }
 
 #[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct SecretaryMatch {
     number: u32,
     round: u8,
     red: Option<String>,
     blue: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    red_id: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    blue_id: Option<i64>,
+    #[serde(default)]
+    can_swap: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     winner: Option<String>,
 }
@@ -524,12 +531,15 @@ pub fn load(path: &Path) -> Result<SecretaryDocument, String> {
     read_document(&connection)
 }
 
-/// Refresh the displayed pairs after a remote mat wrote results to the canonical bracket.
+/// Refresh displayed pairs and their editability from the canonical bracket.
 pub(crate) fn load_live_brackets(path: &Path) -> Result<SecretaryDocument, String> {
     let mut document = load(path)?;
-    let snapshot = Store::open(path)
-        .and_then(|store| store.load_results_snapshot())
-        .map_err(report_failure)?;
+    let store = Store::open(path).map_err(report_failure)?;
+    let on_board = store
+        .load_mat_state()
+        .map_err(report_failure)?
+        .is_some_and(|state| state.on_board);
+    let snapshot = store.load_results_snapshot().map_err(report_failure)?;
     let names: BTreeMap<_, _> = snapshot
         .entries
         .iter()
@@ -554,44 +564,77 @@ pub(crate) fn load_live_brackets(path: &Path) -> Result<SecretaryDocument, Strin
         let Some(bracket) = entry.bracket else {
             continue;
         };
-        let participants: BTreeMap<_, _> = entry
-            .division
-            .entrants
-            .iter()
-            .filter_map(|entrant| {
-                names
-                    .get(&entrant.participant)
-                    .map(|name| (entrant.id, *name))
-            })
-            .collect();
-        let name = |id| participants.get(&id).map(|name| (*name).to_owned());
-        displayed.matches = bracket
-            .bouts
-            .iter()
-            .filter_map(|(&key, bout)| {
-                let champ_core::BoutKey::Main { round, .. } = key else {
-                    return None;
-                };
-                let (red, blue) = bracket.bout_entrants(key).ok()?;
-                let winner = bout
-                    .winner
-                    .and_then(|side| match side {
-                        champ_core::Side::Red => red,
-                        champ_core::Side::Blue => blue,
-                    })
-                    .and_then(name);
-                Some(SecretaryMatch {
-                    number: bout.number,
-                    round,
-                    red: red.and_then(name),
-                    blue: blue.and_then(name),
-                    winner,
-                })
-            })
-            .collect();
-        displayed.matches.sort_by_key(|bout| bout.number);
+        displayed.entrants = group_entrants(&entry.division, &names);
+        displayed.matches = match_lines(&entry.division, &bracket, &names);
+        if on_board {
+            for row in &mut displayed.matches {
+                row.can_swap = false;
+            }
+        }
     }
     Ok(document)
+}
+
+/// The current drawn category, for the secretary and the local mat's bracket editor.
+pub fn bracket_editor(
+    path: &Path,
+    division_id: champ_core::DivisionId,
+) -> Result<SecretaryDivision, String> {
+    let (division, bracket, _) = Store::open(path)
+        .and_then(|store| store.load_division(division_id))
+        .map_err(report_failure)?;
+    if bracket.is_none() {
+        return Err("secretary.errors.groupEdit".into());
+    }
+    let key = crate::secretary_groups::key(&division);
+    load_live_brackets(path)?
+        .preview
+        .divisions
+        .into_iter()
+        .find(|item| item.id == key)
+        .ok_or_else(|| "secretary.errors.groupEdit".into())
+}
+
+fn match_lines(
+    division: &Division,
+    bracket: &Bracket,
+    names: &BTreeMap<Participant, &str>,
+) -> Vec<SecretaryMatch> {
+    let entrants: BTreeMap<_, _> = division
+        .entrants
+        .iter()
+        .filter_map(|entry| names.get(&entry.participant).map(|&name| (entry.id, name)))
+        .collect();
+    let name = |id| entrants.get(&id).map(|name| (*name).to_owned());
+    let mut matches: Vec<_> = bracket
+        .bouts
+        .iter()
+        .filter_map(|(&key, bout)| {
+            let champ_core::BoutKey::Main { round, .. } = key else {
+                return None;
+            };
+            let (red, blue) = bracket.bout_entrants(key).ok()?;
+            let winner = bout
+                .winner
+                .and_then(|side| match side {
+                    champ_core::Side::Red => red,
+                    champ_core::Side::Blue => blue,
+                })
+                .and_then(name);
+            Some(SecretaryMatch {
+                number: bout.number,
+                round,
+                red: red.and_then(name),
+                blue: blue.and_then(name),
+                red_id: red.map(|entrant| entrant.0),
+                blue_id: blue.map(|entrant| entrant.0),
+                can_swap: bracket.can_swap_pair(key),
+                winner,
+            })
+        })
+        .collect();
+    matches.sort_by_key(|bout| bout.number);
+    matches
 }
 
 fn read_document(connection: &rusqlite::Connection) -> Result<SecretaryDocument, String> {
@@ -736,7 +779,7 @@ pub fn save_plan(path: &Path, plan: SecretaryPlan) -> Result<SecretaryDocument, 
     }
     write_document(&transaction, &document.input, &document.preview)?;
     transaction.commit().map_err(report_failure)?;
-    Ok(document)
+    load_live_brackets(path)
 }
 
 fn upsert_mat(connection: &rusqlite::Connection, mat: u8) -> Result<(), String> {
@@ -1488,31 +1531,9 @@ fn draft(mut input: SecretaryInput) -> Result<Draft, String> {
             None
         };
         let athlete_count = division.entrants.len();
-        let entrant_names: BTreeMap<_, _> = division
-            .entrants
-            .iter()
-            .filter_map(|entry| names.get(&entry.participant).map(|name| (entry.id, *name)))
-            .collect();
-        let mut matches: Vec<_> = bracket
-            .iter()
-            .flat_map(|bracket| {
-                bracket.bouts.iter().filter_map(|(&key, bout)| {
-                    let champ_core::BoutKey::Main { round, .. } = key else {
-                        return None;
-                    };
-                    let (red, blue) = bracket.bout_entrants(key).ok()?;
-                    let name = |entrant| entrant_names.get(&entrant).map(|name| (*name).to_owned());
-                    Some(SecretaryMatch {
-                        number: bout.number,
-                        round,
-                        red: red.and_then(name),
-                        blue: blue.and_then(name),
-                        winner: None,
-                    })
-                })
-            })
-            .collect();
-        matches.sort_by_key(|bout| bout.number);
+        let matches = bracket
+            .as_ref()
+            .map_or_else(Vec::new, |bracket| match_lines(&division, bracket, &names));
         divisions.push(SecretaryDivision {
             compatible_group_ids: compatible_groups.get(&id).cloned().unwrap_or_default(),
             code: division.code.clone(),
@@ -3438,6 +3459,7 @@ fn edit_bracket_with_signup(
         .map_err(report_failure)?;
     let mut entries = store.load_entries().map_err(report_failure)?;
     let mut delegations = store.load_delegations().map_err(report_failure)?;
+    let roster_changed = new_signup.is_some();
     if let Some(mut row) = new_signup {
         if division.mode != Mode::Individual || entries.len() >= MAX_SIGNUPS {
             return Err("secretary.errors.groupEdit".into());
@@ -3534,40 +3556,18 @@ fn edit_bracket_with_signup(
     displayed.bout_count =
         division.entrants.len().saturating_sub(1) + usize::from(bracket.third_place.is_some());
     displayed.third_place_match = division.third_place_match;
-    let entrants: BTreeMap<_, _> = division
-        .entrants
-        .iter()
-        .map(|e| (e.id, names.get(&e.participant).copied().unwrap_or("—")))
-        .collect();
-    displayed.matches = bracket
-        .bouts
-        .iter()
-        .filter_map(|(&key, bout)| {
-            let champ_core::BoutKey::Main { round, .. } = key else {
-                return None;
-            };
-            let (red, blue) = bracket.bout_entrants(key).ok()?;
-            let name = |id| entrants.get(&id).map(|name| (*name).to_owned());
-            Some(SecretaryMatch {
-                number: bout.number,
-                round,
-                red: red.and_then(name),
-                blue: blue.and_then(name),
-                winner: None,
-            })
-        })
-        .collect();
-    displayed.matches.sort_by_key(|bout| bout.number);
     if let Some(old) = all.iter_mut().find(|(d, _, _)| d.id == division.id) {
         *old = (division.clone(), Some(bracket.clone()), None);
     }
     for displayed in &mut document.preview.divisions {
-        let current = &all
+        let (current, bracket, _) = all
             .iter()
             .find(|(d, _, _)| crate::secretary_groups::key(d) == displayed.id)
-            .ok_or(FAILED)?
-            .0;
+            .ok_or(FAILED)?;
         displayed.late_entries = late_entries(current, &all, &eligibility, &document.input, &names);
+        if let Some(bracket) = bracket {
+            displayed.matches = match_lines(current, bracket, &names);
+        }
     }
     document.preview.bout_count = document
         .preview
@@ -3579,7 +3579,12 @@ fn edit_bracket_with_signup(
     let json =
         serde_json::to_string(&(&document.input, &document.preview)).map_err(report_failure)?;
     store
-        .save_division_with_secretary_document(&division, &bracket, &json, &entries, &delegations)
+        .save_division_with_secretary_document(
+            &division,
+            &bracket,
+            &json,
+            roster_changed.then_some((&entries, &delegations)),
+        )
         .map_err(report_failure)?;
     Ok(document)
 }
@@ -3595,6 +3600,121 @@ mod group_edit_tests {
             .join("\n");
         serde_json::from_value(serde_json::json!({"name":"Правки", "signups":signups})).unwrap()
     }
+
+    #[test]
+    fn saved_pair_and_color_swaps_refresh_match_ids_without_erasing_a_winner() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("pairs.champ");
+        prepare(&path, data(8)).unwrap();
+        let mut store = Store::open(&path).unwrap();
+        let id = store.list_divisions().unwrap()[0];
+        let (division, bracket, _) = store.load_division(id).unwrap();
+        let mut bracket = bracket.unwrap();
+        let played = champ_core::BoutKey::Main { round: 3, pair: 0 };
+        let winner_id = bracket.bout_entrants(played).unwrap().0.unwrap().0;
+        let played_number = bracket.bout(played).unwrap().number;
+        bracket
+            .decide(
+                played,
+                champ_core::Side::Red,
+                champ_core::WinMethod::ManualEntry,
+            )
+            .unwrap();
+        store
+            .save_division(&division, Some(&bracket), None)
+            .unwrap();
+        let first = bracket_editor(&path, id).unwrap();
+        let untouched = first
+            .matches
+            .iter()
+            .find(|row| row.number == played_number)
+            .unwrap();
+        assert_eq!(untouched.red_id, Some(winner_id));
+        assert!(!untouched.can_swap);
+        let winner = untouched.winner.clone().unwrap();
+        let next: Vec<_> = first.matches.iter().filter(|row| row.can_swap).collect();
+        let (a, b) = (next[0], next[1]);
+        let pair = BracketEdit::SwapPairs {
+            group: first.id.clone(),
+            first: a.number,
+            second: b.number,
+        };
+        assert_eq!(
+            edit_bracket(&path, pair.clone(), false).unwrap_err(),
+            "secretary.errors.alreadyStarted"
+        );
+        edit_bracket(&path, pair, true).unwrap();
+        let moved = bracket_editor(&path, id).unwrap();
+        let at = moved
+            .matches
+            .iter()
+            .find(|row| row.number == a.number)
+            .unwrap();
+        assert_eq!((at.red_id, at.blue_id), (b.red_id, b.blue_id));
+        edit_bracket(
+            &path,
+            BracketEdit::SwapColors {
+                group: first.id,
+                number: a.number,
+            },
+            true,
+        )
+        .unwrap();
+        let saved = load(&path).unwrap();
+        let final_rows = &saved.preview.divisions[0].matches;
+        let at = final_rows
+            .iter()
+            .find(|row| row.number == a.number)
+            .unwrap();
+        assert_eq!((at.red_id, at.blue_id), (b.blue_id, b.red_id));
+        assert_eq!(
+            final_rows
+                .iter()
+                .find(|row| row.number == played_number)
+                .unwrap()
+                .winner
+                .as_deref(),
+            Some(winner.as_str())
+        );
+    }
+
+    #[test]
+    fn an_old_saved_preview_gets_current_pairs_on_load_and_after_saving_a_plan() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("old-preview.champ");
+        prepare(&path, data(4)).unwrap();
+        let saved = load(&path).unwrap();
+        let mut legacy = serde_json::to_value(&saved.preview).unwrap();
+        for row in legacy["divisions"][0]["matches"].as_array_mut().unwrap() {
+            let row = row.as_object_mut().unwrap();
+            row.remove("redId");
+            row.remove("blueId");
+            row.remove("canSwap");
+        }
+        let database = rusqlite::Connection::open(&path).unwrap();
+        database
+            .execute(
+                "UPDATE secretary_document SET json=?1",
+                [serde_json::to_string(&(&saved.input, legacy)).unwrap()],
+            )
+            .unwrap();
+        drop(database);
+        assert!(load(&path).unwrap().preview.divisions[0]
+            .matches
+            .iter()
+            .all(|row| !row.can_swap && row.red_id.is_none()));
+        let ready = |document: SecretaryDocument| {
+            document.preview.divisions[0]
+                .matches
+                .iter()
+                .filter(|row| row.can_swap && row.red_id.is_some() && row.blue_id.is_some())
+                .count()
+        };
+        assert_eq!(ready(load_live_brackets(&path).unwrap()), 2);
+        let plan = serde_json::from_value(serde_json::json!({})).unwrap();
+        assert_eq!(ready(save_plan(&path, plan).unwrap()), 2);
+    }
+
     #[test]
     fn manual_split_merge_and_move_save_and_reopen() {
         let mut input = data(6);
@@ -3750,6 +3870,7 @@ mod group_edit_tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("active.champ");
         let first = prepare(&path, data(4)).unwrap();
+        assert!(first.divisions[0].matches.iter().any(|row| row.can_swap));
         let mut store = Store::open(&path).unwrap();
         let division = store.list_divisions().unwrap()[0];
         let bout = store
@@ -3766,6 +3887,11 @@ mod group_edit_tests {
                 on_board: true,
             }))
             .unwrap();
+        let live = load_live_brackets(&path).unwrap();
+        assert!(live.preview.divisions[0]
+            .matches
+            .iter()
+            .all(|row| !row.can_swap));
         assert_eq!(
             edit_bracket(
                 &path,

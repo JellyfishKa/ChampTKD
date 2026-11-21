@@ -1,7 +1,7 @@
 //! Explicit, replayable secretary edits; original files and results are never overwritten.
 use champ_core::{
-    AthleteEntry, Bracket, CategoryId, CategoryScheme, Division, DivisionEntryId, DivisionId,
-    Grouping, GroupingInput, Mode, Participant, SlotRef, Team, TournamentSettings,
+    AthleteEntry, BoutKey, Bracket, CategoryId, CategoryScheme, Division, DivisionEntryId,
+    DivisionId, Grouping, GroupingInput, Mode, Participant, SlotRef, Team, TournamentSettings,
 };
 use serde::{Deserialize, Serialize};
 
@@ -42,6 +42,15 @@ pub enum BracketEdit {
         first: i64,
         second: i64,
     },
+    SwapPairs {
+        group: String,
+        first: u32,
+        second: u32,
+    },
+    SwapColors {
+        group: String,
+        number: u32,
+    },
     Remove {
         group: String,
         entrant: i64,
@@ -57,6 +66,8 @@ impl BracketEdit {
         match self {
             Self::ThirdPlace { group, .. }
             | Self::Swap { group, .. }
+            | Self::SwapPairs { group, .. }
+            | Self::SwapColors { group, .. }
             | Self::Remove { group, .. }
             | Self::Add { group, .. } => group,
         }
@@ -306,6 +317,17 @@ pub fn apply_bracket(
                 let b = slot(*second)?;
                 bracket.swap(a, b, confirmed).map_err(|_| INVALID)?;
             }
+            BracketEdit::SwapPairs { first, second, .. } => {
+                let first = numbered_pair(bracket, *first)?;
+                let second = numbered_pair(bracket, *second)?;
+                bracket
+                    .swap_pairs(first, second, confirmed)
+                    .map_err(|_| INVALID)?;
+            }
+            BracketEdit::SwapColors { number, .. } => {
+                let pair = numbered_pair(bracket, *number)?;
+                bracket.swap_colors(pair, confirmed).map_err(|_| INVALID)?;
+            }
             BracketEdit::Remove { entrant, .. } => {
                 champ_core::remove_drawn_entrant(
                     division,
@@ -331,4 +353,14 @@ pub fn apply_bracket(
         }
     }
     Ok(())
+}
+
+fn numbered_pair(bracket: &Bracket, number: u32) -> Result<BoutKey, String> {
+    bracket
+        .bouts
+        .iter()
+        .find_map(|(&key, bout)| {
+            (matches!(key, BoutKey::Main { .. }) && bout.number == number).then_some(key)
+        })
+        .ok_or_else(|| INVALID.into())
 }

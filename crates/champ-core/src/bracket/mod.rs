@@ -238,6 +238,8 @@ pub enum BracketError {
     BoutNotReady(BoutKey),
     #[error("no such bout")]
     NoSuchBout(BoutKey),
+    #[error("select two different pairs in the same round")]
+    IncompatiblePairs,
     #[error("bout is not decided")]
     BoutNotDecided(BoutKey),
     #[error("bracket has no semifinals")]
@@ -543,17 +545,78 @@ impl Bracket {
     /// P40). Only starting positions move: an entrant's own slot, or an empty entry slot. Copies
     /// and empty higher slots are derived, so they give `NoSuchSlot`.
     pub fn swap(&mut self, a: SlotRef, b: SlotRef, force: bool) -> Result<(), BracketError> {
-        let slot_a = self.slot(a)?.clone();
-        let slot_b = self.slot(b)?.clone();
+        self.swap_slots(&[(a, b)], force)
+    }
+
+    /// Whether both corners of a main bout can still move without rewriting either feeder.
+    pub fn can_swap_pair(&self, key: BoutKey) -> bool {
+        self.swappable_pair_slots(key).is_ok()
+    }
+
+    /// Reverses the corners of an untouched full pair. Walkovers can be rebuilt from the start
+    /// slots. A feeder with any recorded fight remains fixed.
+    pub fn swap_colors(&mut self, key: BoutKey, force: bool) -> Result<(), BracketError> {
+        let [red, blue] = self.swappable_pair_slots(key)?;
+        self.swap(red, blue, force)
+    }
+
+    /// Exchanges the red and blue entrants with their matching corners in another pair.
+    pub fn swap_pairs(
+        &mut self,
+        first: BoutKey,
+        second: BoutKey,
+        force: bool,
+    ) -> Result<(), BracketError> {
+        if first == second
+            || !matches!((first, second), (BoutKey::Main { round: a, .. }, BoutKey::Main { round: b, .. }) if a == b)
+        {
+            return Err(BracketError::IncompatiblePairs);
+        }
+        let [first_red, first_blue] = self.swappable_pair_slots(first)?;
+        let [second_red, second_blue] = self.swappable_pair_slots(second)?;
+        self.swap_slots(&[(first_red, second_red), (first_blue, second_blue)], force)
+    }
+
+    fn swappable_pair_slots(&self, key: BoutKey) -> Result<[SlotRef; 2], BracketError> {
+        let [red, blue] = key.sides().ok_or(BracketError::NoSuchBout(key))?;
+        if is_played(self.bout_to_play(key)?) {
+            return Err(BracketError::BoutsPlayed);
+        }
+        let start = |side| {
+            let entrant = self
+                .slot(side)?
+                .entrant
+                .ok_or(BracketError::BoutNotReady(key))?;
+            let slot = self
+                .start_slot_of(entrant)
+                .ok_or(BracketError::UnknownEntrant(entrant))?;
+            self.check_swappable(slot, true)?;
+            Ok(slot)
+        };
+        Ok([start(red)?, start(blue)?])
+    }
+
+    fn swap_slots(
+        &mut self,
+        pairs: &[(SlotRef, SlotRef)],
+        force: bool,
+    ) -> Result<(), BracketError> {
+        let moves = pairs
+            .iter()
+            .map(|&(a, b)| Ok((a, b, self.slot(a)?.clone(), self.slot(b)?.clone())))
+            .collect::<Result<Vec<_>, BracketError>>()?;
         if !force && self.has_played_bouts() {
             return Err(BracketError::BoutsPlayed);
         }
-        for r in [a, b] {
-            self.check_swappable(r, force)?;
+        for &(a, b, _, _) in &moves {
+            self.check_swappable(a, force)?;
+            self.check_swappable(b, force)?;
         }
         self.commit_edit(|next| {
-            next.set_slot(a, slot_b);
-            next.set_slot(b, slot_a);
+            for (a, b, slot_a, slot_b) in moves {
+                next.set_slot(a, slot_b);
+                next.set_slot(b, slot_a);
+            }
         })
     }
 
@@ -1178,6 +1241,75 @@ mod tests {
         assert_eq!(holder(&b, s(1, 0)), Some(e(1)));
         assert_eq!(outcome(&b, s(1, 0)), Outcome::Walkover);
         assert_eq!(holder(&b, s(2, 1)), None);
+    }
+
+    #[test]
+    fn pair_and_color_swaps_keep_match_numbers_and_unrelated_result() {
+        let mut bracket = Bracket::empty(3);
+        for position in 0..8 {
+            bracket
+                .place_entrant_at(s(3, position), e(i64::from(position) + 1))
+                .unwrap();
+        }
+        let key = |pair| BoutKey::Main { round: 3, pair };
+        let numbers = bracket
+            .bouts
+            .iter()
+            .map(|(&key, bout)| (key, bout.number))
+            .collect::<BTreeMap<_, _>>();
+        bracket
+            .decide(key(0), Side::Red, WinMethod::ManualEntry)
+            .unwrap();
+        let before = bracket.clone();
+        assert_eq!(
+            bracket.swap_pairs(key(0), key(1), true),
+            Err(BracketError::BoutsPlayed)
+        );
+        assert_eq!(
+            bracket.swap_pairs(key(1), key(2), false),
+            Err(BracketError::BoutsPlayed)
+        );
+        assert_eq!(bracket, before);
+        bracket.swap_pairs(key(1), key(2), true).unwrap();
+        assert_eq!(
+            bracket.bout_entrants(key(1)).unwrap(),
+            (Some(e(5)), Some(e(6)))
+        );
+        assert_eq!(
+            bracket.bout_entrants(key(2)).unwrap(),
+            (Some(e(3)), Some(e(4)))
+        );
+        bracket.swap_colors(key(2), true).unwrap();
+        assert_eq!(
+            bracket.bout_entrants(key(2)).unwrap(),
+            (Some(e(4)), Some(e(3)))
+        );
+        assert_eq!(bracket.bout(key(0)).unwrap(), before.bout(key(0)).unwrap());
+        assert_eq!(
+            bracket
+                .bouts
+                .iter()
+                .map(|(&key, bout)| (key, bout.number))
+                .collect::<BTreeMap<_, _>>(),
+            numbers
+        );
+    }
+
+    #[test]
+    fn color_swap_can_rebuild_byes_without_playing_either_feeder() {
+        let mut bracket = Bracket::empty(2);
+        bracket.place_entrant(s(2, 0), e(1)).unwrap();
+        bracket.place_entrant(s(2, 2), e(2)).unwrap();
+        let final_match = BoutKey::Main { round: 1, pair: 0 };
+        assert!(bracket.can_swap_pair(final_match));
+        let number = bracket.bout(final_match).unwrap().number;
+        bracket.swap_colors(final_match, false).unwrap();
+        assert_eq!(
+            bracket.bout_entrants(final_match).unwrap(),
+            (Some(e(2)), Some(e(1)))
+        );
+        assert_eq!(bracket.bout(final_match).unwrap().number, number);
+        assert!(!bracket.has_played_bouts());
     }
 
     #[test]

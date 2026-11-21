@@ -140,6 +140,7 @@ function Pair({
   onOpen,
   current,
   busy,
+  readOnly,
   t,
 }: {
   cell: BracketCell;
@@ -150,6 +151,7 @@ function Pair({
   current: boolean;
   /** A command is on its way: a ready bout cannot be chosen twice. */
   busy: boolean;
+  readOnly: boolean;
   /** Passed down: a large bracket has many pairs, and one translation hook is enough. */
   t: TFunction;
 }) {
@@ -175,7 +177,7 @@ function Pair({
     "data-testid": "pair",
   };
   // Only a ready bout and a played one do something; the others are not buttons at all.
-  if (cell.state === "ready" || cell.state === "played") {
+  if (!readOnly && (cell.state === "ready" || cell.state === "played")) {
     return (
       <button
         type="button"
@@ -222,13 +224,14 @@ export interface BracketProps {
   onSelect: (cell: BracketCell) => void;
   onOpen: (cell: BracketCell) => void;
   busy?: boolean;
+  readOnly?: boolean;
 }
 
 /**
  * The bracket of the selected division: a column a round from the first to the final, the
  * places at the right. Every pair shows red on top. It scrolls both ways when large.
  */
-export function BracketTree({ bracket, onSelect, onOpen, busy = false }: BracketProps) {
+export function BracketTree({ bracket, onSelect, onOpen, busy = false, readOnly = false }: BracketProps) {
   const { t } = useTranslation();
   const stageText = useStageText();
   const { rounds, thirdPlace, places } = bracket;
@@ -250,6 +253,7 @@ export function BracketTree({ bracket, onSelect, onOpen, busy = false }: Bracket
       onOpen={onOpen}
       current={keyOf(cell) === currentKey}
       busy={busy}
+      readOnly={readOnly}
       t={t}
     />
   );
@@ -261,7 +265,6 @@ export function BracketTree({ bracket, onSelect, onOpen, busy = false }: Bracket
   }, [currentKey]);
 
   return (
-    // The box takes the focus on F4, so the arrow keys and Tab start from the bracket.
     <div ref={box} className="op-bracket-scroll" data-testid="bracket" tabIndex={-1}>
       <div
         className="op-bracket"
@@ -322,6 +325,7 @@ export function sameBracket(a: BracketProps, b: BracketProps): boolean {
     a.onSelect === b.onSelect &&
     a.onOpen === b.onOpen &&
     (a.busy ?? false) === (b.busy ?? false) &&
+    (a.readOnly ?? false) === (b.readOnly ?? false) &&
     (a.bracket === b.bracket || JSON.stringify(a.bracket) === JSON.stringify(b.bracket))
   );
 }

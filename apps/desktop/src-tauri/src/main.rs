@@ -176,6 +176,8 @@ fn main() {
             commands::secretary_open_tournament,
             commands::secretary_save_plan,
             commands::secretary_edit_bracket,
+            commands::mat_bracket_editor,
+            commands::mat_edit_bracket,
             commands::secretary_register_late_entry,
             commands::secretary_mandate,
             commands::secretary_correct_entry,

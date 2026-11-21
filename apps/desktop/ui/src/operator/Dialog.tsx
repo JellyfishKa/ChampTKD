@@ -24,19 +24,21 @@ export function Dialog({
   actions,
   onClose,
   focusInput = false,
+  wide = false,
 }: {
   title: string;
   children: ReactNode;
   actions: DialogAction[];
   onClose: () => void;
   focusInput?: boolean;
+  wide?: boolean;
 }) {
   const titleId = useId();
   const { box, first } = useModalFocus<HTMLDivElement, HTMLButtonElement>(onClose, true, focusInput);
 
   return (
     <div className="op-dialog-shade">
-      <div ref={box} className="op-dialog" role="dialog" aria-modal="true" aria-labelledby={titleId}>
+      <div ref={box} className={wide ? "op-dialog op-dialog-wide" : "op-dialog"} role="dialog" aria-modal="true" aria-labelledby={titleId}>
         <div className="op-dialog-title" id={titleId}>
           {title}
         </div>

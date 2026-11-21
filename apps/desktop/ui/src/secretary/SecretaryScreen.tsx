@@ -22,6 +22,7 @@ import {
   saveSecretaryPlan,
   startLanHost,
   type LanHost,
+  type SecretaryBracketEdit,
   type SecretaryInput,
   type SecretarySummary,
   type SecretaryWorkbook,
@@ -35,6 +36,7 @@ import { CallSheetButton } from "../print/CallSheet";
 import { DayEstimate, defaultDayPlan } from "./DayEstimate";
 import { Mandate } from "./Mandate";
 import { GroupEditor } from "./GroupEditor";
+import { BracketEditor } from "./BracketEditor";
 import { SavedEntryEditor } from "./SavedEntryEditor";
 import { RegisteredForms } from "./RegisteredForms";
 import { ApplicantEditor } from "./ApplicantEditor";
@@ -56,7 +58,7 @@ const errorKinds = new Set([
   "legacyFormat", "workbookExtension",
   "invalidTeam", "unassigned", "noChanges", "groupEdit", "groupEligibility", "boutOnBoard", "rowScheme",
   "activeBoutExport", "confirmDocuments", "conflictingAthlete",
-  "invalidCategoryCode", "duplicateCategoryCode",
+  "invalidCategoryCode", "duplicateCategoryCode", "sharedBracket",
 ]);
 const tabs = ["entries", "groups", "plan", "mandate", "results", "statistics"] as const;
 type Tab = typeof tabs[number];
@@ -96,6 +98,7 @@ export default function SecretaryScreen({ onOpened }: { onOpened: () => void }) 
   const [confirmRosterImport, setConfirmRosterImport] = useState<SecretaryInput | null>(null);
   const [confirmCategoryChange, setConfirmCategoryChange] = useState<SecretaryInput | null>(null);
   const [drawDivision, setDrawDivision] = useState("");
+  const [editDrawId, setEditDrawId] = useState<string | null>(null);
   const [notice, setNotice] = useState("");
   const [busy, setBusy] = useState(false);
   const [initialLoading, setInitialLoading] = useState(true);
@@ -327,6 +330,18 @@ export default function SecretaryScreen({ onOpened }: { onOpened: () => void }) 
   const selectedMat = mats.includes(mat) ? mat : mats[0] ?? 1;
   const drawnDivisions = sortedDivisions.filter((division) => division.matches?.length);
   const drawn = drawnDivisions.find((division) => division.id === drawDivision) ?? drawnDivisions[0];
+  const editDraw = drawnDivisions.find((division) => division.id === editDrawId);
+
+  function changeBracket(edit: SecretaryBracketEdit, confirmed: boolean) {
+    void run(async () => {
+      if (saved) startWorkspace(await editSecretaryBracket(edit, confirmed), true);
+      else {
+        const next = { ...input, bracketEdits: [...(input.bracketEdits ?? []), edit] };
+        setSummary(await previewSecretaryTournament(next));
+        setInput(next);
+      }
+    });
+  }
   const ldjFiles = input.ldjFiles ?? [];
   const dateOf = (value: Date) => ({ year: value.getFullYear(), month: value.getMonth() + 1, day: value.getDate() });
   const currentDate = input.date ?? dateOf(new Date());
@@ -553,13 +568,7 @@ export default function SecretaryScreen({ onOpened }: { onOpened: () => void }) 
                   const next = { ...input, groupEdits: [...(input.groupEdits ?? []), edit], bracketEdits: [], categoryCodes: undefined };
                   setSummary(await previewSecretaryTournament(next)); setInput(next);
                 })}
-                onBracket={(edit, confirmed) => void run(async () => {
-                  if (saved) startWorkspace(await editSecretaryBracket(edit, confirmed), true);
-                  else {
-                    const next = { ...input, bracketEdits: [...(input.bracketEdits ?? []), edit] };
-                    setSummary(await previewSecretaryTournament(next)); setInput(next);
-                  }
-                })} />}
+                onBracket={changeBracket} />}
               <div className="secretary-table-wrap">
                 <table className="secretary-table">
                   <thead><tr>
@@ -568,6 +577,7 @@ export default function SecretaryScreen({ onOpened }: { onOpened: () => void }) 
                     <th scope="col">{t("secretary.athletes")}</th>
                     <th scope="col">{t("secretary.bouts")}</th>
                     <th scope="col">{t("secretary.mat")}</th>
+                    {tab === "groups" && saved && <th scope="col">{t("secretary.draw.editColumn")}</th>}
                       {tab === "plan" && <th scope="col">{t("secretary.reporting")}</th>}
                     {tab === "plan" && <th scope="col">{t("secretary.order.title")}</th>}
                   </tr></thead>
@@ -588,6 +598,15 @@ export default function SecretaryScreen({ onOpened }: { onOpened: () => void }) 
                         aria-invalid={invalidMats.some(([id]) => id === division.id)}
                         onChange={(event) => assignMat(division.id, event.target.value)}
                       /></td>
+                      {tab === "groups" && saved && <td>{Boolean(division.matches?.length) && (
+                        <button className="secretary-button" type="button" disabled={busy || unsaved}
+                          aria-label={t("secretary.draw.openEditorFor", { name: division.name })}
+                          onClick={() => {
+                            setError(null);
+                            setDrawDivision(division.id);
+                            setEditDrawId(division.id);
+                          }}>{t("secretary.draw.openEditor")}</button>
+                      )}</td>}
                       {tab === "plan" && <td><input type="checkbox" checked={reporting(division)} disabled={busy}
                         aria-label={t("secretary.reportingFor", { name: division.name })} onChange={(e) => {
                           setInput({ ...input, reportingByDivision: { ...input.reportingByDivision, [division.id]: e.target.checked } });
@@ -683,6 +702,12 @@ export default function SecretaryScreen({ onOpened }: { onOpened: () => void }) 
         </section>
         )}
       </div>
+      {saved && editDraw && <Dialog title={t("secretary.draw.editTitle", { name: editDraw.name })}
+        onClose={() => setEditDrawId(null)}
+        actions={[{ label: t("operator.events.close"), onClick: () => setEditDrawId(null) }]}>
+        {error && <p className="secretary-error" role="alert">{error}</p>}
+        <BracketEditor key={editDraw.id} group={editDraw} busy={busy} onApply={(edit) => changeBracket(edit, true)} />
+      </Dialog>}
       {workbookMapping && <WorkbookMapping key={workbookMapping.revision} {...workbookMapping} busy={busy} error={error} onClose={() => setWorkbookMapping(null)}
         onReload={() => void loadWorkbook(workbookMapping.kind, workbookMapping.replaceSource)}
         onImport={(action) => void run(async () => {

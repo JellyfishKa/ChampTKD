@@ -55,6 +55,8 @@ pub const COMMANDS: &[&str] = &[
     "secretary_open_tournament",
     "secretary_save_plan",
     "secretary_edit_bracket",
+    "mat_bracket_editor",
+    "mat_edit_bracket",
     "secretary_register_late_entry",
     "secretary_mandate",
     "secretary_correct_entry",
@@ -420,6 +422,34 @@ impl AppState {
             .ok_or_else(|| "secretary.errors.notPrepared".into())
     }
 
+    fn local_bracket_path(&self) -> Result<PathBuf, String> {
+        let local_only = || "operator.bracketEditor.localOnly".to_owned();
+        let settings = self.current();
+        let path = settings.secretary_tournament.ok_or_else(local_only)?;
+        let current = settings.last_tournament.ok_or_else(local_only)?;
+        let resolved = path.canonicalize().unwrap_or_else(|_| path.clone());
+        if settings.last_mat_practice == Some(true)
+            || current.canonicalize().unwrap_or(current) != resolved
+        {
+            return Err(local_only());
+        }
+        Ok(path)
+    }
+
+    fn check_bracket_shared(&self, path: &Path, mat: u8) -> Result<(), String> {
+        let resolved = path.canonicalize().unwrap_or_else(|_| path.to_owned());
+        if lock(&self.lan_host).as_ref().is_some_and(|host| {
+            host.path
+                .canonicalize()
+                .unwrap_or_else(|_| host.path.clone())
+                == resolved
+        }) || lan::was_shared(path, u16::from(mat))
+        {
+            return Err("secretary.errors.sharedBracket".into());
+        }
+        Ok(())
+    }
+
     /// Pause the local reader while editing its database, then reload even on refusal.
     /// A bout on the board must be resolved or taken off before structural changes.
     fn mutate_secretary<T>(
@@ -707,6 +737,7 @@ pub fn secretary_open_mat(
 
 #[tauri::command(async)]
 pub fn start_lan_host(state: tauri::State<AppState>) -> Result<lan::HostInfo, String> {
+    let _actions = lock(&state.mat_actions);
     let path = state
         .current()
         .secretary_tournament
@@ -784,16 +815,7 @@ pub fn secretary_load(state: tauri::State<AppState>) -> Result<Option<SecretaryD
         .current()
         .secretary_tournament
         .filter(|path| path.is_file())
-        .map(|path| {
-            if lock(&state.lan_host)
-                .as_ref()
-                .is_some_and(|host| host.path == path)
-            {
-                secretary::load_live_brackets(&path)
-            } else {
-                secretary::load(&path)
-            }
-        })
+        .map(|path| secretary::load_live_brackets(&path))
         .transpose()
 }
 
@@ -817,7 +839,7 @@ pub fn secretary_open_tournament(
         return Ok(None);
     };
     let _actions = lock(&state.mat_actions);
-    let document = secretary::load(&path)?;
+    let document = secretary::load_live_brackets(&path)?;
     state.update(|s| s.secretary_tournament = Some(path))?;
     Ok(Some(document))
 }
@@ -831,6 +853,15 @@ pub fn secretary_save_plan(
     secretary::save_plan(&state.secretary_path()?, plan)
 }
 
+fn is_bracket_swap(edit: &secretary::BracketEdit) -> bool {
+    matches!(
+        edit,
+        secretary::BracketEdit::Swap { .. }
+            | secretary::BracketEdit::SwapPairs { .. }
+            | secretary::BracketEdit::SwapColors { .. }
+    )
+}
+
 #[tauri::command(async)]
 pub fn secretary_edit_bracket(
     app: AppHandle,
@@ -839,7 +870,74 @@ pub fn secretary_edit_bracket(
     confirmed: bool,
 ) -> Result<SecretaryDocument, String> {
     state.wait_started();
-    state.mutate_secretary(app, |path| secretary::edit_bracket(path, edit, confirmed))
+    state.mutate_secretary(app, |path| {
+        if is_bracket_swap(&edit) {
+            let document = secretary::load(path)?;
+            let category = document
+                .preview
+                .divisions
+                .iter()
+                .find(|item| item.id == edit.group())
+                .ok_or("secretary.errors.groupEdit")?;
+            state.check_bracket_shared(path, category.mat)?;
+        }
+        secretary::edit_bracket(path, edit, confirmed)
+    })
+}
+
+#[tauri::command(async)]
+pub fn mat_bracket_editor(
+    state: tauri::State<AppState>,
+    division: DivisionId,
+) -> Result<secretary::SecretaryDivision, String> {
+    state.wait_started();
+    let _actions = lock(&state.mat_actions);
+    let path = state.local_bracket_path()?;
+    let category = secretary::bracket_editor(&path, division)?;
+    state.check_bracket_shared(&path, category.mat)?;
+    Ok(category)
+}
+
+#[tauri::command(async)]
+pub fn mat_edit_bracket(
+    state: tauri::State<AppState>,
+    division: DivisionId,
+    edit: secretary::BracketEdit,
+) -> Result<secretary::SecretaryDivision, String> {
+    state.wait_started();
+    let _actions = lock(&state.mat_actions);
+    let path = state.local_bracket_path()?;
+    let handle = state
+        .mat_handle()
+        .map_err(|_| "secretary.errors.groupEdit")?;
+    let view = handle.operator_view().ok_or("secretary.errors.groupEdit")?;
+    if view.bout.is_some_and(|bout| bout.on_board) {
+        return Err("secretary.errors.boutOnBoard".into());
+    }
+    if view
+        .selected_division
+        .is_none_or(|selected| selected.id != division)
+        || !is_bracket_swap(&edit)
+    {
+        return Err("secretary.errors.groupEdit".into());
+    }
+    let category = secretary::bracket_editor(&path, division)?;
+    if category.id != edit.group() {
+        return Err("secretary.errors.groupEdit".into());
+    }
+    state.check_bracket_shared(&path, category.mat)?;
+    let document = secretary::edit_bracket(&path, edit, true)?;
+    // A swap keeps the selected division and its bouts. Refresh the live view without restarting
+    // the mat or clearing its selection.
+    if let Err(error) = handle.command(MatCommand::Refresh) {
+        tracing::warn!("saved bracket swap could not be refreshed: {error}");
+    }
+    document
+        .preview
+        .divisions
+        .into_iter()
+        .find(|item| item.id == category.id)
+        .ok_or_else(|| "secretary.errors.groupEdit".into())
 }
 
 #[tauri::command(async)]

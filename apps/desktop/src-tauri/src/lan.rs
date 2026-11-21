@@ -100,6 +100,10 @@ fn read_host_pairing(path: &Path) -> HostPairing {
         .unwrap_or_default()
 }
 
+pub(crate) fn was_shared(path: &Path, mat: u16) -> bool {
+    read_host_pairing(path).mats.contains_key(&mat)
+}
+
 impl Pairing {
     fn load(path: &Path) -> Option<Self> {
         fs::read(mat_file(path))

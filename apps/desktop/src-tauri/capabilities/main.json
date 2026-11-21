@@ -23,6 +23,8 @@
     "allow-secretary-open-tournament",
     "allow-secretary-save-plan",
     "allow-secretary-edit-bracket",
+    "allow-mat-bracket-editor",
+    "allow-mat-edit-bracket",
     "allow-secretary-register-late-entry",
     "allow-secretary-mandate",
     "allow-secretary-correct-entry",

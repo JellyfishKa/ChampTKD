@@ -177,30 +177,7 @@ pub fn correct_entry(
         displayed.entrants = group_entrants(stored, &names);
         displayed.late_entries = late_entries(stored, &all, &eligibility, &document.input, &names);
         if let Some(bracket) = bracket {
-            let entrants: BTreeMap<_, _> = stored
-                .entrants
-                .iter()
-                .filter_map(|entry| names.get(&entry.participant).map(|name| (entry.id, *name)))
-                .collect();
-            displayed.matches = bracket
-                .bouts
-                .iter()
-                .filter_map(|(&key, bout)| {
-                    let champ_core::BoutKey::Main { round, .. } = key else {
-                        return None;
-                    };
-                    let (red, blue) = bracket.bout_entrants(key).ok()?;
-                    let name = |id| entrants.get(&id).map(|value| (*value).to_owned());
-                    Some(SecretaryMatch {
-                        number: bout.number,
-                        round,
-                        red: red.and_then(name),
-                        blue: blue.and_then(name),
-                        winner: None,
-                    })
-                })
-                .collect();
-            displayed.matches.sort_by_key(|bout| bout.number);
+            displayed.matches = match_lines(stored, bracket, &names);
         }
     }
     crate::commands::copy_tournament(source, target)?;

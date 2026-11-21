@@ -1,4 +1,5 @@
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import { editMatBracket, loadMatBracketEditor, type SecretaryDivision } from "../../api";
 import { initI18n } from "../../i18n";
 import type { MatCommand, OperatorView, Prompt } from "../../lib/view";
 import { OperatorPanels } from "../OperatorScreen";
@@ -43,7 +44,7 @@ test("an operator can award victory before putting the bout on the board", () =>
 
 vi.mock("../../api", async (importActual) => {
   const actual = await importActual<typeof import("../../api")>();
-  return { ...actual, logUiError: vi.fn() };
+  return { ...actual, logUiError: vi.fn(), loadMatBracketEditor: vi.fn(), editMatBracket: vi.fn() };
 });
 
 beforeAll(async () => {
@@ -463,11 +464,28 @@ test("the_journal_banner_says_whether_the_next_bout_can_be_confirmed", () => {
   expect(screen.getByTestId("banner")).not.toHaveTextContent("Следующий бой можно подтверждать");
 });
 
-test("f4_brings_the_bracket_to_the_current_bout", () => {
-  renderPanels(selected);
+test("F4 opens the selected category's bracket and saves a color swap in the window", async () => {
+  const category: SecretaryDivision = {
+    id: "tul", name: "Туль", mat: 1, athleteCount: 2, boutCount: 1,
+    matches: [{ number: 2, round: 1, red: "Иванов", blue: "Петров", redId: 4, blueId: 7, canSwap: true }],
+  };
+  vi.mocked(loadMatBracketEditor).mockResolvedValueOnce(category);
+  vi.mocked(editMatBracket).mockResolvedValueOnce({
+    ...category,
+    matches: [{ number: 2, round: 1, red: "Петров", blue: "Иванов", redId: 7, blueId: 4, canSwap: true }],
+  });
+  const { send } = renderPanels(selected);
   expect(screen.getByRole("button", { name: /Открыть сетку/ })).toHaveTextContent("F4");
   fireEvent.keyDown(window, { key: "F4" });
-  const current = screen.getByTestId("bracket").querySelector("[data-current]");
-  expect(current).not.toBeNull();
-  expect(screen.getByTestId("bracket").contains(document.activeElement)).toBe(true);
+  const dialog = within(screen.getByRole("dialog"));
+  const colors = await dialog.findByRole("button", { name: /Сменить цвета/ });
+  expect(loadMatBracketEditor).toHaveBeenLastCalledWith(selected.selectedDivision?.id);
+  fireEvent.click(colors);
+  expect(editMatBracket).toHaveBeenCalledExactlyOnceWith(selected.selectedDivision?.id, {
+    kind: "swapColors", group: category.id, number: 2,
+  });
+  expect(await dialog.findByRole("button", { name: /Петров.*Красн/i })).toBeVisible();
+  expect(send).not.toHaveBeenCalled();
+  fireEvent.click(dialog.getByRole("button", { name: "Закрыть" }));
+  expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
 });
