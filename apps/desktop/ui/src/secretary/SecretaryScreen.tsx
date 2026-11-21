@@ -10,6 +10,7 @@ import {
   exportSecretaryTournament,
   exportSecretaryBracketPng,
   exportSecretaryProtocol,
+  exportSecretaryVkCoach,
   exportSecretaryWorkbook,
   getSecretaryCallSheet,
   previewSecretaryWorkbook,
@@ -386,6 +387,10 @@ export default function SecretaryScreen({ onOpened }: { onOpened: () => void }) 
           <button type="button" className="secretary-button" disabled={busy || unsaved} onClick={() => setPrivateExport("finalProtocol")}>
             {t("secretary.publish.final")}
           </button>
+          <button type="button" className="secretary-button" disabled={busy || unsaved} onClick={() => void run(async () => {
+            const folder = await exportSecretaryVkCoach();
+            if (folder !== null) setNotice(t("secretary.publish.vkCoachSaved", { folder }));
+          })}>{t("secretary.publish.vkCoach")}</button>
         </div>
       </details>}
       <details className="secretary-panel secretary-lan">

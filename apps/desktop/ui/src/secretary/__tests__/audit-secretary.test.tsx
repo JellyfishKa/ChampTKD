@@ -23,6 +23,7 @@ beforeEach(async () => {
     if (command === "secretary_open_tournament") return null;
     if (command === "secretary_registered_workbooks") return [];
     if (command === "secretary_preview") return summary;
+    if (command === "secretary_export_vk_coach") return "C:/Exports/VK coach package";
     if (command === "secretary_prepare") { if (prepareFails) throw "secretary.errors.failed"; return summary; }
     if (command === "secretary_save_plan") {
       if (planFails) throw "secretary.errors.failed";
@@ -44,6 +45,15 @@ async function saved(codes: Record<string, string> = {}) {
   const user = userEvent.setup(); render(<SecretaryScreen onOpened={vi.fn()} />);
   await screen.findByRole("rowheader", { name: "Junior boys" }); return user;
 }
+
+test("VK bot export invokes the package picker and announces the output path", async () => {
+  const user = await saved();
+  await user.click(screen.getByText("Export brackets and protocols", { selector: "summary" }));
+  await user.click(screen.getByRole("button", { name: "VK bot package" }));
+  const notice = await screen.findByText("VK bot package saved to C:/Exports/VK coach package");
+  expect(notice).toHaveAttribute("role", "status");
+  expect(calls("secretary_export_vk_coach")).toEqual([["secretary_export_vk_coach"]]);
+});
 
 test("audit: cancelling a draft transition and then cancelling the file picker preserves draft and its guard", async () => {
   const user = await draft();

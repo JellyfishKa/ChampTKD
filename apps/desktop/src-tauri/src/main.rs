@@ -184,6 +184,7 @@ fn main() {
             commands::import_mapped_secretary_workbook,
             commands::secretary_export_xlsx,
             commands::secretary_export_bracket_png,
+            commands::secretary_export_vk_coach,
             commands::secretary_export_protocol,
             commands::secretary_registered_workbooks,
             commands::secretary_call_sheet,

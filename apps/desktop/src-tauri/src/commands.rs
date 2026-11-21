@@ -63,6 +63,7 @@ pub const COMMANDS: &[&str] = &[
     "import_mapped_secretary_workbook",
     "secretary_export_xlsx",
     "secretary_export_bracket_png",
+    "secretary_export_vk_coach",
     "secretary_export_protocol",
     "secretary_registered_workbooks",
     "secretary_call_sheet",
@@ -115,6 +116,7 @@ pub struct AppState {
     lan_client: Mutex<Option<lan::Client>>,
     /// Which mat connection the sending thread belongs to; a new one stops the older thread.
     lan_epoch: Arc<AtomicU64>,
+    vk_power_epoch: Arc<AtomicU64>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -153,6 +155,7 @@ impl AppState {
             lan_host: Mutex::new(None),
             lan_client: Mutex::new(None),
             lan_epoch: Arc::new(AtomicU64::new(0)),
+            vk_power_epoch: Arc::new(AtomicU64::new(0)),
         }
     }
 
@@ -246,13 +249,6 @@ impl AppState {
     fn start_lan_sending(&self, client: lan::Client) {
         let epoch = self.lan_epoch.fetch_add(1, Ordering::AcqRel) + 1;
         let shared = self.lan_epoch.clone();
-        crate::vk_power::start(
-            &self.dir,
-            client.path.clone(),
-            client.mat,
-            shared.clone(),
-            epoch,
-        );
         std::thread::spawn(move || loop {
             std::thread::sleep(Duration::from_secs(5));
             if shared.load(Ordering::Acquire) != epoch {
@@ -314,6 +310,11 @@ impl AppState {
             },
             db,
         };
+        let epoch = self.vk_power_epoch.fetch_add(1, Ordering::AcqRel) + 1;
+        let live_power = place
+            .queue_mat
+            .filter(|_| !place.training)
+            .map(|mat| (place.db.clone(), mat));
         // The old mat goes first: it holds the box's port.
         drop(slot.take());
         {
@@ -329,11 +330,15 @@ impl AppState {
             self.ports.clone(),
             self.equipment.clone(),
         ));
+        if let Some((path, mat)) = live_power {
+            crate::vk_power::start(&self.dir, path, mat, self.vk_power_epoch.clone(), epoch);
+        }
     }
 
     /// The open mat, taken out to be dropped: at exit, before anything else, so the port is
     /// released.
     pub fn take_mat(&self) -> Option<OpenMat> {
+        self.vk_power_epoch.fetch_add(1, Ordering::AcqRel);
         lock(&self.mat).take()
     }
 
@@ -972,6 +977,18 @@ pub fn secretary_export_bracket_png(
         return Ok(None);
     };
     crate::secretary_bracket_png::export(&source, &folder).map(Some)
+}
+
+#[tauri::command(async)]
+pub fn secretary_export_vk_coach(
+    app: AppHandle,
+    state: tauri::State<AppState>,
+) -> Result<Option<PathBuf>, String> {
+    let source = state.secretary_path()?;
+    let Some(folder) = file_dialog(&app).pick_folder() else {
+        return Ok(None);
+    };
+    crate::vk_coach_export::export(&source, &folder).map(Some)
 }
 
 #[tauri::command(async)]

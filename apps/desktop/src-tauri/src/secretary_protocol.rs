@@ -211,14 +211,14 @@ fn workbook(mut snapshot: ResultsSnapshot, final_results: bool) -> Result<Workbo
     Ok(book)
 }
 
-fn category_day(code: Option<&str>) -> Option<u8> {
+pub(crate) fn category_day(code: Option<&str>) -> Option<u8> {
     let bytes = code?.as_bytes();
     (bytes.len() == 5 && bytes.iter().all(u8::is_ascii_digit))
         .then(|| bytes[0] - b'0')
         .filter(|day| *day != 0)
 }
 
-fn discipline_label(discipline: Discipline) -> &'static str {
+pub(crate) fn discipline_label(discipline: Discipline) -> &'static str {
     match discipline {
         Discipline::Sparring(_) => "Спарринг",
         Discipline::Tul => "Туль",

@@ -295,7 +295,7 @@ export function OperatorPanels({ view, send, notices, footer }: { view: Operator
         </section>
 
         <aside className={`op-panel op-right${handsets && !scored ? " op-right-with-handsets" : ""}`}>
-          <DeviceLine device={view.device} />
+          {!scored?.powerMeter && <DeviceLine device={view.device} />}
           {handsets && (
             <div className="op-handset-mode" role="status" data-device={view.device.kind}>
               {t(`operator.handsets.mode.${view.device.kind}`)}

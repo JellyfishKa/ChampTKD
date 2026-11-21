@@ -36,14 +36,23 @@ pub fn export(source: &Path, folder: &Path) -> Result<usize, String> {
     let snapshot = Store::open(source)
         .and_then(|store| store.load_results_snapshot())
         .map_err(error)?;
+    export_snapshot(&snapshot, folder, |id, title| {
+        format!("{} [{id}].png", file_stem(title))
+    })
+}
+
+pub(crate) fn export_snapshot(
+    snapshot: &ResultsSnapshot,
+    folder: &Path,
+    file_name: impl Fn(i64, &str) -> String,
+) -> Result<usize, String> {
     let jobs: Vec<_> = snapshot
         .divisions
         .iter()
         .filter_map(|data| {
             let bracket = data.bracket.as_ref()?;
             let title = category_label(&data.division, Lang::Ru);
-            let stem = file_stem(&title);
-            let path = folder.join(format!("{stem} [{}].png", data.division.id.0));
+            let path = folder.join(file_name(data.division.id.0, &title));
             Some((data, bracket, title, path))
         })
         .collect();
@@ -62,7 +71,7 @@ pub fn export(source: &Path, folder: &Path) -> Result<usize, String> {
             .division
             .entrants
             .iter()
-            .map(|entry| (entry.id, person(&snapshot, entry.participant)))
+            .map(|entry| (entry.id, person(snapshot, entry.participant)))
             .collect();
         let image = draw(
             &font,
@@ -449,5 +458,24 @@ mod tests {
             .any(|p| p == WHITE));
         assert!(export(&source, &output).is_err());
         assert_eq!(fs::read(path).unwrap(), bytes);
+
+        let vk_folder = crate::vk_coach_export::export(&source, dir.path()).unwrap();
+        let index: serde_json::Value =
+            serde_json::from_slice(&fs::read(vk_folder.join("index.json")).unwrap()).unwrap();
+        let categories = index["categories"].as_array().unwrap();
+        assert_eq!(categories.len(), 2);
+        for category in categories {
+            assert!(vk_folder
+                .join(category["bracketFile"].as_str().unwrap())
+                .is_file());
+        }
+        let athletes = index["athletes"].as_array().unwrap();
+        assert_eq!(athletes.len(), 5);
+        assert!(athletes.iter().all(|athlete| {
+            athlete["categoryIds"].as_array().unwrap().len() == 1
+                && athlete.get("birthDate").is_none()
+                && athlete.get("phone").is_none()
+        }));
+        assert!(crate::vk_coach_export::export(&source, dir.path()).is_err());
     }
 }

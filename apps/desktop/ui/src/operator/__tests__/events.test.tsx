@@ -123,6 +123,8 @@ test("power category shows the current leading places including shared bronze", 
     selectedDivision: { ...scored.selectedDivision, scored: { ...scored.selectedDivision.scored, rows: ranked } },
   });
 
+  expect(screen.getByText("Enter scores manually. The Rachok device is not required.")).toBeVisible();
+  expect(screen.queryByTestId("device-line")).not.toBeInTheDocument();
   const leaders = within(screen.getByRole("region", { name: "Top three places" }));
   for (const name of ["Competitor 1", "Competitor 2", "Competitor 3", "Competitor 4"]) {
     expect(leaders.getByRole("rowheader", { name })).toBeVisible();

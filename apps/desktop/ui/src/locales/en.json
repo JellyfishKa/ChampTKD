@@ -249,6 +249,8 @@
       "general": "General protocol XLSX",
       "final": "Final protocol XLSX",
       "protocolSaved": "Protocol saved.",
+      "vkCoach": "VK bot package",
+      "vkCoachSaved": "VK bot package saved to {{folder}}",
       "privateProtocol": "The protocol contains names and may contain dates of birth. Choose where to save it."
     },
     "unsaved": {
@@ -770,6 +772,7 @@
       "reroundCell": "{{name}}, re-round for place {{place}}, round {{round}} · {{strike}}",
       "reroundStrike": "Strike for the re-round",
       "topPlaces": "Top three places",
+      "manualPower": "Enter scores manually. The Rachok device is not required.",
       "place": "Place",
       "reroundPending": "Re-round pending",
       "noScores": "No results yet",

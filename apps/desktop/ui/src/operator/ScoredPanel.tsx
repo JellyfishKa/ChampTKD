@@ -219,7 +219,10 @@ export function ScoredPanel({
   };
   return (
     <section className="op-scored" aria-label={t("operator.scored.title")} tabIndex={0}>
-      {scored.powerMeter && <TopPlaces rows={scored.rows} />}
+      {scored.powerMeter && <>
+        <p className="op-hint">{t("operator.scored.manualPower")}</p>
+        <TopPlaces rows={scored.rows} />
+      </>}
       <div className="op-event-actions">
         <button
           type="button"

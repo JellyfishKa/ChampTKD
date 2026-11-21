@@ -28,6 +28,7 @@ const COMMANDS: &[&str] = &[
     "import_mapped_secretary_workbook",
     "secretary_export_xlsx",
     "secretary_export_bracket_png",
+    "secretary_export_vk_coach",
     "secretary_export_protocol",
     "secretary_registered_workbooks",
     "secretary_call_sheet",

@@ -19,4 +19,5 @@ pub mod settings;
 pub mod sound;
 pub mod startup;
 mod team_signup_template;
+mod vk_coach_export;
 mod vk_power;

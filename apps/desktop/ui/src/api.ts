@@ -217,6 +217,10 @@ export function exportSecretaryProtocol(finalResults: boolean, confirmed: boolea
   return invoke<boolean>("secretary_export_protocol", { finalResults, confirmed });
 }
 
+export function exportSecretaryVkCoach(): Promise<string | null> {
+  return invoke<string | null>("secretary_export_vk_coach");
+}
+
 export interface SecretaryDayPlan {
   start: string;
   end: string;
