@@ -3598,6 +3598,7 @@ Used by:
   fnv 1.0.7 - https://github.com/servo/rust-fnv
   form_urlencoded 1.2.2 - https://github.com/servo/rust-url
   glob 0.3.4 - https://github.com/rust-lang/glob
+  hashbrown 0.15.5 - https://github.com/rust-lang/hashbrown
   hashbrown 0.17.1 - https://github.com/rust-lang/hashbrown
   heck 0.5.0 - https://github.com/withoutboats/heck
   html5ever 0.39.0 - https://github.com/servo/html5ever
@@ -3633,6 +3634,7 @@ Used by:
   tempfile 3.27.0 - https://github.com/Stebalien/tempfile
   tendril 0.5.1 - https://github.com/servo/html5ever
   thread_local 1.1.10 - https://github.com/Amanieu/thread_local-rs
+  ttf-parser 0.25.1 - https://github.com/harfbuzz/ttf-parser
   unicode-segmentation 1.13.3 - https://github.com/unicode-rs/unicode-segmentation
   url 2.5.8 - https://github.com/servo/rust-url
   uuid 1.29.0 - https://github.com/uuid-rs/uuid
@@ -6612,6 +6614,7 @@ limitations under the License.
 Apache License 2.0 (Apache-2.0)
 
 Used by:
+  allocator-api2 0.2.21 - https://github.com/zakarumych/allocator-api2
   anyhow 1.0.104 - https://github.com/dtolnay/anyhow
   constant_time_eq 0.6.1 - https://codeberg.org/cesarb/constant_time_eq
   dasp_sample 0.11.0 - https://github.com/rustaudio/sample.git
@@ -6622,6 +6625,7 @@ Used by:
   dyn-clone 1.0.20 - https://github.com/dtolnay/dyn-clone
   erased-serde 0.4.11 - https://github.com/dtolnay/erased-serde
   fdeflate 0.3.7 - https://github.com/image-rs/fdeflate
+  fontdue 0.9.5 - https://github.com/mooman219/fontdue
   ident_case 1.0.1 - https://github.com/TedDriggs/ident_case
   itoa 1.0.18 - https://github.com/dtolnay/itoa
   libc 0.2.191 - https://github.com/rust-lang/libc
@@ -7480,6 +7484,7 @@ MIT License (MIT)
 Used by:
   brotli-decompressor 6.2.0 - https://github.com/dropbox/rust-brotli-decompressor
   dpi 0.1.2 - https://github.com/rust-windowing/winit
+  libm 0.2.16 - https://github.com/rust-lang/compiler-builtins
   webview2-com 0.39.1 - https://github.com/wravery/webview2-rs
   webview2-com-macros 0.8.1 - https://github.com/wravery/webview2-rs
   webview2-com-sys 0.39.1 - https://github.com/wravery/webview2-rs
@@ -7791,6 +7796,34 @@ SOFTWARE.
 This project contains portions of code and architectural concepts originally
 derived from the "nipper" project (https://github.com/importcjj/nipper),
 developed by Chen Jiaju, licensed under the MIT License and the Apache License 2.0 (dual licensed).
+
+------------------------------------------------------------------------------
+MIT License (MIT)
+
+Used by:
+  core_maths 0.1.1 - https://github.com/robertbastian/core_maths
+
+MIT License
+
+Copyright (c) 2024 Robert Bastian
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
 
 ------------------------------------------------------------------------------
 MIT License (MIT)
@@ -9407,6 +9440,7 @@ freely, subject to the following restrictions:
 zlib License (Zlib)
 
 Used by:
+  foldhash 0.1.5 - https://github.com/orlp/foldhash
   foldhash 0.2.0 - https://github.com/orlp/foldhash
 
 Copyright (c) 2024 Orson Peters

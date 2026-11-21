@@ -62,6 +62,8 @@ pub const COMMANDS: &[&str] = &[
     "preview_secretary_workbook",
     "import_mapped_secretary_workbook",
     "secretary_export_xlsx",
+    "secretary_export_bracket_png",
+    "secretary_export_protocol",
     "secretary_registered_workbooks",
     "secretary_call_sheet",
     "secretary_results",
@@ -950,6 +952,56 @@ pub fn secretary_export_xlsx(
         return Err("secretary.errors.workbookExtension".into());
     }
     secretary_excel::export(&path, &workbook)?;
+    Ok(true)
+}
+
+#[tauri::command(async)]
+pub fn secretary_export_bracket_png(
+    app: AppHandle,
+    state: tauri::State<AppState>,
+) -> Result<Option<usize>, String> {
+    let source = state.secretary_path()?;
+    let Some(folder) = file_dialog(&app).pick_folder() else {
+        return Ok(None);
+    };
+    crate::secretary_bracket_png::export(&source, &folder).map(Some)
+}
+
+#[tauri::command(async)]
+pub fn secretary_export_protocol(
+    app: AppHandle,
+    state: tauri::State<AppState>,
+    final_results: bool,
+    confirmed: bool,
+) -> Result<bool, String> {
+    if !confirmed {
+        return Err("secretary.errors.confirmDocuments".into());
+    }
+    let source = state.secretary_path()?;
+    let name = if final_results {
+        "Итоговый протокол.xlsx"
+    } else {
+        "Общий протокол.xlsx"
+    };
+    let Some(path) = file_dialog(&app)
+        .add_filter("Excel", &["xlsx"])
+        .set_file_name(name)
+        .save_file()
+    else {
+        return Ok(false);
+    };
+    let path = if path.extension().is_none() {
+        path.with_extension("xlsx")
+    } else {
+        path
+    };
+    if !path
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("xlsx"))
+    {
+        return Err("secretary.errors.workbookExtension".into());
+    }
+    crate::secretary_protocol::export(&source, &path, final_results)?;
     Ok(true)
 }
 

@@ -241,6 +241,16 @@
     "replaceRulesHint": "The current custom rules will be replaced. Cancel to keep them."
   },
   "secretary": {
+    "publish": {
+      "title": "Export brackets and protocols",
+      "brackets": "Save all brackets as PNG",
+      "bracketsSaved": "Brackets saved: {{count}}.",
+      "noBrackets": "There are no brackets to export yet.",
+      "general": "General protocol XLSX",
+      "final": "Final protocol XLSX",
+      "protocolSaved": "Protocol saved.",
+      "privateProtocol": "The protocol contains names and may contain dates of birth. Choose where to save it."
+    },
     "unsaved": {
       "title": "Unsaved changes",
       "body": "There are unsaved changes on this screen. Continue without saving them?",

@@ -11,6 +11,8 @@ mod saransk_signup;
 pub mod secretary;
 pub mod secretary_excel;
 pub mod secretary_groups;
+pub mod secretary_bracket_png;
+pub mod secretary_protocol;
 pub mod secretary_reports;
 pub mod secretary_statistics;
 pub mod settings;

@@ -209,6 +209,14 @@ export function exportSecretaryTournament(confirmed: boolean): Promise<boolean> 
   return invoke<boolean>("secretary_export_tournament", { confirmed });
 }
 
+export function exportSecretaryBracketPng(): Promise<number | null> {
+  return invoke<number | null>("secretary_export_bracket_png");
+}
+
+export function exportSecretaryProtocol(finalResults: boolean, confirmed: boolean): Promise<boolean> {
+  return invoke<boolean>("secretary_export_protocol", { finalResults, confirmed });
+}
+
 export interface SecretaryDayPlan {
   start: string;
   end: string;

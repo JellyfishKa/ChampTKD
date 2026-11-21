@@ -8,6 +8,8 @@ import {
   registerSecretaryLateEntry,
   applySecretaryMandate,
   exportSecretaryTournament,
+  exportSecretaryBracketPng,
+  exportSecretaryProtocol,
   exportSecretaryWorkbook,
   getSecretaryCallSheet,
   previewSecretaryWorkbook,
@@ -88,7 +90,7 @@ export default function SecretaryScreen({ onOpened }: { onOpened: () => void }) 
   const [mat, setMat] = useState(1);
   const [practice, setPractice] = useState(true);
   const [sortBy, setSortBy] = useState<"tul" | "sparring" | "blackBelt" | "reporting">("tul");
-  const [privateExport, setPrivateExport] = useState<"tournament" | SecretaryWorkbook | null>(null);
+  const [privateExport, setPrivateExport] = useState<"tournament" | "generalProtocol" | "finalProtocol" | SecretaryWorkbook | null>(null);
   const [workbookMapping, setWorkbookMapping] = useState<{ workbook: SecretaryWorkbookPreview; kind: "signup" | "ldj"; replaceSource?: string; revision: number } | null>(null);
   const [confirmRosterImport, setConfirmRosterImport] = useState<SecretaryInput | null>(null);
   const [confirmCategoryChange, setConfirmCategoryChange] = useState<SecretaryInput | null>(null);
@@ -371,6 +373,21 @@ export default function SecretaryScreen({ onOpened }: { onOpened: () => void }) 
         <button type="button" className="secretary-button" disabled={busy} onClick={() => back("#/home")}>{t("route.home")}</button>
         <button type="button" className="secretary-button" disabled={busy} onClick={() => back()}>{t("secretary.back")}</button>
       </header>
+      {saved && <details className="secretary-panel secretary-lan">
+        <summary>{t("secretary.publish.title")}</summary>
+        <div className="secretary-actions">
+          <button type="button" className="secretary-button" disabled={busy || unsaved} onClick={() => void run(async () => {
+            const count = await exportSecretaryBracketPng();
+            if (count !== null) setNotice(t(count === 0 ? "secretary.publish.noBrackets" : "secretary.publish.bracketsSaved", { count }));
+          })}>{t("secretary.publish.brackets")}</button>
+          <button type="button" className="secretary-button" disabled={busy || unsaved} onClick={() => setPrivateExport("generalProtocol")}>
+            {t("secretary.publish.general")}
+          </button>
+          <button type="button" className="secretary-button" disabled={busy || unsaved} onClick={() => setPrivateExport("finalProtocol")}>
+            {t("secretary.publish.final")}
+          </button>
+        </div>
+      </details>}
       <details className="secretary-panel secretary-lan">
         <summary>{t("lan.host")}</summary>
         <ol>
@@ -712,12 +729,17 @@ export default function SecretaryScreen({ onOpened }: { onOpened: () => void }) 
           const target = privateExport;
           setPrivateExport(null);
           void run(async () => {
-            const exported = target === "tournament" ? await exportSecretaryTournament(true) : await exportSecretaryWorkbook(target, true);
-            if (exported) setNotice(t(target === "tournament" ? "secretary.backupSaved" : "secretary.workbooks.saved"));
+            if (target === "generalProtocol" || target === "finalProtocol") {
+              if (await exportSecretaryProtocol(target === "finalProtocol", true)) setNotice(t("secretary.publish.protocolSaved"));
+            } else {
+              const exported = target === "tournament" ? await exportSecretaryTournament(true) : await exportSecretaryWorkbook(target, true);
+              if (exported) setNotice(t(target === "tournament" ? "secretary.backupSaved" : "secretary.workbooks.saved"));
+            }
           });
         } },
       ]}>
-        <p>{t(privateExport === "tournament" ? "secretary.privateExport.database" : "secretary.privateExport.body")}</p>
+        <p>{t(privateExport === "tournament" ? "secretary.privateExport.database"
+          : typeof privateExport === "string" ? "secretary.publish.privateProtocol" : "secretary.privateExport.body")}</p>
       </Dialog>}
     </main>
   );

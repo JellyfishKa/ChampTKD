@@ -61,6 +61,24 @@ test("reopened brackets show saved winners before enabling the network", async (
   expect(api.startLanHost).not.toHaveBeenCalled();
 });
 
+test("exports all brackets and offers separate general and final protocols", async () => {
+  vi.mocked(api.loadSecretaryTournament).mockResolvedValue({ input: { name: "Saved", signups: "" }, preview: summary });
+  vi.mocked(api.exportSecretaryBracketPng).mockResolvedValue(2);
+  vi.mocked(api.exportSecretaryProtocol).mockResolvedValue(true);
+  render(<SecretaryScreen onOpened={vi.fn()} />);
+  fireEvent.click(await screen.findByText("Export brackets and protocols", { selector: "summary" }));
+  fireEvent.click(screen.getByRole("button", { name: "Save all brackets as PNG" }));
+  await screen.findByText("Brackets saved: 2.");
+
+  for (const [button, finalResults] of [["General protocol XLSX", false], ["Final protocol XLSX", true]] as const) {
+    fireEvent.click(screen.getByRole("button", { name: button }));
+    const dialog = within(screen.getByRole("dialog"));
+    fireEvent.click(dialog.getByRole("button", { name: "Export" }));
+    await screen.findByText("Protocol saved.");
+    expect(api.exportSecretaryProtocol).toHaveBeenLastCalledWith(finalResults, true);
+  }
+});
+
 test("secretary shows connection instructions before saving and live details for a saved tournament", async () => {
   const { unmount } = render(<SecretaryScreen onOpened={vi.fn()} />);
   fireEvent.click(await screen.findByText("How to connect another laptop", { selector: "summary" }));

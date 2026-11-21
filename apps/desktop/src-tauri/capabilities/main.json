@@ -30,6 +30,8 @@
     "allow-preview-secretary-workbook",
     "allow-import-mapped-secretary-workbook",
     "allow-secretary-export-xlsx",
+    "allow-secretary-export-bracket-png",
+    "allow-secretary-export-protocol",
     "allow-secretary-registered-workbooks",
     "allow-secretary-call-sheet",
     "allow-secretary-results",
