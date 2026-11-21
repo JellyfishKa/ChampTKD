@@ -3,6 +3,9 @@
 #[path = "secretary_scheme.rs"]
 mod custom_categories;
 use custom_categories::custom_scheme;
+#[path = "secretary_legacy_groups.rs"]
+mod legacy_groups;
+pub use legacy_groups::LegacyGroup;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, OpenOptions};
@@ -82,6 +85,16 @@ pub struct SecretaryInput {
     pub category_rules: String,
     #[serde(default)]
     pub legacy_scheme_id: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub legacy_groups: Option<Vec<LegacyGroup>>,
+    #[serde(default)]
+    pub legacy_draw_rows: usize,
+    #[serde(default)]
+    pub legacy_draw: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub legacy_place: Option<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub legacy_mat_names: BTreeMap<u8, String>,
     #[serde(default)]
     pub discipline: SecretaryDiscipline,
     pub day_plan: Option<DayPlan>,
@@ -926,7 +939,8 @@ pub fn mandate(source: &Path, target: &Path, rows: &str) -> Result<SecretaryDocu
 }
 
 /// Write only to a new file. The caller publishes the path after preparation succeeds.
-pub fn prepare(path: &Path, input: SecretaryInput) -> Result<SecretaryPreview, String> {
+pub fn prepare(path: &Path, mut input: SecretaryInput) -> Result<SecretaryPreview, String> {
+    legacy_groups::apply_plan_defaults(&mut input)?;
     let draft = draft(input.clone())?;
     if !draft.preview.unassigned.is_empty() {
         return Err("secretary.errors.unassigned".into());
@@ -975,7 +989,11 @@ fn save(path: &Path, input: &SecretaryInput, draft: &Draft) -> Result<(), String
         .into_iter()
         .map(|num| Mat {
             id: MatId(i64::from(num)),
-            name: format!("Ковёр {num}"),
+            name: input
+                .legacy_mat_names
+                .get(&num)
+                .cloned()
+                .unwrap_or_else(|| format!("Ковёр {num}")),
             seq: u32::from(num),
         })
         .collect();
@@ -1009,7 +1027,10 @@ fn save(path: &Path, input: &SecretaryInput, draft: &Draft) -> Result<(), String
     transaction.commit().map_err(report_failure)
 }
 
-fn draft(input: SecretaryInput) -> Result<Draft, String> {
+fn draft(mut input: SecretaryInput) -> Result<Draft, String> {
+    legacy_groups::apply_plan_defaults(&mut input)?;
+    let imported = input.legacy_groups.is_some();
+    let draw = !imported || input.legacy_draw;
     let name = input.name.trim();
     if name.is_empty() {
         return Err("secretary.errors.missingName".into());
@@ -1048,6 +1069,7 @@ fn draft(input: SecretaryInput) -> Result<Draft, String> {
         &disciplines,
         &mut delegations,
         &mut entries,
+        imported,
     )?;
     let regular_entry_count = entries.len();
     import_workbooks(
@@ -1056,6 +1078,7 @@ fn draft(input: SecretaryInput) -> Result<Draft, String> {
         &disciplines,
         &mut delegations,
         &mut entries,
+        false,
     )?;
     if entries.is_empty() {
         return Err("secretary.errors.noEntries".into());
@@ -1066,6 +1089,16 @@ fn draft(input: SecretaryInput) -> Result<Draft, String> {
     for entry in &mut entries {
         if let Some(corrected) = input.entry_overrides.get(&entry.id.0) {
             *entry = corrected.clone();
+        }
+    }
+    if let Some(groups) = &input.legacy_groups {
+        for group in groups {
+            for entry in entries
+                .iter_mut()
+                .filter(|entry| group.athletes.contains(&entry.id.0))
+            {
+                entry.disciplines.insert(group.discipline);
+            }
         }
     }
     let athletes = entries
@@ -1107,16 +1140,24 @@ fn draft(input: SecretaryInput) -> Result<Draft, String> {
         input.world_cup_teams,
         input.age_rule,
     )?;
-    let mut scheme = if input.category_rules.trim().is_empty() {
+    let imported_groups = input
+        .legacy_groups
+        .as_deref()
+        .map(|groups| legacy_groups::build(groups, &entries))
+        .transpose()?;
+    let (mut scheme, imported_grouping) = if let Some((scheme, grouping)) = imported_groups {
+        (scheme, Some(grouping))
+    } else if input.category_rules.trim().is_empty() {
         match input.legacy_scheme_id {
-            Some(id) => custom_categories::legacy_scheme(id)?,
-            None => demo_scheme(&entries),
+            Some(id) => (custom_categories::legacy_scheme(id)?, None),
+            None => (demo_scheme(&entries), None),
         }
     } else {
-        custom_scheme(&input.category_rules)?
+        (custom_scheme(&input.category_rules)?, None)
     };
     let settings = TournamentSettings {
         name: name.to_owned(),
+        place: input.legacy_place.clone().unwrap_or_default(),
         start_date: date,
         end_date: input.end_date.unwrap_or(date),
         scheme_id: scheme.id,
@@ -1137,16 +1178,18 @@ fn draft(input: SecretaryInput) -> Result<Draft, String> {
         .filter(|entry| !late_participants.contains(&Participant::Athlete(entry.id)))
         .cloned()
         .collect();
-    let mut grouping = assign(
-        &GroupingInput {
-            settings: &settings,
-            scheme: &scheme,
-            entries: &groupable_entries,
-            teams: &teams,
-        },
-        1,
-        1,
-    );
+    let mut grouping = imported_grouping.unwrap_or_else(|| {
+        assign(
+            &GroupingInput {
+                settings: &settings,
+                scheme: &scheme,
+                entries: &groupable_entries,
+                teams: &teams,
+            },
+            1,
+            1,
+        )
+    });
 
     for division in &mut grouping.divisions {
         division
@@ -1342,8 +1385,18 @@ fn draft(input: SecretaryInput) -> Result<Draft, String> {
             .collect();
         if let Some(format) = division.scored_format.clone() {
             let ids: Vec<_> = entrants.iter().map(|entry| entry.id).collect();
-            let list =
-                champ_core::ScoredList::new(format, settings.tied_third, &ids, category.0 as u64);
+            let list = draw.then(|| {
+                if imported {
+                    champ_core::ScoredList::from_order(format, settings.tied_third, &ids)
+                } else {
+                    champ_core::ScoredList::new(
+                        format,
+                        settings.tied_third,
+                        &ids,
+                        category.0 as u64,
+                    )
+                }
+            });
             divisions.push(SecretaryDivision {
                 compatible_group_ids: compatible_groups.get(&id).cloned().unwrap_or_default(),
                 code: division.code.clone(),
@@ -1363,62 +1416,74 @@ fn draft(input: SecretaryInput) -> Result<Draft, String> {
                 black_belt,
                 performance_count: ids.len(),
             });
-            drawn.push((division, None, Some(list)));
+            drawn.push((division, None, list));
             continue;
         }
-        let mut draw = draw_division(
-            &division,
-            &entrants,
-            settings.draw_mode,
-            category.0 as u64,
-            None,
-        )
-        .map_err(report_failure)?;
-        let draw_numbers: BTreeMap<_, _> = draw.numbers.into_iter().collect();
-        for entrant in &mut division.entrants {
-            entrant.draw_number = draw_numbers.get(&entrant.id).copied();
-        }
-        let allowed: Vec<_> = input
-            .bracket_edits
-            .iter()
-            .filter_map(|edit| match edit {
-                BracketEdit::Add { group, participant } if *group == id => Some(*participant),
-                _ => None,
-            })
-            .filter(|&participant| {
-                crate::secretary_groups::eligible_for_division(&eligibility, &division, participant)
-            })
-            .collect();
-        crate::secretary_groups::apply_bracket(
-            &mut division,
-            &mut draw.bracket,
-            &input.bracket_edits,
-            &allowed,
-            &mut next_entry,
-            false,
-        )?;
+        let bracket = if draw {
+            let mut drawn = draw_division(
+                &division,
+                &entrants,
+                settings.draw_mode,
+                category.0 as u64,
+                None,
+            )
+            .map_err(report_failure)?;
+            let draw_numbers: BTreeMap<_, _> = drawn.numbers.into_iter().collect();
+            for entrant in &mut division.entrants {
+                entrant.draw_number = draw_numbers.get(&entrant.id).copied();
+            }
+            let allowed: Vec<_> = input
+                .bracket_edits
+                .iter()
+                .filter_map(|edit| match edit {
+                    BracketEdit::Add { group, participant } if *group == id => Some(*participant),
+                    _ => None,
+                })
+                .filter(|&participant| {
+                    crate::secretary_groups::eligible_for_division(
+                        &eligibility,
+                        &division,
+                        participant,
+                    )
+                })
+                .collect();
+            crate::secretary_groups::apply_bracket(
+                &mut division,
+                &mut drawn.bracket,
+                &input.bracket_edits,
+                &allowed,
+                &mut next_entry,
+                false,
+            )?;
+            Some(drawn.bracket)
+        } else {
+            if input.bracket_edits.iter().any(|edit| edit.group() == id) {
+                return Err("Сначала проведите жеребьёвку в новой копии турнира.".into());
+            }
+            None
+        };
         let athlete_count = division.entrants.len();
         let entrant_names: BTreeMap<_, _> = division
             .entrants
             .iter()
             .filter_map(|entry| names.get(&entry.participant).map(|name| (entry.id, *name)))
             .collect();
-        let mut matches: Vec<_> = draw
-            .bracket
-            .bouts
+        let mut matches: Vec<_> = bracket
             .iter()
-            .filter_map(|(&key, bout)| {
-                let champ_core::BoutKey::Main { round, .. } = key else {
-                    return None;
-                };
-                let (red, blue) = draw.bracket.bout_entrants(key).ok()?;
-                let name = |entrant| entrant_names.get(&entrant).map(|name| (*name).to_owned());
-                Some(SecretaryMatch {
-                    number: bout.number,
-                    round,
-                    red: red.and_then(name),
-                    blue: blue.and_then(name),
-                    winner: None,
+            .flat_map(|bracket| {
+                bracket.bouts.iter().filter_map(|(&key, bout)| {
+                    let champ_core::BoutKey::Main { round, .. } = key else {
+                        return None;
+                    };
+                    let (red, blue) = bracket.bout_entrants(key).ok()?;
+                    let name = |entrant| entrant_names.get(&entrant).map(|name| (*name).to_owned());
+                    Some(SecretaryMatch {
+                        number: bout.number,
+                        round,
+                        red: red.and_then(name),
+                        blue: blue.and_then(name),
+                        winner: None,
+                    })
                 })
             })
             .collect();
@@ -1434,7 +1499,7 @@ fn draft(input: SecretaryInput) -> Result<Draft, String> {
             name,
             athlete_count,
             bout_count: athlete_count.saturating_sub(1)
-                + usize::from(draw.bracket.third_place.is_some()),
+                + usize::from(bracket.as_ref().is_some_and(|b| b.third_place.is_some())),
             mat,
             order: division.seq,
             discipline: if division.discipline == Discipline::Tul {
@@ -1447,7 +1512,7 @@ fn draft(input: SecretaryInput) -> Result<Draft, String> {
             black_belt,
             performance_count: 0,
         });
-        drawn.push((division, Some(draw.bracket), None));
+        drawn.push((division, bracket, None));
     }
     for displayed in &mut divisions {
         let division = &drawn
@@ -1690,6 +1755,7 @@ fn import_workbooks(
     defaults: &BTreeSet<Discipline>,
     delegations: &mut Vec<Delegation>,
     entries: &mut Vec<AthleteEntry>,
+    legacy_rows: bool,
 ) -> Result<(), String> {
     let add_delegation =
         |delegations: &mut Vec<Delegation>, label: &str, affiliation: Affiliation| {
@@ -1704,6 +1770,8 @@ fn import_workbooks(
             });
             id
         };
+    let mut ids: BTreeSet<_> = entries.iter().map(|entry| entry.id.0).collect();
+    let mut next_id = ids.last().copied().unwrap_or(0) + 1;
     for row in signups {
         let error = |key| format!("secretary.errors.{key}:{}", row.row_no);
         let full_name = tidy_name(&row.full_name);
@@ -1741,7 +1809,8 @@ fn import_workbooks(
                 .collect::<Result<BTreeSet<_>, _>>()?
         };
         let weight = if row.weight.trim().is_empty()
-            && (crate::secretary_excel::valid_weight_category(&row.weight_category)
+            && (legacy_rows
+                || crate::secretary_excel::valid_weight_category(&row.weight_category)
                 || !programmes
                     .iter()
                     .any(|discipline| matches!(discipline, Discipline::Sparring(_))))
@@ -1765,8 +1834,22 @@ fn import_workbooks(
             &row.club
         };
         let delegation_id = add_delegation(delegations, label, affiliation.clone());
+        let id = if legacy_rows {
+            let id = i64::from(row.row_no);
+            if id == 0 || !ids.insert(id) {
+                return Err(format!(
+                    "Номер заявки ТВД {} должен быть уникальным и ненулевым.",
+                    row.row_no
+                ));
+            }
+            id
+        } else {
+            let id = next_id;
+            next_id += 1;
+            id
+        };
         entries.push(AthleteEntry {
-            id: EntryId(entries.len() as i64 + 1),
+            id: EntryId(id),
             delegation_id,
             full_name,
             sex,
@@ -1801,8 +1884,10 @@ fn import_workbooks(
             (file.region.clone(), id)
         })
         .collect();
-    let (imported, issues) =
-        champ_core::ldj_to_entries(files, entries.len() as i64 + 1, &file_delegations);
+    if legacy_rows {
+        next_id = ids.last().copied().unwrap_or(0) + 1;
+    }
+    let (imported, issues) = champ_core::ldj_to_entries(files, next_id, &file_delegations);
     if let Some(issue) = issues.first() {
         return Err(issue.row.map_or_else(
             || "secretary.errors.invalidLdj".to_owned(),
@@ -3346,6 +3431,7 @@ fn edit_bracket_with_signup(
             &BTreeSet::from([division.discipline]),
             &mut delegations,
             &mut entries,
+            false,
         )?;
         let new_entry = entries.last().ok_or(FAILED)?;
         if new_entry

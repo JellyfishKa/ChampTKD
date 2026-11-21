@@ -26,12 +26,18 @@ pub fn correct_entry(
         .ok_or("secretary.errors.rowAthlete")?;
     let before = entries[position].clone();
     let mut parsed = Vec::new();
+    let mut row = payload.row.clone();
+    let imported = document.input.legacy_groups.is_some();
+    if imported {
+        row.row_no = 1;
+    }
     import_workbooks(
-        std::slice::from_ref(&payload.row),
+        std::slice::from_ref(&row),
         &[],
         &before.disciplines,
         &mut Vec::new(),
         &mut parsed,
+        imported,
     )?;
     let mut after = parsed.into_iter().next().ok_or(FAILED)?;
     let date = document.input.date.unwrap_or(DEMO_DATE);
