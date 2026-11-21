@@ -7,12 +7,13 @@ import {
 import { useOperatorView } from "../lib/useView";
 import { CallSheetButton } from "../print/CallSheet";
 import { PrintBracketButton } from "../print/PrintBracket";
-import type { BoutKey, BracketCell, DivisionRow, MatCommand, OperatorView } from "../lib/view";
+import type { BoutKey, BracketCell, DivisionRow, MatCommand, OperatorView, Side } from "../lib/view";
 import { Banner, DeviceLine } from "./Banner";
 import { BoutJournal } from "./BoutJournal";
 import { BoutPanel, boutInProgress, type Commands, type Notice } from "./BoutPanel";
 import { BracketEditor } from "../secretary/BracketEditor";
 import { Bracket, EntrantCard, keyOf, stageOfRound, useStageText } from "./Bracket";
+import { ContextActions } from "./ContextActions";
 import { Dialog } from "./Dialog";
 import { DivisionList } from "./DivisionList";
 import { EmulatorPanel } from "./EmulatorPanel";
@@ -25,6 +26,8 @@ import { useHotkeys } from "./useHotkeys";
 import "./operator.css";
 
 type Send = (cmd: MatCommand) => Promise<void>;
+type BracketTarget = { number: number; side?: Side };
+type MenuTarget = { anchor: HTMLElement; x: number; y: number };
 
 /** Where a command's answer is told: over the bracket, or in the bout's panel. */
 type Where = "bracket" | "bout" | "handsets";
@@ -92,9 +95,12 @@ export function OperatorPanels({ view, send, notices, footer }: { view: Operator
   const [busy, setBusy] = useState(false);
   const [editor, setEditor] = useState<{
     division: number;
+    initialTarget?: BracketTarget;
     category?: SecretaryDivision;
     error?: unknown;
   } | null>(null);
+  const [context, setContext] = useState<{ division: number; key: string; target: MenuTarget; side?: Side } | null>(null);
+  const boutTools = useRef<HTMLElement>(null);
   const inFlight = useRef(false);
   const dialogClosedAt = useRef(-Infinity);
 
@@ -159,16 +165,16 @@ export function OperatorPanels({ view, send, notices, footer }: { view: Operator
   const inProgress = boutInProgress(bout);
   const bracket = division?.bracket ?? null;
   const scored = division?.scored ?? null;
-  const openBracket = () => {
+  const openBracket = (initialTarget?: BracketTarget) => {
     if (!bracket || !division || !ready() || editor) return;
-    const request = { division: division.id };
+    const request = { division: division.id, initialTarget };
     setEditor(request);
     void loadMatBracketEditor(request.division).then(
       (category) => setEditor((current) => current === request ? { ...request, category } : current),
       (error: unknown) => setEditor((current) => current === request ? { ...request, error } : current),
     );
   };
-  useHotkeys({ F4: openBracket });
+  useHotkeys({ F4: () => openBracket() });
 
   const closeEditor = () => {
     if (inFlight.current) return;
@@ -182,7 +188,7 @@ export function OperatorPanels({ view, send, notices, footer }: { view: Operator
     setBusy(true);
     try {
       const category = await editMatBracket(editor.division, edit);
-      setEditor({ division: editor.division, category });
+      setEditor({ ...editor, category, error: undefined });
     } catch (error) {
       setEditor({ ...editor, error });
     } finally {
@@ -220,7 +226,42 @@ export function OperatorPanels({ view, send, notices, footer }: { view: Operator
     [ready],
   );
 
+  const requestContext = useCallback((cell: BracketCell, target: MenuTarget, side?: Side) => {
+    if (divisionId !== null && ready()) setContext({ division: divisionId, key: keyOf(cell), target, side });
+  }, [divisionId, ready]);
+  const closeContext = useCallback(() => setContext(null), []);
+
   const cells = bracket ? [...bracket.rounds.flat(), ...(bracket.thirdPlace ? [bracket.thirdPlace] : [])] : [];
+  const contextCell = context?.division === divisionId ? cells.find((cell) => keyOf(cell) === context?.key) : undefined;
+  const contextActions = [];
+  if (contextCell?.state === "played") {
+    contextActions.push(
+      { label: t("operator.context.result"), run: () => openDetails(contextCell) },
+      { label: t("operator.context.protocol"), run: () => {
+        if (!ready()) return;
+        setJournalKey(contextCell.key);
+      } },
+    );
+  } else if (contextCell) {
+    if (contextCell.state === "ready") {
+      contextActions.push({ label: t("operator.context.chooseBout"), run: () => pickBout(contextCell) });
+    }
+    if (contextCell.state === "selected" || contextCell.state === "onBoard") {
+      contextActions.push({ label: t("operator.context.controls"), run: () => boutTools.current?.focus() });
+    }
+    if (!bout?.onBoard && contextCell.key !== "ThirdPlace" && contextCell.number !== null &&
+        (contextCell.state === "ready" || contextCell.state === "selected")) {
+      const initialTarget = { number: contextCell.number, side: context?.side };
+      contextActions.push({
+        label: t(context?.side ? "operator.context.moveAthlete" : "operator.context.editPair"),
+        run: () => openBracket(initialTarget),
+      });
+    }
+  }
+  const contextPerson = context?.side === "Red" ? contextCell?.red : context?.side === "Blue" ? contextCell?.blue : null;
+  const contextLabel = contextPerson?.name ?? (contextCell?.number != null
+    ? t("operator.bracket.bout", { number: contextCell.number })
+    : t("operator.context.menu"));
   // The details follow the view: a result undone elsewhere closes them.
   const details = detailsKey
     ? (cells.find((c) => keyOf(c) === JSON.stringify(detailsKey) && c.state === "played") ?? null)
@@ -284,7 +325,7 @@ export function OperatorPanels({ view, send, notices, footer }: { view: Operator
                   </div>
                 )}
                 {bracket && (
-                  <button type="button" className="op-button op-open-bracket" onClick={openBracket}>
+                  <button type="button" className="op-button op-open-bracket" onClick={() => openBracket()}>
                     {t("operator.openBracket")}
                     <span className="op-key">F4</span>
                   </button>
@@ -294,7 +335,7 @@ export function OperatorPanels({ view, send, notices, footer }: { view: Operator
               {bracket ? (
                 <>
                   <div className="op-hint">{t("operator.bracket.hint")}</div>
-                  <Bracket bracket={bracket} onSelect={pickBout} onOpen={openDetails} busy={busy} />
+                  <Bracket bracket={bracket} onSelect={pickBout} onOpen={openDetails} busy={busy} onContext={requestContext} />
                 </>
               ) : scored ? (
                 <ScoredPanel
@@ -323,7 +364,7 @@ export function OperatorPanels({ view, send, notices, footer }: { view: Operator
           )}
         </section>
 
-        <aside className={`op-panel op-right${handsets && !scored ? " op-right-with-handsets" : ""}`}>
+        <aside ref={boutTools} tabIndex={-1} className={`op-panel op-right${handsets && !scored ? " op-right-with-handsets" : ""}`}>
           {!scored?.powerMeter && <DeviceLine device={view.device} />}
           {handsets && (
             <div className="op-handset-mode" role="status" data-device={view.device.kind}>
@@ -365,6 +406,11 @@ export function OperatorPanels({ view, send, notices, footer }: { view: Operator
       </div>
       <div className="op-footer">{footer}</div>
 
+      {context && contextCell && !editor && !details && !asking && (
+        <ContextActions target={context.target} label={contextLabel} actions={contextActions}
+          emptyLabel={t("operator.context.noActions")} onClose={closeContext} />
+      )}
+
       {editor && division?.id === editor.division && bracket && (
         <Dialog
           title={division.label}
@@ -378,7 +424,8 @@ export function OperatorPanels({ view, send, notices, footer }: { view: Operator
             </p>
           )}
           {editor.category ? (
-            <BracketEditor group={editor.category} busy={busy || Boolean(bout?.onBoard)} onApply={applyBracketEdit} />
+            <BracketEditor group={editor.category} initialTarget={editor.initialTarget}
+              busy={busy || Boolean(bout?.onBoard)} onApply={applyBracketEdit} />
           ) : editor.error == null ? (
             <p role="status">{t("home.loadingMat")}</p>
           ) : (
@@ -469,7 +516,7 @@ export function OperatorPanels({ view, send, notices, footer }: { view: Operator
         </Dialog>
       )}
 
-      {details && journalKey && division && (
+      {journalKey && division && cells.some((cell) => cell.state === "played" && keyOf(cell) === JSON.stringify(journalKey)) && (
         <BoutJournal division={division.id} boutKey={journalKey} onClose={() => setJournalKey(null)} />
       )}
     </div>

@@ -42,7 +42,8 @@ export function useHotkeys(handlers: Partial<Record<Hotkey, () => void>>) {
       if (!key) return;
       const handler = current.current[key];
       if (!handler) return;
-      if (dialogOpen() || inField(document.activeElement) || inField(e.target as Element | null)) return;
+      if (e.defaultPrevented || dialogOpen() || document.querySelector("[data-context-actions]") ||
+          inField(document.activeElement) || inField(e.target as Element | null)) return;
       if (key === "Enter" && e.target instanceof Element && e.target.closest("a[href], button")) return;
       e.preventDefault();
       if (e.repeat) return;

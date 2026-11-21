@@ -1,17 +1,35 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState, type KeyboardEvent, type MouseEvent } from "react";
 import { useTranslation } from "react-i18next";
-import type { SecretaryBracketEdit, SecretaryDivision } from "../api";
+import type { SecretaryBracketEdit, SecretaryDivision, SecretaryMatch } from "../api";
+import { ContextActions, type ContextTarget } from "../operator/ContextActions";
 import "./BracketEditor.css";
 
 type Selection = { kind: "swap" | "swapPairs"; first: number; second?: number };
+type MatchTarget = { number: number; side?: "Red" | "Blue" };
+type EditorContext = { target: ContextTarget; number: number; athlete?: number };
 
-export function BracketEditor({ group, busy, onApply }: {
+function canMovePair(match: SecretaryMatch): boolean {
+  return Boolean(match.canSwap && match.number > 0 && match.redId != null && match.blueId != null);
+}
+
+function selectTarget(group: SecretaryDivision, target: MatchTarget | undefined): Selection | null {
+  const match = target && group.matches?.find((item) => item.number === target.number);
+  if (!match?.canSwap || !target) return null;
+  if (!target.side) return canMovePair(match) ? { kind: "swapPairs", first: match.number } : null;
+  const id = target.side === "Red" ? match.redId : match.blueId;
+  return id == null ? null : { kind: "swap", first: id };
+}
+
+export function BracketEditor({ group, busy, initialTarget, onApply }: {
   group: SecretaryDivision;
   busy: boolean;
+  initialTarget?: MatchTarget;
   onApply: (edit: SecretaryBracketEdit) => void;
 }) {
   const { t } = useTranslation();
-  const [selection, setSelection] = useState<Selection | null>(null);
+  const [selection, setSelection] = useState<Selection | null>(() => selectTarget(group, initialTarget));
+  const [context, setContext] = useState<EditorContext | null>(null);
+  const initialRow = useRef<HTMLTableRowElement>(null);
   const dragging = useRef<number | null>(null);
   const [dragFrom, setDragFrom] = useState<number | null>(null);
   const [dragTo, setDragTo] = useState<number | null>(null);
@@ -20,6 +38,11 @@ export function BracketEditor({ group, busy, onApply }: {
   const pairRound = selection?.kind === "swapPairs"
     ? matches.find((match) => match.number === selection.first)?.round
     : undefined;
+  const initialNumber = initialTarget?.number;
+
+  useEffect(() => {
+    initialRow.current?.scrollIntoView?.({ block: "nearest" });
+  }, [initialNumber]);
 
   function pick(kind: Selection["kind"], id: number) {
     setSelection((selected) => {
@@ -45,7 +68,65 @@ export function BracketEditor({ group, busy, onApply }: {
     setDragTo(null);
   }
 
-  return <div className="bracket-editor">
+  function openContext(event: MouseEvent<HTMLElement> | KeyboardEvent<HTMLElement>, number: number, athlete?: number) {
+    if ("key" in event && event.key !== "ContextMenu" && !(event.shiftKey && event.key === "F10")) return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (busy || dragging.current !== null) return;
+    const at = event.target instanceof Element ? event.target.closest<HTMLElement>("button:not(:disabled)") : null;
+    const anchor = at ?? (event.currentTarget.matches("tr")
+      ? event.currentTarget.querySelector<HTMLElement>("button:not(:disabled)")
+      : event.currentTarget);
+    if (!anchor) return;
+    setContext({
+      target: { anchor, x: "clientX" in event ? event.clientX : 0, y: "clientY" in event ? event.clientY : 0 },
+      number,
+      athlete,
+    });
+  }
+
+  const contextMatch = context && matches.find((match) => match.number === context.number);
+  const contextPerson = context?.athlete == null ? null
+    : context.athlete === contextMatch?.redId ? contextMatch.red : contextMatch?.blue;
+  const contextActions: { label: string; run: () => void }[] = [];
+  if (context && contextMatch?.canSwap && !busy) {
+    const { number, athlete } = context;
+    if (athlete != null) {
+      const first = selection?.kind === "swap" ? selection.first : null;
+      if (athlete === contextMatch.redId || athlete === contextMatch.blueId) {
+        contextActions.push({
+          label: t(pressed("swap", athlete) ? "operator.context.clearAthlete" : "operator.context.selectAthlete"),
+          run: () => pick("swap", athlete),
+        });
+        if (first != null && first !== athlete) {
+          contextActions.push({
+            label: t("secretary.draw.swapAthletes"),
+            run: () => apply({ kind: "swap", group: group.id, first, second: athlete }),
+          });
+        }
+      }
+    } else if (canMovePair(contextMatch)) {
+      if (pairRound === undefined || contextMatch.round === pairRound) {
+        contextActions.push({
+          label: t(pressed("swapPairs", number) ? "operator.context.clearPair" : "operator.context.selectPair"),
+          run: () => pick("swapPairs", number),
+        });
+        if (selection?.kind === "swapPairs" && selection.first !== number) {
+          const { first } = selection;
+          contextActions.push({
+            label: t("secretary.draw.swapPairs"),
+            run: () => apply({ kind: "swapPairs", group: group.id, first, second: number }),
+          });
+        }
+      }
+      contextActions.push({
+        label: t("secretary.draw.swapColors"),
+        run: () => apply({ kind: "swapColors", group: group.id, number }),
+      });
+    }
+  }
+
+  return <div className="bracket-editor" onContextMenu={(event) => event.preventDefault()}>
     <p>{t(hasEditableSlots ? "secretary.draw.editPick" : "secretary.draw.editUnavailable")}</p>
     {matches.length > 0 && <div className="bracket-editor-table" role="region" aria-label={t("secretary.draw.title")} tabIndex={0}>
       <table>
@@ -58,7 +139,7 @@ export function BracketEditor({ group, busy, onApply }: {
         </tr></thead>
         <tbody>{matches.map((match, index) => {
           const { number, round, canSwap, redId, blueId } = match;
-          const wholePair = canSwap && number > 0 && redId != null && blueId != null;
+          const wholePair = canMovePair(match);
           const athlete = (name: string | null, id: number | null | undefined, side: "red" | "blue") => (
             canSwap && id != null && name
               ? <button type="button" className="bracket-editor-athlete" disabled={busy}
@@ -66,6 +147,8 @@ export function BracketEditor({ group, busy, onApply }: {
                   draggable={!busy} aria-pressed={pressed("swap", id)}
                   aria-label={t("secretary.draw.selectAthlete", { name, side: t(`secretary.draw.${side}`), number })}
                   onClick={() => pick("swap", id)}
+                  onContextMenu={(event) => openContext(event, number, id)}
+                  onKeyDown={(event) => openContext(event, number, id)}
                   onDragStart={(event) => {
                     if (busy) {
                       event.preventDefault();
@@ -94,7 +177,10 @@ export function BracketEditor({ group, busy, onApply }: {
                   }}>{name}</button>
               : name || "—"
           );
-          return <tr key={round + "-" + number + "-" + index}>
+          return <tr key={round + "-" + number + "-" + index}
+            ref={number === initialNumber ? initialRow : undefined}
+            onContextMenu={wholePair ? (event) => openContext(event, number) : undefined}
+            onKeyDown={wholePair ? (event) => openContext(event, number) : undefined}>
             <th scope="row">{wholePair
               ? <button type="button" disabled={busy || (pairRound !== undefined && pairRound !== round)} aria-pressed={pressed("swapPairs", number)}
                   aria-label={t("secretary.draw.selectPair", { number })}
@@ -118,5 +204,10 @@ export function BracketEditor({ group, busy, onApply }: {
         if (selection?.second !== undefined) apply({ kind: selection.kind, group: group.id, first: selection.first, second: selection.second });
       }}>{t(selection?.kind === "swapPairs" ? "secretary.draw.swapPairs" : "secretary.draw.swapAthletes")}</button>
     </div>}
+    {context && contextMatch && contextActions.length > 0 && (
+      <ContextActions target={context.target}
+        label={contextPerson || t("operator.bracket.bout", { number: contextMatch.number })}
+        actions={contextActions} onClose={() => setContext(null)} />
+    )}
   </div>;
 }

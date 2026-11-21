@@ -932,6 +932,20 @@
       "none": "No bout chosen"
     },
     "openBracket": "Open the bracket",
+    "context": {
+      "menu": "Bracket actions",
+      "noActions": "No actions are available for this pair yet.",
+      "chooseBout": "Select bout",
+      "controls": "Go to bout controls",
+      "moveAthlete": "Move athlete…",
+      "editPair": "Edit pair…",
+      "result": "View result",
+      "protocol": "Open bout protocol",
+      "selectAthlete": "Select athlete to swap",
+      "selectPair": "Select pair to swap",
+      "clearAthlete": "Clear athlete selection",
+      "clearPair": "Clear pair selection"
+    },
     "equipmentBetweenBouts": "Equipment check — between bouts",
     "bout": {
       "primary": {

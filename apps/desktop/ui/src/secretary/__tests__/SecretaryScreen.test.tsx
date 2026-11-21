@@ -110,6 +110,33 @@ test("reorders athletes, entire pairs and corners from the saved bracket window"
 
   await act(async () => { fireEvent.click(dialog.getByRole("button", { name: "Swap colors in bout 12" })); });
   expect(api.editSecretaryBracket).toHaveBeenLastCalledWith({ kind: "swapColors", group: "1", number: 12 }, true);
+
+  fireEvent.contextMenu(dialog.getByRole("rowheader", { name: "13" }));
+  expect(dialog.queryByRole("menu")).not.toBeInTheDocument();
+  const pair = dialog.getByRole("button", { name: "Select pair, bout 12" });
+  fireEvent.contextMenu(pair, { clientX: 120, clientY: 80 });
+  const pairMenu = within(dialog.getByRole("menu"));
+  const colors = pairMenu.getByRole("menuitem", { name: "Swap colors" });
+  fireEvent.keyDown(colors, { key: "Escape" });
+  expect(dialog.queryByRole("menu")).not.toBeInTheDocument();
+  expect(pair).toHaveFocus();
+  expect(screen.getByRole("dialog", { name: "Bracket · Junior boys" })).toBeInTheDocument();
+
+  fireEvent.keyDown(pair, { key: "F10", shiftKey: true });
+  await act(async () => { fireEvent.click(dialog.getByRole("menuitem", { name: "Swap colors" })); });
+  expect(api.editSecretaryBracket).toHaveBeenLastCalledWith({ kind: "swapColors", group: "1", number: 12 }, true);
+
+  const firstAthlete = dialog.getByRole("button", { name: "Same Name, Red, bout 11" });
+  fireEvent.contextMenu(firstAthlete);
+  fireEvent.click(dialog.getByRole("menuitem", { name: "Select athlete to swap" }));
+  expect(firstAthlete).toHaveAttribute("aria-pressed", "true");
+  fireEvent.contextMenu(firstAthlete);
+  expect(dialog.getByRole("menuitem", { name: "Clear athlete selection" })).toBeVisible();
+  fireEvent.keyDown(dialog.getByRole("menuitem", { name: "Clear athlete selection" }), { key: "Escape" });
+  fireEvent.contextMenu(dialog.getByRole("button", { name: "Same Name, Red, bout 12" }));
+  expect(dialog.queryByRole("menuitem", { name: "Swap colors" })).not.toBeInTheDocument();
+  await act(async () => { fireEvent.click(dialog.getByRole("menuitem", { name: "Swap athletes" })); });
+  expect(api.editSecretaryBracket).toHaveBeenLastCalledWith({ kind: "swap", group: "1", first: 11, second: 13 }, true);
 });
 
 test("exports all brackets and offers separate general and final protocols", async () => {

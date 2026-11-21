@@ -141,6 +141,7 @@ function Pair({
   current,
   busy,
   readOnly,
+  onContext,
   t,
 }: {
   cell: BracketCell;
@@ -152,6 +153,7 @@ function Pair({
   /** A command is on its way: a ready bout cannot be chosen twice. */
   busy: boolean;
   readOnly: boolean;
+  onContext?: BracketProps["onContext"];
   /** Passed down: a large bracket has many pairs, and one translation hook is enough. */
   t: TFunction;
 }) {
@@ -175,6 +177,21 @@ function Pair({
     "data-state": cell.state,
     "data-current": current ? "true" : undefined,
     "data-testid": "pair",
+    onContextMenu: onContext && !readOnly ? (event: React.MouseEvent<HTMLElement>) => {
+      event.preventDefault();
+      if (busy) return;
+      const anchor = event.currentTarget;
+      const side = event.target instanceof HTMLElement ? event.target.closest<HTMLElement>("[data-side]")?.dataset.side : null;
+      const athleteSide = side === "Red" && cell.red ? "Red" : side === "Blue" && cell.blue ? "Blue" : undefined;
+      onContext(cell, { anchor, x: event.clientX, y: event.clientY }, athleteSide);
+    } : undefined,
+    onKeyDown: onContext && !readOnly ? (event: React.KeyboardEvent<HTMLElement>) => {
+      if (busy || !(event.key === "ContextMenu" || (event.shiftKey && event.key === "F10"))) return;
+      event.preventDefault();
+      const anchor = event.currentTarget;
+      const rect = anchor.getBoundingClientRect();
+      onContext(cell, { anchor, x: rect.left, y: rect.bottom });
+    } : undefined,
   };
   // Only a ready bout and a played one do something; the others are not buttons at all.
   if (!readOnly && (cell.state === "ready" || cell.state === "played")) {
@@ -190,7 +207,7 @@ function Pair({
     );
   }
   return (
-    <div {...common}>
+    <div {...common} tabIndex={onContext && !readOnly ? (cell.state === "selected" || cell.state === "onBoard" ? 0 : -1) : undefined}>
       {body}
     </div>
   );
@@ -225,13 +242,14 @@ export interface BracketProps {
   onOpen: (cell: BracketCell) => void;
   busy?: boolean;
   readOnly?: boolean;
+  onContext?: (cell: BracketCell, target: { anchor: HTMLElement; x: number; y: number }, side?: Side) => void;
 }
 
 /**
  * The bracket of the selected division: a column a round from the first to the final, the
  * places at the right. Every pair shows red on top. It scrolls both ways when large.
  */
-export function BracketTree({ bracket, onSelect, onOpen, busy = false, readOnly = false }: BracketProps) {
+export function BracketTree({ bracket, onSelect, onOpen, busy = false, readOnly = false, onContext }: BracketProps) {
   const { t } = useTranslation();
   const stageText = useStageText();
   const { rounds, thirdPlace, places } = bracket;
@@ -254,6 +272,7 @@ export function BracketTree({ bracket, onSelect, onOpen, busy = false, readOnly 
       current={keyOf(cell) === currentKey}
       busy={busy}
       readOnly={readOnly}
+      onContext={onContext}
       t={t}
     />
   );
@@ -324,6 +343,7 @@ export function sameBracket(a: BracketProps, b: BracketProps): boolean {
   return (
     a.onSelect === b.onSelect &&
     a.onOpen === b.onOpen &&
+    a.onContext === b.onContext &&
     (a.busy ?? false) === (b.busy ?? false) &&
     (a.readOnly ?? false) === (b.readOnly ?? false) &&
     (a.bracket === b.bracket || JSON.stringify(a.bracket) === JSON.stringify(b.bracket))

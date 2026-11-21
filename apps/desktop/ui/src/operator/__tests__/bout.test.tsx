@@ -464,6 +464,37 @@ test("the_journal_banner_says_whether_the_next_bout_can_be_confirmed", () => {
   expect(screen.getByTestId("banner")).not.toHaveTextContent("Следующий бой можно подтверждать");
 });
 
+
+test("the bracket uses different right-click actions for an athlete and a played bout", async () => {
+  const category: SecretaryDivision = {
+    id: "spar", name: "Спарринг", mat: 1, athleteCount: 2, boutCount: 1,
+    matches: [{ number: selected.bout!.number!, round: 1, red: "Иванов", blue: "Петров", redId: 4, blueId: 7, canSwap: true }],
+  };
+  vi.mocked(loadMatBracketEditor).mockResolvedValueOnce(category);
+  const { send, unmount } = renderPanels(selected);
+  const pair = screen.getByTestId("bracket").querySelector<HTMLElement>('[data-state="selected"]')!;
+  const athlete = pair.querySelector<HTMLElement>('[data-side="Red"] .op-entrant-name')!;
+  expect(fireEvent.contextMenu(athlete)).toBe(false);
+  const athleteMenu = within(screen.getByRole("menu"));
+  expect(athleteMenu.queryByRole("menuitem", { name: "Посмотреть результат" })).not.toBeInTheDocument();
+  fireEvent.click(athleteMenu.getByRole("menuitem", { name: "Переставить спортсмена…" }));
+  const editor = within(await screen.findByRole("dialog"));
+  expect(await editor.findByRole("button", { name: /Иванов.*Красн/ })).toHaveAttribute("aria-pressed", "true");
+  expect(send).not.toHaveBeenCalled();
+  unmount();
+
+  const finished = renderPanels(afterConfirm);
+  const played = screen.getByTestId("bracket").querySelector<HTMLElement>('[data-state="played"]')!;
+  played.focus();
+  fireEvent.keyDown(played, { key: "F10", shiftKey: true });
+  const resultMenu = within(screen.getByRole("menu"));
+  expect(resultMenu.queryByRole("menuitem", { name: /правку пары/ })).not.toBeInTheDocument();
+  expect(resultMenu.getByRole("menuitem", { name: "Открыть протокол боя" })).toBeVisible();
+  fireEvent.click(resultMenu.getByRole("menuitem", { name: "Посмотреть результат" }));
+  expect(screen.getByRole("dialog")).toBeVisible();
+  expect(finished.send).not.toHaveBeenCalled();
+});
+
 test("F4 opens the selected category's bracket and saves a color swap in the window", async () => {
   const category: SecretaryDivision = {
     id: "tul", name: "Туль", mat: 1, athleteCount: 2, boutCount: 1,
