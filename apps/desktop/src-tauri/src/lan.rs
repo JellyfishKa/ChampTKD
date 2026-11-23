@@ -132,6 +132,8 @@ enum Request {
         known: Vec<i64>,
         #[serde(default)]
         metadata: bool,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        cached_codes: Vec<(DivisionId, String)>,
     },
     AssignmentReleased {
         token: String,
@@ -185,6 +187,8 @@ struct AssignmentSnapshot {
     receipts: Vec<WireRow>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     metadata: Vec<AssignmentMetadata>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    stale_codes: Vec<(DivisionId, String)>,
 }
 
 const ASSIGNMENT_WAITING: &str = "Перенос ожидает освобождения категории старым доянгом. Завершите бой и синхронизацию; затем повторите перенос. Для отмены верните прежнее назначение.";
@@ -666,6 +670,7 @@ fn handle(
             mat,
             known,
             metadata,
+            cached_codes,
         } => {
             if pairing.mats.get(&mat) != Some(&token) {
                 return Err("Mat pairing is no longer valid".into());
@@ -760,6 +765,23 @@ fn handle(
                     receipts,
                 )
             };
+            let claimed_codes: BTreeSet<_> = assigned
+                .iter()
+                .filter_map(|(division, _, _, _)| division.code.as_deref())
+                .chain(plan.iter().filter_map(|item| item.code.as_deref()))
+                .collect();
+            let mut stale_codes = Vec::new();
+            for (id, old_code) in cached_codes {
+                if !current.contains(&id.0)
+                    && claimed_codes.contains(old_code.as_str())
+                    && store
+                        .division_code(id)
+                        .map_err(message)?
+                        .is_some_and(|code| code.as_deref() != Some(old_code.as_str()))
+                {
+                    stale_codes.push((id, old_code));
+                }
+            }
             let bytes = serde_json::to_vec(&AssignmentSnapshot {
                 current,
                 assigned,
@@ -769,6 +791,7 @@ fn handle(
                 teams,
                 receipts,
                 metadata: plan,
+                stale_codes,
             })
             .map_err(message)?;
             if bytes.len() > MAX_PACKET {
@@ -977,6 +1000,37 @@ fn saved_result_receipts(path: &Path) -> BTreeSet<String> {
     })
 }
 
+/// Joining downloads a separate copy and retires the old sender. Refuse the switch while
+/// the current copy holds locally recorded results that it still owns and has not sent.
+pub(crate) fn ensure_join_preserves_results(
+    path: &Path,
+    current: Option<&Client>,
+) -> Result<(), String> {
+    let current = current.filter(|client| client.path == path);
+    let mat = current
+        .map(|client| client.mat)
+        .or_else(|| Pairing::load(path).map(|pairing| pairing.mat));
+    let Some(mat) = mat else {
+        return Ok(());
+    };
+
+    let mut sent = saved_result_receipts(path);
+    if let Some(cached) = current.and_then(|client| client.sent.try_lock().ok()) {
+        sent.extend(cached.iter().cloned());
+    }
+    let store = Store::open_read_only(path).map_err(message)?;
+    let assigned = store.list_divisions_on_mat(mat).map_err(message)?;
+    if store
+        .load_outbox()
+        .map_err(message)?
+        .iter()
+        .any(|row| assigned.contains(&row.division) && !sent.contains(&row.id))
+    {
+        return Err("lan.pendingBeforeJoin".into());
+    }
+    Ok(())
+}
+
 impl Client {
     /// The client of a mat that has already been joined by this app: the tournament file and the
     /// pairing beside it are enough, and a stale session is renewed on the first send.
@@ -1179,6 +1233,7 @@ impl Client {
             .into_iter()
             .map(|item| (item.id, item))
             .collect();
+        let cached_codes = local.cached_assignment_codes(self.mat).map_err(message)?;
         let receive = || {
             let token = self
                 .token
@@ -1192,6 +1247,7 @@ impl Client {
                     mat: self.mat,
                     known: local_metadata.keys().map(|id| id.0).collect(),
                     metadata: true,
+                    cached_codes: cached_codes.clone(),
                 },
             )
         };
@@ -1289,6 +1345,7 @@ impl Client {
                     &removed,
                     &incoming,
                     &metadata,
+                    &snapshot.stale_codes,
                     (&snapshot.delegations, &snapshot.entries, &snapshot.teams),
                 )
                 .map_err(message)?;
@@ -1895,9 +1952,23 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn queued_result_is_delivered_once_after_both_apps_restart() {
+    fn queued_result_and_changed_plan_are_synchronized_after_both_apps_restart() {
         let dir = tempfile::tempdir().unwrap();
-        let secretary = prepared(dir.path(), "secretary.champ", 2, serde_json::Value::Null);
+        let secretary = dir.path().join("secretary.champ");
+        let mut input: crate::secretary::SecretaryInput = serde_json::from_value(json!({
+            "name": "LAN restart rehearsal",
+            "signups": "Red One\tRed Club\t2010\tМ\t60\nBlue One\tBlue Club\t2010\tМ\t60\nRed Two\tRed Club\t2010\tЖ\t60\nBlue Two\tBlue Club\t2010\tЖ\t60"
+        }))
+        .unwrap();
+        let preview = crate::secretary::preview(input.clone()).unwrap();
+        assert_eq!(preview.divisions.len(), 2);
+        for (index, division) in preview.divisions.iter().enumerate() {
+            input.mat_by_division.insert(division.id.clone(), 2);
+            input
+                .category_codes
+                .insert(division.id.clone(), format!("1020{}", index + 1));
+        }
+        crate::secretary::prepare(&secretary, input).unwrap();
         let operator = dir.path().join("operator.champ");
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
@@ -1924,7 +1995,13 @@ pub(super) mod tests {
         drop(host);
 
         let mut mat = Store::open(&operator).unwrap();
-        let id = mat.list_divisions_on_mat(2).unwrap()[0];
+        let original_plan = mat.assignment_metadata(2).unwrap();
+        let [first, second] = original_plan.as_slice() else {
+            panic!("two assigned categories")
+        };
+        let id = first.id;
+        let first_key = crate::secretary_groups::key(&mat.load_division(id).unwrap().0);
+        let second_key = crate::secretary_groups::key(&mat.load_division(second.id).unwrap().0);
         let (division, bracket, _) = mat.load_division(id).unwrap();
         let mut bracket = bracket.unwrap();
         let bout = bracket.pending_bouts()[0];
@@ -1959,15 +2036,51 @@ pub(super) mod tests {
             .unwrap()
             .is_empty());
 
+        // The head changes the plan while the mat's result is still only on disk locally.
+        let plan = serde_json::from_value(json!({
+            "matByDivision": { (first_key.clone()): 2, (second_key.clone()): 2 },
+            "categoryCodes": { (first_key.clone()): second.code, (second_key.clone()): first.code },
+            "orderByDivision": { (first_key): 2, (second_key): 1 }
+        }))
+        .unwrap();
+        crate::secretary::save_plan(&secretary, plan).unwrap();
         let host = Host::restore_with(secretary.clone(), Arc::default(), || Ok(listener))
             .unwrap()
             .expect("the previously enabled secretary restores itself");
         assert_eq!(host.info.code, code);
         let client = Client::restored(operator.clone()).unwrap();
-        let foreground = client.clone();
-        let first = thread::spawn(move || foreground.send().unwrap());
-        assert_eq!(client.send().unwrap() + first.join().unwrap(), 1);
-        assert_eq!(Client::restored(operator).unwrap().send().unwrap(), 0);
+        let refreshes = std::cell::Cell::new(0);
+        let actions = Mutex::new(());
+        assert_eq!(
+            client
+                .synchronize(&actions, || {
+                    refreshes.set(refreshes.get() + 1);
+                    Ok(())
+                })
+                .unwrap(),
+            1
+        );
+        assert_eq!(refreshes.get(), 1);
+        let local = Store::open(&operator).unwrap();
+        let updated_plan = local.assignment_metadata(2).unwrap();
+        assert_eq!(updated_plan[0].id, second.id);
+        assert_eq!(updated_plan[0].code, first.code);
+        assert_eq!(updated_plan[1].id, id);
+        assert_eq!(updated_plan[1].code, second.code);
+        assert_eq!(
+            updated_plan,
+            Store::open(&secretary).unwrap().assignment_metadata(2).unwrap()
+        );
+        assert_eq!(local.load_outbox().unwrap().len(), 1);
+        drop(local);
+
+        assert_eq!(
+            Client::restored(operator)
+                .unwrap()
+                .synchronize(&actions, || panic!("unchanged plan must not refresh"))
+                .unwrap(),
+            0
+        );
 
         let saved = Store::open(&secretary).unwrap();
         let (_, bracket, _) = saved.load_division(id).unwrap();
@@ -1975,6 +2088,34 @@ pub(super) mod tests {
         assert_eq!(bout.winner, Some(Side::Red));
         assert_eq!(bout.attempts.len(), 1);
         assert_eq!(saved.load_outbox().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn joining_preserves_unacknowledged_results_in_the_current_mat_copy() {
+        let (dir, head, _host, client, division, bout) = swap_fixture();
+        assert!(ensure_join_preserves_results(&dir.path().join("new.champ"), None).is_ok());
+        assert!(ensure_join_preserves_results(&client.path, Some(&client)).is_ok());
+
+        finish_fixture_bout(&client, division, bout);
+        assert_eq!(
+            ensure_join_preserves_results(&client.path, Some(&client)).unwrap_err(),
+            "lan.pendingBeforeJoin"
+        );
+        assert_eq!(
+            ensure_join_preserves_results(&client.path, None).unwrap_err(),
+            "lan.pendingBeforeJoin",
+            "the persisted pairing protects the queue after a restart as well"
+        );
+        assert!(Store::open(&head).unwrap().load_outbox().unwrap().is_empty());
+        assert_eq!(
+            Store::open(&client.path).unwrap().load_outbox().unwrap().len(),
+            1
+        );
+
+        assert_eq!(client.send().unwrap(), 1);
+        assert!(ensure_join_preserves_results(&client.path, Some(&client)).is_ok());
+        assert!(ensure_join_preserves_results(&client.path, None).is_ok());
+        assert_eq!(Store::open(&head).unwrap().load_outbox().unwrap().len(), 1);
     }
 
     fn swap_fixture() -> (
@@ -2206,6 +2347,81 @@ pub(super) mod tests {
         assert_eq!(payload["current"], json!([id.0]));
         assert_eq!(payload["assigned"], json!([]));
         assert!(payload.get("metadata").is_none());
+        assert!(payload.get("stale_codes").is_none());
+    }
+
+    #[test]
+    fn incoming_assignment_reclaims_a_host_confirmed_stale_cached_code() {
+        let dir = tempfile::tempdir().unwrap();
+        let head = prepared(
+            dir.path(),
+            "secretary.champ",
+            2,
+            json!({
+                "signups": "Red One\tRed Club\t2010\tМ\t60\nBlue One\tBlue Club\t2010\tМ\t60\nRed Two\tRed Club\t2010\tЖ\t60\nBlue Two\tBlue Club\t2010\tЖ\t60"
+            }),
+        );
+        let store = Store::open(&head).unwrap();
+        let old = store.list_divisions_on_mat(2).unwrap()[0];
+        let incoming = store
+            .list_divisions()
+            .unwrap()
+            .into_iter()
+            .find(|id| *id != old)
+            .unwrap();
+        let set_code = |id: DivisionId, code: &str| {
+            rusqlite::Connection::open(&head)
+                .unwrap()
+                .execute("UPDATE division SET code = ?1 WHERE id = ?2", (code, id.0))
+                .unwrap();
+        };
+        set_code(old, "10201");
+        let host = Host::serve(
+            head.clone(),
+            TcpListener::bind("127.0.0.1:0").unwrap(),
+            "127.0.0.1".parse().unwrap(),
+        )
+        .unwrap();
+        let client = join(
+            &host.info.address,
+            &host.info.code,
+            2,
+            dir.path().join("mat.champ"),
+        )
+        .unwrap();
+        let local = Store::open(&client.path).unwrap();
+        let actions = Mutex::new(());
+        let bout = local.load_division(old).unwrap().1.unwrap().pending_bouts()[0];
+        finish_fixture_bout(&client, old, bout);
+        assert_eq!(client.synchronize(&actions, || Ok(())).unwrap(), 1);
+        assert_eq!(
+            change_assignment(&head, old, Some(1), || assign_sql(&head, old, Some(1))).unwrap_err(),
+            ASSIGNMENT_WAITING
+        );
+        client.synchronize(&actions, || Ok(())).unwrap();
+        change_assignment(&head, old, Some(1), || assign_sql(&head, old, Some(1))).unwrap();
+        let history = local.load_division(old).unwrap().1;
+        let outbox = local.load_outbox().unwrap();
+        assert_eq!(local.division_code(old).unwrap(), Some(Some("10201".into())));
+
+        set_code(old, "10102");
+        set_code(incoming, "10201");
+        assign_sql(&head, incoming, Some(2)).unwrap();
+        // An owned code is never silently cleared, even when the host changed it.
+        assign_sql(&client.path, old, Some(2)).unwrap();
+        assert!(client.synchronize(&actions, || Ok(())).is_err());
+        assert_eq!(local.list_divisions_on_mat(2).unwrap(), vec![old]);
+        assert_eq!(local.division_code(old).unwrap(), Some(Some("10201".into())));
+
+        assign_sql(&client.path, old, None).unwrap();
+        assert_eq!(client.synchronize(&actions, || Ok(())).unwrap(), 0);
+        assert_eq!(local.list_divisions_on_mat(2).unwrap(), vec![incoming]);
+        assert_eq!(local.division_code(incoming).unwrap(), Some(Some("10201".into())));
+        assert_eq!(local.division_code(old).unwrap(), Some(None));
+        assert_eq!(local.load_division(old).unwrap().1, history);
+        assert_eq!(local.load_outbox().unwrap(), outbox);
+        assert_eq!(store.division_code(old).unwrap(), Some(Some("10102".into())));
+        assert_eq!(store.load_outbox().unwrap().len(), 1);
     }
 
     #[test]

@@ -867,6 +867,10 @@ pub fn join_lan_mat(
     if state.bout_on_board() {
         return Err("A bout is still on the board".into());
     }
+    if let Some(current) = state.current().last_tournament.as_deref() {
+        let client = current_lan_client(&state);
+        lan::ensure_join_preserves_results(current, client.as_ref())?;
+    }
     let path = state.new_secretary_path()?;
     let joined = (|| {
         let joined = lan::join(&address, &code, mat, path.clone())?;

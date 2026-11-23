@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { logUiError, onLanBracketSync, onMatPanic, onMatUnavailable, type LanBracketNotice } from "../api";
+import { logUiError, onLanBracketSync, onMatPanic, onMatUnavailable, syncLanResults, type LanBracketNotice } from "../api";
 
 export interface MatNoticeState {
   /** The mat stopped on a fault and was opened again: told until the operator has read it. */
@@ -41,6 +41,34 @@ export function useMatNotices(enabled: boolean) {
   return { state, matBack, dismiss };
 }
 
+function SyncRetryNotice() {
+  const { t } = useTranslation();
+  const [syncing, setSyncing] = useState(false);
+  const [syncFeedback, setSyncFeedback] = useState<"lan.syncDone" | "lan.syncFailed" | "lan.bracketWaiting" | "lan.bracketConflict" | null>(null);
+  async function retrySync() {
+    if (syncing) return;
+    setSyncFeedback(null);
+    setSyncing(true);
+    try {
+      await syncLanResults();
+      setSyncFeedback("lan.syncDone");
+    } catch (error) {
+      setSyncFeedback(error === "lan.bracketWaiting" || error === "lan.bracketConflict" ? error : "lan.syncFailed");
+    } finally {
+      setSyncing(false);
+    }
+  }
+  return <>
+    <p className="mat-notice mat-sync-retry">
+      <span>{t("lan.syncRetrying")}</span>
+      <button type="button" disabled={syncing} onClick={() => void retrySync()}>
+        {t(syncing ? "lan.syncRunning" : "lan.syncNow")}
+      </button>
+    </p>
+    {syncFeedback && <p className="mat-sync-feedback">{t(syncFeedback)}</p>}
+  </>;
+}
+
 /** The notices in words by their kind; the reasons' own text is in the log only. */
 export default function MatNotices({ panicked, unavailable, lanBracket, onDismiss }: MatNoticeState & { onDismiss: () => void }) {
   const { t, i18n } = useTranslation();
@@ -57,7 +85,7 @@ export default function MatNotices({ panicked, unavailable, lanBracket, onDismis
         </p>
       )}
       <div aria-live="polite" aria-atomic="true" className="mat-sync-status">
-        {lanBracket === "lan.syncRetrying" && <p className="mat-notice">{t(lanBracket)}</p>}
+        {lanBracket === "lan.syncRetrying" && <SyncRetryNotice />}
       </div>
       {lanBracket && lanBracket !== "lan.syncRetrying" && <p role="alert" className="mat-notice">{t(lanBracket)}</p>}
       {panicked && (

@@ -12,7 +12,7 @@ use champ_core::{
     SchemeId, ScoredList, Side, StrikeResult, Team, Timestamp, TournamentSettings,
     TulMeetingStatus, TulPass, WeighIn,
 };
-use rusqlite::{Connection, OpenFlags, TransactionBehavior};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior};
 use thiserror::Error;
 
 use crate::{mapping, migrations};
@@ -463,6 +463,27 @@ impl Store {
         })
     }
 
+    /// Non-owned categories can still have a historical copy on this mat after a release.
+    pub fn cached_assignment_codes(&self, mat: u16) -> Result<Vec<(DivisionId, String)>, StoreError> {
+        self.read(|connection| {
+            let mut statement = connection.prepare(
+                "SELECT id, code FROM division WHERE mat_id IS NOT ?1 AND code IS NOT NULL",
+            )?;
+            let rows = statement.query_map([mat], |row| {
+                Ok((DivisionId(row.get(0)?), row.get(1)?))
+            })?;
+            Ok(rows.collect::<Result<Vec<_>, _>>()?)
+        })
+    }
+
+    pub fn division_code(&self, division: DivisionId) -> Result<Option<Option<String>>, StoreError> {
+        self.read(|connection| {
+            Ok(connection
+                .query_row("SELECT code FROM division WHERE id = ?1", [division.0], |row| row.get(0))
+                .optional()?)
+        })
+    }
+
     /// A released remote assignment changes the queue and retains the history and outbox.
     /// Plan metadata updates only the code and position of categories already on this mat.
     pub fn receive_assignments(
@@ -471,6 +492,7 @@ impl Store {
         removed: &[DivisionId],
         incoming: &[AssignmentDivision],
         metadata: &[AssignmentMetadata],
+        stale_codes: &[(DivisionId, String)],
         roster: (&[Delegation], &[AthleteEntry], &[Team]),
     ) -> Result<(), StoreError> {
         self.write(|c| {
@@ -502,6 +524,21 @@ impl Store {
                 mapping::write_delegations(c,&delegations)?;
                 mapping::write_entries(c,&entries)?;
                 mapping::write_teams(c,&teams)?;
+            }
+            // The host may prove that a cached row has since lost its public code.
+            // Clear it only if this transaction actually claims that code for a different
+            // category and the local row still has the exact old value and is not owned.
+            for (id, code) in stale_codes {
+                if incoming.iter().any(|(division, _, _, _)| {
+                    division.id != *id && division.code.as_deref() == Some(code.as_str())
+                }) || metadata.iter().any(|item| {
+                    item.id != *id && item.code.as_deref() == Some(code.as_str())
+                }) {
+                    c.execute(
+                        "UPDATE division SET code = NULL WHERE id = ?1 AND code = ?2 AND mat_id IS NOT ?3",
+                        (id.0, code, mat),
+                    )?;
+                }
             }
             // Public codes are unique. Clear both sides of a renumbering before writing
             // their new values, inside the same transaction as the assignment changes.

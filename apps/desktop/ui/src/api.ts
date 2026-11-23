@@ -457,6 +457,10 @@ export function onBoardView(handler: (view: BoardPresentation | null) => void): 
   return listen<BoardPresentation | null>("mat-board", (e) => handler(e.payload));
 }
 
+export function syncLanResults(): Promise<number> {
+  return invoke<number>("sync_lan_results");
+}
+
 export type LanBracketNotice = "lan.bracketConflict" | "lan.bracketWaiting" | "lan.syncRetrying";
 
 export function onLanBracketSync(handler: (notice: LanBracketNotice | null) => void): Promise<() => void> {

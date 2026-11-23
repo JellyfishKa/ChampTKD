@@ -48,6 +48,18 @@ test("a mat operator joins with the secretary's address, code and mat number", a
   expect(api.joinLanMat).toHaveBeenCalledWith("192.168.1.10:47831", "test-code", 2);
 });
 
+test("rejoining shows why switching to a new copy is blocked", async () => {
+  await initI18n("en");
+  vi.mocked(api.joinLanMat).mockRejectedValueOnce("lan.pendingBeforeJoin");
+  const onStarted = vi.fn();
+  render(<StartScreen notice={null} trainingExists={false} onStarted={onStarted} />);
+  fireEvent.change(screen.getByLabelText("Secretary address"), { target: { value: "192.168.1.11" } });
+  fireEvent.change(screen.getByLabelText("Connection code"), { target: { value: "test-code" } });
+  fireEvent.click(screen.getByRole("button", { name: "Connect mat" }));
+  expect(await screen.findByText(/This mat has unsent results/)).toBeInTheDocument();
+  expect(onStarted).not.toHaveBeenCalled();
+});
+
 test("the connection screen opens even if a local tournament is already open", async () => {
   getSettings.mockResolvedValue({ schema: 1, language: "en" } as api.Settings);
   window.location.hash = "#/lan";
@@ -185,8 +197,18 @@ test("the mat's notices, the language and the version are on the operator's scre
   expect(alert.closest(".op-notices")).not.toBeNull();
   act(() => bracketNotice!("lan.syncRetrying"));
   onScreen(screen.getByText(/Синхронизация с секретариатом задерживается/));
+  const sync = vi.mocked(api.syncLanResults);
+  sync.mockRejectedValueOnce("disconnected").mockResolvedValueOnce(1);
+  const retry = screen.getByRole("button", { name: "Повторить сейчас" });
+  fireEvent.click(retry);
+  expect(await screen.findByText(/Обмен пока недоступен/)).toBeInTheDocument();
+  fireEvent.click(retry);
+  expect(await screen.findByText(/Обмен с секретариатом завершён/)).toBeInTheDocument();
+  expect(sync).toHaveBeenCalledTimes(2);
   act(() => bracketNotice!(null));
   expect(screen.queryByText(/Синхронизация с секретариатом задерживается/)).not.toBeInTheDocument();
+  act(() => bracketNotice!("lan.syncRetrying"));
+  expect(screen.queryByText(/Обмен с секретариатом завершён/)).not.toBeInTheDocument();
   act(() => bracketNotice!("lan.bracketConflict"));
   onScreen(screen.getByText(/результат записан по старой сетке/));
   act(() => bracketNotice!(null));

@@ -149,6 +149,11 @@
     "version": "Version {{version}}"
   },
   "lan": {
+    "pendingBeforeJoin": "This mat has unsent results. Return to the open mat and restore its connection to the secretary before joining again.",
+    "syncNow": "Retry now",
+    "syncRunning": "Checking connection…",
+    "syncDone": "Sync with the secretary complete.",
+    "syncFailed": "Sync is still unavailable. ChampTKD will retry automatically.",
     "syncRetrying": "Sync with the secretary is delayed. Results remain on this mat and will be retried.",
     "bracketConflict": "This result belongs to an older bracket and is still saved on this mat. Contact the secretary before continuing.",
     "bracketWaiting": "The secretary changed the bracket or category plan. The mat will load it when the board is free.",

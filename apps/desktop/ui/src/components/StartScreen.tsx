@@ -113,7 +113,7 @@ export function LanJoin({ onStarted, disabled = false, onJoiningChange }: {
   const [code, setCode] = useState("");
   const [mat, setMat] = useState("1");
   const [joining, setJoining] = useState(false);
-  const [joinError, setJoinError] = useState<"joinError" | "activeBout" | null>(null);
+  const [joinError, setJoinError] = useState<"joinError" | "activeBout" | "pendingBeforeJoin" | null>(null);
 
   async function join() {
     setJoining(true);
@@ -123,7 +123,8 @@ export function LanJoin({ onStarted, disabled = false, onJoiningChange }: {
       await joinLanMat(address.trim(), code.trim(), Number(mat));
       onStarted();
     } catch (error) {
-      setJoinError(error === "A bout is still on the board" ? "activeBout" : "joinError");
+      setJoinError(error === "A bout is still on the board" ? "activeBout"
+        : error === "lan.pendingBeforeJoin" ? "pendingBeforeJoin" : "joinError");
     } finally {
       setJoining(false);
       onJoiningChange?.(false);

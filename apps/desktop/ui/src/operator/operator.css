@@ -1254,3 +1254,6 @@ button.op-pair {
   .op-actions-row { flex-wrap: wrap; }
   .op-actions-row > .op-button { flex: 1 1 140px; }
 }
+
+.mat-sync-retry { flex-wrap: wrap; }
+.mat-sync-feedback { margin: 0; padding: 4px 10px; overflow-wrap: anywhere; }
