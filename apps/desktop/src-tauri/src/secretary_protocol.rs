@@ -1,6 +1,9 @@
 //! SecTKD-compatible XLSX exports for the secretariat and tournament bot.
 
-use std::{collections::BTreeMap, path::Path};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::Path,
+};
 
 use champ_core::{places, Affiliation, Discipline, Mode, Participant, Place, QualKind};
 use champ_mat::{board_category, Lang};
@@ -41,6 +44,7 @@ pub fn export(source: &Path, target: &Path, final_results: bool) -> Result<(), S
 }
 
 fn workbook(mut snapshot: ResultsSnapshot, final_results: bool) -> Result<Workbook, XlsxError> {
+    let mut regions = BTreeMap::<String, Vec<Vec<String>>>::new();
     let mut book = Workbook::new();
     let sheet = book.add_worksheet();
     sheet.set_name("Протокол")?;
@@ -173,6 +177,26 @@ fn workbook(mut snapshot: ResultsSnapshot, final_results: bool) -> Result<Workbo
                 QualKind::Gup(n) => format!("{n} гуп"),
                 QualKind::Dan(n) => format!("{n} дан"),
             });
+            if final_results {
+                regions
+                    .entry(nonempty(&affiliation.region, "Регион не указан"))
+                    .or_default()
+                    .push(vec![
+                        nonempty(&affiliation.club, "Клуб не указан"),
+                        nonempty(&affiliation.coach, "Тренер не указан"),
+                        name.to_owned(),
+                        date.clone(),
+                        match division.mode {
+                            Mode::Individual => "Личное",
+                            Mode::Team => "Команда",
+                            Mode::Pair => "Пара",
+                        }
+                        .into(),
+                        code.clone(),
+                        label.clone(),
+                        place_text(placings.get(&entrant.id).copied()),
+                    ]);
+            }
             sheet.write_number(row, 0, number)?;
             for (col, value) in [
                 name,
@@ -217,7 +241,97 @@ fn workbook(mut snapshot: ResultsSnapshot, final_results: bool) -> Result<Workbo
             number += 1;
         }
     }
+    let mut used = BTreeSet::from(["протокол".to_owned(), "history".to_owned()]);
+    for (region, mut rows) in regions {
+        rows.sort(); // club → coach → athlete → category; every participation stays a row.
+        let name = region_sheet_name(&region, &mut used);
+        let sheet = book.add_worksheet();
+        sheet.set_name(&name)?;
+        sheet.merge_range(0, 0, 0, 7, &region, &section)?;
+        sheet.merge_range(1, 0, 1, 7, &snapshot.settings.name, &category)?;
+        for (column, title) in [
+            "Клуб",
+            "Тренер",
+            "Спортсмен / команда",
+            "Дата рождения",
+            "Участие",
+            "Код категории",
+            "Категория",
+            "Место / статус",
+        ]
+        .iter()
+        .enumerate()
+        {
+            sheet.write_string_with_format(2, column as u16, *title, &header)?;
+            sheet.set_column_width(column as u16, if column == 6 { 65 } else { 25 })?;
+        }
+        sheet.set_freeze_panes(3, 3)?;
+        for (index, values) in rows.iter().enumerate() {
+            for (column, value) in values.iter().enumerate() {
+                sheet.write_string(index as u32 + 3, column as u16, value)?;
+            }
+        }
+        if !rows.is_empty() {
+            sheet.autofilter(2, 0, rows.len() as u32 + 2, 7)?;
+        }
+    }
     Ok(book)
+}
+
+fn nonempty(value: &str, fallback: &str) -> String {
+    if value.trim().is_empty() {
+        fallback.into()
+    } else {
+        value.trim().into()
+    }
+}
+
+fn place_text(place: Option<Place>) -> String {
+    match place {
+        Some(Place::Exact(value)) => value.to_string(),
+        Some(Place::SharedThird) => "3".into(),
+        Some(Place::Range { from, to }) => format!("{from}–{to}"),
+        Some(Place::Eliminated) => "Выбыл".into(),
+        Some(Place::Withdrawn) => "Снят".into(),
+        None => "Место не определено".into(),
+    }
+}
+
+fn region_sheet_name(region: &str, used: &mut BTreeSet<String>) -> String {
+    let clean: String = region
+        .chars()
+        .map(|c| {
+            if c.is_control() || "[]:*?/\\".contains(c) {
+                ' '
+            } else {
+                c
+            }
+        })
+        .collect();
+    let base = nonempty(clean.trim_matches([' ', '\'']), "Регион");
+    for index in 1.. {
+        let suffix = if index == 1 {
+            String::new()
+        } else {
+            format!(" ({index})")
+        };
+        let limit = 31 - suffix.len();
+        let mut candidate = String::new();
+        let mut length = 0;
+        for c in base.chars() {
+            if length + c.len_utf16() > limit {
+                break;
+            }
+            candidate.push(c);
+            length += c.len_utf16();
+        }
+        candidate = candidate.trim_end_matches([' ', '\'']).to_owned();
+        candidate.push_str(&suffix);
+        if used.insert(candidate.to_lowercase()) {
+            return candidate;
+        }
+    }
+    unreachable!()
 }
 
 pub(crate) fn category_day(code: Option<&str>) -> Option<u8> {
@@ -343,5 +457,78 @@ mod tests {
     #[test]
     fn general_protocol_remains_without_results_column() {
         assert_eq!(cells(mixed_snapshot(), false).width(), 10);
+    }
+
+    #[test]
+    fn regional_sheets_group_club_coach_athlete_and_keep_pending_categories() {
+        let mut data = mixed_snapshot();
+        for entry in &mut data.entries {
+            entry.affiliation.region = "Север".into();
+            entry.affiliation.coach = "Тренер".into();
+        }
+        data.entries[0].affiliation.club = "Я клуб".into();
+        data.entries[1].affiliation.club = "А клуб".into();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("regions.xlsx");
+        workbook(data, true).unwrap().save(&path).unwrap();
+        let mut book: Xlsx<_> = open_workbook(&path).unwrap();
+        assert_eq!(book.sheet_names(), ["Протокол", "Север"]);
+        let region = book.worksheet_range("Север").unwrap();
+        let rows: Vec<_> = region.rows().skip(3).collect();
+        assert_eq!(rows.len(), 4);
+        assert_eq!(rows[0][0].to_string(), "А клуб");
+        assert_eq!(rows[1][0].to_string(), "А клуб");
+        assert_eq!(rows[2][0].to_string(), "Я клуб");
+        assert_eq!(
+            rows.iter()
+                .filter(|row| row[7].to_string() == "Место не определено")
+                .count(),
+            2
+        );
+        assert_eq!(
+            rows.iter()
+                .filter(|row| row[6].to_string().contains("Сила удара"))
+                .count(),
+            2
+        );
+    }
+
+    #[test]
+    fn worksheet_names_are_valid_unique_and_missing_affiliation_is_explicit() {
+        let mut used = BTreeSet::from(["протокол".into(), "history".into()]);
+        let mut book = Workbook::new();
+        for raw in [
+            "Протокол",
+            "протокол",
+            "History",
+            "A/B",
+            "A:B",
+            "''",
+            "Очень длинное название региона Российской Федерации",
+            "Очень длинное название региона Российской Федерации 2",
+        ] {
+            let name = region_sheet_name(raw, &mut used);
+            assert!(name.encode_utf16().count() <= 31);
+            book.add_worksheet().set_name(&name).unwrap();
+        }
+        let dir = tempfile::tempdir().unwrap();
+        book.save(dir.path().join("names.xlsx")).unwrap();
+        let mut data = mixed_snapshot();
+        for entry in &mut data.entries {
+            entry.affiliation = Affiliation::default();
+        }
+        let path = dir.path().join("missing.xlsx");
+        workbook(data, true).unwrap().save(&path).unwrap();
+        let mut book: Xlsx<_> = open_workbook(&path).unwrap();
+        let missing = book.worksheet_range("Регион не указан").unwrap();
+        assert_eq!(missing.get((3, 0)).unwrap().to_string(), "Клуб не указан");
+        assert_eq!(missing.get((3, 1)).unwrap().to_string(), "Тренер не указан");
+        let path = dir.path().join("general.xlsx");
+        workbook(mixed_snapshot(), false)
+            .unwrap()
+            .save(&path)
+            .unwrap();
+        let book: Xlsx<_> = open_workbook(&path).unwrap();
+        assert_eq!(book.sheet_names(), ["Протокол"]);
     }
 }
