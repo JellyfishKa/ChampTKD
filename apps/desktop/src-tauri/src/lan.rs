@@ -546,26 +546,79 @@ fn write_response(stream: &mut TcpStream, ok: bool, packet: &[u8]) -> io::Result
     write_packet(stream, packet)
 }
 
-fn request(server: SocketAddr, request: &Request) -> Result<(TcpStream, Vec<u8>), String> {
-    let packet = serde_json::to_vec(request).map_err(message)?;
-    if packet.len() > MAX_REQUEST {
-        return Err("Too many results to send in one request".into());
+enum RequestFailure {
+    Local(String),
+    Transport(String),
+    Refused(String),
+}
+
+impl RequestFailure {
+    fn into_message(self) -> String {
+        match self {
+            Self::Local(error) | Self::Transport(error) | Self::Refused(error) => error,
+        }
     }
-    let mut stream = TcpStream::connect_timeout(&server, TIMEOUT).map_err(message)?;
-    configure(&stream).map_err(message)?;
-    stream.write_all(MAGIC).map_err(message)?;
-    write_packet(&mut stream, &packet).map_err(message)?;
+}
+
+fn request(server: SocketAddr, request: &Request) -> Result<(TcpStream, Vec<u8>), String> {
+    exchange(server, request).map_err(RequestFailure::into_message)
+}
+
+fn exchange(server: SocketAddr, request: &Request) -> Result<(TcpStream, Vec<u8>), RequestFailure> {
+    let packet =
+        serde_json::to_vec(request).map_err(|error| RequestFailure::Local(message(error)))?;
+    if packet.len() > MAX_REQUEST {
+        return Err(RequestFailure::Local(
+            "Too many results to send in one request".into(),
+        ));
+    }
+    let transport = |error| RequestFailure::Transport(message(error));
+    let mut stream = TcpStream::connect_timeout(&server, TIMEOUT).map_err(transport)?;
+    configure(&stream).map_err(transport)?;
+    stream.write_all(MAGIC).map_err(transport)?;
+    write_packet(&mut stream, &packet).map_err(transport)?;
     let mut ok = [0];
-    stream.read_exact(&mut ok).map_err(message)?;
+    stream.read_exact(&mut ok).map_err(transport)?;
     let packet = read_packet(
         &mut stream,
         if ok[0] == 1 { MAX_PACKET } else { MAX_REQUEST },
     )
-    .map_err(message)?;
+    .map_err(transport)?;
     if ok[0] != 1 {
-        return Err(String::from_utf8_lossy(&packet).into_owned());
+        return Err(RequestFailure::Refused(
+            String::from_utf8_lossy(&packet).into_owned(),
+        ));
     }
     Ok((stream, packet))
+}
+
+fn result_request(revised: bool, token: String, mat: u16, rows: Vec<WireRow>) -> Request {
+    if revised {
+        Request::RevisionedResults { token, mat, rows }
+    } else {
+        Request::Results { token, mat, rows }
+    }
+}
+
+fn result_batch(
+    pending: &mut std::iter::Peekable<impl Iterator<Item = WireRow>>,
+    envelope: usize,
+) -> Result<Vec<WireRow>, String> {
+    let mut size = envelope;
+    let mut batch = Vec::new();
+    while let Some(row) = pending.peek() {
+        let length = serde_json::to_vec(row).map_err(message)?.len();
+        let next_size = size + length + usize::from(!batch.is_empty());
+        if next_size > MAX_REQUEST {
+            if batch.is_empty() {
+                return Err("A result is too large to send".into());
+            }
+            break;
+        }
+        size = next_size;
+        batch.push(pending.next().expect("row was peeked"));
+    }
+    Ok(batch)
 }
 
 fn snapshot_bytes(path: &Path) -> Result<Vec<u8>, String> {
@@ -887,14 +940,40 @@ pub(crate) fn join(address: &str, code: &str, mat: u16, path: PathBuf) -> Result
             mat,
         },
     )?;
+    let sent = saved_result_receipts(&path);
     Ok(Client {
         path,
         server,
         mat,
         code,
         token: Arc::new(Mutex::new(token)),
-        sent: Arc::new(Mutex::new(BTreeSet::new())),
+        sent: Arc::new(Mutex::new(sent)),
         assignment_view_pending: Arc::new(AtomicBool::new(false)),
+    })
+}
+
+fn saved_result_receipts(path: &Path) -> BTreeSet<String> {
+    let read = || -> rusqlite::Result<BTreeSet<String>> {
+        let db = rusqlite::Connection::open_with_flags(
+            path,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )?;
+        let has_receipts: bool = db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='lan_result_receipt')",
+            [],
+            |row| row.get(0),
+        )?;
+        if !has_receipts {
+            return Ok(BTreeSet::new());
+        }
+        let mut statement = db.prepare("SELECT id FROM lan_result_receipt")?;
+        let rows = statement.query_map([], |row| row.get(0))?;
+        rows.collect()
+    };
+    read().unwrap_or_else(|error| {
+        // An older or temporarily unreadable copy can still rely on the host's idempotent ACK.
+        tracing::warn!("could not load saved LAN acknowledgements: {error}");
+        BTreeSet::new()
     })
 }
 
@@ -904,13 +983,14 @@ impl Client {
     pub(crate) fn restored(path: PathBuf) -> Option<Self> {
         let pairing = Pairing::load(&path)?;
         let server = server_addr(&pairing.address).ok()?;
+        let sent = saved_result_receipts(&path);
         Some(Client {
             path,
             server,
             mat: pairing.mat,
             code: pairing.code,
             token: Arc::new(Mutex::new(String::new())),
-            sent: Arc::new(Mutex::new(BTreeSet::new())),
+            sent: Arc::new(Mutex::new(sent)),
             assignment_view_pending: Arc::new(AtomicBool::new(false)),
         })
     }
@@ -934,28 +1014,45 @@ impl Client {
     /// Sends what the secretary has not taken yet. A session the secretary forgot (it was
     /// restarted or the tournament was reopened) is renewed once, so the operator sees nothing.
     pub(crate) fn send(&self) -> Result<u32, String> {
+        self.send_results().map_err(RequestFailure::into_message)
+    }
+
+    fn send_results(&self) -> Result<u32, RequestFailure> {
         let mut sent = self
             .sent
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         match self.send_once(&mut sent) {
-            Err(error) if error == "Mat pairing is no longer valid" => {
-                self.resume()?;
+            Err(RequestFailure::Refused(error)) if error == "Mat pairing is no longer valid" => {
+                self.resume().map_err(RequestFailure::Local)?;
                 self.send_once(&mut sent)
             }
             other => other,
         }
     }
 
-    fn send_once(&self, sent: &mut BTreeSet<String>) -> Result<u32, String> {
-        let store = Store::open(&self.path).map_err(message)?;
-        let allowed = store.list_divisions_on_mat(self.mat).map_err(message)?;
+    fn send_once(&self, sent: &mut BTreeSet<String>) -> Result<u32, RequestFailure> {
+        let store =
+            Store::open(&self.path).map_err(|error| RequestFailure::Local(message(error)))?;
+        let allowed = store
+            .list_divisions_on_mat(self.mat)
+            .map_err(|error| RequestFailure::Local(message(error)))?;
         let versions = allowed
             .iter()
-            .map(|&division| Ok((division, store.bracket_revision(division).map_err(message)?)))
-            .collect::<Result<BTreeMap<_, _>, String>>()?;
+            .map(|&division| {
+                Ok((
+                    division,
+                    store
+                        .bracket_revision(division)
+                        .map_err(|error| RequestFailure::Local(message(error)))?,
+                ))
+            })
+            .collect::<Result<BTreeMap<_, _>, RequestFailure>>()?;
         let mut groups = BTreeMap::<DivisionId, Vec<WireRow>>::new();
-        for item in store.load_outbox().map_err(message)? {
+        for item in store
+            .load_outbox()
+            .map_err(|error| RequestFailure::Local(message(error)))?
+        {
             if let Some(bracket_revision) = versions.get(&item.division) {
                 if !sent.contains(&item.id) {
                     groups.entry(item.division).or_default().push(WireRow {
@@ -972,63 +1069,90 @@ impl Client {
             .clone();
         let mut count = 0u32;
         let mut stale = false;
-        for rows in groups.into_values() {
+        let mut failure = None;
+        for (division, rows) in groups {
             let revised = rows.iter().any(|row| row.bracket_revision.0 != 0);
-            let request_packet = if revised {
-                Request::RevisionedResults {
-                    token: token.clone(),
-                    mat: self.mat,
-                    rows,
-                }
-            } else {
-                Request::Results {
-                    token: token.clone(),
-                    mat: self.mat,
-                    rows,
-                }
-            };
-            match request(self.server, &request_packet) {
-                Ok((_, response)) => {
-                    let bytes = response
-                        .try_into()
-                        .map_err(|_| "Invalid result acknowledgement")?;
-                    if let Request::Results { rows, .. } | Request::RevisionedResults { rows, .. } =
-                        request_packet
-                    {
-                        let mut c = rusqlite::Connection::open(&self.path).map_err(message)?;
-                        c.execute_batch(
-                            "CREATE TABLE IF NOT EXISTS lan_result_receipt(id TEXT PRIMARY KEY)",
-                        )
-                        .map_err(message)?;
-                        let tx = c.transaction().map_err(message)?;
-                        for row in &rows {
-                            tx.execute(
-                                "INSERT OR IGNORE INTO lan_result_receipt(id) VALUES(?1)",
-                                [&row.id],
-                            )
-                            .map_err(message)?;
-                        }
-                        tx.commit().map_err(message)?;
-                        sent.extend(rows.into_iter().map(|row| row.id));
-                    }
-                    count = count.saturating_add(u32::from_be_bytes(bytes));
-                }
-                Err(error)
-                    if error == BRACKET_CONFLICT
-                        || (revised
-                            && error.contains("unknown variant")
-                            && error.contains("revisioned_results")) =>
+            let envelope = serde_json::to_vec(&result_request(
+                revised,
+                token.clone(),
+                self.mat,
+                Vec::new(),
+            ))
+            .map_err(|error| RequestFailure::Local(message(error)))?
+            .len();
+            let mut pending = rows.into_iter().peekable();
+            while pending.peek().is_some() {
+                let (applied, ids) = match result_batch(&mut pending, envelope)
+                    .map_err(RequestFailure::Local)
+                    .and_then(|batch| self.send_batch(revised, &token, batch))
                 {
-                    stale = true
-                }
-                Err(error) => return Err(error),
+                    Ok(receipt) => receipt,
+                    Err(RequestFailure::Refused(error))
+                        if error == BRACKET_CONFLICT
+                            || (revised
+                                && error.contains("unknown variant")
+                                && error.contains("revisioned_results")) =>
+                    {
+                        stale = true;
+                        break;
+                    }
+                    Err(RequestFailure::Refused(error))
+                        if error == "Mat pairing is no longer valid"
+                            || error == "Secretary is busy; retry results" =>
+                    {
+                        return Err(RequestFailure::Refused(error));
+                    }
+                    Err(error @ RequestFailure::Transport(_)) => return Err(error),
+                    Err(error) => {
+                        failure.get_or_insert_with(|| {
+                            format!("Category {}: {}", division.0, error.into_message())
+                        });
+                        break;
+                    }
+                };
+                self.save_result_receipts(&ids)
+                    .map_err(RequestFailure::Local)?;
+                sent.extend(ids);
+                count = count.saturating_add(applied);
             }
         }
         if stale {
-            Err(BRACKET_CONFLICT.into())
+            Err(RequestFailure::Refused(BRACKET_CONFLICT.into()))
+        } else if let Some(error) = failure {
+            Err(RequestFailure::Local(error))
         } else {
             Ok(count)
         }
+    }
+
+    fn send_batch(
+        &self,
+        revised: bool,
+        token: &str,
+        rows: Vec<WireRow>,
+    ) -> Result<(u32, Vec<String>), RequestFailure> {
+        let ids = rows.iter().map(|row| row.id.clone()).collect();
+        let packet = result_request(revised, token.to_owned(), self.mat, rows);
+        let (_, response) = exchange(self.server, &packet)?;
+        let bytes = response
+            .try_into()
+            .map_err(|_| RequestFailure::Transport("Invalid result acknowledgement".into()))?;
+        Ok((u32::from_be_bytes(bytes), ids))
+    }
+
+    fn save_result_receipts(&self, ids: &[String]) -> Result<(), String> {
+        let mut c = rusqlite::Connection::open(&self.path).map_err(message)?;
+        c.execute_batch("CREATE TABLE IF NOT EXISTS lan_result_receipt(id TEXT PRIMARY KEY)")
+            .map_err(message)?;
+        let tx = c.transaction().map_err(message)?;
+        for id in ids {
+            tx.execute(
+                "INSERT OR IGNORE INTO lan_result_receipt(id) VALUES(?1)",
+                [id],
+            )
+            .map_err(message)?;
+        }
+        tx.commit().map_err(message)
     }
 
     fn refresh_assignments(
@@ -1300,7 +1424,10 @@ impl Client {
         actions: &Mutex<()>,
         refresh_view: impl FnOnce() -> Result<(), String>,
     ) -> Result<u32, String> {
-        let sent = self.send();
+        let sent = match self.send_results() {
+            Err(RequestFailure::Transport(error)) => return Err(error),
+            other => other.map_err(RequestFailure::into_message),
+        };
         let refreshed = self.refresh(actions, refresh_view);
         match (sent, refreshed) {
             (Err(error), _) if error == BRACKET_CONFLICT => Err(error),
@@ -1874,6 +2001,164 @@ pub(super) mod tests {
         let (_, bracket, _) = store.load_division(division).unwrap();
         let bout = bracket.unwrap().pending_bouts()[0];
         (dir, head, host, client, division, bout)
+    }
+
+    fn test_result(
+        id: &str,
+        division: DivisionId,
+        bout: BoutKey,
+        payload: serde_json::Value,
+        padding: usize,
+    ) -> OutboxItem {
+        OutboxItem {
+            id: id.into(),
+            at: UnixMillis(1),
+            division,
+            bout,
+            attempt_seq: 1,
+            journal: "training.jnl".into(),
+            // Legal JSON whitespace permits exercising the real wire limit with a short fixture.
+            payload_json: format!("{payload}{}", " ".repeat(padding)),
+        }
+    }
+
+    #[test]
+    fn long_offline_queue_is_batched_in_order_and_receipts_survive_restart() {
+        let (_dir, head, _host, client, id, bout) = swap_fixture();
+        let mut local = Store::open(&client.path).unwrap();
+        let (division, bracket, _) = local.load_division(id).unwrap();
+        let mut bracket = bracket.unwrap();
+        let method = WinMethod::OpponentNoShow;
+        bracket.decide(bout, Side::Blue, method.clone()).unwrap();
+        let rows = [
+            test_result(
+                "first",
+                id,
+                bout,
+                json!({"kind":"decided","side":Side::Red,"method":method}),
+                MAX_REQUEST / 3,
+            ),
+            test_result(
+                "cancel-first",
+                id,
+                bout,
+                json!({"kind":"cancelled","cancels":["first"]}),
+                MAX_REQUEST / 3,
+            ),
+            test_result(
+                "second",
+                id,
+                bout,
+                json!({"kind":"decided","side":Side::Blue,"method":method}),
+                MAX_REQUEST / 3,
+            ),
+        ];
+        local.save_bout_result(&division, &bracket, &rows).unwrap();
+
+        assert_eq!(client.send().unwrap(), 3);
+        let saved = Store::open(&head).unwrap();
+        assert_eq!(
+            saved
+                .load_outbox()
+                .unwrap()
+                .into_iter()
+                .map(|row| row.id)
+                .collect::<Vec<_>>(),
+            ["first", "cancel-first", "second"],
+        );
+        let (_, bracket, _) = saved.load_division(id).unwrap();
+        assert_eq!(bracket.unwrap().bouts[&bout].winner, Some(Side::Blue));
+        let mut restored = Client::restored(client.path.clone()).unwrap();
+        assert_eq!(restored.sent.lock().unwrap().len(), 3);
+        let unavailable = TcpListener::bind("127.0.0.1:0").unwrap();
+        restored.server = unavailable.local_addr().unwrap();
+        drop(unavailable);
+        assert_eq!(restored.send().unwrap(), 0);
+        assert_eq!(saved.load_outbox().unwrap().len(), 3);
+    }
+
+    #[test]
+    fn an_oversized_result_stops_only_its_own_division() {
+        let dir = tempfile::tempdir().unwrap();
+        let head = prepared(
+            dir.path(),
+            "head.champ",
+            1,
+            json!({
+                "signups": "Red One\tRed Club\t2010\tМ\t60\nBlue One\tBlue Club\t2010\tМ\t60\nRed Two\tRed Club\t2013\tМ\t45\nBlue Two\tBlue Club\t2013\tМ\t45",
+            }),
+        );
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let host = Host::serve(head.clone(), listener, "127.0.0.1".parse().unwrap()).unwrap();
+        let client = join(
+            &host.info.address,
+            &host.info.code,
+            1,
+            dir.path().join("mat.champ"),
+        )
+        .unwrap();
+        let mut local = Store::open(&client.path).unwrap();
+        let mut ids = local.list_divisions_on_mat(1).unwrap();
+        ids.sort_unstable();
+        assert_eq!(ids.len(), 2);
+        let [first, second] = ids.try_into().unwrap();
+        for (id, prefix, padding) in [(first, "blocked", MAX_REQUEST), (second, "independent", 0)] {
+            let (division, bracket, _) = local.load_division(id).unwrap();
+            let mut bracket = bracket.unwrap();
+            let bout = bracket.pending_bouts()[0];
+            let method = WinMethod::OpponentNoShow;
+            bracket.decide(bout, Side::Red, method.clone()).unwrap();
+            let mut rows = vec![test_result(
+                prefix,
+                id,
+                bout,
+                json!({"kind":"decided","side":Side::Red,"method":method}),
+                padding,
+            )];
+            if id == first {
+                rows.push(test_result(
+                    "blocked-cancel",
+                    id,
+                    bout,
+                    json!({"kind":"cancelled","cancels":[prefix]}),
+                    0,
+                ));
+            }
+            local.save_bout_result(&division, &bracket, &rows).unwrap();
+        }
+        let saved = Store::open(&head).unwrap();
+        for _ in 0..2 {
+            assert!(client.send().unwrap_err().contains("too large"));
+            let rows = saved.load_outbox().unwrap();
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0].id, "independent");
+        }
+        assert_eq!(local.load_outbox().unwrap().len(), 3);
+    }
+
+    #[test]
+    fn an_interrupted_send_does_not_start_a_second_network_attempt_to_refresh() {
+        let (_dir, _head, _host, mut client, id, bout) = swap_fixture();
+        finish_fixture_bout(&client, id, bout);
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        client.server = listener.local_addr().unwrap();
+        let receiver = listener.try_clone().unwrap();
+        let server = thread::spawn(move || drop(receiver.accept().unwrap()));
+        assert!(client.synchronize(&Mutex::new(()), || Ok(())).is_err());
+        server.join().unwrap();
+        listener.set_nonblocking(true).unwrap();
+        assert_eq!(
+            listener.accept().unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock
+        );
+        assert_eq!(
+            Store::open(&client.path)
+                .unwrap()
+                .load_outbox()
+                .unwrap()
+                .len(),
+            1
+        );
     }
 
     fn swap_fixture_colors(path: &Path, id: DivisionId, bout: BoutKey) {
