@@ -121,8 +121,12 @@ pub(crate) fn start(dir: &Path, path: PathBuf, mat: u16, active: Arc<AtomicU64>,
         };
         let mut sent = BTreeMap::new();
         let mut last_failure = None;
-        while active.load(Ordering::Acquire) == epoch {
-            let failure = publish(&http, &config, &path, &mut sent).err();
+        let is_current = || active.load(Ordering::Acquire) == epoch;
+        while is_current() {
+            let failure = publish(&http, &config, &path, &mut sent, is_current).err();
+            if !is_current() {
+                return;
+            }
             if failure != last_failure {
                 if let Some(error) = &failure {
                     tracing::warn!("Live power results will be retried: {error}");
@@ -141,6 +145,7 @@ fn publish(
     config: &Config,
     path: &Path,
     sent: &mut BTreeMap<String, i64>,
+    is_current: impl Fn() -> bool,
 ) -> Result<(), String> {
     let snapshot = Store::open(path)
         .and_then(|store| store.load_results_snapshot())
@@ -148,7 +153,13 @@ fn publish(
     if snapshot.settings.name != config.tournament {
         return Err("The open tournament does not match power-vk.json".into());
     }
-    publish_categories(http, config, categories(&snapshot, config.mat), sent)
+    publish_categories(
+        http,
+        config,
+        categories(&snapshot, config.mat),
+        sent,
+        is_current,
+    )
 }
 
 #[derive(Deserialize)]
@@ -162,16 +173,21 @@ fn publish_categories<'a>(
     config: &Config,
     categories: impl IntoIterator<Item = (String, Category<'a>)>,
     sent: &mut BTreeMap<String, i64>,
+    is_current: impl Fn() -> bool,
 ) -> Result<(), String> {
     let mut failures = Vec::new();
     for (id, category) in categories {
         if sent.get(&id) == Some(&category.revision) {
             continue;
         }
-        let response = http
+        let request = http
             .put(config.endpoint(&id)?)
             .bearer_auth(config.token.trim())
-            .json(&category)
+            .json(&category);
+        if !is_current() {
+            break;
+        }
+        let response = request
             .send()
             .map_err(|error| format!("Category {id}: {error}"))?;
         let receipt = if response.status().is_success() {
@@ -340,7 +356,7 @@ mod tests {
         assert_eq!(first.athletes[0].place, Some(1));
         assert_eq!(first.athletes[1].total, None);
         if let Some(config) = &config {
-            publish(&http, config, &path, &mut sent).unwrap();
+            publish(&http, config, &path, &mut sent, || true).unwrap();
         }
         strike(&mut mat, starters[1], 1, 10);
         let snapshot = mat.store().load_results_snapshot().unwrap();
@@ -349,7 +365,7 @@ mod tests {
         assert!(tied.athletes.iter().all(|row| row.place == Some(1)));
         assert!(tied.revision > first.revision);
         if let Some(config) = &config {
-            publish(&http, config, &path, &mut sent).unwrap();
+            publish(&http, config, &path, &mut sent, || true).unwrap();
         }
         mat.handle(
             MatCommand::OpenReround {
@@ -368,7 +384,7 @@ mod tests {
         assert!(!ranked.completed);
         assert_eq!(ranked.athletes[0].id, starters[1].0.to_string());
         if let Some(config) = &config {
-            publish(&http, config, &path, &mut sent).unwrap();
+            publish(&http, config, &path, &mut sent, || true).unwrap();
         }
         mat.handle(
             MatCommand::SetScoredClosed {
@@ -388,9 +404,9 @@ mod tests {
         assert_eq!(final_result.athletes[0].place, Some(1));
         assert_eq!(final_result.athletes[0].attempts[1].points, Some(11));
         if let Some(config) = &config {
-            publish(&http, config, &path, &mut sent).unwrap();
+            publish(&http, config, &path, &mut sent, || true).unwrap();
             // A new process repeats the final snapshot without an in-memory watermark.
-            publish(&http, config, &path, &mut BTreeMap::new()).unwrap();
+            publish(&http, config, &path, &mut BTreeMap::new(), || true).unwrap();
         }
     }
 
@@ -463,19 +479,106 @@ mod tests {
             )
         };
         let mut sent = BTreeMap::new();
-        let error = publish_categories(&http, &config, ["1", "2", "3"].map(category), &mut sent)
-            .unwrap_err();
+        let error = publish_categories(
+            &http,
+            &config,
+            ["1", "2", "3"].map(category),
+            &mut sent,
+            || true,
+        )
+        .unwrap_err();
         assert!(error.contains("Category 1: bot server returned HTTP 409"));
         assert!(error.contains("Category 2: server holds newer revision 11 (local 10)"));
         assert_eq!(sent, BTreeMap::from([("3".into(), 10)]));
         let error =
-            publish_categories(&http, &config, ["2", "3"].map(category), &mut sent).unwrap_err();
+            publish_categories(&http, &config, ["2", "3"].map(category), &mut sent, || true)
+                .unwrap_err();
         assert_eq!(
             error,
             "Category 2: server holds newer revision 11 (local 10)"
         );
         assert_eq!(sent, BTreeMap::from([("3".into(), 10)]));
         server.join().unwrap();
+    }
+
+    #[test]
+    fn replaced_publisher_stops_after_acknowledging_the_in_flight_category() {
+        use std::io::{BufRead, BufReader, Read, Write};
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let server_listener = listener.try_clone().unwrap();
+        let active = Arc::new(AtomicU64::new(1));
+        let active_at_server = active.clone();
+        let server = thread::spawn(move || {
+            let (mut stream, _) = server_listener.accept().unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(3)))
+                .unwrap();
+            let mut request = BufReader::new(&mut stream);
+            let mut line = String::new();
+            request.read_line(&mut line).unwrap();
+            assert_eq!(line.trim_end(), "PUT /api/live-power/event/1 HTTP/1.1");
+            let mut content_length = 0;
+            loop {
+                line.clear();
+                assert_ne!(request.read_line(&mut line).unwrap(), 0);
+                if line.trim().is_empty() {
+                    break;
+                }
+                if let Some(length) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                    content_length = length.trim().parse().unwrap();
+                }
+            }
+            request.read_exact(&mut vec![0; content_length]).unwrap();
+
+            // Switching tournaments retires the publisher while the PUT is in flight.
+            active_at_server.store(2, Ordering::Release);
+            let body = r#"{"status":"updated","revision":10}"#;
+            write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            )
+            .unwrap();
+        });
+
+        let http = Client::builder()
+            .timeout(Duration::from_secs(3))
+            .build()
+            .unwrap();
+        let config = Config {
+            server: Url::parse(&format!("http://{address}")).unwrap(),
+            token: "test-token".into(),
+            event_id: "event".into(),
+            tournament: "Cup".into(),
+            mat: 2,
+        };
+        let mut sent = BTreeMap::new();
+        let categories = ["1", "2"].map(|id| {
+            (
+                id.to_owned(),
+                Category {
+                    revision: 10,
+                    tournament: "Cup",
+                    category: format!("Power {id}"),
+                    completed: false,
+                    athletes: Vec::new(),
+                },
+            )
+        });
+        publish_categories(&http, &config, categories, &mut sent, || {
+            active.load(Ordering::Acquire) == 1
+        })
+        .unwrap();
+        server.join().unwrap();
+        listener.set_nonblocking(true).unwrap();
+        assert_eq!(
+            listener.accept().unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock
+        );
+        assert_eq!(sent, BTreeMap::from([("1".into(), 10)]));
     }
 
     #[test]
