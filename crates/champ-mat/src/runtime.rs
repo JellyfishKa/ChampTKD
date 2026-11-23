@@ -949,6 +949,42 @@ mod tests {
     }
 
     #[test]
+    fn negative_sparring_cards_move_the_live_hall_votes() {
+        let mat = on_the_board();
+        let mut state = idle();
+        state.flags.main_timer_running = true;
+        state.votes = champ_bout::Votes { red: 0, draw: 4, blue: 0 };
+        mat.fake.push(DeviceEvent::State(state.clone()));
+        wait_until("four neutral votes before a penalty", || {
+            matches!(mat.seen.last_board(), Some(BoardView::Sparring { votes: Some(v), paused: false, .. }) if v.draw == 4)
+        });
+
+        for (remarks, warnings) in [(3, 0), (6, 0), (6, 1), (6, 2)] {
+            state.red.remarks = remarks;
+            state.red.warnings = warnings;
+            mat.fake.push(DeviceEvent::State(state.clone()));
+            wait_until("the cast votes move during the round", || {
+                matches!(
+                    mat.seen.last_board(),
+                    Some(BoardView::Sparring { red, votes: Some(v), winner: None, paused: false, .. })
+                        if red.remarks == remarks && red.warnings == warnings && v.blue == 4 && v.draw == 0
+                )
+            });
+        }
+
+        state.red.remarks = 0;
+        state.red.warnings = 0;
+        state.blue.warnings = 1;
+        mat.fake.push(DeviceEvent::State(state));
+        wait_until("a warning for blue moves the live votes to red", || {
+            matches!(
+                mat.seen.last_board(),
+                Some(BoardView::Sparring { votes: Some(v), winner: None, .. }) if v.red == 4 && v.draw == 0
+            )
+        });
+    }
+
+    #[test]
     fn zero_clock_tul_moves_judges_on_the_published_board_before_and_after_capture() {
         let mat = started(Fake::default(), |mut open| {
             Box::new(move || Ok(open()?.with_explicit_hardware_tul()))

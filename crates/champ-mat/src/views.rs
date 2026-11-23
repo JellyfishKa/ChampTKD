@@ -792,7 +792,7 @@ impl MatSession {
                 in_break: s.flags.in_break,
                 red: sparring_side(setup, s, Side::Red),
                 blue: sparring_side(setup, s, Side::Blue),
-                votes: r.shown.then_some(s.votes),
+                votes: r.sparring_votes,
                 winner,
                 winner_hidden: false,
             },
@@ -1244,6 +1244,7 @@ struct Reading<'a> {
     started: bool,
     /// The rules layer's winner, once the box shows the bout.
     winner: Option<Outcome>,
+    sparring_votes: Option<Votes>,
 }
 
 impl<'a> Reading<'a> {
@@ -1272,9 +1273,26 @@ impl<'a> Reading<'a> {
             && !flags.in_break
             && state.timer != ClockTime::ZERO
             && Some(state.timer.total_seconds()) != period_seconds(setup, &state);
-        let winner = journal
-            .filter(|journal| shown || journal.uses_tul_capture())
-            .and_then(|j| rules_winner(setup.mode, j));
+        let visible_journal = journal.filter(|journal| shown || journal.uses_tul_capture());
+        let (winner, sparring_votes) = if setup.mode == Mode::Sparring {
+            let derived = visible_journal.and_then(Journal::derived);
+            let winner = derived.as_ref().and_then(|result| match result.verdict {
+                Verdict::Winner(outcome) => Some(outcome),
+                _ => None,
+            });
+            // The hardware floors cards at zero. Use the signed rules tally as soon as
+            // that hides a negative score, including during a pause in the current round.
+            let live_votes = derived
+                .filter(|result| {
+                    result.verdict == Verdict::Undecided
+                        && !flags.in_break
+                        && result.true_points.iter().flatten().any(|&points| points < 0)
+                })
+                .map_or(state.votes, |result| result.votes);
+            (winner, shown.then_some(live_votes))
+        } else {
+            (visible_journal.and_then(|j| rules_winner(setup.mode, j)), None)
+        };
         // A decided bout stands still for its result, not for a pause.
         let paused = countdown
             && shown
@@ -1289,6 +1307,7 @@ impl<'a> Reading<'a> {
             wait,
             started,
             winner,
+            sparring_votes,
         }
     }
 
