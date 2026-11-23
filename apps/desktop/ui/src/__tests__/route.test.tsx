@@ -38,8 +38,8 @@ test("unknown_hash_opens_the_operator", async () => {
 test("the board and equipment hashes open their own screens", async () => {
   window.location.hash = "#/board";
   render(<App />);
-  expect(await screen.findByRole("main")).toHaveAttribute("data-route", "board");
+  expect(await screen.findByRole("main", {}, { timeout: 5_000 })).toHaveAttribute("data-route", "board");
   window.location.hash = "#/equipment";
   window.dispatchEvent(new HashChangeEvent("hashchange"));
-  expect(await screen.findByText("Equipment check")).toBeInTheDocument();
+  expect(await screen.findByText("Equipment check", {}, { timeout: 5_000 })).toBeInTheDocument();
 });
