@@ -1323,7 +1323,13 @@ impl<'a> Reading<'a> {
         next_selected: bool,
     ) -> (u8, TulStageView, Option<[[u16; 5]; 2]>) {
         let last = meeting.attempts.last();
-        let showing_next = status.can_capture || next_selected;
+        // Some hardware sends live tul cards with a 0:00 stage indicator. Capture
+        // eligibility must not hide these readings while no cards have been saved.
+        let live_uncaptured = status.captured == 0
+            && self.shown
+            && self.state.mode == setup.mode
+            && (self.state.red.points != [0; 5] || self.state.blue.points != [0; 5]);
+        let showing_next = status.can_capture || next_selected || live_uncaptured;
         let pass = if showing_next {
             status.captured.saturating_add(1)
         } else {
@@ -1343,7 +1349,7 @@ impl<'a> Reading<'a> {
         } else {
             TulStage::Ready
         };
-        let cells = if status.can_capture {
+        let cells = if status.can_capture || live_uncaptured {
             Some([
                 self.state.red.points.map(u16::from),
                 self.state.blue.points.map(u16::from),
@@ -2330,6 +2336,69 @@ mod tests {
         BoutSetup::sparring(ROUND_PRESETS[0])
             .with_mode(Mode::Tul)
             .with_tuls(2)
+    }
+
+    #[test]
+    fn live_zero_stage_tul_cards_are_visible_without_becoming_captured_results() {
+        let setup = tul_setup();
+        let mut journal = Journal::new();
+        journal.record_setup(UnixMillis(1), setup.clone());
+        journal.record_operator(UnixMillis(2), champ_bout::OperatorAction::TulCaptureStarted);
+        // Shape observed in the 22 November hardware journal: 0:00 throughout
+        // the performance, while the individual judge cards keep changing.
+        let state = board(0, 1, [100, 100, 98, 100, 100], [100; 5]);
+        journal.record_snapshot(UnixMillis(3), state.clone());
+        assert!(journal.available_tul_capture().is_none());
+        let meeting = journal.derived_tul().unwrap();
+        let reading = Reading::new(&setup, Some(&state), Some(&journal));
+        let (_, stage, cells) = reading.captured_tul_screen(
+            &setup,
+            &TulCaptureStatus {
+                captured: 0,
+                required: 2,
+                can_capture: false,
+            },
+            &meeting,
+            false,
+        );
+        assert!(matches!(stage.stage, TulStage::FirstTul));
+        let [red, blue] = cells.unwrap();
+        assert_eq!(red, [100, 100, 98, 100, 100]);
+        assert_eq!(
+            tul_votes(&red, &blue),
+            Votes {
+                red: 0,
+                draw: 4,
+                blue: 1
+            }
+        );
+        assert!(meeting.winner.is_none());
+        assert_eq!(journal.captured_tuls().count(), 0);
+        let next = board(0, 1, [100, 100, 98, 100, 100], [100, 98, 100, 100, 100]);
+        journal.record_snapshot(UnixMillis(4), next.clone());
+        let meeting = journal.derived_tul().unwrap();
+        let reading = Reading::new(&setup, Some(&next), Some(&journal));
+        let (_, stage, cells) = reading.captured_tul_screen(
+            &setup,
+            &TulCaptureStatus {
+                captured: 0,
+                required: 2,
+                can_capture: false,
+            },
+            &meeting,
+            false,
+        );
+        assert!(matches!(stage.stage, TulStage::FirstTul));
+        let [red, blue] = cells.unwrap();
+        assert_eq!(
+            tul_votes(&red, &blue),
+            Votes {
+                red: 1,
+                draw: 3,
+                blue: 1
+            }
+        );
+        assert!(journal.available_tul_capture().is_none());
     }
 
     /// A tul board: `stage` on the timer, `round` as the box counts it.

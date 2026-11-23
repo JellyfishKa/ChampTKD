@@ -201,8 +201,17 @@ fn workbook(mut snapshot: ResultsSnapshot, final_results: bool) -> Result<Workbo
                     Place::Range { from, to } => {
                         sheet.write_string(row, 10, format!("{from}–{to}"))?;
                     }
-                    Place::Eliminated | Place::Withdrawn => {}
+                    Place::Eliminated => {
+                        sheet.write_string(row, 10, "Выбыл")?;
+                    }
+                    Place::Withdrawn => {
+                        sheet.write_string(row, 10, "Снят")?;
+                    }
                 }
+            } else if final_results {
+                // Incomplete categories remain visible alongside completed results.
+                // A missing place is not a zero, a loss or an inferred medal.
+                sheet.write_string(row, 10, "Место не определено")?;
             }
             row += 1;
             number += 1;
@@ -227,5 +236,112 @@ pub(crate) fn discipline_label(discipline: Discipline) -> &'static str {
         Discipline::PowerMeter => "Сила удара",
         Discipline::ChildPower => "Детская сила удара",
         Discipline::SpecialTechnique => "Спецтехника",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use calamine::{open_workbook, Data, Reader, Xlsx};
+    use champ_core::{
+        DivisionId, ScoredFormat, ScoredList, Side, StrikeResult, TiedThird, WinMethod,
+    };
+
+    fn mixed_snapshot() -> ResultsSnapshot {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("protocol.champ");
+        let input = serde_json::from_value(serde_json::json!({
+            "name":"Protocol test", "date":{"year":2026,"month":11,"day":23},
+            "signups":"Athlete A\tClub\t2010\tM\t57\nAthlete B\tClub\t2010\tM\t57"
+        }))
+        .unwrap();
+        crate::secretary::prepare(&path, input).unwrap();
+        let mut data = Store::open(&path).unwrap().load_results_snapshot().unwrap();
+        assert_eq!(data.divisions.len(), 1);
+        let bracket = data.divisions[0].bracket.as_mut().unwrap();
+        while let Some(key) = bracket.pending_bouts().first().copied() {
+            bracket
+                .decide(key, Side::Red, WinMethod::ManualEntry)
+                .unwrap();
+        }
+        let source = &data.divisions[0];
+        let mut division = source.division.clone();
+        division.id = DivisionId(2);
+        division.discipline = Discipline::PowerMeter;
+        division.seq = 2;
+        let ids: Vec<_> = division.entrants.iter().map(|e| e.id).collect();
+        let scored = ScoredList::from_order(
+            ScoredFormat {
+                strikes: 1,
+                strike_names: vec![],
+            },
+            TiedThird::ShareTwoBronzes,
+            &ids,
+        );
+        data.divisions.push(champ_store::ResultsDivision {
+            division,
+            mat: Some(1),
+            bracket: None,
+            scored: Some(scored),
+        });
+        data
+    }
+
+    fn cells(snapshot: ResultsSnapshot, final_results: bool) -> calamine::Range<Data> {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("protocol.xlsx");
+        workbook(snapshot, final_results)
+            .unwrap()
+            .save(&path)
+            .unwrap();
+        let mut book: Xlsx<_> = open_workbook(&path).unwrap();
+        book.worksheet_range("Протокол").unwrap()
+    }
+
+    #[test]
+    fn final_protocol_keeps_completed_results_and_marks_missing_power_places() {
+        let sheet = cells(mixed_snapshot(), true);
+        let places: Vec<_> = sheet
+            .rows()
+            .filter(|r| matches!(r.first(), Some(Data::Float(_)) | Some(Data::Int(_))))
+            .map(|r| r[10].to_string())
+            .collect();
+        assert_eq!(places.len(), 4);
+        assert!(places[..2].contains(&"1".into()));
+        assert!(places[..2].contains(&"2".into()));
+        assert_eq!(&places[2..], ["Место не определено", "Место не определено"]);
+        assert!(sheet
+            .rows()
+            .any(|r| r[0].to_string().contains("Сила удара")));
+    }
+
+    #[test]
+    fn completed_power_results_are_not_excluded_or_replaced_by_missing_status() {
+        let mut data = mixed_snapshot();
+        let ids: Vec<_> = data.divisions[1]
+            .division
+            .entrants
+            .iter()
+            .map(|e| e.id)
+            .collect();
+        let list = data.divisions[1].scored.as_mut().unwrap();
+        for (index, id) in ids.into_iter().enumerate() {
+            list.set_strike(id, 1, 1, StrikeResult::Points(10 + index as u32))
+                .unwrap();
+        }
+        list.closed = true;
+        let sheet = cells(data, true);
+        let places: Vec<_> = sheet
+            .rows()
+            .filter(|r| matches!(r.first(), Some(Data::Float(_)) | Some(Data::Int(_))))
+            .map(|r| r[10].to_string())
+            .collect();
+        assert_eq!(places.len(), 4);
+        assert!(places[2..].contains(&"1".into()) && places[2..].contains(&"2".into()));
+    }
+
+    #[test]
+    fn general_protocol_remains_without_results_column() {
+        assert_eq!(cells(mixed_snapshot(), false).width(), 10);
     }
 }
