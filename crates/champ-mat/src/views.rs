@@ -2401,6 +2401,32 @@ mod tests {
         assert!(journal.available_tul_capture().is_none());
     }
 
+    #[test]
+    fn recorded_individual_tul_card_below_four_is_preserved_in_the_live_view() {
+        // 22 November tournament, division 142056, bout-00001-1795331566952.jnl,
+        // snapshot 330. Judge 3's red card crossed from 4.0 to 3.8 at stage 0:00.
+        let setup = tul_setup();
+        let mut journal = Journal::new();
+        journal.record_setup(UnixMillis(1), setup.clone());
+        journal.record_operator(UnixMillis(2), champ_bout::OperatorAction::TulCaptureStarted);
+        let state = board(0, 1, [60, 78, 38, 66, 72], [64, 56, 66, 66, 48]);
+        journal.record_snapshot(UnixMillis(3), state.clone());
+        let meeting = journal.derived_tul().unwrap();
+        let reading = Reading::new(&setup, Some(&state), Some(&journal));
+        let (_, _, cells) = reading.captured_tul_screen(
+            &setup,
+            &TulCaptureStatus { captured: 0, required: 2, can_capture: false },
+            &meeting,
+            false,
+        );
+        let red = tul_side(&setup, &state, Side::Red, cells.map(|sides| sides[0]));
+        let serialized = serde_json::to_value(red).unwrap();
+        assert_eq!(serialized["cells"][2], 38);
+        assert_eq!(serialized["total"], 314);
+        assert!(meeting.winner.is_none());
+        assert_eq!(journal.captured_tuls().count(), 0);
+    }
+
     /// A tul board: `stage` on the timer, `round` as the box counts it.
     fn board(stage: u8, round: u8, red: [u8; 5], blue: [u8; 5]) -> BoutState {
         let mut s = BoutState::blank(Mode::Tul);

@@ -23,6 +23,20 @@ const waiting = waitingJson as unknown as BoardView;
 const waitingEmpty = waitingEmptyJson as unknown as BoardView;
 const tul = tulJson as unknown as BoardView;
 const tulResult = tulResultJson as unknown as BoardView;
+
+test("the third red judge updates from 4.0 to 3.8 on the hall board", () => {
+  if (tul.screen !== "tul") throw new Error("Expected a tul fixture");
+  const frame = (third: number): BoardView => ({
+    ...tul,
+    red: { ...tul.red, cells: [60, 78, third, 66, 72] },
+    blue: { ...tul.blue, cells: [64, 56, 66, 66, 48] },
+  });
+  const { container, rerender } = render(<Board view={frame(40)} />);
+  const thirdRed = () => container.querySelectorAll('[data-side="red"] [data-cell]')[2];
+  expect(thirdRed()).toHaveTextContent("4.0");
+  rerender(<Board view={frame(38)} />);
+  expect(thirdRed()).toHaveTextContent("3.8");
+});
 const traditional = traditionalJson as unknown as BoardView;
 const traditionalEnded = traditionalEndedJson as unknown as Extract<BoardView, { screen: "traditional" }>;
 const leaders = leadersJson as unknown as BoardView;
