@@ -76,11 +76,15 @@ pub const COMMANDS: &[&str] = &[
     "secretary_registered_workbooks",
     "secretary_call_sheet",
     "secretary_results",
+    "secretary_protests",
+    "secretary_file_protest",
+    "secretary_decide_protest",
     "secretary_statistics",
     "secretary_export_tournament",
     "secretary_import_journals",
     "mat_command",
     "get_operator_view",
+    "secretary_live_mat_context",
     "get_call_sheet",
     "get_bout_protocol",
     "get_board_view",
@@ -1374,6 +1378,64 @@ pub fn secretary_registered_workbooks(
     secretary::registered_workbooks(&state.secretary_path()?, kind)
 }
 
+fn protest_language(state: &AppState) -> Lang {
+    match state.current().language {
+        Language::Ru => Lang::Ru,
+        Language::En => Lang::En,
+    }
+}
+
+fn protests_shared(state: &AppState, path: &Path) -> bool {
+    let shared_sidecar = |file: &Path| lan::has_paired_mats(file) || file.with_extension("mat").exists();
+    state.check_bracket_shared(path, 0).is_err()
+        || shared_sidecar(path)
+        || path.canonicalize().ok().is_some_and(|file| shared_sidecar(&file))
+}
+
+#[tauri::command(async)]
+pub fn secretary_protests(
+    state: tauri::State<'_, AppState>,
+) -> Result<crate::secretary_protests::ProtestView, String> {
+    state.wait_started();
+    let _actions = lock(&state.mat_actions);
+    let path = state.secretary_path()?;
+    crate::secretary_protests::view(&path, protest_language(&state), protests_shared(&state, &path))
+}
+
+#[tauri::command(async)]
+pub fn secretary_file_protest(
+    state: tauri::State<'_, AppState>,
+    input: crate::secretary_protests::FileProtest,
+) -> Result<crate::secretary_protests::ProtestView, String> {
+    state.wait_started();
+    let _actions = lock(&state.mat_actions);
+    let path = state.secretary_path()?;
+    let lang = protest_language(&state);
+    crate::secretary_protests::file(&path, lang, input, SystemClock.now().0)?;
+    crate::secretary_protests::view(&path, lang, protests_shared(&state, &path))
+}
+
+#[tauri::command(async)]
+pub fn secretary_decide_protest(
+    state: tauri::State<'_, AppState>,
+    input: crate::secretary_protests::DecideProtest,
+) -> Result<crate::secretary_protests::ProtestView, String> {
+    state.wait_started();
+    let _actions = lock(&state.mat_actions);
+    let path = state.secretary_path()?;
+    let shared = protests_shared(&state, &path);
+    let changed = input.changes_result();
+    crate::secretary_protests::decide(&path, input, SystemClock.now().0, shared)?;
+    if changed {
+        if let Some(open) = state.current().last_tournament.filter(|open| {
+            open == &path || path.canonicalize().ok().is_some_and(|file| open.canonicalize().ok().as_ref() == Some(&file))
+        }) {
+            state.refresh_received_bracket(&open);
+        }
+    }
+    crate::secretary_protests::view(&path, protest_language(&state), shared)
+}
+
 #[tauri::command(async)]
 pub fn secretary_results(
     state: tauri::State<AppState>,
@@ -1651,6 +1713,31 @@ pub fn mat_command(
     Ok(())
 }
 
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SecretaryLiveMatContext {
+    tournament_name: String,
+    same_workspace: Option<bool>,
+}
+
+fn same_tournament_file(mat: Option<&Path>, secretary: Option<&Path>) -> Option<bool> {
+    Some(mat?.canonicalize().ok()? == secretary?.canonicalize().ok()?)
+}
+
+#[tauri::command(async)]
+pub fn secretary_live_mat_context(state: tauri::State<AppState>) -> Option<SecretaryLiveMatContext> {
+    let _actions = lock(&state.mat_actions);
+    let view = state.mat_handle().ok()?.operator_view()?;
+    let settings = state.current();
+    Some(SecretaryLiveMatContext {
+        tournament_name: view.tournament_name,
+        same_workspace: same_tournament_file(
+            settings.last_tournament.as_deref(),
+            settings.secretary_tournament.as_deref(),
+        ),
+    })
+}
+
 #[tauri::command(async)]
 pub fn get_operator_view(state: tauri::State<AppState>) -> Result<OperatorView, String> {
     state
@@ -1861,6 +1948,20 @@ pub fn test_sound(state: tauri::State<AppState>, cue: SoundCue) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn live_tournament_relation_compares_files_instead_of_tournament_names() {
+        let root = tempfile::tempdir().unwrap();
+        let other = root.path().join("other");
+        std::fs::create_dir(&other).unwrap();
+        let mat = root.path().join("same.champ");
+        let secretary = other.join("same.champ");
+        std::fs::write(&mat, b"same name").unwrap();
+        std::fs::write(&secretary, b"same name").unwrap();
+        assert_eq!(same_tournament_file(Some(&mat), Some(&mat)), Some(true));
+        assert_eq!(same_tournament_file(Some(&mat), Some(&secretary)), Some(false));
+        assert_eq!(same_tournament_file(Some(&mat), None), None);
+    }
+
     #[test]
     fn lan_status_announces_repeated_failures_and_clears_after_sync() {
         let failed = Err::<(), _>("timed out".to_owned());

@@ -17,6 +17,7 @@ import {
   getSecretaryCallSheet,
   previewSecretaryWorkbook,
   loadSecretaryTournament,
+  getSecretaryLiveMatContext,
   openSecretaryMat,
   openSecretaryTournament,
   prepareSecretaryTournament,
@@ -32,6 +33,7 @@ import {
   type SecretaryWorkbookImport,
   type SecretaryWorkbookPreview,
   type SecretaryWorkspace,
+  type SecretaryLiveMatContext,
 } from "../api";
 import { useOperatorView } from "../lib/useView";
 import { JournalBackup } from "./JournalBackup";
@@ -53,6 +55,7 @@ import { Workbooks } from "./Workbooks";
 import { WorkbookMapping } from "./WorkbookMapping";
 import { changedCategorySettings, changedRoster, hasCategoryAdjustments, hasRosterAdjustments, replaceSignupFile } from "./roster";
 import { Results } from "./Results";
+import { Protests } from "./Protests";
 import { Statistics } from "./Statistics";
 import { CategoryCodes, validateCategoryCodes } from "./CategoryCodes";
 import "./secretary.css";
@@ -67,21 +70,41 @@ const errorKinds = new Set([
   "activeBoutExport", "backupInsideJournals", "confirmDocuments", "conflictingAthlete",
   "invalidCategoryCode", "duplicateCategoryCode", "sharedBracket", "sharedRoster", "undoSwapUnavailable", "invalidBoutFormat",
 ]);
-const tabs = ["entries", "groups", "plan", "mandate", "results", "statistics"] as const;
+const tabs = ["entries", "groups", "plan", "mandate", "results", "statistics", "protests"] as const;
 type Tab = typeof tabs[number];
 
-function LiveMatStatus() {
+function LiveMatStatus({ saved, workspaceRevision }: { saved: boolean; workspaceRevision: number }) {
   const { t } = useTranslation();
   const { view, error } = useOperatorView();
   const bout = view?.bout;
+  const onBoard = bout?.onBoard === true;
+  const [liveContext, setLiveContext] = useState<{
+    workspaceRevision: number;
+    value: SecretaryLiveMatContext | null;
+  } | null>(null);
+
+  useEffect(() => {
+    if (!onBoard) return;
+    let active = true;
+    void Promise.resolve(getSecretaryLiveMatContext()).then((value) => {
+      if (active) setLiveContext({ workspaceRevision, value });
+    }).catch(() => {});
+    return () => { active = false; };
+  }, [onBoard, workspaceRevision]);
+
   if (error) return <p className="secretary-live">{t("secretary.liveUnavailable")}</p>;
-  if (!bout?.onBoard) return null;
+  if (!onBoard || !bout) return null;
   const board = bout.board;
+  const matchesWorkspace = liveContext?.workspaceRevision === workspaceRevision ? liveContext.value?.sameWorkspace : null;
   return <aside className="secretary-live" aria-label={t("secretary.liveTitle")}>
-    <strong>{t("secretary.liveBout", { number: bout.number })}</strong>
+    {liveContext?.value?.tournamentName && <strong>{t("secretary.liveTournament", { name: liveContext.value.tournamentName })}</strong>}
+    <span>{t("secretary.liveBout", { number: bout.number })}</span>
     {"header" in board && <span>{board.header.category}</span>}
     {"red" in board && <span>{board.red.name} · {board.blue.name}</span>}
     {"time" in board && <time>{board.time}</time>}
+    <div aria-live="polite" className="secretary-live-context">
+      {saved && matchesWorkspace === false && <p>{t("secretary.liveDifferentWorkspace")}</p>}
+    </div>
   </aside>;
 }
 
@@ -90,6 +113,7 @@ export default function SecretaryScreen({ onOpened, matOpen = false }: { onOpene
   const [input, setInput] = useState<SecretaryInput>({ name: "", signups: "" });
   const [summary, setSummary] = useState<SecretarySummary | null>(null);
   const [saved, setSaved] = useState(false);
+  const [workspaceRevision, setWorkspaceRevision] = useState(0);
   const [tab, setTab] = useState<Tab>("entries");
   const [hasWorkspace, setHasWorkspace] = useState(false);
   const [lanHost, setLanHost] = useState<LanHost | null>(null);
@@ -184,6 +208,7 @@ export default function SecretaryScreen({ onOpened, matOpen = false }: { onOpene
   }, []);
 
   function startWorkspace(workspace: SecretaryWorkspace, preservePlan = false) {
+    setWorkspaceRevision((revision) => revision + 1);
     if (!preservePlan) {
       setLanHost(null);
       setJournalReport(null);
@@ -417,10 +442,10 @@ export default function SecretaryScreen({ onOpened, matOpen = false }: { onOpene
         <button type="button" className="secretary-button" disabled={busy} onClick={() => back("#/home")}>{t("route.home")}</button>
         <button type="button" className="secretary-button" disabled={busy} onClick={() => back()}>{t("secretary.back")}</button>
       </header>
-      {matOpen && <LiveMatStatus />}
+      {matOpen && <LiveMatStatus saved={saved} workspaceRevision={workspaceRevision} />}
       <nav className="secretary-tabs" aria-label={t("route.secretary")}>
-        {tabs.filter((step) => !["results", "statistics"].includes(step) || saved).map((step) => <button type="button" key={step} className="secretary-button" disabled={busy}
-          aria-current={tab === step ? "step" : undefined} onClick={() => changeTab(step)}>{t(step === "results" || step === "statistics" ? `${step}.title` : `secretary.tabs.${step}`)}</button>)}
+        {tabs.filter((step) => !["results", "statistics", "protests"].includes(step) || saved).map((step) => <button type="button" key={step} className="secretary-button" disabled={busy}
+          aria-current={tab === step ? "step" : undefined} onClick={() => changeTab(step)}>{t(step === "results" || step === "statistics" ? `${step}.title` : step === "protests" ? "secretary.protests.title" : `secretary.tabs.${step}`)}</button>)}
       </nav>
       <div className="secretary-tool-groups">
       <details className="secretary-panel secretary-lan">
@@ -611,6 +636,10 @@ export default function SecretaryScreen({ onOpened, matOpen = false }: { onOpene
           onExport={(athletes) => void run(async () => {
             if (await exportSecretaryWorkbook({ kind: "mandate", data: athletes })) setNotice(t("secretary.workbooks.saved"));
           })} />}
+        {saved && tab === "protests" && <Protests key={workspaceRevision} onBracketChanged={() => void run(async () => {
+          const workspace = await loadSecretaryTournament();
+          if (workspace) setSummary(workspace.preview);
+        })} />}
         {saved && tab === "results" && <Results />}
         {saved && tab === "statistics" && <Statistics />}
         {(tab === "groups" || tab === "plan") && (

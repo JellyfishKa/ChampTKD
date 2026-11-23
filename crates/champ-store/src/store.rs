@@ -28,6 +28,10 @@ pub struct ResultsSnapshot {
     pub divisions: Vec<ResultsDivision>,
 }
 
+#[path = "secretary_protests.rs"]
+mod secretary_protests;
+pub use secretary_protests::SecretaryProtestRecord;
+
 pub type AssignmentDivision = (Division, Option<Bracket>, Option<ScoredList>, (i64, String));
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -47,6 +51,8 @@ pub struct ResultsDivision {
 
 #[derive(Debug, Error)]
 pub enum StoreError {
+    #[error("{0}")]
+    SecretaryProtest(&'static str),
     #[error(transparent)]
     Sqlite(#[from] rusqlite::Error),
     #[error("schema version {found} is newer than supported {supported}")]

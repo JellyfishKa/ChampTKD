@@ -16,6 +16,7 @@ pub mod secretary_groups;
 mod secretary_journals;
 pub mod secretary_protocol;
 pub mod secretary_reports;
+pub mod secretary_protests;
 pub mod secretary_statistics;
 pub mod settings;
 pub mod sound;

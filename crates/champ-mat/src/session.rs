@@ -507,18 +507,22 @@ impl MatSession {
         key: BoutKey,
         number: u32,
     ) -> Result<Option<FoundJournal<'_>>, MatError> {
-        let held = self
-            .board
-            .iter()
-            .chain(self.behind.iter().rev())
-            .find(|b| b.division == division && b.key == key);
-        if let Some(held) = held {
-            return Ok(Some(FoundJournal::Held(&held.journal)));
+        if let Some(board) = self.board.as_ref().filter(|b| b.division == division && b.key == key) {
+            return Ok(Some(FoundJournal::Held(&board.journal)));
         }
         let mut outbox = self.store.load_outbox()?;
         outbox.retain(|row| row.division == division && row.bout == key);
-        if let Some(row) = recovery::last_result(&outbox).filter(|row| !row.journal.is_empty()) {
-            // A result names the journal to show, even if it has not reached this laptop yet.
+        let standing = recovery::last_result(&outbox);
+        // The former result remains in its archive, but a protest has no new device scorecard.
+        if standing.is_some_and(|row| row.id.starts_with("protest-"))
+            || (standing.is_none() && outbox.last().is_some_and(|row| row.id.starts_with("protest-")))
+        {
+            return Ok(None);
+        }
+        if let Some(held) = self.behind.iter().rev().find(|b| b.division == division && b.key == key) {
+            return Ok(Some(FoundJournal::Held(&held.journal)));
+        }
+        if let Some(row) = standing.filter(|row| !row.journal.is_empty()) {
             // Local and LAN rows use filenames; a path or Windows stream name cannot be read here.
             if journal_start(&row.journal, &format!("bout-{number:05}-")).is_none() {
                 return Ok(None);
@@ -696,13 +700,12 @@ impl MatSession {
             .and_then(|ids| ViewData::load(&self.store, ids))
         {
             Ok(data) => {
-                if self.finished_board.is_some()
-                    && self.last_confirmed.as_ref().is_some_and(|last| {
-                        data.bout_winner(last.division, last.key)
-                            != last.outcome.map(|(winner, _)| winner)
-                    })
-                {
+                if self.last_confirmed.as_ref().is_some_and(|last| {
+                    data.bout_winner(last.division, last.key)
+                        != last.outcome.map(|(winner, _)| winner)
+                }) {
                     self.finished_board = None;
+                    self.last_confirmed = None;
                 }
                 self.view_data = data;
             }
@@ -1480,7 +1483,10 @@ impl MatSession {
             let ids = self.division_ids()?;
             outbox.retain(|row| ids.contains(&row.division));
         }
-        let Some(row) = recovery::last_result(&outbox) else {
+        let Some(row) = recovery::last_result(&outbox).filter(|row| {
+            // A secretary's award has no device journal or locally undoable confirmation.
+            !row.id.starts_with("protest-")
+        }) else {
             return Ok(None);
         };
         let path = self.journal_path_of(row);

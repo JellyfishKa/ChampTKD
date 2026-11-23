@@ -477,6 +477,9 @@ pub enum PrimaryAction {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct OperatorView {
+    /// Native shell context. The operator's board payload stays independent of the secretary.
+    #[serde(skip)]
+    pub tournament_name: String,
     pub device: DeviceLine,
     pub banner: Option<Banner>,
     /// Results saved whose journal file is behind them: with `JournalFailed` while the bout's
@@ -540,6 +543,7 @@ impl MatSession {
         let data = self.view_data();
         let rule_clock = self.rule_clock();
         OperatorView {
+            tournament_name: data.name.clone(),
             device: DeviceLine {
                 kind: self.device().kind(),
                 link: self.device().link_line(),
@@ -2206,6 +2210,14 @@ impl MatSession {
             None => entrant.map(|id| person(&roster, id)),
         };
         let protocol = journal.as_ref().map(Journal::protocol);
+        let protest_outcome = bracket.bout(key)?.attempts.last().and_then(|attempt| {
+            let champ_core::AttemptOutcome::Winner { side, method: champ_core::WinMethod::ProtestDecision } = attempt.outcome else {
+                return None;
+            };
+            let winner = bout_side(side);
+            let who = side_line(winner, if winner == Side::Red { red } else { blue })?;
+            Some(ProtocolOutcome { winner, by: WinBy::ProtestDecision, name: who.name })
+        });
         Ok(ProtocolView {
             division,
             key,
@@ -2220,7 +2232,7 @@ impl MatSession {
                 .zip(protocol.as_ref())
                 .map(|(j, p)| protocol_lines(j, p))
                 .unwrap_or_default(),
-            outcome: protocol
+            outcome: protest_outcome.or_else(|| protocol
                 .as_ref()
                 .zip(setup)
                 .and_then(|(p, setup)| p.outcome.map(|o| (o, setup)))
@@ -2228,7 +2240,7 @@ impl MatSession {
                     winner,
                     by,
                     name: participant(setup, winner).name,
-                }),
+                })),
             rules_winner: journal
                 .as_ref()
                 .zip(setup)

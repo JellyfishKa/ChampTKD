@@ -216,6 +216,60 @@ export function exportSecretaryWorkbook(workbook: SecretaryWorkbook, confirmed =
   return invoke<boolean>("secretary_export_xlsx", { workbook, confirmed });
 }
 
+export type SecretaryProtestDecision = "rejected" | "repeatBout" | "awardWinToLoser";
+
+export interface SecretaryProtestCandidate {
+  divisionId: number;
+  bout: BoutKey;
+  number: number;
+  category: string;
+  red: string;
+  blue: string;
+}
+
+export interface SecretaryProtest {
+  id: number;
+  divisionId: number;
+  bout: BoutKey | null;
+  category: string;
+  boutNumber: number | null;
+  coach: string;
+  club: string;
+  content: string;
+  filedAt: number;
+  canChangeResult: boolean;
+  ruling: {
+    decision: SecretaryProtestDecision | "other";
+    decidedBy: string;
+    decidedAt: number;
+    reason: string;
+    reverted: number;
+  } | null;
+}
+
+export interface SecretaryProtestsView {
+  workspace: string;
+  tournament: string;
+  candidates: SecretaryProtestCandidate[];
+  protests: SecretaryProtest[];
+}
+
+export function loadSecretaryProtests(): Promise<SecretaryProtestsView> {
+  return invoke<SecretaryProtestsView>("secretary_protests");
+}
+
+export function fileSecretaryProtest(input: {
+  workspace: string; divisionId: number; bout: BoutKey; coach: string; club: string; content: string;
+}): Promise<SecretaryProtestsView> {
+  return invoke<SecretaryProtestsView>("secretary_file_protest", { input });
+}
+
+export function decideSecretaryProtest(input: {
+  workspace: string; id: number; decision: SecretaryProtestDecision; decidedBy: string; reason: string; confirmed: boolean;
+}): Promise<SecretaryProtestsView> {
+  return invoke<SecretaryProtestsView>("secretary_decide_protest", { input });
+}
+
 export interface SecretaryJournalReport {
   imported: number;
   alreadyPresent: number;
@@ -437,6 +491,15 @@ export function sendCommand(cmd: MatCommand): Promise<void> {
 /** The mat refused a command until the operator confirms it (`MatError::NeedsConfirmation`). */
 export function needsConfirmation(error: unknown): boolean {
   return isCommandError(error) && error.kind === "NeedsConfirmation";
+}
+
+export interface SecretaryLiveMatContext {
+  tournamentName: string;
+  sameWorkspace: boolean | null;
+}
+
+export function getSecretaryLiveMatContext(): Promise<SecretaryLiveMatContext | null> {
+  return invoke<SecretaryLiveMatContext | null>("secretary_live_mat_context");
 }
 
 export function getOperatorView(): Promise<OperatorView> {

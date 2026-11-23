@@ -2449,7 +2449,10 @@ fn a_finished_division_is_not_on_the_sheet() {
 
 /// Bout of division 2 played: red leads by judge 1, then blue gets two from judge 2, and red wins.
 fn protocol_bout() -> (Mat, BoutKey) {
-    let mut mat = Mat::open(two_divisions());
+    play_protocol_bout(Mat::open(two_divisions()))
+}
+
+fn play_protocol_bout(mut mat: Mat) -> (Mat, BoutKey) {
     mat.cmd(MatCommand::ShowOnBoard);
     mat.frame(idle());
     mat.frame(sparring([0; 4], [0; 4], 119, true));
@@ -2527,6 +2530,77 @@ fn journal_file(mat: &Mat) -> PathBuf {
         .map(|e| e.unwrap().path())
         .find(|p| p.extension().is_some_and(|e| e == "jnl"))
         .unwrap()
+}
+
+#[test]
+fn protocol_keeps_the_original_journal_in_the_archive_after_a_protest_ruling() {
+    use champ_bout::UnixMillis;
+    use champ_core::{Date, Protest, ProtestDecision, ProtestId, TimeOfDay, Timestamp};
+
+    for decision in [ProtestDecision::RepeatBout, ProtestDecision::AwardWinToLoser] {
+        let database = tempfile::tempdir().unwrap();
+        let path = database.path().join("protest.champ");
+        let store = two_divisions_in(Store::open(&path).unwrap());
+        let (mut mat, key) = play_protocol_bout(Mat::open(store));
+        let original = journal_file(&mat);
+        assert!(mat.session.operator_view().can_undo);
+
+        let division = DivisionId(2);
+        let timestamp = Timestamp {
+            date: Date::new(2025, 11, 5).unwrap(),
+            time: TimeOfDay::new(12, 0).unwrap(),
+        };
+        let mut secretary = Store::open(&path).unwrap();
+        let id = secretary
+            .file_secretary_protest(
+                Protest {
+                    id: ProtestId(0),
+                    division_id: division,
+                    bout: Some(key),
+                    match_ended_at: None,
+                    filed_at: timestamp,
+                    region_or_club: "Club".into(),
+                    coach_name: "Coach".into(),
+                    athletes: Vec::new(),
+                    category_number: "10301".into(),
+                    discipline_text: "Sparring".into(),
+                    dojang: "3".into(),
+                    chair_name: String::new(),
+                    content: "Review of the score".into(),
+                    coach_signed: false,
+                    fee_paid: false,
+                    ruling: None,
+                },
+                T0 + 1_000,
+            )
+            .unwrap();
+        secretary
+            .rule_secretary_protest(
+                id,
+                decision.clone(),
+                "Commission".into(),
+                timestamp,
+                UnixMillis(T0 + 2_000),
+                "The commission reviewed this bout",
+            )
+            .unwrap();
+
+        mat.cmd(MatCommand::Refresh);
+        assert!(!mat.session.operator_view().can_undo);
+        let result = mat.session.bout_protocol(division, key).unwrap();
+        assert_eq!(result.status, ProtocolStatus::Missing);
+        assert!(result.lines.is_empty());
+        if decision == ProtestDecision::RepeatBout {
+            assert!(result.outcome.is_none());
+        } else {
+            let outcome = result.outcome.unwrap();
+            assert_eq!(outcome.winner, Side::Blue);
+            assert_eq!(outcome.by, WinBy::ProtestDecision);
+        }
+        let reopened = Mat::open_in(mat.dir, Store::open(&path).unwrap(), Fake::default(), 3_000);
+        assert!(!reopened.session.operator_view().can_undo);
+        assert!(original.is_file());
+    }
 }
 
 /// A flipped byte inside the fourth record of the bout's journal in division 2, with more records
