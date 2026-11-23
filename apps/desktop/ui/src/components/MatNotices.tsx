@@ -44,7 +44,7 @@ export function useMatNotices(enabled: boolean) {
 function SyncRetryNotice() {
   const { t } = useTranslation();
   const [syncing, setSyncing] = useState(false);
-  const [syncFeedback, setSyncFeedback] = useState<"lan.syncDone" | "lan.syncFailed" | "lan.bracketWaiting" | "lan.bracketConflict" | null>(null);
+  const [syncFeedback, setSyncFeedback] = useState<"lan.syncDone" | "lan.syncFailed" | "lan.bracketWaiting" | "lan.bracketConflict" | "lan.backupRecoveryConflict" | null>(null);
   async function retrySync() {
     if (syncing) return;
     setSyncFeedback(null);
@@ -53,7 +53,7 @@ function SyncRetryNotice() {
       await syncLanResults();
       setSyncFeedback("lan.syncDone");
     } catch (error) {
-      setSyncFeedback(error === "lan.bracketWaiting" || error === "lan.bracketConflict" ? error : "lan.syncFailed");
+      setSyncFeedback(error === "lan.bracketWaiting" || error === "lan.bracketConflict" || error === "lan.backupRecoveryConflict" ? error : "lan.syncFailed");
     } finally {
       setSyncing(false);
     }

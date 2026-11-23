@@ -20,7 +20,9 @@ use champ_core::{
     Side, StrikeResult, TeamBout, TeamExtraBout, TulPass, WinMethod,
 };
 use champ_store::{AssignmentMetadata, OutboxItem, Store};
+use hmac::{Hmac, Mac};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 
 const PORT: u16 = 47831;
 const MAX_PACKET: usize = 64 * 1024 * 1024;
@@ -29,6 +31,7 @@ const TIMEOUT: Duration = Duration::from_secs(5);
 const MAGIC: &[u8; 8] = b"CTKD0001";
 pub(crate) const BRACKET_CONFLICT: &str = "lan.bracketConflict";
 pub(crate) const BRACKET_WAITING: &str = "lan.bracketWaiting";
+pub(crate) const BACKUP_RECOVERY_CONFLICT: &str = "lan.backupRecoveryConflict";
 pub(crate) const BRACKET_STATUS_EVENT: &str = "lan-bracket-sync";
 
 #[derive(Clone, Serialize)]
@@ -56,13 +59,15 @@ impl Drop for Host {
 #[derive(Clone)]
 pub(crate) struct Client {
     pub(crate) path: PathBuf,
-    server: SocketAddr,
+    server: Arc<Mutex<SocketAddr>>,
+    sync_gate: Arc<Mutex<()>>,
     pub(crate) mat: u16,
     /// The pairing code this mat joined with: a restarted secretary takes it again.
     code: String,
     token: Arc<Mutex<String>>,
     sent: Arc<Mutex<BTreeSet<String>>>,
     assignment_view_pending: Arc<AtomicBool>,
+    receipt_epoch: Arc<Mutex<Option<String>>>,
 }
 
 /// What a mat keeps to find its secretary again: written beside its own tournament file.
@@ -71,6 +76,8 @@ pub(crate) struct Pairing {
     pub(crate) address: String,
     pub(crate) code: String,
     pub(crate) mat: u16,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    token: String,
 }
 
 /// What a secretary keeps between restarts: the code to show the mats and the session of each
@@ -91,10 +98,15 @@ fn host_file(path: &Path) -> PathBuf {
 }
 
 fn write_json<T: Serialize>(file: &Path, value: &T) -> Result<(), String> {
-    let tmp = PathBuf::from(format!("{}.tmp", file.display()));
-    let bytes = serde_json::to_vec_pretty(value).map_err(message)?;
-    fs::write(&tmp, bytes).map_err(message)?;
-    fs::rename(&tmp, file).map_err(message)
+    let parent = file
+        .parent()
+        .filter(|path| !path.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let mut temp = tempfile::NamedTempFile::new_in(parent).map_err(message)?;
+    serde_json::to_writer_pretty(&mut temp, value).map_err(message)?;
+    temp.as_file().sync_all().map_err(message)?;
+    temp.persist(file).map_err(message)?;
+    Ok(())
 }
 
 fn read_host_pairing(path: &Path) -> Option<HostPairing> {
@@ -144,6 +156,11 @@ enum Request {
         code: String,
         mat: u16,
     },
+    /// Prove knowledge of the existing pairing without receiving either credential.
+    AddressProof {
+        mat: u16,
+        challenge: [u8; 32],
+    },
     /// The same mat, already holding its own copy: a new session, no tournament sent.
     Resume {
         code: String,
@@ -161,11 +178,77 @@ enum Request {
         rows: Vec<WireRow>,
     },
     /// Version negotiation works even when there are no results to send.
+    ReceiptEpoch {
+        token: String,
+        mat: u16,
+    },
+    ReceiptMissing {
+        token: String,
+        mat: u16,
+        division: DivisionId,
+        ids: Vec<(String, [u8; 32])>,
+    },
+    ReceiptPrefix {
+        token: String,
+        mat: u16,
+        division: DivisionId,
+    },
+    RestoreResultSuffix {
+        token: String,
+        mat: u16,
+        division: DivisionId,
+        prefix: OutboxPrefix,
+        rows: Vec<WireRow>,
+    },
     BracketRefresh {
         token: String,
         mat: u16,
         revisions: Vec<(i64, BracketRevision)>,
     },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct OutboxPrefix {
+    count: usize,
+    digest: [u8; 32],
+}
+
+fn outbox_prefix<'a>(
+    rows: impl IntoIterator<Item = &'a OutboxItem>,
+) -> Result<OutboxPrefix, String> {
+    let mut digest = Sha256::new();
+    let mut count = 0;
+    for row in rows {
+        let encoded = serde_json::to_vec(&(
+            &row.id,
+            row.division,
+            row.bout,
+            row.attempt_seq,
+            &row.journal,
+            &row.payload_json,
+        ))
+        .map_err(message)?;
+        digest.update((encoded.len() as u64).to_le_bytes());
+        digest.update(encoded);
+        count += 1;
+    }
+    Ok(OutboxPrefix {
+        count,
+        digest: digest.finalize().into(),
+    })
+}
+
+fn host_outbox_prefix(path: &Path, mat: u16, division: DivisionId) -> Result<OutboxPrefix, String> {
+    let store = Store::open_read_only(path).map_err(message)?;
+    if !store
+        .list_divisions_on_mat(mat)
+        .map_err(message)?
+        .contains(&division)
+    {
+        return Err(BACKUP_RECOVERY_CONFLICT.into());
+    }
+    let outbox = store.load_outbox().map_err(message)?;
+    outbox_prefix(outbox.iter().filter(|row| row.division == division))
 }
 
 type BracketRevision = (i64, String);
@@ -479,6 +562,7 @@ impl Host {
         let stopping = Arc::new(AtomicBool::new(false));
         let server_stopping = stopping.clone();
         let server_path = path.clone();
+        let receipt_epoch = token()?;
         let worker = thread::Builder::new()
             .name("secretary-lan".into())
             .spawn(move || {
@@ -489,7 +573,7 @@ impl Host {
                             tracing::info!(%peer, "Secretary LAN accepted TCP connection");
                             if let Err(error) = configure(&stream)
                                 .map_err(message)
-                                .and_then(|()| handle(&mut stream, &server_path, &mut pairing, &actions))
+                                .and_then(|()| handle(&mut stream, &server_path, &mut pairing, &actions, &receipt_epoch))
                             {
                                 tracing::warn!(%peer, %error, "Secretary LAN request failed");
                                 if let Err(reply_error) = write_response(&mut stream, false, error.as_bytes()) {
@@ -569,6 +653,14 @@ fn request(server: SocketAddr, request: &Request) -> Result<(TcpStream, Vec<u8>)
 }
 
 fn exchange(server: SocketAddr, request: &Request) -> Result<(TcpStream, Vec<u8>), RequestFailure> {
+    exchange_with_limit(server, request, MAX_PACKET)
+}
+
+fn exchange_with_limit(
+    server: SocketAddr,
+    request: &Request,
+    max_response: usize,
+) -> Result<(TcpStream, Vec<u8>), RequestFailure> {
     let packet =
         serde_json::to_vec(request).map_err(|error| RequestFailure::Local(message(error)))?;
     if packet.len() > MAX_REQUEST {
@@ -585,7 +677,11 @@ fn exchange(server: SocketAddr, request: &Request) -> Result<(TcpStream, Vec<u8>
     stream.read_exact(&mut ok).map_err(transport)?;
     let packet = read_packet(
         &mut stream,
-        if ok[0] == 1 { MAX_PACKET } else { MAX_REQUEST },
+        if ok[0] == 1 {
+            max_response
+        } else {
+            MAX_REQUEST
+        },
     )
     .map_err(transport)?;
     if ok[0] != 1 {
@@ -642,6 +738,7 @@ fn snapshot_bytes(path: &Path) -> Result<Vec<u8>, String> {
         DELETE FROM entry_correction;
         CREATE TABLE IF NOT EXISTS lan_result_receipt(id TEXT PRIMARY KEY);
         INSERT OR IGNORE INTO lan_result_receipt(id) SELECT id FROM mat_outbox;
+        DROP TABLE IF EXISTS lan_local_result_receipt;
         VACUUM;",
     )
     .map_err(message)?;
@@ -657,6 +754,7 @@ fn handle(
     path: &Path,
     pairing: &mut HostPairing,
     actions: &Mutex<()>,
+    receipt_epoch: &str,
 ) -> Result<(), String> {
     let mut magic = [0; 8];
     stream.read_exact(&mut magic).map_err(message)?;
@@ -857,6 +955,16 @@ fn handle(
             write_json(&host_file(path), pairing)?;
             tracing::info!(peer = ?stream.peer_addr(), mat, bytes = bytes.len(), "Secretary LAN sent tournament snapshot");
         }
+        Request::AddressProof { mat, challenge } => {
+            let token = pairing
+                .mats
+                .get(&mat)
+                .ok_or("Mat pairing is no longer valid")?;
+            let proof = address_proof(token, mat, &challenge)
+                .finalize()
+                .into_bytes();
+            write_response(stream, true, &proof).map_err(message)?;
+        }
         Request::Resume {
             code: submitted,
             mat,
@@ -884,6 +992,79 @@ fn handle(
                 .map_err(|_| "Secretary is busy; retry results")?;
             let count = apply_results(path, mat, rows)?;
             drop(_actions);
+            write_response(stream, true, &count.to_be_bytes()).map_err(message)?;
+        }
+        Request::ReceiptEpoch { token, mat } => {
+            if pairing.mats.get(&mat) != Some(&token) {
+                return Err("Mat pairing is no longer valid".into());
+            }
+            write_response(stream, true, receipt_epoch.as_bytes()).map_err(message)?;
+        }
+        Request::ReceiptMissing {
+            token,
+            mat,
+            division,
+            ids,
+        } => {
+            if pairing.mats.get(&mat) != Some(&token) {
+                return Err("Mat pairing is no longer valid".into());
+            }
+            let _actions = actions
+                .try_lock()
+                .map_err(|_| "Secretary is busy; retry recovery")?;
+            let store = Store::open_read_only(path).map_err(message)?;
+            let rows = store.load_outbox().map_err(message)?;
+            let existing: BTreeMap<_, _> = rows
+                .iter()
+                .filter(|row| row.division == division)
+                .map(|row| (&row.id, row))
+                .collect();
+            let mut missing = false;
+            for (id, digest) in ids {
+                match existing.get(&id) {
+                    Some(row) if outbox_prefix([*row])?.digest != digest => {
+                        return Err(BACKUP_RECOVERY_CONFLICT.into());
+                    }
+                    Some(_) => {}
+                    None => missing = true,
+                }
+            }
+            write_response(stream, true, &[u8::from(missing)]).map_err(message)?;
+        }
+        Request::ReceiptPrefix {
+            token,
+            mat,
+            division,
+        } => {
+            if pairing.mats.get(&mat) != Some(&token) {
+                return Err("Mat pairing is no longer valid".into());
+            }
+            let _actions = actions
+                .try_lock()
+                .map_err(|_| "Secretary is busy; retry recovery")?;
+            let prefix = host_outbox_prefix(path, mat, division)?;
+            write_response(stream, true, &serde_json::to_vec(&prefix).map_err(message)?)
+                .map_err(message)?;
+        }
+        Request::RestoreResultSuffix {
+            token,
+            mat,
+            division,
+            prefix,
+            rows,
+        } => {
+            if pairing.mats.get(&mat) != Some(&token) {
+                return Err("Mat pairing is no longer valid".into());
+            }
+            let _actions = actions
+                .try_lock()
+                .map_err(|_| "Secretary is busy; retry recovery")?;
+            if rows.iter().any(|row| row.division != division.0)
+                || host_outbox_prefix(path, mat, division)? != prefix
+            {
+                return Err(BACKUP_RECOVERY_CONFLICT.into());
+            }
+            let count = apply_results(path, mat, rows)?;
             write_response(stream, true, &count.to_be_bytes()).map_err(message)?;
         }
         Request::BracketRefresh {
@@ -926,6 +1107,15 @@ fn handle(
     Ok(())
 }
 
+fn address_proof(token: &str, mat: u16, challenge: &[u8; 32]) -> Hmac<Sha256> {
+    let mut mac =
+        Hmac::<Sha256>::new_from_slice(token.as_bytes()).expect("HMAC accepts any key length");
+    mac.update(b"ChampTKD address proof v1");
+    mac.update(&mat.to_be_bytes());
+    mac.update(challenge);
+    mac
+}
+
 fn server_addr(address: &str) -> Result<SocketAddr, String> {
     let ip = address.trim().parse::<IpAddr>();
     let server = match ip {
@@ -961,17 +1151,20 @@ pub(crate) fn join(address: &str, code: &str, mat: u16, path: PathBuf) -> Result
             address: address.trim().to_owned(),
             code: code.clone(),
             mat,
+            token: token.clone(),
         },
     )?;
     let sent = saved_result_receipts(&path);
     Ok(Client {
         path,
-        server,
+        server: Arc::new(Mutex::new(server)),
+        sync_gate: Arc::new(Mutex::new(())),
         mat,
         code,
         token: Arc::new(Mutex::new(token)),
         sent: Arc::new(Mutex::new(sent)),
         assignment_view_pending: Arc::new(AtomicBool::new(false)),
+        receipt_epoch: Arc::new(Mutex::new(None)),
     })
 }
 
@@ -998,6 +1191,27 @@ fn saved_result_receipts(path: &Path) -> BTreeSet<String> {
         tracing::warn!("could not load saved LAN acknowledgements: {error}");
         BTreeSet::new()
     })
+}
+
+fn saved_local_receipts(path: &Path) -> Result<BTreeSet<String>, String> {
+    let db =
+        rusqlite::Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .map_err(message)?;
+    let exists: bool = db
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name='lan_local_result_receipt')",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(message)?;
+    if !exists {
+        return Ok(BTreeSet::new());
+    }
+    let mut statement = db
+        .prepare("SELECT id FROM lan_local_result_receipt")
+        .map_err(message)?;
+    let rows = statement.query_map([], |row| row.get(0)).map_err(message)?;
+    rows.collect::<Result<_, _>>().map_err(message)
 }
 
 /// Joining downloads a separate copy and retires the old sender. Refuse the switch while
@@ -1040,24 +1254,101 @@ impl Client {
         let sent = saved_result_receipts(&path);
         Some(Client {
             path,
-            server,
+            server: Arc::new(Mutex::new(server)),
+            sync_gate: Arc::new(Mutex::new(())),
             mat: pairing.mat,
             code: pairing.code,
-            token: Arc::new(Mutex::new(String::new())),
+            token: Arc::new(Mutex::new(pairing.token)),
             sent: Arc::new(Mutex::new(sent)),
             assignment_view_pending: Arc::new(AtomicBool::new(false)),
+            receipt_epoch: Arc::new(Mutex::new(None)),
         })
     }
 
+    pub(crate) fn same_connection(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.server, &other.server)
+    }
+
+    fn server(&self) -> SocketAddr {
+        *self
+            .server
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn save_connection(&self, server: SocketAddr, token: &str) -> Result<(), String> {
+        write_json(
+            &mat_file(&self.path),
+            &Pairing {
+                address: server.to_string(),
+                code: self.code.clone(),
+                mat: self.mat,
+                token: token.to_owned(),
+            },
+        )
+    }
+
+    pub(crate) fn rebind<T>(
+        &self,
+        address: &str,
+        confirm_current: impl FnOnce() -> Result<T, String>,
+    ) -> Result<(), String> {
+        let server = server_addr(address).map_err(|_| "lan.rebindInvalidAddress")?;
+        let _sync = self.sync_gate.try_lock().map_err(|_| "lan.rebindBusy")?;
+        let token = self
+            .token
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        if token.is_empty() {
+            return Err("lan.rebindNotReady".into());
+        }
+        let mut challenge = [0; 32];
+        getrandom::fill(&mut challenge).map_err(|_| "lan.rebindUnavailable")?;
+        let (_, proof) = exchange_with_limit(
+            server,
+            &Request::AddressProof {
+                mat: self.mat,
+                challenge,
+            },
+            32,
+        )
+        .map_err(|error| match error {
+            RequestFailure::Refused(_) => "lan.rebindIdentity",
+            _ => "lan.rebindUnavailable",
+        })?;
+        address_proof(&token, self.mat, &challenge)
+            .verify_slice(&proof)
+            .map_err(|_| "lan.rebindIdentity")?;
+        let _current = confirm_current()?;
+        self.save_connection(server, &token).map_err(|error| {
+            tracing::warn!("could not save changed secretary address: {error}");
+            "lan.rebindSaveFailed"
+        })?;
+        *self
+            .server
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = server;
+        *self
+            .receipt_epoch
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+        Ok(())
+    }
+
     fn resume(&self) -> Result<(), String> {
+        let server = self.server();
         let (_, session) = request(
-            self.server,
+            server,
             &Request::Resume {
                 code: self.code.clone(),
                 mat: self.mat,
             },
         )?;
         let token = String::from_utf8(session).map_err(message)?;
+        if let Err(error) = self.save_connection(server, &token) {
+            tracing::warn!("could not persist renewed secretary pairing: {error}");
+        }
         *self
             .token
             .lock()
@@ -1068,7 +1359,30 @@ impl Client {
     /// Sends what the secretary has not taken yet. A session the secretary forgot (it was
     /// restarted or the tournament was reopened) is renewed once, so the operator sees nothing.
     pub(crate) fn send(&self) -> Result<u32, String> {
-        self.send_results().map_err(RequestFailure::into_message)
+        let _sync = self
+            .sync_gate
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let pending = {
+            let sent = self
+                .sent
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let store = Store::open_read_only(&self.path).map_err(message)?;
+            let owned = store.list_divisions_on_mat(self.mat).map_err(message)?;
+            store
+                .load_outbox()
+                .map_err(message)?
+                .iter()
+                .any(|row| owned.contains(&row.division) && !sent.contains(&row.id))
+        };
+        if !pending {
+            return Ok(0);
+        }
+        let recovered = self.recover_missing_results()?;
+        self.send_results()
+            .map(|count| count.saturating_add(recovered))
+            .map_err(RequestFailure::into_message)
     }
 
     fn send_results(&self) -> Result<u32, RequestFailure> {
@@ -1164,7 +1478,7 @@ impl Client {
                         break;
                     }
                 };
-                self.save_result_receipts(&ids)
+                self.save_result_receipts(&ids, usize::try_from(applied).ok() == Some(ids.len()))
                     .map_err(RequestFailure::Local)?;
                 sent.extend(ids);
                 count = count.saturating_add(applied);
@@ -1187,17 +1501,20 @@ impl Client {
     ) -> Result<(u32, Vec<String>), RequestFailure> {
         let ids = rows.iter().map(|row| row.id.clone()).collect();
         let packet = result_request(revised, token.to_owned(), self.mat, rows);
-        let (_, response) = exchange(self.server, &packet)?;
+        let (_, response) = exchange(self.server(), &packet)?;
         let bytes = response
             .try_into()
             .map_err(|_| RequestFailure::Transport("Invalid result acknowledgement".into()))?;
         Ok((u32::from_be_bytes(bytes), ids))
     }
 
-    fn save_result_receipts(&self, ids: &[String]) -> Result<(), String> {
+    fn save_result_receipts(&self, ids: &[String], locally_applied: bool) -> Result<(), String> {
         let mut c = rusqlite::Connection::open(&self.path).map_err(message)?;
-        c.execute_batch("CREATE TABLE IF NOT EXISTS lan_result_receipt(id TEXT PRIMARY KEY)")
-            .map_err(message)?;
+        c.execute_batch(
+            "CREATE TABLE IF NOT EXISTS lan_result_receipt(id TEXT PRIMARY KEY);
+         CREATE TABLE IF NOT EXISTS lan_local_result_receipt(id TEXT PRIMARY KEY)",
+        )
+        .map_err(message)?;
         let tx = c.transaction().map_err(message)?;
         for id in ids {
             tx.execute(
@@ -1205,6 +1522,13 @@ impl Client {
                 [id],
             )
             .map_err(message)?;
+            if locally_applied {
+                tx.execute(
+                    "INSERT OR IGNORE INTO lan_local_result_receipt(id) VALUES(?1)",
+                    [id],
+                )
+                .map_err(message)?;
+            }
         }
         tx.commit().map_err(message)
     }
@@ -1241,7 +1565,7 @@ impl Client {
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .clone();
             request(
-                self.server,
+                self.server(),
                 &Request::AssignmentRefresh {
                     token,
                     mat: self.mat,
@@ -1364,7 +1688,7 @@ impl Client {
                 refresh()?;
             }
             request(
-                self.server,
+                self.server(),
                 &Request::AssignmentReleased {
                     token: self
                         .token
@@ -1410,7 +1734,7 @@ impl Client {
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .clone();
             request(
-                self.server,
+                self.server(),
                 &Request::BracketRefresh {
                     token,
                     mat: self.mat,
@@ -1476,11 +1800,207 @@ impl Client {
         }
     }
 
+    // A new head can have opened an older database. Verify its result history before
+    // accepting its category plan, even when the mat has no unsent results.
+    fn recover_missing_results(&self) -> Result<u32, String> {
+        let mut epoch = self
+            .receipt_epoch
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if epoch.as_deref() == Some("") {
+            return Ok(0); // Legacy peer, until the connection changes or the mat restarts.
+        }
+        let sent = self
+            .sent
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if sent.is_empty() {
+            return Ok(0);
+        }
+        let current_token = || {
+            self.token
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clone()
+        };
+        let probe = || {
+            request(
+                self.server(),
+                &Request::ReceiptEpoch {
+                    token: current_token(),
+                    mat: self.mat,
+                },
+            )
+        };
+        let response = match probe() {
+            Err(error) if error == "Mat pairing is no longer valid" => {
+                self.resume()?;
+                probe()
+            }
+            other => other,
+        };
+        let (_, bytes) = match response {
+            Err(error) if error.contains("unknown variant") && error.contains("receipt_epoch") => {
+                *epoch = Some(String::new());
+                return Ok(0);
+            }
+            other => other?,
+        };
+        let peer_epoch = String::from_utf8(bytes).map_err(message)?;
+        if peer_epoch.is_empty() {
+            return Err("Invalid secretary recovery acknowledgement".into());
+        }
+        if epoch.as_deref() == Some(peer_epoch.as_str()) {
+            return Ok(0);
+        }
+        let store = Store::open_read_only(&self.path).map_err(message)?;
+        let local_origins = saved_local_receipts(&self.path)?;
+        let outbox = store.load_outbox().map_err(message)?;
+        let mut plans = Vec::new();
+        for division in store.list_divisions_on_mat(self.mat).map_err(message)? {
+            let local: Vec<_> = outbox
+                .iter()
+                .filter(|row| row.division == division)
+                .collect();
+            let known = local
+                .iter()
+                .copied()
+                .filter(|row| sent.contains(&row.id))
+                .collect::<Vec<_>>();
+            let mut missing = false;
+            // This is a bounded query even when the mat has a large result history.
+            for batch in known.chunks(512) {
+                let ids = batch
+                    .iter()
+                    .map(|&row| Ok((row.id.clone(), outbox_prefix([row])?.digest)))
+                    .collect::<Result<_, String>>()?;
+                let (_, bytes) = request(
+                    self.server(),
+                    &Request::ReceiptMissing {
+                        token: current_token(),
+                        mat: self.mat,
+                        division,
+                        ids,
+                    },
+                )?;
+                match bytes.as_slice() {
+                    [0] => {}
+                    [1] => missing = true,
+                    _ => return Err("Invalid receipt reconciliation acknowledgement".into()),
+                }
+            }
+            if !missing {
+                continue;
+            }
+            let (_, bytes) = request(
+                self.server(),
+                &Request::ReceiptPrefix {
+                    token: current_token(),
+                    mat: self.mat,
+                    division,
+                },
+            )?;
+            let prefix: OutboxPrefix = serde_json::from_slice(&bytes).map_err(message)?;
+            // Only a missing suffix is safe to replay, in particular when a cancellation
+            // follows a decision. The head's prefix must match every local row in order.
+            let Some(accepted) = local.get(..prefix.count) else {
+                return Err(BACKUP_RECOVERY_CONFLICT.into());
+            };
+            if outbox_prefix(accepted.iter().copied())? != prefix {
+                return Err(BACKUP_RECOVERY_CONFLICT.into());
+            }
+            let mut end = prefix.count;
+            for row in &local[prefix.count..] {
+                if !sent.contains(&row.id) {
+                    break;
+                }
+                if !local_origins.contains(&row.id) && !has_local_journal(&self.path, row) {
+                    return Err(BACKUP_RECOVERY_CONFLICT.into());
+                }
+                end += 1;
+            }
+            if local[end..].iter().any(|row| sent.contains(&row.id)) {
+                return Err(BACKUP_RECOVERY_CONFLICT.into());
+            }
+            if end > prefix.count {
+                plans.push((
+                    division,
+                    store.bracket_revision(division).map_err(message)?,
+                    local,
+                    prefix.count,
+                    end,
+                ));
+            }
+        }
+        drop(store);
+        let mut recovered = 0u32;
+        for (division, revision, local, mut offset, end) in plans {
+            let token = current_token();
+            let envelope = serde_json::to_vec(&Request::RestoreResultSuffix {
+                token: token.clone(),
+                mat: self.mat,
+                division,
+                prefix: OutboxPrefix {
+                    count: usize::MAX,
+                    digest: [u8::MAX; 32],
+                },
+                rows: Vec::new(),
+            })
+            .map_err(message)?
+            .len();
+            let mut pending = local[offset..end]
+                .iter()
+                .map(|&row| WireRow {
+                    bracket_revision: revision.clone(),
+                    ..row.clone().into()
+                })
+                .peekable();
+            while pending.peek().is_some() {
+                let rows = result_batch(&mut pending, envelope)?;
+                let count = rows.len();
+                let (_, bytes) = request(
+                    self.server(),
+                    &Request::RestoreResultSuffix {
+                        token: token.clone(),
+                        mat: self.mat,
+                        division,
+                        prefix: outbox_prefix(local[..offset].iter().copied())?,
+                        rows,
+                    },
+                )
+                .map_err(|error| {
+                    if error == BRACKET_CONFLICT {
+                        BACKUP_RECOVERY_CONFLICT.to_owned()
+                    } else {
+                        error
+                    }
+                })?;
+                let applied = u32::from_be_bytes(
+                    bytes
+                        .try_into()
+                        .map_err(|_| "Invalid recovery acknowledgement")?,
+                );
+                if usize::try_from(applied).ok() != Some(count) {
+                    return Err(BACKUP_RECOVERY_CONFLICT.into());
+                }
+                offset += count;
+                recovered = recovered.saturating_add(applied);
+            }
+        }
+        *epoch = Some(peer_epoch);
+        Ok(recovered)
+    }
+
     pub(crate) fn synchronize(
         &self,
         actions: &Mutex<()>,
         refresh_view: impl FnOnce() -> Result<(), String>,
     ) -> Result<u32, String> {
+        let _sync = self
+            .sync_gate
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let recovered = self.recover_missing_results()?;
         let sent = match self.send_results() {
             Err(RequestFailure::Transport(error)) => return Err(error),
             other => other.map_err(RequestFailure::into_message),
@@ -1488,10 +2008,26 @@ impl Client {
         let refreshed = self.refresh(actions, refresh_view);
         match (sent, refreshed) {
             (Err(error), _) if error == BRACKET_CONFLICT => Err(error),
-            (Ok(count), Ok(())) => Ok(count),
+            (Ok(count), Ok(())) => Ok(count.saturating_add(recovered)),
             (Err(error), _) | (_, Err(error)) => Err(error),
         }
     }
+}
+
+fn has_local_journal(db: &Path, row: &OutboxItem) -> bool {
+    let name = &row.journal;
+    if !name.ends_with(".jnl")
+        || !name.starts_with("bout-")
+        || !name
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"-_.".contains(&byte))
+    {
+        return false;
+    }
+    crate::mat::journals_dir(db)
+        .join(row.division.0.to_string())
+        .join(name)
+        .is_file()
 }
 
 fn apply_results(path: &Path, mat: u16, rows: Vec<WireRow>) -> Result<u32, String> {
@@ -1739,7 +2275,7 @@ pub(super) mod tests {
         }
         let unavailable = TcpListener::bind("127.0.0.1:0").unwrap();
         let mut offline = client.clone();
-        offline.server = unavailable.local_addr().unwrap();
+        offline.server = Arc::new(Mutex::new(unavailable.local_addr().unwrap()));
         drop(unavailable);
         assert!(offline.send().is_err());
         let secretary_store = Store::open(&secretary).unwrap();
@@ -2069,7 +2605,10 @@ pub(super) mod tests {
         assert_eq!(updated_plan[1].code, second.code);
         assert_eq!(
             updated_plan,
-            Store::open(&secretary).unwrap().assignment_metadata(2).unwrap()
+            Store::open(&secretary)
+                .unwrap()
+                .assignment_metadata(2)
+                .unwrap()
         );
         assert_eq!(local.load_outbox().unwrap().len(), 1);
         drop(local);
@@ -2106,9 +2645,17 @@ pub(super) mod tests {
             "lan.pendingBeforeJoin",
             "the persisted pairing protects the queue after a restart as well"
         );
-        assert!(Store::open(&head).unwrap().load_outbox().unwrap().is_empty());
+        assert!(Store::open(&head)
+            .unwrap()
+            .load_outbox()
+            .unwrap()
+            .is_empty());
         assert_eq!(
-            Store::open(&client.path).unwrap().load_outbox().unwrap().len(),
+            Store::open(&client.path)
+                .unwrap()
+                .load_outbox()
+                .unwrap()
+                .len(),
             1
         );
 
@@ -2116,6 +2663,83 @@ pub(super) mod tests {
         assert!(ensure_join_preserves_results(&client.path, Some(&client)).is_ok());
         assert!(ensure_join_preserves_results(&client.path, None).is_ok());
         assert_eq!(Store::open(&head).unwrap().load_outbox().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn changing_address_keeps_the_mat_file_queue_and_journals() {
+        let (dir, head, host, client, division, bout) = swap_fixture();
+        let first_address = host.info.address.clone();
+        let new_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let wrong_path = prepared(dir.path(), "another-event.champ", 2, json!({}));
+        write_json(
+            &host_file(&wrong_path),
+            &HostPairing {
+                code: host.info.code.clone(),
+                mats: [(2, token().unwrap())].into(),
+            },
+        )
+        .unwrap();
+        let wrong = Host::serve(
+            wrong_path,
+            TcpListener::bind("127.0.0.1:0").unwrap(),
+            "127.0.0.1".parse().unwrap(),
+        )
+        .unwrap();
+        drop(host);
+
+        finish_fixture_bout(&client, division, bout);
+        let journal = client
+            .path
+            .with_extension("champ.journals")
+            .join("test.jnl");
+        fs::create_dir_all(journal.parent().unwrap()).unwrap();
+        fs::write(&journal, b"local journal").unwrap();
+        let saved_db = fs::read(&client.path).unwrap();
+        let previous_pairing = fs::read(mat_file(&client.path)).unwrap();
+        let restored = Client::restored(client.path.clone()).unwrap();
+        assert_eq!(
+            restored.rebind::<()>(&wrong.info.address, || panic!(
+                "must not commit a wrong host"
+            )),
+            Err("lan.rebindIdentity".into())
+        );
+        assert_eq!(fs::read(mat_file(&client.path)).unwrap(), previous_pairing);
+        assert_eq!(restored.server().to_string(), first_address);
+
+        let migrated = Host::restore_with(head.clone(), Arc::default(), || Ok(new_listener))
+            .unwrap()
+            .unwrap();
+        assert_ne!(first_address, migrated.info.address);
+        let cloned = restored.clone();
+        restored.rebind(&migrated.info.address, || Ok(())).unwrap();
+        assert_eq!(cloned.server().to_string(), migrated.info.address);
+        assert_eq!(fs::read(&client.path).unwrap(), saved_db);
+        assert_eq!(fs::read(&journal).unwrap(), b"local journal");
+
+        let reopened = Client::restored(client.path.clone()).unwrap();
+        assert_eq!(reopened.server().to_string(), migrated.info.address);
+        assert_eq!(reopened.synchronize(&Mutex::new(()), || Ok(())).unwrap(), 1);
+        assert_eq!(reopened.synchronize(&Mutex::new(()), || Ok(())).unwrap(), 0);
+        assert_eq!(Store::open(&head).unwrap().load_outbox().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn old_mat_files_learn_the_identity_by_syncing_at_the_saved_address() {
+        let (_dir, _head, host, client, _division, _bout) = swap_fixture();
+        let mut legacy = Pairing::load(&client.path).unwrap();
+        legacy.token.clear();
+        write_json(&mat_file(&client.path), &legacy).unwrap();
+        let restored = Client::restored(client.path.clone()).unwrap();
+        assert_eq!(
+            restored.rebind(&host.info.address, || Ok(())),
+            Err("lan.rebindNotReady".into())
+        );
+        assert_eq!(restored.synchronize(&Mutex::new(()), || Ok(())).unwrap(), 0);
+        assert!(!Pairing::load(&client.path).unwrap().token.is_empty());
+        Client::restored(client.path.clone())
+            .unwrap()
+            .rebind(&host.info.address, || Ok(()))
+            .unwrap();
     }
 
     fn swap_fixture() -> (
@@ -2161,6 +2785,197 @@ pub(super) mod tests {
             // Legal JSON whitespace permits exercising the real wire limit with a short fixture.
             payload_json: format!("{payload}{}", " ".repeat(padding)),
         }
+    }
+
+    #[test]
+    fn restored_head_recovers_acknowledged_cancel_and_replay_exactly_once() {
+        let (dir, head, host, client, id, bout) = swap_fixture();
+        let mut local = Store::open(&client.path).unwrap();
+        let (division, bracket, _) = local.load_division(id).unwrap();
+        let mut bracket = bracket.unwrap();
+        let method = WinMethod::OpponentNoShow;
+        let first = test_result(
+            "first",
+            id,
+            bout,
+            json!({"kind":"decided","side":Side::Red,"method":method}),
+            0,
+        );
+        bracket.decide(bout, Side::Red, method.clone()).unwrap();
+        local
+            .save_bout_result(&division, &bracket, &[first])
+            .unwrap();
+        assert_eq!(client.send().unwrap(), 1);
+        let backup = dir.path().join("backup.champ");
+        crate::commands::copy_tournament(&head, &backup).unwrap();
+
+        let cancel = test_result(
+            "cancel-first",
+            id,
+            bout,
+            json!({"kind":"cancelled","cancels":["first"]}),
+            0,
+        );
+        let second = test_result(
+            "second",
+            id,
+            bout,
+            json!({"kind":"decided","side":Side::Blue,"method":method}),
+            0,
+        );
+        bracket.undo_last_attempt(bout).unwrap();
+        bracket.decide(bout, Side::Blue, method).unwrap();
+        local
+            .save_bout_result(&division, &bracket, &[cancel, second])
+            .unwrap();
+        assert_eq!(client.send().unwrap(), 2);
+        drop(local);
+        let mat_path = client.path.clone();
+        drop(client);
+        drop(host);
+
+        fs::copy(&backup, &head).unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let host = Host::restore_with(head.clone(), Arc::default(), || Ok(listener))
+            .unwrap()
+            .unwrap();
+        let client = Client::restored(mat_path.clone()).unwrap();
+        client.rebind(&host.info.address, || Ok(())).unwrap();
+        let actions = Mutex::new(());
+        assert_eq!(client.synchronize(&actions, || Ok(())).unwrap(), 2);
+        assert_eq!(client.synchronize(&actions, || Ok(())).unwrap(), 0);
+        assert_eq!(
+            Client::restored(mat_path)
+                .unwrap()
+                .synchronize(&actions, || Ok(()))
+                .unwrap(),
+            0
+        );
+        let saved = Store::open_read_only(&head).unwrap();
+        assert_eq!(
+            saved
+                .load_outbox()
+                .unwrap()
+                .iter()
+                .map(|row| row.id.as_str())
+                .collect::<Vec<_>>(),
+            ["first", "cancel-first", "second"]
+        );
+        assert_eq!(
+            saved.load_division(id).unwrap().1.unwrap().bouts[&bout].winner,
+            Some(Side::Blue)
+        );
+    }
+
+    #[test]
+    fn immediate_send_restores_missing_receipts_before_sending_new_result() {
+        let (dir, head, host, client, id, bout) = swap_fixture();
+        let backup = dir.path().join("before-any-results.champ");
+        crate::commands::copy_tournament(&head, &backup).unwrap();
+        let mut local = Store::open(&client.path).unwrap();
+        let (division, bracket, _) = local.load_division(id).unwrap();
+        let mut bracket = bracket.unwrap();
+        let method = WinMethod::OpponentNoShow;
+        bracket.decide(bout, Side::Red, method).unwrap();
+        let first = test_result(
+            "first",
+            id,
+            bout,
+            json!({"kind":"decided","side":Side::Red,"method":method}),
+            0,
+        );
+        local
+            .save_bout_result(&division, &bracket, &[first])
+            .unwrap();
+        assert_eq!(client.send().unwrap(), 1);
+        bracket.undo_last_attempt(bout).unwrap();
+        bracket.decide(bout, Side::Blue, method).unwrap();
+        let cancel = test_result(
+            "cancel-first",
+            id,
+            bout,
+            json!({"kind":"cancelled","cancels":["first"]}),
+            0,
+        );
+        let second = test_result(
+            "second",
+            id,
+            bout,
+            json!({"kind":"decided","side":Side::Blue,"method":method}),
+            0,
+        );
+        local
+            .save_bout_result(&division, &bracket, &[cancel, second])
+            .unwrap();
+        drop(local);
+        drop(host);
+        fs::copy(&backup, &head).unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let host = Host::restore_with(head.clone(), Arc::default(), || Ok(listener))
+            .unwrap()
+            .unwrap();
+        client.rebind(&host.info.address, || Ok(())).unwrap();
+        assert_eq!(client.send().unwrap(), 3);
+        assert_eq!(client.synchronize(&Mutex::new(()), || Ok(())).unwrap(), 0);
+        let saved = Store::open_read_only(&head).unwrap();
+        assert_eq!(
+            saved
+                .load_outbox()
+                .unwrap()
+                .iter()
+                .map(|row| row.id.as_str())
+                .collect::<Vec<_>>(),
+            ["first", "cancel-first", "second"]
+        );
+        assert_eq!(
+            saved.load_division(id).unwrap().1.unwrap().bouts[&bout].winner,
+            Some(Side::Blue)
+        );
+    }
+
+    #[test]
+    fn matching_receipt_allows_normal_sync_when_head_has_additional_history() {
+        let (_dir, head, _host, client, id, bout) = swap_fixture();
+        let mut local = Store::open(&client.path).unwrap();
+        let (division, bracket, _) = local.load_division(id).unwrap();
+        let mut bracket = bracket.unwrap();
+        let method = WinMethod::OpponentNoShow;
+        let first = test_result(
+            "first",
+            id,
+            bout,
+            json!({"kind":"decided","side":Side::Red,"method":method}),
+            0,
+        );
+        bracket.decide(bout, Side::Red, method).unwrap();
+        local
+            .save_bout_result(&division, &bracket, &[first])
+            .unwrap();
+        assert_eq!(client.send().unwrap(), 1);
+
+        // The mat has an acknowledged row but lacks unrelated historical rows in this
+        // category, as can happen in a copy after an assignment transfer.
+        let mut saved = Store::open(&head).unwrap();
+        let extra = test_result(
+            "head-history",
+            id,
+            bout,
+            json!({"kind":"cancelled","cancels":["first"]}),
+            0,
+        );
+        bracket.undo_last_attempt(bout).unwrap();
+        saved
+            .save_bout_result(&division, &bracket, &[extra])
+            .unwrap();
+        assert_eq!(
+            Client::restored(client.path.clone())
+                .unwrap()
+                .synchronize(&Mutex::new(()), || Ok(()))
+                .unwrap(),
+            0
+        );
+        assert_eq!(saved.load_outbox().unwrap().len(), 2);
+        assert_eq!(local.load_outbox().unwrap().len(), 1);
     }
 
     #[test]
@@ -2212,7 +3027,7 @@ pub(super) mod tests {
         let mut restored = Client::restored(client.path.clone()).unwrap();
         assert_eq!(restored.sent.lock().unwrap().len(), 3);
         let unavailable = TcpListener::bind("127.0.0.1:0").unwrap();
-        restored.server = unavailable.local_addr().unwrap();
+        restored.server = Arc::new(Mutex::new(unavailable.local_addr().unwrap()));
         drop(unavailable);
         assert_eq!(restored.send().unwrap(), 0);
         assert_eq!(saved.load_outbox().unwrap().len(), 3);
@@ -2282,7 +3097,7 @@ pub(super) mod tests {
         let (_dir, _head, _host, mut client, id, bout) = swap_fixture();
         finish_fixture_bout(&client, id, bout);
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        client.server = listener.local_addr().unwrap();
+        client.server = Arc::new(Mutex::new(listener.local_addr().unwrap()));
         let receiver = listener.try_clone().unwrap();
         let server = thread::spawn(move || drop(receiver.accept().unwrap()));
         assert!(client.synchronize(&Mutex::new(()), || Ok(())).is_err());
@@ -2335,7 +3150,7 @@ pub(super) mod tests {
         let (_dir, _head, _host, client, id, _bout) = swap_fixture();
         let token = client.token.lock().unwrap().clone();
         let legacy = json!({"kind":"assignment_refresh", "token":token, "mat":2, "known":[id.0]});
-        let mut stream = TcpStream::connect_timeout(&client.server, TIMEOUT).unwrap();
+        let mut stream = TcpStream::connect_timeout(&client.server(), TIMEOUT).unwrap();
         configure(&stream).unwrap();
         stream.write_all(MAGIC).unwrap();
         write_packet(&mut stream, &serde_json::to_vec(&legacy).unwrap()).unwrap();
@@ -2402,7 +3217,10 @@ pub(super) mod tests {
         change_assignment(&head, old, Some(1), || assign_sql(&head, old, Some(1))).unwrap();
         let history = local.load_division(old).unwrap().1;
         let outbox = local.load_outbox().unwrap();
-        assert_eq!(local.division_code(old).unwrap(), Some(Some("10201".into())));
+        assert_eq!(
+            local.division_code(old).unwrap(),
+            Some(Some("10201".into()))
+        );
 
         set_code(old, "10102");
         set_code(incoming, "10201");
@@ -2411,16 +3229,25 @@ pub(super) mod tests {
         assign_sql(&client.path, old, Some(2)).unwrap();
         assert!(client.synchronize(&actions, || Ok(())).is_err());
         assert_eq!(local.list_divisions_on_mat(2).unwrap(), vec![old]);
-        assert_eq!(local.division_code(old).unwrap(), Some(Some("10201".into())));
+        assert_eq!(
+            local.division_code(old).unwrap(),
+            Some(Some("10201".into()))
+        );
 
         assign_sql(&client.path, old, None).unwrap();
         assert_eq!(client.synchronize(&actions, || Ok(())).unwrap(), 0);
         assert_eq!(local.list_divisions_on_mat(2).unwrap(), vec![incoming]);
-        assert_eq!(local.division_code(incoming).unwrap(), Some(Some("10201".into())));
+        assert_eq!(
+            local.division_code(incoming).unwrap(),
+            Some(Some("10201".into()))
+        );
         assert_eq!(local.division_code(old).unwrap(), Some(None));
         assert_eq!(local.load_division(old).unwrap().1, history);
         assert_eq!(local.load_outbox().unwrap(), outbox);
-        assert_eq!(store.division_code(old).unwrap(), Some(Some("10102".into())));
+        assert_eq!(
+            store.division_code(old).unwrap(),
+            Some(Some("10102".into()))
+        );
         assert_eq!(store.load_outbox().unwrap().len(), 1);
     }
 
@@ -2550,6 +3377,7 @@ pub(super) mod tests {
                 address: host.info.address.clone(),
                 code: host.info.code.clone(),
                 mat: 3,
+                token: String::new(),
             },
         )
         .unwrap();
@@ -2913,7 +3741,7 @@ Blue Two	Blue Club	2010	Ж	60",
         client.synchronize(&Mutex::new(()), || Ok(())).unwrap();
         finish_fixture_bout(&client, id, bout);
         let old_host = TcpListener::bind("127.0.0.1:0").unwrap();
-        client.server = old_host.local_addr().unwrap();
+        client.server = Arc::new(Mutex::new(old_host.local_addr().unwrap()));
         let old_worker = thread::spawn(move || {
             let (mut stream, _) = old_host.accept().unwrap();
             configure(&stream).unwrap();
@@ -3047,7 +3875,7 @@ Blue Two	Blue Club	2010	Ж	60",
             .unwrap();
         let unavailable = TcpListener::bind("127.0.0.1:0").unwrap();
         let mut offline = client.clone();
-        offline.server = unavailable.local_addr().unwrap();
+        offline.server = Arc::new(Mutex::new(unavailable.local_addr().unwrap()));
         drop(unavailable);
         assert!(offline.send().is_err());
         assert_eq!(mat.load_outbox().unwrap().len(), 1);
@@ -3062,7 +3890,7 @@ Blue Two	Blue Club	2010	Ж	60",
             rows: vec![item.into()],
         };
         assert_eq!(
-            request(client.server, &retry).unwrap().1,
+            request(client.server(), &retry).unwrap().1,
             0u32.to_be_bytes()
         );
     }

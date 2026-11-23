@@ -457,11 +457,19 @@ export function onBoardView(handler: (view: BoardPresentation | null) => void): 
   return listen<BoardPresentation | null>("mat-board", (e) => handler(e.payload));
 }
 
+export function lanRebindAvailable(): Promise<boolean> {
+  return invoke<boolean>("lan_rebind_available");
+}
+
+export function rebindLanMat(address: string): Promise<void> {
+  return invoke<void>("rebind_lan_mat", { address });
+}
+
 export function syncLanResults(): Promise<number> {
   return invoke<number>("sync_lan_results");
 }
 
-export type LanBracketNotice = "lan.bracketConflict" | "lan.bracketWaiting" | "lan.syncRetrying";
+export type LanBracketNotice = "lan.bracketConflict" | "lan.bracketWaiting" | "lan.syncRetrying" | "lan.backupRecoveryConflict";
 
 export function onLanBracketSync(handler: (notice: LanBracketNotice | null) => void): Promise<() => void> {
   return listen<LanBracketNotice | null>("lan-bracket-sync", (event) => handler(event.payload));

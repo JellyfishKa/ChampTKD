@@ -24,6 +24,7 @@ const initI18n = vi.mocked(i18nModule.initI18n);
 beforeEach(() => {
   vi.clearAllMocks();
   appVersion.mockResolvedValue("0.1.0");
+  vi.mocked(api.lanRebindAvailable).mockResolvedValue(false);
   vi.mocked(api.tournamentOpen).mockResolvedValue({ open: true, notice: null, trainingExists: false });
   vi.mocked(api.onLanBracketSync).mockResolvedValue(() => {});
   vi.mocked(api.onMatPanic).mockResolvedValue(() => {});
@@ -67,6 +68,27 @@ test("the connection screen opens even if a local tournament is already open", a
     render(<App />);
     expect(await screen.findByRole("button", { name: "Connect mat" })).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "Home" })).toHaveAttribute("href", "#/home");
+  } finally {
+    window.location.hash = "";
+  }
+});
+
+test("a paired mat changes its address without joining another copy", async () => {
+  getSettings.mockResolvedValue({ schema: 1, language: "en" } as api.Settings);
+  vi.mocked(api.lanRebindAvailable).mockResolvedValue(true);
+  vi.mocked(api.rebindLanMat).mockRejectedValueOnce("lan.rebindIdentity").mockResolvedValueOnce();
+  window.location.hash = "#/lan";
+  try {
+    render(<App />);
+    const address = await screen.findByLabelText("New secretary address");
+    fireEvent.change(address, { target: { value: "192.168.1.20" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save address" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(/original pairing could not be confirmed/);
+    fireEvent.change(address, { target: { value: "192.168.1.21" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save address" }));
+    expect(await screen.findByText(/Address updated/)).toBeInTheDocument();
+    expect(api.rebindLanMat).toHaveBeenLastCalledWith("192.168.1.21");
+    expect(api.joinLanMat).not.toHaveBeenCalled();
   } finally {
     window.location.hash = "";
   }

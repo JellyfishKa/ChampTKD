@@ -18,6 +18,8 @@
     "allow-secretary-open-mat",
     "allow-start-lan-host",
     "allow-join-lan-mat",
+    "allow-rebind-lan-mat",
+    "allow-lan-rebind-available",
     "allow-sync-lan-results",
     "allow-host-category-overview",
     "allow-host-assign-category",

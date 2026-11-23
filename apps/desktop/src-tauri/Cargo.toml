@@ -38,3 +38,5 @@ calamine = { version = "0.38", features = ["dates"] }
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 rust_xlsxwriter = "0.102"
 tempfile = "3"
+hmac = "0.12.1"
+sha2 = "0.10.9"

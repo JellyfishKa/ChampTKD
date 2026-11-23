@@ -50,6 +50,8 @@ pub const COMMANDS: &[&str] = &[
     "secretary_open_mat",
     "start_lan_host",
     "join_lan_mat",
+    "rebind_lan_mat",
+    "lan_rebind_available",
     "sync_lan_results",
     "host_category_overview",
     "host_assign_category",
@@ -896,6 +898,25 @@ pub fn join_lan_mat(
     Ok(())
 }
 
+#[tauri::command(async)]
+pub fn lan_rebind_available(state: tauri::State<AppState>) -> bool {
+    state.wait_started();
+    current_lan_client(&state).is_some()
+}
+
+#[tauri::command(async)]
+pub fn rebind_lan_mat(state: tauri::State<AppState>, address: String) -> Result<(), String> {
+    state.wait_started();
+    let client = current_lan_client(&state).ok_or("lan.rebindNotReady")?;
+    client.rebind(&address, || {
+        let guard = lock(&state.mat_actions);
+        if !current_lan_client(&state).is_some_and(|current| client.same_connection(&current)) {
+            return Err("lan.rebindNotReady".into());
+        }
+        Ok(guard)
+    })
+}
+
 fn check_secretary_replacement(path: &Path, hosting: Option<&Path>) -> Result<(), String> {
     let canonical = path.canonicalize();
     let running_here = hosting.is_some_and(|host| {
@@ -925,6 +946,10 @@ fn lan_sync_status<T>(
         Err(error) if error == lan::BRACKET_CONFLICT => {
             *failures = 0;
             Some(lan::BRACKET_CONFLICT)
+        }
+        Err(error) if error == lan::BACKUP_RECOVERY_CONFLICT => {
+            *failures = 0;
+            Some(lan::BACKUP_RECOVERY_CONFLICT)
         }
         Err(error) if error == lan::BRACKET_WAITING => {
             *failures = 0;

@@ -15,6 +15,8 @@ const COMMANDS: &[&str] = &[
     "secretary_open_mat",
     "start_lan_host",
     "join_lan_mat",
+    "rebind_lan_mat",
+    "lan_rebind_available",
     "sync_lan_results",
     "host_category_overview",
     "host_assign_category",

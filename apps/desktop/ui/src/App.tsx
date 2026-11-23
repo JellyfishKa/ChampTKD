@@ -16,6 +16,7 @@ import i18n, { initI18n } from "./i18n";
 import LanguageSwitch from "./components/LanguageSwitch";
 import MatNotices, { useMatNotices } from "./components/MatNotices";
 import StartScreen, { LanJoin } from "./components/StartScreen";
+import { LanRebind } from "./components/LanRebind";
 import "./shell.css";
 import { routeOf } from "./lib/route";
 import ru from "./locales/ru.json";
@@ -163,6 +164,7 @@ export default function App() {
     <main className="app-home" data-route="lan">
       <div className="home-workspace">
         <a className="shell-nav-button" href="#/home">{t("route.home")}</a>
+        <LanRebind />
         <LanJoin onStarted={() => { opened(); window.location.hash = "#/"; }} />
       </div>
     </main>
