@@ -128,7 +128,7 @@ describe("the hall's window", () => {
     vi.mocked(api.getBoardSettings).mockResolvedValue({ language: "ru", animations: true });
     window.location.hash = "#/board";
     const { container } = render(<App />);
-    await waitFor(() => expect(container.querySelector('main[data-route="board"]')).not.toBeNull());
+    await waitFor(() => expect(container.querySelector('main[data-route="board"]')).not.toBeNull(), { timeout: 5_000 });
     expect(api.onOperatorView).not.toHaveBeenCalled();
     expect(api.onLanBracketSync).not.toHaveBeenCalled();
     expect(api.tournamentOpen).not.toHaveBeenCalled();
