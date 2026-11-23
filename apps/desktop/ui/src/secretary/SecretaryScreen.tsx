@@ -8,6 +8,8 @@ import {
   registerSecretaryLateEntry,
   applySecretaryMandate,
   exportSecretaryTournament,
+  importSecretaryJournals,
+  type SecretaryJournalReport,
   exportSecretaryBracketPng,
   exportSecretaryProtocol,
   exportSecretaryVkCoach,
@@ -32,6 +34,7 @@ import {
   type SecretaryWorkspace,
 } from "../api";
 import { useOperatorView } from "../lib/useView";
+import { JournalBackup } from "./JournalBackup";
 import LanguageSwitch from "../components/LanguageSwitch";
 import { Dialog } from "../operator/Dialog";
 import { CallSheetButton } from "../print/CallSheet";
@@ -119,6 +122,8 @@ export default function SecretaryScreen({ onOpened, matOpen = false }: { onOpene
   const [categorySearch, setCategorySearch] = useState("");
   const [drawDivision, setDrawDivision] = useState("");
   const [editDrawId, setEditDrawId] = useState<string | null>(null);
+  const [backupMissing, setBackupMissing] = useState<number | null>(null);
+  const [journalReport, setJournalReport] = useState<SecretaryJournalReport | null>(null);
   const [notice, setNotice] = useState("");
   const [showBoutFormats, setShowBoutFormats] = useState(false);
   const [showBracketPrint, setShowBracketPrint] = useState(false);
@@ -179,7 +184,11 @@ export default function SecretaryScreen({ onOpened, matOpen = false }: { onOpene
   }, []);
 
   function startWorkspace(workspace: SecretaryWorkspace, preservePlan = false) {
-    if (!preservePlan) setLanHost(null);
+    if (!preservePlan) {
+      setLanHost(null);
+      setJournalReport(null);
+      setBackupMissing(null);
+    }
     const keepPlan = preservePlan && planDirty;
     setInput(keepPlan ? { ...workspace.input, matByDivision: input.matByDivision,
       orderByDivision: input.orderByDivision, reportingByDivision: input.reportingByDivision,
@@ -240,6 +249,8 @@ export default function SecretaryScreen({ onOpened, matOpen = false }: { onOpene
   }
 
   function clearDraft() {
+    setJournalReport(null);
+    setBackupMissing(null);
     setDraftRevision((revision) => revision + 1);
     editDraft({ name: "", signups: "" });
     setDraftDirty(false);
@@ -439,11 +450,17 @@ export default function SecretaryScreen({ onOpened, matOpen = false }: { onOpene
         }}>{t("secretary.boutFormats.title")}</button>}
         {saved && <button type="button" className="secretary-button" disabled={busy || unsaved}
           onClick={() => setShowBracketPrint(true)}>{t("print.batch.title")}</button>}
-        {saved && <button type="button" className="secretary-button" disabled={busy} onClick={() => setPrivateExport("tournament")}>
-          {t("secretary.backup")}
-        </button>}
         </div>
       </details>
+      {saved && <JournalBackup busy={busy} report={journalReport} backupMissing={backupMissing}
+        onBackup={() => setPrivateExport("tournament")}
+        onImport={() => void run(async () => {
+          const imported = await importSecretaryJournals();
+          if (imported) {
+            setJournalReport(imported);
+            setBackupMissing(null);
+          }
+        })} />}
       {saved && <details className="secretary-panel secretary-lan">
         <summary>{t("secretary.publish.title")}</summary>
         <div className="secretary-actions">
@@ -832,9 +849,7 @@ export default function SecretaryScreen({ onOpened, matOpen = false }: { onOpene
               if (await exportSecretaryProtocol(target === "finalProtocol", true)) setNotice(t("secretary.publish.protocolSaved"));
             } else if (target === "tournament") {
               const report = await exportSecretaryTournament(true);
-              if (report) setNotice(report.missingJournals === 0
-                ? t("secretary.backupSaved")
-                : t("secretary.backupMissingJournals", { missing: report.missingJournals }));
+              if (report) setBackupMissing(report.missingJournals);
             } else if (await exportSecretaryWorkbook(target, true)) {
               setNotice(t("secretary.workbooks.saved"));
             }

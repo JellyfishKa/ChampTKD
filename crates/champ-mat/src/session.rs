@@ -506,16 +506,29 @@ impl MatSession {
         division: DivisionId,
         key: BoutKey,
         number: u32,
-    ) -> Option<FoundJournal<'_>> {
+    ) -> Result<Option<FoundJournal<'_>>, MatError> {
         let held = self
             .board
             .iter()
             .chain(self.behind.iter().rev())
             .find(|b| b.division == division && b.key == key);
         if let Some(held) = held {
-            return Some(FoundJournal::Held(&held.journal));
+            return Ok(Some(FoundJournal::Held(&held.journal)));
         }
-        latest_journal(&self.journals.join(division.0.to_string()), number).map(FoundJournal::File)
+        let mut outbox = self.store.load_outbox()?;
+        outbox.retain(|row| row.division == division && row.bout == key);
+        if let Some(row) = recovery::last_result(&outbox).filter(|row| !row.journal.is_empty()) {
+            // A result names the journal to show, even if it has not reached this laptop yet.
+            // Local and LAN rows use filenames; a path or Windows stream name cannot be read here.
+            if journal_start(&row.journal, &format!("bout-{number:05}-")).is_none() {
+                return Ok(None);
+            }
+            return Ok(Some(FoundJournal::File(self.journal_path_of(row))));
+        }
+        Ok(
+            latest_journal(&self.journals.join(division.0.to_string()), number)
+                .map(FoundJournal::File),
+        )
     }
 
     /// False when the bout on the board cannot have its result saved.
@@ -2437,6 +2450,12 @@ fn cancel_in_journal(path: &Path, now: UnixMillis) -> Result<(), MatError> {
     Ok(())
 }
 
+fn journal_start(name: &str, prefix: &str) -> Option<i64> {
+    let timestamp = name.strip_prefix(prefix)?.strip_suffix(".jnl")?;
+    let started = timestamp.parse::<i64>().ok()?;
+    (timestamp == started.to_string()).then_some(started)
+}
+
 /// The newest journal of bout `number` in a division's folder, by its start in the file name.
 fn latest_journal(dir: &Path, number: u32) -> Option<PathBuf> {
     let prefix = format!("bout-{number:05}-");
@@ -2445,11 +2464,7 @@ fn latest_journal(dir: &Path, number: u32) -> Option<PathBuf> {
         .filter_map(Result::ok)
         .filter_map(|entry| {
             let name = entry.file_name().into_string().ok()?;
-            let started: i64 = name
-                .strip_prefix(&prefix)?
-                .strip_suffix(".jnl")?
-                .parse()
-                .ok()?;
+            let started = journal_start(&name, &prefix)?;
             Some((started, entry.path()))
         })
         .max_by_key(|(started, _)| *started)

@@ -41,6 +41,7 @@ const COMMANDS: &[&str] = &[
     "secretary_results",
     "secretary_statistics",
     "secretary_export_tournament",
+    "secretary_import_journals",
     "mat_command",
     "get_operator_view",
     "get_call_sheet",

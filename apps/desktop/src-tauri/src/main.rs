@@ -197,6 +197,7 @@ fn main() {
             commands::secretary_results,
             commands::secretary_statistics,
             commands::secretary_export_tournament,
+            commands::secretary_import_journals,
             commands::mat_command,
             commands::get_operator_view,
             commands::get_call_sheet,

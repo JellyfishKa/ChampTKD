@@ -136,12 +136,25 @@ pub fn read(path: &Path) -> io::Result<ReadReport> {
     })
 }
 
+/// Read a transferred journal only if every byte belongs to a complete record. Import callers
+/// do not salvage torn tails, so a malformed length stops parsing without searching the bytes
+/// after it for another frame.
+pub fn read_complete(path: &Path) -> io::Result<Vec<JournalRecord>> {
+    let bytes = std::fs::read(path)?;
+    let (scan, damage) = scan_prefix(&bytes, false);
+    match damage {
+        Some((_, error)) => Err(error),
+        None if scan.torn_tail => Err(invalid("journal ends with an incomplete record")),
+        None => Ok(scan.records),
+    }
+}
+
 /// The whole, valid records before the first damage, and the byte the damage starts at; `None`
 /// when the file has none (a torn tail is no damage). `read` refuses a damaged file whole; this is
 /// for keeping what came before the damage.
 pub fn read_until_damage(path: &Path) -> io::Result<(Vec<JournalRecord>, Option<usize>)> {
     let bytes = std::fs::read(path)?;
-    let (scan, damage) = scan_prefix(&bytes);
+    let (scan, damage) = scan_prefix(&bytes, true);
     Ok((scan.records, damage.map(|(at, _)| at)))
 }
 
@@ -176,7 +189,7 @@ fn contains_valid_frame(bytes: &[u8]) -> bool {
 }
 
 fn scan(bytes: &[u8]) -> io::Result<Scan> {
-    let (scan, damage) = scan_prefix(bytes);
+    let (scan, damage) = scan_prefix(bytes, true);
     match damage {
         Some((_, e)) => Err(e),
         None => Ok(scan),
@@ -185,7 +198,10 @@ fn scan(bytes: &[u8]) -> io::Result<Scan> {
 
 /// The whole, valid records up to the first damage, and the damage: its byte and the error `read`
 /// gives for it. A torn tail is no damage.
-fn scan_prefix(bytes: &[u8]) -> (Scan, Option<(usize, io::Error)>) {
+fn scan_prefix(
+    bytes: &[u8],
+    search_after_truncated_frame: bool,
+) -> (Scan, Option<(usize, io::Error)>) {
     let magic_len = JOURNAL_MAGIC.len();
     let empty = |torn_tail| Scan {
         records: Vec::new(),
@@ -228,7 +244,7 @@ fn scan_prefix(bytes: &[u8]) -> (Scan, Option<(usize, io::Error)>) {
         }
         let end = HEADER_LEN + len as usize;
         if rest.len() < end {
-            if contains_valid_frame(&rest[HEADER_LEN..]) {
+            if search_after_truncated_frame && contains_valid_frame(&rest[HEADER_LEN..]) {
                 damage = Some(invalid(format!(
                     "record at byte {pos} claims {len} bytes but a valid record follows inside them"
                 )));

@@ -44,6 +44,7 @@
     "allow-secretary-results",
     "allow-secretary-statistics",
     "allow-secretary-export-tournament",
+    "allow-secretary-import-journals",
     "allow-mat-command",
     "allow-get-operator-view",
     "allow-get-call-sheet",

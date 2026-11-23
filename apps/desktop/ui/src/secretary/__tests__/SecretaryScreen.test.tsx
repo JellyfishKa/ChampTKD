@@ -464,7 +464,8 @@ test.each([0, 2])("backup requires confirmation and reports missing journals (%i
   vi.mocked(api.loadSecretaryTournament).mockResolvedValue({ input: { name: "Saved", signups: "" }, preview: summary });
   vi.mocked(api.exportSecretaryTournament).mockResolvedValue({ missingJournals });
   render(<SecretaryScreen onOpened={vi.fn()} />);
-  fireEvent.click(await screen.findByRole("button", { name: "Backup" }));
+  fireEvent.click(await screen.findByText("Backups and bout journals"));
+  fireEvent.click(screen.getByRole("button", { name: "Backup" }));
   expect(api.exportSecretaryTournament).not.toHaveBeenCalled();
   expect(screen.getByRole("dialog")).toHaveTextContent("adjacent .journals folder");
   fireEvent.click(screen.getByRole("button", { name: "Export" }));
@@ -660,4 +661,27 @@ test("opening a different tournament clears the previous category search", async
   fireEvent.click(screen.getByRole("button", { name: "Open tournament" }));
   expect(await screen.findByRole("rowheader", { name: "New category" })).toBeVisible();
   expect(search).toHaveValue("");
+});
+
+test("journal collection reports partial success and clears after switching tournaments", async () => {
+  const input = { name: "Saved", signups: "" };
+  vi.mocked(api.loadSecretaryTournament).mockResolvedValue({ input, preview: summary });
+  vi.mocked(api.importSecretaryJournals)
+    .mockResolvedValueOnce(null)
+    .mockResolvedValueOnce({ imported: 4, alreadyPresent: 3, missing: 2, conflicts: 1, invalid: 1, issues: [{ division: 142, file: "bout-00001-1.jnl", kind: "conflict" }] });
+  vi.mocked(api.openSecretaryTournament).mockResolvedValue({ input: { ...input, name: "Different cup" }, preview: summary });
+  render(<SecretaryScreen onOpened={vi.fn()} />);
+  fireEvent.click(await screen.findByText("Backups and bout journals"));
+  const importButton = screen.getByRole("button", { name: "Import mat journals" });
+  await act(async () => { fireEvent.click(importButton); });
+  expect(screen.queryByText("Already present")).not.toBeInTheDocument();
+  await act(async () => { fireEvent.click(importButton); });
+  const region = screen.getByText("Already present").closest("[aria-live]") as HTMLElement;
+  expect(within(region).getByText("4")).toBeVisible();
+  expect(within(region).getByText(/Keep the original mat folder/)).toBeVisible();
+  fireEvent.click(screen.getByText("Files to check"));
+  expect(screen.getByText("142/bout-00001-1.jnl")).toBeVisible();
+  fireEvent.click(screen.getByText("Tournament and settings"));
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Open tournament" })); });
+  expect(screen.queryByText("Already present")).not.toBeInTheDocument();
 });

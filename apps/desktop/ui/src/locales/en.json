@@ -378,7 +378,24 @@
     "newDraftHint": "Start an empty tournament? Unsaved entries and settings in this draft will be lost.",
     "open": "Open tournament",
     "backup": "Backup",
-    "backupMissingJournals": "Backup saved with {{missing}} bout journals missing. Collect the .journals folders from the mat laptops and keep them in separate folders beside the backup.",
+    "journals": {
+      "title": "Backups and bout journals",
+      "instructions": "Send results from the mat first. Copy its .champ.journals folder to a USB drive, select it on the secretary laptop, then save a backup.",
+      "import": "Import mat journals",
+      "imported": "Imported",
+      "alreadyPresent": "Already present",
+      "missing": "Not found",
+      "conflicts": "Conflicts",
+      "invalid": "Failed validation",
+      "issueFiles": "Files to check",
+      "issue": {
+        "conflict": "Conflict",
+        "invalid": "Failed validation"
+      },
+      "moreIssues": "More files need checking.",
+      "review": "Keep the original mat folder to review conflicts or unreadable files."
+    },
+    "backupMissingJournals": "Backup saved with {{missing}} bout journals missing. Import the .journals folders from the mat laptops and save a new backup.",
     "backupSaved": "Backup saved: tournament database and available bout journals. Keep the .champ file and its adjacent .journals folder together.",
     "date": "Tournament date",
     "practice": "Training handsets",

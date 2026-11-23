@@ -2561,6 +2561,35 @@ fn protocol_of_a_damaged_journal_says_so() {
 }
 
 #[test]
+fn protocol_prefers_the_standing_results_file_to_a_newer_cancelled_journal() {
+    use champ_bout::{OperatorAction, UnixMillis};
+    use champ_store::bout_journal::{self, JournalWriter};
+
+    let (mat, key) = protocol_bout();
+    let division = DivisionId(2);
+    let original = journal_file(&mat);
+    let newer = original.with_file_name(format!("bout-00001-{}.jnl", T0 + 30_000));
+    std::fs::copy(&original, &newer).unwrap();
+    let mut cancelled = Journal::replay(bout_journal::read(&newer).unwrap().records).unwrap();
+    let cancel =
+        cancelled.record_operator(UnixMillis(T0 + 31_000), OperatorAction::ResultCancelled);
+    JournalWriter::open_append(&newer)
+        .unwrap()
+        .append(cancel)
+        .unwrap();
+
+    let result = mat.session.bout_protocol(division, key).unwrap();
+    assert_eq!(result.status, ProtocolStatus::Whole);
+    assert_eq!(result.outcome.unwrap().winner, Side::Red);
+
+    std::fs::remove_file(&original).unwrap();
+    let result = mat.session.bout_protocol(division, key).unwrap();
+    assert_eq!(result.status, ProtocolStatus::Missing);
+    assert!(result.outcome.is_none());
+    assert!(newer.is_file());
+}
+
+#[test]
 fn protocol_of_a_journal_that_cannot_be_read_is_not_a_missing_one() {
     let (mat, key) = protocol_bout();
     // A folder where the file was: it is there, and reading it fails.

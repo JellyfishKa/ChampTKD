@@ -2185,7 +2185,7 @@ impl MatSession {
         let cached = data.division(division).ok_or(no_bout.clone())?;
         let bracket = cached.bracket.as_ref().ok_or(no_bout)?;
         let number = bracket.bout(key)?.number;
-        let (journal, status) = match self.bout_journal(division, key, number) {
+        let (journal, status) = match self.bout_journal(division, key, number)? {
             Some(crate::session::FoundJournal::Held(journal)) => {
                 (Some(journal.clone()), ProtocolStatus::Whole)
             }

@@ -216,6 +216,19 @@ export function exportSecretaryWorkbook(workbook: SecretaryWorkbook, confirmed =
   return invoke<boolean>("secretary_export_xlsx", { workbook, confirmed });
 }
 
+export interface SecretaryJournalReport {
+  imported: number;
+  alreadyPresent: number;
+  missing: number;
+  conflicts: number;
+  invalid: number;
+  issues: { division: number; file: string; kind: "conflict" | "invalid" }[];
+}
+
+export function importSecretaryJournals(): Promise<SecretaryJournalReport | null> {
+  return invoke<SecretaryJournalReport | null>("secretary_import_journals");
+}
+
 export interface SecretaryBackupReport {
   missingJournals: number;
 }

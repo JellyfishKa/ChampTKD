@@ -76,6 +76,7 @@ pub const COMMANDS: &[&str] = &[
     "secretary_results",
     "secretary_statistics",
     "secretary_export_tournament",
+    "secretary_import_journals",
     "mat_command",
     "get_operator_view",
     "get_call_sheet",
@@ -1423,6 +1424,22 @@ pub fn secretary_export_tournament(
         }
         copy_tournament_with_journals(source, &target).map(Some)
     })
+}
+
+#[tauri::command(async)]
+pub fn secretary_import_journals(
+    app: AppHandle,
+    state: tauri::State<AppState>,
+) -> Result<Option<crate::secretary_journals::ImportReport>, String> {
+    state.wait_started();
+    let db = state.secretary_path()?;
+    let Some(folder) = file_dialog(&app).pick_folder() else {
+        return Ok(None);
+    };
+    if state.secretary_path()? != db {
+        return Err("secretary.errors.failed".into());
+    }
+    crate::secretary_journals::import(&db, &folder).map(Some)
 }
 
 /// Publish the database only after its available journals have been copied. Existing targets are
