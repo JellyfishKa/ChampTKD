@@ -62,7 +62,7 @@ const errorKinds = new Set([
   "legacyFormat", "workbookExtension",
   "invalidTeam", "unassigned", "noChanges", "groupEdit", "groupEligibility", "boutOnBoard", "rowScheme",
   "activeBoutExport", "confirmDocuments", "conflictingAthlete",
-  "invalidCategoryCode", "duplicateCategoryCode", "sharedBracket", "undoSwapUnavailable", "invalidBoutFormat",
+  "invalidCategoryCode", "duplicateCategoryCode", "sharedBracket", "sharedRoster", "undoSwapUnavailable", "invalidBoutFormat",
 ]);
 const tabs = ["entries", "groups", "plan", "mandate", "results", "statistics"] as const;
 type Tab = typeof tabs[number];
@@ -87,7 +87,6 @@ export default function SecretaryScreen({ onOpened, matOpen = false }: { onOpene
   const [input, setInput] = useState<SecretaryInput>({ name: "", signups: "" });
   const [summary, setSummary] = useState<SecretarySummary | null>(null);
   const [saved, setSaved] = useState(false);
-  const [persistedCodes, setPersistedCodes] = useState<SecretarySummary["divisions"]>([]);
   const [tab, setTab] = useState<Tab>("entries");
   const [hasWorkspace, setHasWorkspace] = useState(false);
   const [lanHost, setLanHost] = useState<LanHost | null>(null);
@@ -140,7 +139,10 @@ export default function SecretaryScreen({ onOpened, matOpen = false }: { onOpene
     async function refresh() {
       try {
         const workspace = await loadSecretaryTournament();
-        if (active && workspace) { setSummary(workspace.preview); setPersistedCodes(workspace.preview.divisions); setInput(workspace.input); }
+        if (active && workspace) {
+          setSummary(workspace.preview);
+          setInput(workspace.input);
+        }
       } catch {
         // Keep the last valid bracket and retry on the next poll.
       } finally {
@@ -352,7 +354,8 @@ export default function SecretaryScreen({ onOpened, matOpen = false }: { onOpene
     .filter(({ division }) => !query || [division.name, input.categoryCodes?.[division.id] ?? division.code]
       .some((value) => value?.toLocaleLowerCase().includes(query)));
   const codeDivisions = sortedDivisions.map((division) => ({ ...division, mat: input.matByDivision?.[division.id] ?? division.mat }));
-  const codeErrors = validateCategoryCodes(codeDivisions, input.categoryCodes ?? {}, saved ? persistedCodes : []);
+  const persistedCodes = saved ? summary?.divisions : undefined;
+  const codeErrors = validateCategoryCodes(codeDivisions, input.categoryCodes ?? {}, persistedCodes);
   const invalidMats = Object.entries(matDrafts).filter(([, value]) => !/^\d+$/.test(value) || Number(value) < 0 || Number(value) > 50);
   const mats = [...new Set(sortedDivisions.filter((division) => division.boutCount || division.performanceCount)
     .map((division) => input.matByDivision?.[division.id] ?? division.mat).filter((number) => number > 0))].sort((a, b) => a - b);
@@ -418,11 +421,17 @@ export default function SecretaryScreen({ onOpened, matOpen = false }: { onOpene
         }}>{t("secretary.new")}</button>
         <button type="button" className="secretary-button" disabled={busy} onClick={() => transition(() => void run(async () => {
           const workspace = await openSecretaryTournament();
-          if (workspace) startWorkspace(workspace);
+          if (workspace) {
+            setCategorySearch("");
+            startWorkspace(workspace);
+          }
         }))}>{t("secretary.open")}</button>
         {hasWorkspace && !saved && <button type="button" className="secretary-button" disabled={busy} onClick={() => transition(() => void run(async () => {
           const workspace = await loadSecretaryTournament();
-          if (workspace) startWorkspace(workspace);
+          if (workspace) {
+            setCategorySearch("");
+            startWorkspace(workspace);
+          }
         }))}>{t("secretary.reopen")}</button>}
         {saved && <button type="button" className="secretary-button" disabled={busy || unsaved} onClick={() => {
           setError(null);
@@ -476,6 +485,7 @@ export default function SecretaryScreen({ onOpened, matOpen = false }: { onOpene
         {saved && lanHost && <button type="button" className="secretary-button" disabled={busy || unsaved} onClick={() => void run(async () => {
           const workspace = await loadSecretaryTournament();
           if (workspace) {
+            setInput(workspace.input);
             setSummary(workspace.preview);
             setTab("groups");
           }
@@ -706,7 +716,7 @@ export default function SecretaryScreen({ onOpened, matOpen = false }: { onOpene
                   </table>
                 </section>
               )}
-              {tab === "plan" && <CategoryCodes divisions={codeDivisions} codes={input.categoryCodes} persisted={saved ? persistedCodes : []} busy={busy}
+              {tab === "plan" && <CategoryCodes divisions={codeDivisions} codes={input.categoryCodes} persisted={persistedCodes} busy={busy}
                 onChange={(categoryCodes) => { setInput({ ...input, categoryCodes }); setPlanDirty(true); }} />}
               {tab === "plan" && <DayEstimate divisions={summary.divisions} assignments={input.matByDivision} codes={input.categoryCodes} busy={busy}
                 plan={input.dayPlan ?? defaultDayPlan} onChange={(dayPlan) => {

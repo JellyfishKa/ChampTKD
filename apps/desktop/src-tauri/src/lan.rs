@@ -106,6 +106,10 @@ pub(crate) fn has_saved_host(path: &Path) -> bool {
     path.is_file() && read_host_pairing(path).is_some()
 }
 
+pub(crate) fn has_paired_mats(path: &Path) -> bool {
+    read_host_pairing(path).is_some_and(|pairing| !pairing.mats.is_empty())
+}
+
 pub(crate) fn was_shared(path: &Path, mat: u16) -> bool {
     read_host_pairing(path).is_some_and(|pairing| pairing.mats.contains_key(&mat))
 }

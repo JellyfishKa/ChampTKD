@@ -1,7 +1,8 @@
 import { act, renderHook } from "@testing-library/react";
 import * as api from "../api";
-import { FETCH_RETRY_DELAY_MS, useBoardView, useOperatorView } from "../lib/useView";
+import { BOARD_RESYNC_MS, FETCH_RETRY_DELAY_MS, useBoardView, useOperatorView } from "../lib/useView";
 import type { BoardView, OperatorView } from "../lib/view";
+import tulBoard from "../fixtures/board-tul.json";
 import operatorRunning from "../fixtures/operator-running.json";
 
 vi.mock("../api");
@@ -143,4 +144,42 @@ describe("a failed first fetch", () => {
     await act(async () => {});
     expect(result.current.error).toBe(true);
   });
+});
+
+test("the hall recovers an undelivered judge update without reloading", async () => {
+  vi.useFakeTimers();
+  try {
+    const fixture = tulBoard as BoardView;
+    if (fixture.screen !== "tul") throw new Error("tul fixture expected");
+    const initial = { ...fixture, red: { ...fixture.red, cells: [40, ...fixture.red.cells.slice(1)] } };
+    const corrected = { ...initial, red: { ...initial.red, cells: [38, ...initial.red.cells.slice(1)] } };
+    vi.mocked(api.getBoardView).mockResolvedValueOnce(initial).mockResolvedValue(corrected);
+    const { result, unmount } = renderHook(() => useBoardView());
+    await act(async () => {});
+    expect(result.current.view).toEqual(initial);
+    await act(() => vi.advanceTimersByTimeAsync(BOARD_RESYNC_MS));
+    expect(result.current.view).toEqual(corrected);
+    unmount();
+    await act(() => vi.advanceTimersByTimeAsync(BOARD_RESYNC_MS));
+    expect(api.getBoardView).toHaveBeenCalledTimes(2);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test("a late board resync does not replace a more recent event", async () => {
+  vi.useFakeTimers();
+  try {
+    const fetch = deferred<BoardView>();
+    vi.mocked(api.getBoardView).mockResolvedValueOnce(waiting("initial")).mockReturnValue(fetch.promise);
+    const { result } = renderHook(() => useBoardView());
+    await act(async () => {});
+    await act(() => vi.advanceTimersByTimeAsync(BOARD_RESYNC_MS));
+    expect(api.getBoardView).toHaveBeenCalledTimes(2);
+    act(() => emit(waiting("event")));
+    await act(async () => fetch.resolve(waiting("older snapshot")));
+    expect(result.current.view).toEqual(waiting("event"));
+  } finally {
+    vi.useRealTimers();
+  }
 });

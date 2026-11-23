@@ -109,6 +109,36 @@ fn selected_second_hardware_tul_is_announced_before_new_scores_arrive() {
 }
 
 #[test]
+fn second_hardware_tul_at_zero_stage_displays_changing_cards_without_capturing() {
+    let mut mat = Mat::open(tul_store(TulsPerMeeting::Two));
+    mat.session = mat.session.with_explicit_hardware_tul();
+    mat.cmd(MatCommand::ShowOnBoard);
+    mat.frame(tul_board(0, [0; 5], [0; 5]));
+    mat.frame(tul_board(1, [100; 5], [90; 5]));
+    mat.cmd(MatCommand::CaptureTul);
+
+    // A late copy of the previous scores preserves the saved performance.
+    mat.frame(tul_board(0, [100; 5], [90; 5]));
+    assert_eq!(mat.board_json()["stage"]["stage"], "firstTul");
+
+    mat.frame(tul_board(0, [100; 5], [100; 5]));
+    assert_eq!(mat.board_json()["stage"]["stage"], "secondTul");
+    for card in [40, 38] {
+        mat.frame(tul_board(0, [100, 100, card, 100, 100], [100; 5]));
+        let board = mat.board_json();
+        assert_eq!(board["stage"]["stage"], "secondTul");
+        assert_eq!(board["red"]["cells"][2], card);
+        assert_eq!(
+            board["votes"],
+            serde_json::json!({"red": 0, "draw": 4, "blue": 1})
+        );
+        assert!(board["winner"].is_null());
+        assert_eq!(mat.operator_json()["tulCapture"]["captured"], 1);
+        assert_eq!(mat.operator_json()["tulCapture"]["canCapture"], false);
+    }
+}
+
+#[test]
 fn exhausted_tul_pool_does_not_offer_or_accept_a_repeat() {
     let mut mat = Mat::open(tul_store(TulsPerMeeting::One));
     mat.cmd(MatCommand::DrawTul {

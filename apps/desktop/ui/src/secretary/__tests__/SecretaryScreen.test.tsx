@@ -630,3 +630,34 @@ test("finds the current category by its edited code or name without changing the
   expect(screen.getByRole("rowheader", { name: "Junior boys" })).toBeVisible();
   expect(api.saveSecretaryPlan).not.toHaveBeenCalled();
 });
+
+test("opening Groups accepts the saved code of a transferred category", async () => {
+  vi.mocked(api.loadSecretaryTournament).mockResolvedValue({
+    input: { name: "Saved", signups: "", categoryCodes: { "1": "10101" }, matByDivision: { "1": 2 } },
+    preview: { ...summary, divisions: [{ ...summary.divisions[0], code: "10101", mat: 2 }] },
+  });
+  render(<SecretaryScreen onOpened={vi.fn()} />);
+  await screen.findByRole("rowheader", { name: "Junior boys" });
+  expect(screen.queryByText("Correct the category codes before saving.")).not.toBeInTheDocument();
+
+  fireEvent.change(screen.getByRole("spinbutton", { name: /Junior boys/ }), { target: { value: "3" } });
+  expect(screen.getByText("Correct the category codes before saving.")).toBeVisible();
+});
+
+test("opening a different tournament clears the previous category search", async () => {
+  vi.mocked(api.loadSecretaryTournament).mockResolvedValue({
+    input: { name: "Old tournament", signups: "" },
+    preview: { ...summary, divisions: [{ ...summary.divisions[0], name: "Old category" }] },
+  });
+  vi.mocked(api.openSecretaryTournament).mockResolvedValue({
+    input: { name: "New tournament", signups: "" },
+    preview: { ...summary, divisions: [{ ...summary.divisions[0], name: "New category" }] },
+  });
+  render(<SecretaryScreen onOpened={vi.fn()} />);
+  const search = await screen.findByRole("searchbox", { name: "Find a category by code or name" });
+  fireEvent.change(search, { target: { value: "Old category" } });
+  fireEvent.click(screen.getByText("Tournament and settings", { selector: "summary" }));
+  fireEvent.click(screen.getByRole("button", { name: "Open tournament" }));
+  expect(await screen.findByRole("rowheader", { name: "New category" })).toBeVisible();
+  expect(search).toHaveValue("");
+});

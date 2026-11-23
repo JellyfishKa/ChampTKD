@@ -551,10 +551,15 @@ impl AppState {
     fn mutate_secretary<T>(
         &self,
         app: AppHandle,
+        replaces_tournament: bool,
         action: impl FnOnce(&Path) -> Result<T, String>,
     ) -> Result<T, String> {
         let _actions = lock(&self.mat_actions);
         let path = self.secretary_path()?;
+        if replaces_tournament {
+            let host = lock(&self.lan_host);
+            check_secretary_replacement(&path, host.as_ref().map(|host| host.path.as_path()))?;
+        }
         let same_file = self.current().last_tournament.is_some_and(|open| {
             open.canonicalize().unwrap_or(open) == path.canonicalize().unwrap_or(path.clone())
         });
@@ -889,6 +894,20 @@ pub fn join_lan_mat(
     Ok(())
 }
 
+fn check_secretary_replacement(path: &Path, hosting: Option<&Path>) -> Result<(), String> {
+    let canonical = path.canonicalize();
+    let running_here = hosting.is_some_and(|host| {
+        host == path
+            || canonical.as_ref().is_ok_and(|path| {
+                host.canonicalize().as_ref().is_ok_and(|host| host == path)
+            })
+    });
+    if running_here || lan::has_paired_mats(path) {
+        return Err("secretary.errors.sharedRoster".into());
+    }
+    Ok(())
+}
+
 fn current_lan_client(state: &AppState) -> Option<lan::Client> {
     let path = state.current().last_tournament?;
     lock(&state.lan_client)
@@ -993,7 +1012,9 @@ pub fn secretary_save_plan(
     {
         return Err("Для переноса с участием сетевого ковра откройте меню категории на головном ноутбуке.".into());
     }
-    secretary::save_plan(&path, plan)
+    let document = secretary::save_plan(&path, plan)?;
+    state.refresh_received_bracket(&path);
+    Ok(document)
 }
 
 fn is_bracket_swap(edit: &secretary::BracketEdit) -> bool {
@@ -1112,7 +1133,7 @@ pub fn secretary_mandate(
     rows: String,
 ) -> Result<SecretaryDocument, String> {
     state.wait_started();
-    state.mutate_secretary(app, |source| {
+    state.mutate_secretary(app, true, |source| {
         let target = state.new_secretary_path()?;
         let document = secretary::mandate(source, &target, &rows)?;
         if let Err(error) = copy_journals(source, &target) {
@@ -1131,7 +1152,7 @@ pub fn secretary_correct_entry(
     payload: secretary::EntryCorrectionInput,
 ) -> Result<SecretaryDocument, String> {
     state.wait_started();
-    state.mutate_secretary(app, |source| {
+    state.mutate_secretary(app, true, |source| {
         let target = state.new_secretary_path()?;
         let document = secretary::correct_entry(source, &target, payload)?;
         if let Err(error) = copy_journals(source, &target) {
@@ -1361,7 +1382,7 @@ pub fn secretary_export_tournament(
         target
     };
     state.wait_started();
-    state.mutate_secretary(app, |source| {
+    state.mutate_secretary(app, false, |source| {
         let store = champ_store::Store::open(source).map_err(|error| error.to_string())?;
         if store
             .load_mat_state()
@@ -1710,6 +1731,27 @@ pub fn test_sound(state: tauri::State<AppState>, cue: SoundCue) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn copy_based_roster_edits_refuse_running_or_paired_lan_tournaments() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("tournament.champ");
+        let other = dir.path().join("other.champ");
+        std::fs::write(&path, []).unwrap();
+        std::fs::write(&other, []).unwrap();
+        assert!(check_secretary_replacement(&path, Some(&other)).is_ok());
+        assert!(check_secretary_replacement(&path, Some(&path)).is_err());
+
+        // Connected mats can still have offline results after the host has closed.
+        let pairing = path.with_extension("lan");
+        std::fs::write(&pairing, r#"{"code":"123456","mats":{"2":"session"}}"#).unwrap();
+        assert_eq!(
+            check_secretary_replacement(&path, None).unwrap_err(),
+            "secretary.errors.sharedRoster"
+        );
+        std::fs::write(&pairing, r#"{"code":"123456","mats":{}}"#).unwrap();
+        assert!(check_secretary_replacement(&path, None).is_ok());
+    }
+
     #[test]
     fn complete_backup_preserves_database_and_nested_bout_journals() {
         let dir = tempfile::tempdir().unwrap();

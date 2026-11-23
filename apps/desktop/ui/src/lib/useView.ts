@@ -6,6 +6,7 @@ import type { OperatorView } from "./view";
 /** The first fetch is tried once more, twice, after this long each. */
 export const FETCH_RETRY_DELAY_MS = 500;
 const RETRIES = 2;
+export const BOARD_RESYNC_MS = 2000;
 
 export interface ViewState<T> {
   /** `null` until the first view arrives. */
@@ -23,12 +24,15 @@ function useView<T>(
   subscribe: (handler: (view: T | null) => void) => Promise<() => void>,
   fetchCurrent: () => Promise<T>,
   name: string,
+  resyncAfterSilence?: number,
 ): ViewState<T> {
   const [state, setState] = useState<ViewState<T>>({ view: null, error: false });
 
   useEffect(() => {
     let active = true;
-    let eventSeen = false;
+    let eventCount = 0;
+    let lastEventAt = Date.now();
+    let fetching = false;
     let unlisten: (() => void) | undefined;
     let timer: ReturnType<typeof setTimeout> | undefined;
 
@@ -37,26 +41,36 @@ function useView<T>(
       logUiError(`${what} the ${name} view: ${String(e)}`);
     };
 
-    const load = (retriesLeft: number) => {
+    const load = (retriesLeft?: number) => {
+      const before = eventCount;
+      fetching = true;
       fetchCurrent().then(
         (current) => {
-          if (active && !eventSeen) setState({ view: current, error: false });
+          if (!active || before !== eventCount) return;
+          setState((previous) => resyncAfterSilence && !previous.error &&
+              JSON.stringify(previous.view) === JSON.stringify(current)
+            ? previous : { view: current, error: false });
         },
         (e) => {
-          if (!active || eventSeen) return;
-          if (retriesLeft > 0) {
+          if (!active || before !== eventCount) return;
+          if (retriesLeft !== undefined && retriesLeft > 0) {
             timer = setTimeout(() => load(retriesLeft - 1), FETCH_RETRY_DELAY_MS);
-          } else {
+          } else if (retriesLeft === 0) {
             fail("Failed to load", e);
             setState((s) => ({ ...s, error: true }));
           }
         },
-      );
+      ).finally(() => { fetching = false; });
     };
+
+    const resync = resyncAfterSilence === undefined ? undefined : setInterval(() => {
+      if (unlisten && !fetching && Date.now() - lastEventAt >= resyncAfterSilence) load();
+    }, resyncAfterSilence);
 
     const connect = () => { subscribe((next) => {
       if (!active) return;
-      eventSeen = true;
+      eventCount += 1;
+      lastEventAt = Date.now();
       clearTimeout(timer);
       setState({ view: next, error: false });
     })
@@ -66,7 +80,7 @@ function useView<T>(
           return;
         }
         unlisten = stop;
-        load(RETRIES);
+        if (eventCount === 0) load(RETRIES);
       })
       .catch((e) => {
         fail("Failed to subscribe to", e);
@@ -80,9 +94,10 @@ function useView<T>(
     return () => {
       active = false;
       clearTimeout(timer);
+      clearInterval(resync);
       unlisten?.();
     };
-  }, [subscribe, fetchCurrent, name]);
+  }, [subscribe, fetchCurrent, name, resyncAfterSilence]);
 
   return state;
 }
@@ -92,5 +107,5 @@ export function useOperatorView(): ViewState<OperatorView> {
 }
 
 export function useBoardView(): ViewState<BoardPresentation> {
-  return useView(onBoardView, getBoardView, "board");
+  return useView(onBoardView, getBoardView, "board", BOARD_RESYNC_MS);
 }

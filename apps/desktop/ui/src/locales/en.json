@@ -555,6 +555,7 @@
       "missingName": "Enter a tournament name.",
       "invalidBoutFormat": "Check the number of tuls or rounds and the round duration.",
       "undoSwapUnavailable": "This swap can no longer be undone. Refresh the bracket and check the affected pairs.",
+      "sharedRoster": "This tournament is hosting a LAN or has paired mats. Entry corrections and the mandate are locked so mat results keep reaching the working tournament.",
       "sharedBracket": "You can rearrange the bracket before starting the LAN host or sharing it with another laptop.",
       "invalidCategoryCode": "Check the category code: one digit for the day, two for the assigned mat and two for the category number.",
       "duplicateCategoryCode": "Category codes must be unique. Change a duplicate code or number the categories again.",

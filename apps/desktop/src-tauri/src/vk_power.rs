@@ -120,17 +120,16 @@ pub(crate) fn start(dir: &Path, path: PathBuf, mat: u16, active: Arc<AtomicU64>,
             return;
         };
         let mut sent = BTreeMap::new();
-        let mut was_available = true;
+        let mut last_failure = None;
         while active.load(Ordering::Acquire) == epoch {
-            let result = publish(&http, &config, &path, &mut sent);
-            if let Err(error) = result {
-                if was_available {
+            let failure = publish(&http, &config, &path, &mut sent).err();
+            if failure != last_failure {
+                if let Some(error) = &failure {
                     tracing::warn!("Live power results will be retried: {error}");
+                } else {
+                    tracing::info!("Live power publication is available again");
                 }
-                was_available = false;
-            } else if !was_available {
-                tracing::info!("Live power publication is available again");
-                was_available = true;
+                last_failure = failure;
             }
             thread::sleep(Duration::from_secs(5));
         }
@@ -149,7 +148,23 @@ fn publish(
     if snapshot.settings.name != config.tournament {
         return Err("The open tournament does not match power-vk.json".into());
     }
-    for (id, category) in categories(&snapshot, config.mat) {
+    publish_categories(http, config, categories(&snapshot, config.mat), sent)
+}
+
+#[derive(Deserialize)]
+struct PublishReceipt {
+    status: String,
+    revision: i64,
+}
+
+fn publish_categories<'a>(
+    http: &Client,
+    config: &Config,
+    categories: impl IntoIterator<Item = (String, Category<'a>)>,
+    sent: &mut BTreeMap<String, i64>,
+) -> Result<(), String> {
+    let mut failures = Vec::new();
+    for (id, category) in categories {
         if sent.get(&id) == Some(&category.revision) {
             continue;
         }
@@ -158,16 +173,34 @@ fn publish(
             .bearer_auth(config.token.trim())
             .json(&category)
             .send()
-            .map_err(|error| error.to_string())?;
-        if !response.status().is_success() {
-            return Err(format!(
-                "The bot server returned HTTP {}",
-                response.status()
-            ));
+            .map_err(|error| format!("Category {id}: {error}"))?;
+        let receipt = if response.status().is_success() {
+            response
+                .json::<PublishReceipt>()
+                .map_err(|_| "invalid publication acknowledgement".to_owned())
+                .and_then(|receipt| match receipt.status.as_str() {
+                    "updated" | "unchanged" if receipt.revision == category.revision => Ok(()),
+                    "stale" => Err(format!(
+                        "server holds newer revision {} (local {})",
+                        receipt.revision, category.revision
+                    )),
+                    _ => Err("unexpected publication acknowledgement".to_owned()),
+                })
+        } else {
+            Err(format!("bot server returned HTTP {}", response.status()))
+        };
+        match receipt {
+            Ok(()) => {
+                sent.insert(id, category.revision);
+            }
+            Err(error) => failures.push(format!("Category {id}: {error}")),
         }
-        sent.insert(id, category.revision);
     }
-    Ok(())
+    if failures.is_empty() {
+        Ok(())
+    } else {
+        Err(failures.join(" | "))
+    }
 }
 
 fn categories(snapshot: &ResultsSnapshot, mat: u16) -> Vec<(String, Category<'_>)> {
@@ -359,6 +392,90 @@ mod tests {
             // A new process repeats the final snapshot without an in-memory watermark.
             publish(&http, config, &path, &mut BTreeMap::new()).unwrap();
         }
+    }
+
+    #[test]
+    fn rejected_and_stale_categories_do_not_block_later_categories_or_count_as_sent() {
+        use std::io::{BufRead, BufReader, Read, Write};
+        use std::net::{IpAddr, Ipv4Addr, TcpListener};
+
+        let listener = TcpListener::bind((IpAddr::V4(Ipv4Addr::LOCALHOST), 0)).unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = thread::spawn(move || {
+            for (id, status, body) in [
+                ("1", "409 Conflict", r#"{"detail":"revision conflict"}"#),
+                ("2", "200 OK", r#"{"status":"stale","revision":11}"#),
+                ("3", "200 OK", r#"{"status":"updated","revision":10}"#),
+                ("2", "200 OK", r#"{"status":"stale","revision":11}"#),
+            ] {
+                let (mut stream, _) = listener.accept().unwrap();
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(3)))
+                    .unwrap();
+                let mut headers = BufReader::new(&mut stream);
+                let mut line = String::new();
+                headers.read_line(&mut line).unwrap();
+                assert_eq!(
+                    line.trim_end(),
+                    format!("PUT /api/live-power/event/{id} HTTP/1.1")
+                );
+                let mut content_length = 0;
+                loop {
+                    line.clear();
+                    headers.read_line(&mut line).unwrap();
+                    if line.trim().is_empty() {
+                        break;
+                    }
+                    if let Some(length) = line.to_lowercase().strip_prefix("content-length:") {
+                        content_length = length.trim().parse().unwrap();
+                    }
+                }
+                headers.read_exact(&mut vec![0; content_length]).unwrap();
+                write!(
+                    stream,
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                )
+                .unwrap();
+            }
+        });
+        let http = Client::builder()
+            .timeout(Duration::from_secs(3))
+            .build()
+            .unwrap();
+        let config = Config {
+            server: Url::parse(&format!("http://{address}")).unwrap(),
+            token: "test-token".into(),
+            event_id: "event".into(),
+            tournament: "Cup".into(),
+            mat: 2,
+        };
+        let category = |id: &str| {
+            (
+                id.to_owned(),
+                Category {
+                    revision: 10,
+                    tournament: "Cup",
+                    category: format!("Power {id}"),
+                    completed: false,
+                    athletes: Vec::new(),
+                },
+            )
+        };
+        let mut sent = BTreeMap::new();
+        let error = publish_categories(&http, &config, ["1", "2", "3"].map(category), &mut sent)
+            .unwrap_err();
+        assert!(error.contains("Category 1: bot server returned HTTP 409"));
+        assert!(error.contains("Category 2: server holds newer revision 11 (local 10)"));
+        assert_eq!(sent, BTreeMap::from([("3".into(), 10)]));
+        let error =
+            publish_categories(&http, &config, ["2", "3"].map(category), &mut sent).unwrap_err();
+        assert_eq!(
+            error,
+            "Category 2: server holds newer revision 11 (local 10)"
+        );
+        assert_eq!(sent, BTreeMap::from([("3".into(), 10)]));
+        server.join().unwrap();
     }
 
     #[test]

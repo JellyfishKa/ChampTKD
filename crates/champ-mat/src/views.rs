@@ -1332,12 +1332,14 @@ impl<'a> Reading<'a> {
         next_selected: bool,
     ) -> (u8, TulStageView, Option<[[u16; 5]; 2]>) {
         let last = meeting.attempts.last();
-        // Some hardware sends live tul cards with a 0:00 stage indicator. Capture
-        // eligibility must not hide these readings while no cards have been saved.
-        let live_uncaptured = status.captured == 0
-            && self.shown
+        // Some boxes send live cards at 0:00. After a capture, require evidence
+        // of a fresh performance before replacing the saved cards on screen.
+        let live_uncaptured = self.shown
             && self.state.mode == setup.mode
-            && (self.state.red.points != [0; 5] || self.state.blue.points != [0; 5]);
+            && (self.state.red.points != [0; 5] || self.state.blue.points != [0; 5])
+            && meeting.winner.is_none()
+            && (status.captured == 0
+                || (self.state.timer == ClockTime::ZERO && self.zero_stage_tul_restarted()));
         let showing_next = status.can_capture || next_selected || live_uncaptured;
         let pass = if showing_next {
             status.captured.saturating_add(1)
@@ -1379,6 +1381,35 @@ impl<'a> Reading<'a> {
             },
             cells,
         )
+    }
+
+    fn zero_stage_tul_restarted(&self) -> bool {
+        use champ_bout::{OperatorAction, RecordBody};
+
+        let Some(journal) = self.journal else {
+            return false;
+        };
+        let mut saw_clear = false;
+        let mut saw_start = false;
+        for record in journal.records().iter().rev() {
+            match &record.body {
+                RecordBody::Operator(OperatorAction::TulCaptured { cards, .. }) => {
+                    let captured_at_start =
+                        cards.red == [TUL_START_TENTHS; 5] && cards.blue == [TUL_START_TENTHS; 5];
+                    return saw_clear || (saw_start && !captured_at_start);
+                }
+                RecordBody::Snapshot { state, .. } if state.mode == Mode::Tul => {
+                    if tul_stage(state.timer) == TUL_RESULT_STAGE {
+                        return false;
+                    }
+                    saw_clear |= state.red.points == [0; 5] && state.blue.points == [0; 5];
+                    saw_start |= state.red.points == [TUL_START_TENTHS; 5]
+                        && state.blue.points == [TUL_START_TENTHS; 5];
+                }
+                _ => {}
+            }
+        }
+        false
     }
 
     /// At the result, the per-judge regular sum or the cards of the deciding extra tul.
