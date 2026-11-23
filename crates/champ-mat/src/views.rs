@@ -1334,13 +1334,38 @@ impl<'a> Reading<'a> {
         let last = meeting.attempts.last();
         // Some boxes send live cards at 0:00. After a capture, require evidence
         // of a fresh performance before replacing the saved cards on screen.
-        let live_uncaptured = self.shown
-            && self.state.mode == setup.mode
-            && (self.state.red.points != [0; 5] || self.state.blue.points != [0; 5])
-            && meeting.winner.is_none()
-            && (status.captured == 0
-                || (self.state.timer == ClockTime::ZERO && self.zero_stage_tul_restarted()));
-        let showing_next = status.can_capture || next_selected || live_uncaptured;
+        let aggregate =
+            self.state.mode == setup.mode && tul_stage(self.state.timer) == TUL_RESULT_STAGE;
+        let live_state = if aggregate && status.captured == 0 {
+            // An aggregate can arrive before the secretary saves the first tul.
+            // Keep the individual cards last seen for this bout, never the aggregate.
+            self.journal.and_then(|journal| {
+                journal
+                    .records()
+                    .iter()
+                    .rev()
+                    .find_map(|record| match &record.body {
+                        champ_bout::RecordBody::Snapshot { state, .. }
+                            if state.mode == setup.mode
+                                && tul_stage(state.timer) != TUL_RESULT_STAGE =>
+                        {
+                            Some(state)
+                        }
+                        _ => None,
+                    })
+            })
+        } else {
+            Some(&self.state)
+        };
+        let live_uncaptured = live_state.filter(|state| {
+            self.shown
+                && state.mode == setup.mode
+                && (state.red.points != [0; 5] || state.blue.points != [0; 5])
+                && meeting.winner.is_none()
+                && (status.captured == 0
+                    || (state.timer == ClockTime::ZERO && self.zero_stage_tul_restarted()))
+        });
+        let showing_next = status.can_capture || next_selected || live_uncaptured.is_some();
         let pass = if showing_next {
             status.captured.saturating_add(1)
         } else {
@@ -1360,13 +1385,15 @@ impl<'a> Reading<'a> {
         } else {
             TulStage::Ready
         };
-        let cells = if status.can_capture || live_uncaptured {
+        let cells = if let Some(state) =
+            live_uncaptured.or_else(|| status.can_capture.then_some(&self.state))
+        {
             Some([
-                self.state.red.points.map(u16::from),
-                self.state.blue.points.map(u16::from),
+                state.red.points.map(u16::from),
+                state.blue.points.map(u16::from),
             ])
-        } else if showing_next {
-            // The next pattern is selected, but the device still holds the previous cards.
+        } else if showing_next || (aggregate && status.captured == 0) {
+            // No individual cards to show yet.
             Some([[u16::from(TUL_START_TENTHS); 5]; 2])
         } else {
             last.map(|last| last.result_cells(attempt > 1))
@@ -2452,6 +2479,51 @@ mod tests {
             }
         );
         assert!(journal.available_tul_capture().is_none());
+    }
+
+    #[test]
+    fn an_uncaptured_aggregate_does_not_replace_individual_cards_or_votes() {
+        let setup = tul_setup();
+        let mut journal = Journal::new();
+        journal.record_setup(UnixMillis(1), setup.clone());
+        journal.record_operator(UnixMillis(2), champ_bout::OperatorAction::TulCaptureStarted);
+        let aggregate = board(3, 1, [30; 5], [20; 5]);
+        let cards = board(0, 1, [100, 100, 38, 100, 100], [100; 5]);
+
+        let reset = board(0, 1, [0; 5], [0; 5]);
+        let cases = [
+            (None, [[100; 5]; 2]),
+            (
+                Some(cards.clone()),
+                [
+                    cards.red.points.map(u16::from),
+                    cards.blue.points.map(u16::from),
+                ],
+            ),
+            (Some(reset), [[100; 5]; 2]),
+        ];
+        for (offset, (prior, expected)) in cases.into_iter().enumerate() {
+            let at = 3 + 2 * i64::try_from(offset).unwrap();
+            if let Some(prior) = prior {
+                journal.record_snapshot(UnixMillis(at), prior);
+            }
+            journal.record_snapshot(UnixMillis(at + 1), aggregate.clone());
+            assert!(journal.available_tul_capture().is_none());
+            let meeting = journal.derived_tul().unwrap();
+            let reading = Reading::new(&setup, Some(&aggregate), Some(&journal));
+            let (_, _, cells) = reading.captured_tul_screen(
+                &setup,
+                &TulCaptureStatus {
+                    captured: 0,
+                    required: 2,
+                    can_capture: false,
+                },
+                &meeting,
+                false,
+            );
+            assert_eq!(cells, Some(expected));
+            assert!(meeting.winner.is_none());
+        }
     }
 
     #[test]

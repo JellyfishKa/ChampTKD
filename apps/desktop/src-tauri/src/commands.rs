@@ -310,22 +310,19 @@ impl AppState {
         let _ = app.emit_to(MAIN_LABEL, lan::BRACKET_STATUS_EVENT, None::<&str>);
         std::thread::spawn(move || {
             let mut status = None;
+            let mut failures = 0u8;
             loop {
                 if shared.load(Ordering::Acquire) != epoch {
                     return;
                 }
-                let next = match client.synchronize(&actions, || {
+                let result = client.synchronize(&actions, || {
                     app.state::<AppState>()
                         .refresh_received_bracket_checked(&client.path)
-                }) {
-                    Ok(_) => None,
-                    Err(error) if error == lan::BRACKET_CONFLICT => Some(lan::BRACKET_CONFLICT),
-                    Err(error) if error == lan::BRACKET_WAITING => Some(lan::BRACKET_WAITING),
-                    Err(error) => {
-                        tracing::debug!("LAN synchronization waits for the secretary: {error}");
-                        status
-                    }
-                };
+                });
+                let next = lan_sync_status(status, &mut failures, &result);
+                if next == Some(LAN_SYNC_RETRYING) && next != status {
+                    tracing::warn!(error = ?result.err(), "LAN synchronization will retry");
+                }
                 if (next.is_some() || next != status) && shared.load(Ordering::Acquire) == epoch {
                     let _ = app.emit_to(MAIN_LABEL, lan::BRACKET_STATUS_EVENT, next);
                     status = next;
@@ -908,6 +905,33 @@ fn check_secretary_replacement(path: &Path, hosting: Option<&Path>) -> Result<()
     Ok(())
 }
 
+const LAN_SYNC_RETRYING: &str = "lan.syncRetrying";
+
+fn lan_sync_status<T>(
+    previous: Option<&'static str>,
+    failures: &mut u8,
+    result: &Result<T, String>,
+) -> Option<&'static str> {
+    match result {
+        Ok(_) => {
+            *failures = 0;
+            None
+        }
+        Err(error) if error == lan::BRACKET_CONFLICT => {
+            *failures = 0;
+            Some(lan::BRACKET_CONFLICT)
+        }
+        Err(error) if error == lan::BRACKET_WAITING => {
+            *failures = 0;
+            Some(lan::BRACKET_WAITING)
+        }
+        Err(_) => {
+            *failures = failures.saturating_add(1);
+            previous.or_else(|| (*failures >= 2).then_some(LAN_SYNC_RETRYING))
+        }
+    }
+}
+
 fn current_lan_client(state: &AppState) -> Option<lan::Client> {
     let path = state.current().last_tournament?;
     lock(&state.lan_client)
@@ -1360,12 +1384,18 @@ pub fn secretary_call_sheet(
         .map_err(|error| error.to_string())
 }
 
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SecretaryBackupReport {
+    missing_journals: usize,
+}
+
 #[tauri::command(async)]
 pub fn secretary_export_tournament(
     app: AppHandle,
     state: tauri::State<AppState>,
     confirmed: bool,
-) -> Result<bool, String> {
+) -> Result<Option<SecretaryBackupReport>, String> {
     if !confirmed {
         return Err("secretary.errors.confirmDocuments".into());
     }
@@ -1374,7 +1404,7 @@ pub fn secretary_export_tournament(
         .set_file_name("tournament-copy.champ")
         .save_file()
     else {
-        return Ok(false);
+        return Ok(None);
     };
     let target = if target.extension().is_none() {
         target.with_extension("champ")
@@ -1391,14 +1421,13 @@ pub fn secretary_export_tournament(
         {
             return Err("secretary.errors.activeBoutExport".into());
         }
-        copy_tournament_with_journals(source, &target)?;
-        Ok(true)
+        copy_tournament_with_journals(source, &target).map(Some)
     })
 }
 
-/// Publish the database only after its journals are complete. Existing targets are never
-/// overwritten; cleanup is limited to the journal directory this call created exclusively.
-fn copy_tournament_with_journals(source: &Path, target: &Path) -> Result<(), String> {
+/// Publish the database only after its available journals have been copied. Existing targets are
+/// never overwritten; cleanup is limited to the journal directory this call created exclusively.
+fn copy_tournament_with_journals(source: &Path, target: &Path) -> Result<SecretaryBackupReport, String> {
     let journals = mat::journals_dir(source);
     let destination = mat::journals_dir(target);
     if target.try_exists().map_err(|e| e.to_string())?
@@ -1413,13 +1442,29 @@ fn copy_tournament_with_journals(source: &Path, target: &Path) -> Result<(), Str
         Err(error) => return Err(error.to_string()),
     };
     if has_journals {
+        let source_dir = journals.canonicalize().map_err(|error| error.to_string())?;
+        let target_dir = target
+            .parent()
+            .ok_or("secretary.errors.failed")?
+            .canonicalize()
+            .map_err(|error| error.to_string())?;
+        if target_dir.starts_with(source_dir) {
+            return Err("secretary.errors.backupInsideJournals".into());
+        }
+    }
+    let snapshot = tournament_snapshot(source, target)?;
+    if has_journals {
         std::fs::create_dir(&destination).map_err(|e| e.to_string())?;
     }
     let result = (|| {
         if has_journals {
             copy_journal_contents(&journals, &destination).map_err(|e| e.to_string())?;
         }
-        copy_tournament(source, target)
+        let missing_journals = missing_backup_journals(snapshot.path(), &destination)?;
+        snapshot
+            .persist_noclobber(target)
+            .map_err(|error| error.to_string())?;
+        Ok(SecretaryBackupReport { missing_journals })
     })();
     if result.is_err() && has_journals {
         let _ = std::fs::remove_dir_all(&destination);
@@ -1427,7 +1472,49 @@ fn copy_tournament_with_journals(source: &Path, target: &Path) -> Result<(), Str
     result
 }
 
+/// Count exact file references in the database being published. A repeated reference can
+/// belong to multiple result rows, and a filename alone can recur in different divisions.
+fn missing_backup_journals(snapshot: &Path, journals: &Path) -> Result<usize, String> {
+    let db =
+        rusqlite::Connection::open_with_flags(snapshot, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .map_err(|error| error.to_string())?;
+    let mut query = db
+        .prepare("SELECT DISTINCT division_id, journal FROM mat_outbox WHERE journal <> ''")
+        .map_err(|error| error.to_string())?;
+    let files = query
+        .query_map([], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?)))
+        .map_err(|error| error.to_string())?;
+    let mut missing = 0;
+    for file in files {
+        let (division, name) = file.map_err(|error| error.to_string())?;
+        // Journal references are filenames, never relative paths or Windows stream names.
+        if name.ends_with('.')
+            || !name
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || b"-_.".contains(&byte))
+        {
+            missing += 1;
+            continue;
+        }
+        let path = journals.join(division.to_string()).join(name);
+        match std::fs::symlink_metadata(path) {
+            Ok(metadata) if metadata.is_file() => {}
+            Ok(_) => missing += 1,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => missing += 1,
+            Err(error) => return Err(error.to_string()),
+        }
+    }
+    Ok(missing)
+}
+
 pub(crate) fn copy_tournament(source: &Path, target: &Path) -> Result<(), String> {
+    tournament_snapshot(source, target)?
+        .persist_noclobber(target)
+        .map_err(|error| error.to_string())?;
+    Ok(())
+}
+
+fn tournament_snapshot(source: &Path, target: &Path) -> Result<tempfile::NamedTempFile, String> {
     let connection =
         rusqlite::Connection::open_with_flags(source, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
             .map_err(|error| error.to_string())?;
@@ -1440,10 +1527,7 @@ pub(crate) fn copy_tournament(source: &Path, target: &Path) -> Result<(), String
     connection
         .execute("VACUUM INTO ?1", [temporary_name])
         .map_err(|error| error.to_string())?;
-    temporary
-        .persist_noclobber(target)
-        .map_err(|error| error.to_string())?;
-    Ok(())
+    Ok(temporary)
 }
 
 fn copy_journals(source: &Path, target: &Path) -> Result<(), String> {
@@ -1732,6 +1816,22 @@ pub fn test_sound(state: tauri::State<AppState>, cue: SoundCue) {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn lan_status_announces_repeated_failures_and_clears_after_sync() {
+        let failed = Err::<(), _>("timed out".to_owned());
+        let mut failures = 0;
+        let first = lan_sync_status(None, &mut failures, &failed);
+        assert_eq!(first, None);
+        let retry = lan_sync_status(first, &mut failures, &failed);
+        assert_eq!(retry, Some(LAN_SYNC_RETRYING));
+        assert_eq!(lan_sync_status(retry, &mut failures, &Ok(())), None);
+        assert_eq!(lan_sync_status(None, &mut failures, &failed), None);
+        assert_eq!(
+            lan_sync_status(Some(lan::BRACKET_CONFLICT), &mut failures, &failed),
+            Some(lan::BRACKET_CONFLICT)
+        );
+    }
+
+    #[test]
     fn copy_based_roster_edits_refuse_running_or_paired_lan_tournaments() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("tournament.champ");
@@ -1758,12 +1858,21 @@ mod tests {
         let source = dir.path().join("source.champ");
         let target = dir.path().join("backup.champ");
         let connection = rusqlite::Connection::open(&source).unwrap();
-        connection.execute_batch("PRAGMA journal_mode=WAL; CREATE TABLE marker (value TEXT); INSERT INTO marker VALUES ('confirmed result');").unwrap();
+        connection
+            .execute_batch(
+                "PRAGMA journal_mode=WAL;
+                 CREATE TABLE marker (value TEXT);
+                 INSERT INTO marker VALUES ('confirmed result');
+                 CREATE TABLE mat_outbox (division_id INTEGER, journal TEXT);
+                 INSERT INTO mat_outbox VALUES (17,'bout.jsonl');",
+            )
+            .unwrap();
         let journal = mat::journals_dir(&source).join("17");
         std::fs::create_dir_all(&journal).unwrap();
         std::fs::write(journal.join("bout.jsonl"), "recorded bout\n").unwrap();
 
-        copy_tournament_with_journals(&source, &target).unwrap();
+        let report = copy_tournament_with_journals(&source, &target).unwrap();
+        assert_eq!(report.missing_journals, 0);
         let copy = rusqlite::Connection::open(&target).unwrap();
         let value: String = copy
             .query_row("SELECT value FROM marker", [], |row| row.get(0))
@@ -1778,6 +1887,60 @@ mod tests {
             std::fs::read_to_string(journal.join("bout.jsonl")).unwrap(),
             "recorded bout\n"
         );
+    }
+
+    #[test]
+    fn backup_counts_distinct_missing_references_without_discarding_results() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("source.champ");
+        let target = dir.path().join("backup.champ");
+        let connection = rusqlite::Connection::open(&source).unwrap();
+        connection
+            .execute_batch(
+                "CREATE TABLE mat_outbox (division_id INTEGER, journal TEXT);
+                 INSERT INTO mat_outbox VALUES
+                     (17,'bout-00001-123.jnl'), (17,'bout-00001-123.jnl'),
+                     (18,'bout-00001-123.jnl'), (18,'bout-00001-123.jnl'),
+                     (17,''), (17,'../bout-00002-123.jnl');",
+            )
+            .unwrap();
+        let journals = mat::journals_dir(&source);
+        std::fs::create_dir_all(journals.join("17")).unwrap();
+        std::fs::write(journals.join("17/bout-00001-123.jnl"), b"local journal").unwrap();
+        std::fs::write(journals.join("bout-00002-123.jnl"), b"not a valid reference").unwrap();
+
+        let report = copy_tournament_with_journals(&source, &target).unwrap();
+        assert_eq!(report.missing_journals, 2);
+        let copy = rusqlite::Connection::open(&target).unwrap();
+        assert_eq!(
+            copy.query_row("SELECT COUNT(*) FROM mat_outbox", [], |row| row.get::<_, i64>(0))
+                .unwrap(),
+            6
+        );
+        assert_eq!(
+            std::fs::read(mat::journals_dir(&target).join("17/bout-00001-123.jnl")).unwrap(),
+            b"local journal"
+        );
+    }
+
+    #[test]
+    fn backup_refuses_a_destination_inside_the_source_journals() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("source.champ");
+        let journals = mat::journals_dir(&source);
+        let nested = journals.join("17");
+        std::fs::create_dir_all(&nested).unwrap();
+        let target = nested.join("backup.champ");
+        let original = nested.join("bout-00001-123.jnl");
+        std::fs::write(&original, b"journal").unwrap();
+
+        assert_eq!(
+            copy_tournament_with_journals(&source, &target).unwrap_err(),
+            "secretary.errors.backupInsideJournals"
+        );
+        assert!(!target.exists());
+        assert!(!mat::journals_dir(&target).exists());
+        assert_eq!(std::fs::read(original).unwrap(), b"journal");
     }
 
     #[test]

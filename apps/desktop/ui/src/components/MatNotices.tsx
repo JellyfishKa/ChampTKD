@@ -56,7 +56,10 @@ export default function MatNotices({ panicked, unavailable, lanBracket, onDismis
           {t(unavailableKey)}
         </p>
       )}
-      {lanBracket && <p role="alert" className="mat-notice">{t(lanBracket)}</p>}
+      <div aria-live="polite" aria-atomic="true" className="mat-sync-status">
+        {lanBracket === "lan.syncRetrying" && <p className="mat-notice">{t(lanBracket)}</p>}
+      </div>
+      {lanBracket && lanBracket !== "lan.syncRetrying" && <p role="alert" className="mat-notice">{t(lanBracket)}</p>}
       {panicked && (
         <p role="alert" className="mat-notice">
           {t("mat.panic")}{" "}

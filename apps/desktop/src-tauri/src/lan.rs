@@ -19,7 +19,7 @@ use champ_core::{
     Attempt, BoutKey, Bracket, BracketError, Division, DivisionEntryId, DivisionId, ReroundBasis,
     Side, StrikeResult, TeamBout, TeamExtraBout, TulPass, WinMethod,
 };
-use champ_store::{OutboxItem, Store};
+use champ_store::{AssignmentMetadata, OutboxItem, Store};
 use serde::{Deserialize, Serialize};
 
 const PORT: u16 = 47831;
@@ -62,6 +62,7 @@ pub(crate) struct Client {
     code: String,
     token: Arc<Mutex<String>>,
     sent: Arc<Mutex<BTreeSet<String>>>,
+    assignment_view_pending: Arc<AtomicBool>,
 }
 
 /// What a mat keeps to find its secretary again: written beside its own tournament file.
@@ -129,6 +130,8 @@ enum Request {
         token: String,
         mat: u16,
         known: Vec<i64>,
+        #[serde(default)]
+        metadata: bool,
     },
     AssignmentReleased {
         token: String,
@@ -180,6 +183,8 @@ struct AssignmentSnapshot {
     entries: Vec<champ_core::AthleteEntry>,
     teams: Vec<champ_core::Team>,
     receipts: Vec<WireRow>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    metadata: Vec<AssignmentMetadata>,
 }
 
 const ASSIGNMENT_WAITING: &str = "Перенос ожидает освобождения категории старым доянгом. Завершите бой и синхронизацию; затем повторите перенос. Для отмены верните прежнее назначение.";
@@ -603,7 +608,12 @@ fn handle(
     }
     let request = read_packet(stream, MAX_REQUEST).map_err(message)?;
     match serde_json::from_slice(&request).map_err(message)? {
-        Request::AssignmentRefresh { token, mat, known } => {
+        Request::AssignmentRefresh {
+            token,
+            mat,
+            known,
+            metadata,
+        } => {
             if pairing.mats.get(&mat) != Some(&token) {
                 return Err("Mat pairing is no longer valid".into());
             }
@@ -623,12 +633,17 @@ fn handle(
             let store = Store::open(path).map_err(message)?;
             let mut assigned = Vec::new();
             let mut current = Vec::new();
-            for id in store.list_divisions_on_mat(mat).map_err(message)? {
+            let mut plan = Vec::new();
+            for item in store.assignment_metadata(mat).map_err(message)? {
+                let id = item.id;
                 if release.iter().any(|(released, _)| *released == id.0) {
                     continue;
                 }
                 current.push(id.0);
                 if known.contains(&id.0) {
+                    if metadata {
+                        plan.push(item);
+                    }
                     continue;
                 }
                 let (division, bracket, scored) = store.load_division(id).map_err(message)?;
@@ -639,55 +654,68 @@ fn handle(
                     store.bracket_revision(id).map_err(message)?,
                 ));
             }
-            let mut snapshot = store.load_results_snapshot().map_err(message)?;
-            let incoming_ids: BTreeSet<_> = assigned.iter().map(|(d, _, _, _)| d.id).collect();
-            let receipts = store
-                .load_outbox()
-                .map_err(message)?
-                .into_iter()
-                .filter(|r| incoming_ids.contains(&r.division))
-                .map(WireRow::from)
-                .collect();
-            let mut athletes = BTreeSet::new();
-            let mut team_ids = BTreeSet::new();
-            for (division, _, _, _) in &assigned {
-                for entry in &division.entrants {
-                    match entry.participant {
-                        champ_core::Participant::Athlete(id) => {
-                            athletes.insert(id);
-                        }
-                        champ_core::Participant::Team(id) => {
-                            team_ids.insert(id);
+            // Polling a settled queue needs category metadata only. Load the roster and
+            // historical receipts when a category is actually coming from another mat.
+            let (delegations, entries, teams, receipts) = if assigned.is_empty() {
+                (Vec::new(), Vec::new(), Vec::new(), Vec::new())
+            } else {
+                let mut snapshot = store.load_results_snapshot().map_err(message)?;
+                let incoming_ids: BTreeSet<_> = assigned.iter().map(|(d, _, _, _)| d.id).collect();
+                let receipts = store
+                    .load_outbox()
+                    .map_err(message)?
+                    .into_iter()
+                    .filter(|r| incoming_ids.contains(&r.division))
+                    .map(WireRow::from)
+                    .collect();
+                let mut athletes = BTreeSet::new();
+                let mut team_ids = BTreeSet::new();
+                for (division, _, _, _) in &assigned {
+                    for entry in &division.entrants {
+                        match entry.participant {
+                            champ_core::Participant::Athlete(id) => {
+                                athletes.insert(id);
+                            }
+                            champ_core::Participant::Team(id) => {
+                                team_ids.insert(id);
+                            }
                         }
                     }
                 }
-            }
-            snapshot.teams.retain(|team| team_ids.contains(&team.id));
-            for team in &snapshot.teams {
-                athletes.extend(team.members.iter().map(|m| m.entry_id));
-            }
-            snapshot
-                .entries
-                .retain(|entry| athletes.contains(&entry.id));
-            for entry in &mut snapshot.entries {
-                entry.document = None;
-                entry.source_file = None;
-            }
-            let delegations: BTreeSet<_> = snapshot
-                .entries
-                .iter()
-                .map(|e| e.delegation_id)
-                .chain(snapshot.teams.iter().map(|t| t.delegation_id))
-                .collect();
-            snapshot.delegations.retain(|d| delegations.contains(&d.id));
+                snapshot.teams.retain(|team| team_ids.contains(&team.id));
+                for team in &snapshot.teams {
+                    athletes.extend(team.members.iter().map(|m| m.entry_id));
+                }
+                snapshot
+                    .entries
+                    .retain(|entry| athletes.contains(&entry.id));
+                for entry in &mut snapshot.entries {
+                    entry.document = None;
+                    entry.source_file = None;
+                }
+                let delegations: BTreeSet<_> = snapshot
+                    .entries
+                    .iter()
+                    .map(|e| e.delegation_id)
+                    .chain(snapshot.teams.iter().map(|t| t.delegation_id))
+                    .collect();
+                snapshot.delegations.retain(|d| delegations.contains(&d.id));
+                (
+                    snapshot.delegations,
+                    snapshot.entries,
+                    snapshot.teams,
+                    receipts,
+                )
+            };
             let bytes = serde_json::to_vec(&AssignmentSnapshot {
                 current,
                 assigned,
                 release,
-                delegations: snapshot.delegations,
-                entries: snapshot.entries,
-                teams: snapshot.teams,
+                delegations,
+                entries,
+                teams,
                 receipts,
+                metadata: plan,
             })
             .map_err(message)?;
             if bytes.len() > MAX_PACKET {
@@ -866,6 +894,7 @@ pub(crate) fn join(address: &str, code: &str, mat: u16, path: PathBuf) -> Result
         code,
         token: Arc::new(Mutex::new(token)),
         sent: Arc::new(Mutex::new(BTreeSet::new())),
+        assignment_view_pending: Arc::new(AtomicBool::new(false)),
     })
 }
 
@@ -882,6 +911,7 @@ impl Client {
             code: pairing.code,
             token: Arc::new(Mutex::new(String::new())),
             sent: Arc::new(Mutex::new(BTreeSet::new())),
+            assignment_view_pending: Arc::new(AtomicBool::new(false)),
         })
     }
 
@@ -1019,43 +1049,76 @@ impl Client {
             self.resume()?;
         }
         let mut local = Store::open(&self.path).map_err(message)?;
-        let assigned = local.list_divisions_on_mat(self.mat).map_err(message)?;
-        let token = self
-            .token
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone();
-        let bytes = match request(
-            self.server,
-            &Request::AssignmentRefresh {
-                token: token.clone(),
-                mat: self.mat,
-                known: assigned.iter().map(|id| id.0).collect(),
-            },
-        ) {
+        let local_metadata: BTreeMap<_, _> = local
+            .assignment_metadata(self.mat)
+            .map_err(message)?
+            .into_iter()
+            .map(|item| (item.id, item))
+            .collect();
+        let receive = || {
+            let token = self
+                .token
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clone();
+            request(
+                self.server,
+                &Request::AssignmentRefresh {
+                    token,
+                    mat: self.mat,
+                    known: local_metadata.keys().map(|id| id.0).collect(),
+                    metadata: true,
+                },
+            )
+        };
+        let response = match receive() {
+            Err(error) if error == "Mat pairing is no longer valid" => {
+                self.resume()?;
+                receive()
+            }
+            other => other,
+        };
+        let bytes = match response {
             Ok((_, bytes)) => bytes,
             Err(error)
                 if error.contains("unknown variant") && error.contains("assignment_refresh") =>
             {
-                return Ok(false)
+                return Ok(false);
             }
             Err(error) => return Err(error),
         };
         let snapshot: AssignmentSnapshot = serde_json::from_slice(&bytes).map_err(message)?;
         let _actions = actions.try_lock().map_err(|_| BRACKET_WAITING.to_owned())?;
         let desired: BTreeSet<_> = snapshot.current.iter().map(|id| DivisionId(*id)).collect();
-        let removed: Vec<_> = assigned
-            .iter()
+        let removed: Vec<_> = local_metadata
+            .keys()
             .filter(|id| !desired.contains(id))
             .copied()
             .collect();
         let incoming: Vec<_> = snapshot
             .assigned
             .into_iter()
-            .filter(|(d, _, _, _)| !assigned.contains(&d.id))
+            .filter(|(d, _, _, _)| !local_metadata.contains_key(&d.id))
             .collect();
-        let changed = !removed.is_empty() || !incoming.is_empty();
-        if changed {
+        let membership_changed = !removed.is_empty() || !incoming.is_empty();
+        let metadata = snapshot
+            .metadata
+            .into_iter()
+            .filter(|item| {
+                desired.contains(&item.id)
+                    && local_metadata.get(&item.id).is_some_and(|old| old != item)
+            })
+            .collect::<Vec<_>>();
+        let changed = membership_changed || !metadata.is_empty();
+        if changed
+            && local
+                .load_mat_state()
+                .map_err(message)?
+                .is_some_and(|state| state.on_board)
+        {
+            return Err(BRACKET_WAITING.into());
+        }
+        if membership_changed {
             let c = rusqlite::Connection::open(&self.path).map_err(message)?;
             c.execute_batch("CREATE TABLE IF NOT EXISTS lan_result_receipt(id TEXT PRIMARY KEY)")
                 .map_err(message)?;
@@ -1094,16 +1157,24 @@ impl Client {
             {
                 return Err(BRACKET_CONFLICT.into());
             }
+        }
+        if changed {
             local
                 .receive_assignments(
                     self.mat,
                     &removed,
                     &incoming,
+                    &metadata,
                     (&snapshot.delegations, &snapshot.entries, &snapshot.teams),
                 )
                 .map_err(message)?;
+            self.assignment_view_pending.store(true, Ordering::Release);
+        }
+        let view_pending = self.assignment_view_pending.load(Ordering::Acquire);
+        if view_pending {
             if let Some(refresh) = refresh_view.take() {
                 refresh()?;
+                self.assignment_view_pending.store(false, Ordering::Release);
             }
         }
         // The queue removal is durable before acknowledgement. A lost ACK is retried.
@@ -1114,13 +1185,17 @@ impl Client {
             request(
                 self.server,
                 &Request::AssignmentReleased {
-                    token,
+                    token: self
+                        .token
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .clone(),
                     mat: self.mat,
                     divisions: snapshot.release,
                 },
             )?;
         }
-        Ok(changed)
+        Ok(changed || view_pending || refresh_view.is_none())
     }
 
     fn refresh(
@@ -1174,7 +1249,7 @@ impl Client {
             Err(error)
                 if error.contains("unknown variant") && error.contains("bracket_refresh") =>
             {
-                return Ok(())
+                return Ok(());
             }
             other => other?,
         };
@@ -1827,6 +1902,139 @@ pub(super) mod tests {
         c.execute("UPDATE division SET mat_id=?1 WHERE id=?2", (mat, id.0))
             .map_err(message)?;
         Ok(())
+    }
+
+    #[test]
+    fn older_mat_can_poll_assignments_without_receiving_plan_metadata() {
+        let (_dir, _head, _host, client, id, _bout) = swap_fixture();
+        let token = client.token.lock().unwrap().clone();
+        let legacy = json!({"kind":"assignment_refresh", "token":token, "mat":2, "known":[id.0]});
+        let mut stream = TcpStream::connect_timeout(&client.server, TIMEOUT).unwrap();
+        configure(&stream).unwrap();
+        stream.write_all(MAGIC).unwrap();
+        write_packet(&mut stream, &serde_json::to_vec(&legacy).unwrap()).unwrap();
+        let mut ok = [0];
+        stream.read_exact(&mut ok).unwrap();
+        assert_eq!(ok, [1]);
+        let payload: serde_json::Value =
+            serde_json::from_slice(&read_packet(&mut stream, MAX_PACKET).unwrap()).unwrap();
+        assert_eq!(payload["current"], json!([id.0]));
+        assert_eq!(payload["assigned"], json!([]));
+        assert!(payload.get("metadata").is_none());
+    }
+
+    #[test]
+    fn connected_mat_refreshes_codes_and_order_without_rewriting_active_bout_or_history() {
+        let dir = tempfile::tempdir().unwrap();
+        let head = dir.path().join("secretary.champ");
+        let mut input: crate::secretary::SecretaryInput = serde_json::from_value(json!({
+            "name": "Renumbering rehearsal",
+            "signups": "Red One\tRed Club\t2010\tМ\t60\nBlue One\tBlue Club\t2010\tМ\t60\nRed Two\tRed Club\t2010\tЖ\t60\nBlue Two\tBlue Club\t2010\tЖ\t60"
+        })).unwrap();
+        let preview = crate::secretary::preview(input.clone()).unwrap();
+        assert_eq!(preview.divisions.len(), 2);
+        for (index, division) in preview.divisions.iter().enumerate() {
+            input.mat_by_division.insert(division.id.clone(), 2);
+            input
+                .category_codes
+                .insert(division.id.clone(), format!("1020{}", index + 1));
+        }
+        crate::secretary::prepare(&head, input).unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let host = Host::serve(head.clone(), listener, "127.0.0.1".parse().unwrap()).unwrap();
+        let client = join(
+            &host.info.address,
+            &host.info.code,
+            2,
+            dir.path().join("mat.champ"),
+        )
+        .unwrap();
+        let mut local = Store::open(&client.path).unwrap();
+        let original = local.assignment_metadata(2).unwrap();
+        let [first, second] = original.as_slice() else {
+            panic!("two connected categories")
+        };
+        let (_, bracket, _) = local.load_division(first.id).unwrap();
+        let bout = bracket.unwrap().pending_bouts()[0];
+        local
+            .save_mat_state(Some(&champ_store::MatState {
+                division: first.id,
+                bout,
+                journal_path: "training.jnl".into(),
+                on_board: true,
+            }))
+            .unwrap();
+        let category_key = |id| crate::secretary_groups::key(&local.load_division(id).unwrap().0);
+        let first_key = category_key(first.id);
+        let second_key = category_key(second.id);
+        let plan = serde_json::from_value(json!({
+            "matByDivision": { (first_key.clone()): 2, (second_key.clone()): 2 },
+            "categoryCodes": { (first_key.clone()): second.code, (second_key.clone()): first.code },
+            "orderByDivision": { (first_key): 2, (second_key): 1 }
+        }))
+        .unwrap();
+        crate::secretary::save_plan(&head, plan).unwrap();
+        let actions = Mutex::new(());
+        assert_eq!(
+            client
+                .synchronize(&actions, || panic!("active bout must not refresh"))
+                .unwrap_err(),
+            BRACKET_WAITING
+        );
+        assert_eq!(local.assignment_metadata(2).unwrap(), original);
+        assert!(local.load_mat_state().unwrap().unwrap().on_board);
+        local.save_mat_state(None).unwrap();
+        finish_fixture_bout(&client, first.id, bout);
+        let (_, previous_result, _) = local.load_division(first.id).unwrap();
+
+        // A manual view refresh failure must be retried even after the SQL update was saved.
+        assert_eq!(
+            client
+                .synchronize(&actions, || Err("view unavailable".into()))
+                .unwrap_err(),
+            "view unavailable"
+        );
+        let updated = local.assignment_metadata(2).unwrap();
+        assert_eq!(
+            updated,
+            Store::open(&head).unwrap().assignment_metadata(2).unwrap()
+        );
+        assert_eq!(updated[0].id, second.id);
+        assert_eq!(updated[0].code, first.code);
+        assert_eq!(local.load_division(first.id).unwrap().1, previous_result);
+        assert_eq!(Store::open(&head).unwrap().load_outbox().unwrap().len(), 1);
+        let refreshed = std::cell::Cell::new(false);
+        assert_eq!(
+            client
+                .synchronize(&actions, || {
+                    refreshed.set(true);
+                    Ok(())
+                })
+                .unwrap(),
+            0
+        );
+        assert!(refreshed.get());
+        assert_eq!(
+            client
+                .synchronize(&actions, || panic!("unchanged plan must not refresh"))
+                .unwrap(),
+            0
+        );
+        // A peer token may be replaced even while the local outbox is empty.
+        let expired_token = client.token.lock().unwrap().clone();
+        let replacement = Client::restored(client.path.clone()).unwrap();
+        replacement.resume().unwrap();
+        assert_ne!(
+            *client.token.lock().unwrap(),
+            *replacement.token.lock().unwrap()
+        );
+        assert_eq!(
+            client
+                .synchronize(&actions, || panic!("unchanged plan must not refresh"))
+                .unwrap(),
+            0
+        );
+        assert_ne!(*client.token.lock().unwrap(), expired_token);
     }
 
     #[test]

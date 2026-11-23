@@ -149,8 +149,9 @@
     "version": "Version {{version}}"
   },
   "lan": {
+    "syncRetrying": "Sync with the secretary is delayed. Results remain on this mat and will be retried.",
     "bracketConflict": "This result belongs to an older bracket and is still saved on this mat. Contact the secretary before continuing.",
-    "bracketWaiting": "The secretary changed the bracket. The mat will load it when the board is free.",
+    "bracketWaiting": "The secretary changed the bracket or category plan. The mat will load it when the board is free.",
     "matRole": "Mat on the local network",
     "joinHint": "Enter the connection details shown by the secretary.",
     "address": "Secretary address",
@@ -377,6 +378,7 @@
     "newDraftHint": "Start an empty tournament? Unsaved entries and settings in this draft will be lost.",
     "open": "Open tournament",
     "backup": "Backup",
+    "backupMissingJournals": "Backup saved with {{missing}} bout journals missing. Collect the .journals folders from the mat laptops and keep them in separate folders beside the backup.",
     "backupSaved": "Backup saved: tournament database and available bout journals. Keep the .champ file and its adjacent .journals folder together.",
     "date": "Tournament date",
     "practice": "Training handsets",
@@ -584,6 +586,7 @@
       "workbookFlag": "Check the participation marks in row {{line}}.",
       "workbookExtension": "Choose an .xlsx filename.",
       "confirmDocuments": "Confirm the export of a file with personal data.",
+      "backupInsideJournals": "Save the backup outside the source tournament’s journals folder.",
       "activeBoutExport": "Finish the bout or take it off the board before exporting the database copy.",
       "legacyFormat": "This tournament uses an older format. Open it at the mat or prepare it again in the tournament desk.",
       "invalidTeam": "Check the team members, their club and the selected discipline.",

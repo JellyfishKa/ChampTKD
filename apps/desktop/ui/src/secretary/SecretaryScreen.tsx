@@ -61,7 +61,7 @@ const errorKinds = new Set([
   "invalidLdj", "rowQual", "rowDiscipline", "duplicateAthlete",
   "legacyFormat", "workbookExtension",
   "invalidTeam", "unassigned", "noChanges", "groupEdit", "groupEligibility", "boutOnBoard", "rowScheme",
-  "activeBoutExport", "confirmDocuments", "conflictingAthlete",
+  "activeBoutExport", "backupInsideJournals", "confirmDocuments", "conflictingAthlete",
   "invalidCategoryCode", "duplicateCategoryCode", "sharedBracket", "sharedRoster", "undoSwapUnavailable", "invalidBoutFormat",
 ]);
 const tabs = ["entries", "groups", "plan", "mandate", "results", "statistics"] as const;
@@ -830,9 +830,13 @@ export default function SecretaryScreen({ onOpened, matOpen = false }: { onOpene
           void run(async () => {
             if (target === "generalProtocol" || target === "finalProtocol") {
               if (await exportSecretaryProtocol(target === "finalProtocol", true)) setNotice(t("secretary.publish.protocolSaved"));
-            } else {
-              const exported = target === "tournament" ? await exportSecretaryTournament(true) : await exportSecretaryWorkbook(target, true);
-              if (exported) setNotice(t(target === "tournament" ? "secretary.backupSaved" : "secretary.workbooks.saved"));
+            } else if (target === "tournament") {
+              const report = await exportSecretaryTournament(true);
+              if (report) setNotice(report.missingJournals === 0
+                ? t("secretary.backupSaved")
+                : t("secretary.backupMissingJournals", { missing: report.missingJournals }));
+            } else if (await exportSecretaryWorkbook(target, true)) {
+              setNotice(t("secretary.workbooks.saved"));
             }
           });
         } },

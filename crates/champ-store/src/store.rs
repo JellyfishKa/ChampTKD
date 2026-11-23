@@ -30,6 +30,14 @@ pub struct ResultsSnapshot {
 
 pub type AssignmentDivision = (Division, Option<Bracket>, Option<ScoredList>, (i64, String));
 
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct AssignmentMetadata {
+    pub id: DivisionId,
+    pub code: Option<String>,
+    pub seq: u32,
+}
+
+
 pub struct ResultsDivision {
     pub division: Division,
     pub mat: Option<u16>,
@@ -439,12 +447,30 @@ impl Store {
         self.read(mapping::read_division_ids)
     }
 
-    /// A released remote assignment changes the queue, never deletes local history/outbox.
+    pub fn assignment_metadata(&self, mat: u16) -> Result<Vec<AssignmentMetadata>, StoreError> {
+        self.read(|c| {
+            let mut statement = c.prepare(
+                "SELECT id, code, seq FROM division WHERE mat_id = ?1 ORDER BY seq, id",
+            )?;
+            let rows = statement.query_map([mat], |row| {
+                Ok(AssignmentMetadata {
+                    id: DivisionId(row.get(0)?),
+                    code: row.get(1)?,
+                    seq: row.get(2)?,
+                })
+            })?;
+            Ok(rows.collect::<Result<Vec<_>, _>>()?)
+        })
+    }
+
+    /// A released remote assignment changes the queue and retains the history and outbox.
+    /// Plan metadata updates only the code and position of categories already on this mat.
     pub fn receive_assignments(
         &mut self,
         mat: u16,
         removed: &[DivisionId],
         incoming: &[AssignmentDivision],
+        metadata: &[AssignmentMetadata],
         roster: (&[Delegation], &[AthleteEntry], &[Team]),
     ) -> Result<(), StoreError> {
         self.write(|c| {
@@ -477,6 +503,21 @@ impl Store {
                 mapping::write_entries(c,&entries)?;
                 mapping::write_teams(c,&teams)?;
             }
+            // Public codes are unique. Clear both sides of a renumbering before writing
+            // their new values, inside the same transaction as the assignment changes.
+            for item in metadata {
+                let updated = c.execute(
+                    "UPDATE division SET code = NULL WHERE id = ?1 AND mat_id = ?2",
+                    (item.id.0, mat),
+                )?;
+                if updated != 1 {
+                    return Err(StoreError::Corrupt("plan update for an unowned category".into()));
+                }
+            }
+            for (division, _, _, _) in incoming {
+                // The local copy may already have the previous version of this category.
+                c.execute("UPDATE division SET code = NULL WHERE id = ?1", [division.id.0])?;
+            }
             for id in removed {
                 c.execute("UPDATE division SET mat_id=NULL WHERE id=?1 AND mat_id=?2", (id.0, mat))?;
                 c.execute("DELETE FROM mat_state WHERE division_id=?1 AND on_board=0", [id.0])?;
@@ -492,6 +533,12 @@ impl Store {
                 }
                 c.execute("INSERT OR IGNORE INTO mat(id,name,seq) VALUES(?1,?2,?1)", (mat, format!("Ковёр {mat}")))?;
                 c.execute("UPDATE division SET mat_id=?1 WHERE id=?2", (mat, division.id.0))?;
+            }
+            for item in metadata {
+                c.execute(
+                    "UPDATE division SET code = ?1, seq = ?2 WHERE id = ?3 AND mat_id = ?4",
+                    (&item.code, item.seq, item.id.0, mat),
+                )?;
             }
             Ok(())
         })

@@ -65,6 +65,9 @@
   gap: 6px;
 }
 
+.mat-sync-status:empty { position: absolute; }
+.op-notices:not(:has(.mat-notice)) { position: absolute; }
+
 .op-notices:empty,
 .op-footer:empty {
   display: none;

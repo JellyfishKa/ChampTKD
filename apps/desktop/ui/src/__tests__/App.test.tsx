@@ -183,6 +183,10 @@ test("the mat's notices, the language and the version are on the operator's scre
   const alert = screen.getByText(/В работе ковра был сбой/);
   onScreen(alert);
   expect(alert.closest(".op-notices")).not.toBeNull();
+  act(() => bracketNotice!("lan.syncRetrying"));
+  onScreen(screen.getByText(/Синхронизация с секретариатом задерживается/));
+  act(() => bracketNotice!(null));
+  expect(screen.queryByText(/Синхронизация с секретариатом задерживается/)).not.toBeInTheDocument();
   act(() => bracketNotice!("lan.bracketConflict"));
   onScreen(screen.getByText(/результат записан по старой сетке/));
   act(() => bracketNotice!(null));

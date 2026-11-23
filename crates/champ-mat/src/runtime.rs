@@ -949,6 +949,79 @@ mod tests {
     }
 
     #[test]
+    fn zero_clock_tul_moves_judges_on_the_published_board_before_and_after_capture() {
+        let mat = started(Fake::default(), |mut open| {
+            Box::new(move || Ok(open()?.with_explicit_hardware_tul()))
+        });
+        wait_until("the mat opens", || mat.handle.operator_view().is_some());
+        let mut store = Store::open(&mat.dir.path().join("training.db")).unwrap();
+        let (mut division, bracket, _) = store
+            .list_divisions()
+            .unwrap()
+            .into_iter()
+            .map(|id| store.load_division(id).unwrap())
+            .find(|(division, _, _)| division.discipline == champ_core::Discipline::Tul)
+            .unwrap();
+        division.tuls_per_meeting = champ_core::TulsPerMeeting::Two;
+        store
+            .save_division(&division, bracket.as_ref(), None)
+            .unwrap();
+        mat.handle.command(MatCommand::Refresh).unwrap();
+        mat.handle
+            .command(MatCommand::SelectDivision {
+                division: division.id,
+                confirmed: false,
+            })
+            .unwrap();
+        mat.handle.command(MatCommand::ShowOnBoard).unwrap();
+
+        let publish = |stage, red, blue, expected_votes, expected_stage| {
+            let mut state = BoutState::blank(Mode::Tul);
+            state.timer = ClockTime::from_seconds(stage);
+            state.red.points = red;
+            state.blue.points = blue;
+            mat.fake.push(DeviceEvent::State(state));
+            wait_until("the hall receives the new tul scores and votes", || {
+                matches!(
+                    mat.seen.last_board(),
+                    Some(BoardView::Tul { red: board_red, blue: board_blue, stage, votes: Some(votes), winner: None, .. })
+                        if board_red.cells == red.map(|value| Some(u16::from(value)))
+                            && board_blue.cells == blue.map(|value| Some(u16::from(value)))
+                            && (votes.red, votes.draw, votes.blue) == expected_votes
+                            && stage.stage == expected_stage
+                )
+            });
+        };
+        use crate::views::TulStage::{FirstTul, SecondTul};
+        publish(0, [100; 5], [100; 5], (0, 5, 0), FirstTul);
+        publish(0, [100, 100, 40, 100, 100], [100; 5], (0, 4, 1), FirstTul);
+        publish(0, [100, 100, 38, 100, 100], [100; 5], (0, 4, 1), FirstTul);
+        publish(1, [100, 100, 38, 100, 100], [100; 5], (0, 4, 1), FirstTul);
+        wait_until("the save control sees the performance stage", || {
+            mat.handle
+                .operator_view()
+                .and_then(|view| view.tul_capture)
+                .is_some_and(|capture| capture.can_capture)
+        });
+        mat.handle.command(MatCommand::CaptureTul).unwrap();
+        publish(0, [100; 5], [100; 5], (0, 5, 0), SecondTul);
+        publish(0, [100; 5], [100, 40, 100, 100, 100], (1, 4, 0), SecondTul);
+
+        let capture = mat.handle.operator_view().unwrap().tul_capture.unwrap();
+        assert_eq!(capture.captured, 1);
+        assert!(!capture.can_capture);
+        let path = journal_of(mat.dir.path());
+        drop(mat.handle);
+        let states = snapshots_in(&path);
+        assert!(states
+            .iter()
+            .any(|state| state.timer == ClockTime::ZERO && state.red.points[2] == 38));
+        assert!(states
+            .iter()
+            .any(|state| state.timer == ClockTime::ZERO && state.blue.points[1] == 40));
+    }
+
+    #[test]
     fn worker_panic_restarts_from_recovery() {
         let mat = on_the_board();
         let on_board = |mat: &Mat| mat.handle.operator_view().and_then(|v| v.bout);

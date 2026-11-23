@@ -460,16 +460,16 @@ test("an existing tournament saves day and reporting changes without drawing aga
   expect(await screen.findByRole("button", { name: "Open the training mat" })).toBeEnabled();
 });
 
-test("a tournament database export requires visible confirmation", async () => {
+test.each([0, 2])("backup requires confirmation and reports missing journals (%i)", async (missingJournals) => {
   vi.mocked(api.loadSecretaryTournament).mockResolvedValue({ input: { name: "Saved", signups: "" }, preview: summary });
-  vi.mocked(api.exportSecretaryTournament).mockResolvedValue(true);
+  vi.mocked(api.exportSecretaryTournament).mockResolvedValue({ missingJournals });
   render(<SecretaryScreen onOpened={vi.fn()} />);
   fireEvent.click(await screen.findByRole("button", { name: "Backup" }));
   expect(api.exportSecretaryTournament).not.toHaveBeenCalled();
   expect(screen.getByRole("dialog")).toHaveTextContent("adjacent .journals folder");
   fireEvent.click(screen.getByRole("button", { name: "Export" }));
   expect(api.exportSecretaryTournament).toHaveBeenCalledWith(true);
-  expect(await screen.findByText(/Backup saved:/)).toBeInTheDocument();
+  expect(await screen.findByText(missingJournals ? /2 bout journals missing/ : /Backup saved:/)).toBeInTheDocument();
 });
 
 test("accreditation edits are submitted together and refresh the saved workspace", async () => {

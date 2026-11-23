@@ -216,8 +216,12 @@ export function exportSecretaryWorkbook(workbook: SecretaryWorkbook, confirmed =
   return invoke<boolean>("secretary_export_xlsx", { workbook, confirmed });
 }
 
-export function exportSecretaryTournament(confirmed: boolean): Promise<boolean> {
-  return invoke<boolean>("secretary_export_tournament", { confirmed });
+export interface SecretaryBackupReport {
+  missingJournals: number;
+}
+
+export function exportSecretaryTournament(confirmed: boolean): Promise<SecretaryBackupReport | null> {
+  return invoke<SecretaryBackupReport | null>("secretary_export_tournament", { confirmed });
 }
 
 export function exportSecretaryBracketPng(): Promise<number | null> {
@@ -440,7 +444,7 @@ export function onBoardView(handler: (view: BoardPresentation | null) => void): 
   return listen<BoardPresentation | null>("mat-board", (e) => handler(e.payload));
 }
 
-export type LanBracketNotice = "lan.bracketConflict" | "lan.bracketWaiting";
+export type LanBracketNotice = "lan.bracketConflict" | "lan.bracketWaiting" | "lan.syncRetrying";
 
 export function onLanBracketSync(handler: (notice: LanBracketNotice | null) => void): Promise<() => void> {
   return listen<LanBracketNotice | null>("lan-bracket-sync", (event) => handler(event.payload));
