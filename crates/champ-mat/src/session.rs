@@ -74,6 +74,10 @@ pub enum MatCommand {
         kind: RuleTimerKind,
         side: Side,
     },
+    SetRuleTimerPaused {
+        paused: bool,
+    },
+    StopRuleTimer,
     CaptureTul,
     ChooseTul {
         pass_no: u8,
@@ -365,6 +369,7 @@ pub struct MatSession {
     dismissed: Vec<Prompt>,
     next_prompt: u32,
     rule_clock: RuleClock,
+    rule_paused_at: Option<UnixMillis>,
     rule_second_at: Option<UnixMillis>,
     link_lost: bool,
     /// The board before the box's power went and the index of its `Restarted` in the journal,
@@ -442,6 +447,7 @@ impl MatSession {
             dismissed: Vec::new(),
             next_prompt: 1,
             rule_clock: RuleClock::new(),
+            rule_paused_at: None,
             rule_second_at: None,
             link_lost: false,
             restarted: None,
@@ -762,6 +768,29 @@ impl MatSession {
                     .start(kind, side)
                     .map_err(MatError::RuleTimer)?;
                 self.rule_second_at = Some(now);
+                self.rule_paused_at = None;
+                Ok(())
+            }
+            MatCommand::SetRuleTimerPaused { paused } => {
+                if paused && !self.rule_clock.paused() && self.rule_clock.active().is_some() {
+                    self.pump(now);
+                    self.rule_paused_at = Some(now);
+                } else if !paused {
+                    if let (Some(paused_at), Some(started)) =
+                        (self.rule_paused_at.take(), self.rule_second_at)
+                    {
+                        self.rule_second_at =
+                            Some(UnixMillis(started.0 + (now.0 - paused_at.0).max(0)));
+                    }
+                }
+                self.rule_clock.set_paused(paused);
+                Ok(())
+            }
+            MatCommand::StopRuleTimer => {
+                self.pump(now);
+                self.rule_clock.stop();
+                self.rule_second_at = None;
+                self.rule_paused_at = None;
                 Ok(())
             }
             MatCommand::CaptureTul => self.capture_tul(now),
@@ -957,6 +986,9 @@ impl MatSession {
         let at = self.ticks(now);
         self.slot.advance(at);
         while let Some(started) = self.rule_second_at {
+            if self.rule_clock.paused() {
+                break;
+            }
             if self.rule_clock.active().is_none() {
                 self.rule_second_at = None;
                 break;
@@ -1246,6 +1278,9 @@ impl MatSession {
 
         let board = self.new_board(division, key, setup.clone(), now);
         let path = board.path.clone();
+        self.rule_clock = RuleClock::new();
+        self.rule_second_at = None;
+        self.rule_paused_at = None;
         self.board = Some(board);
         self.finished_board = None;
         self.leaders_on_board = None;

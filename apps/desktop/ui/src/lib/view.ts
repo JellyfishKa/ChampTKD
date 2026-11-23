@@ -286,6 +286,8 @@ export type CellState = (typeof CELL_STATES)[number];
 
 /** An entrant in the operator's bracket: the board's line plus the draw number. */
 export interface EntrantLine extends PersonLine {
+  coach?: string;
+  region?: string;
   /** `null` before the draw. */
   number: number | null;
   /** A team's name stays whole; a person's is shortened to the surname and initials. */
@@ -333,7 +335,7 @@ export interface ScoredRound {
   basis?: ReroundBasis;
   targetBoards?: number;
   strikeLabels: StrikeLabel[];
-  entries: { entrant: DivisionEntryId; name: string; withdrawn: boolean; strikes: (StrikeResult | null)[] }[];
+  entries: { entrant: DivisionEntryId; name: string; withdrawn: boolean; strikes: (StrikeResult | null)[]; details?: EntrantLine }[];
 }
 
 export interface TulPick {
@@ -383,7 +385,7 @@ export interface PromptView {
 }
 
 export interface RuleTimersView {
-  active: { kind: RuleTimerKind; side: Side; seconds: number } | null;
+  active: { kind: RuleTimerKind; side: Side; seconds: number; paused?: boolean } | null;
   medicalLeft: { red: number; blue: number };
 }
 
@@ -479,6 +481,8 @@ export type MatCommand =
   | { Press: Input }
   | { ManualEdit: Edit }
   | { RuleTimer: { kind: RuleTimerKind; side: Side } }
+  | { SetRuleTimerPaused: { paused: boolean } }
+  | "StopRuleTimer"
   | { ChooseTul: { pass_no: number; tul: string; selection: TulSelection } }
   | "CaptureTul"
   | { DrawTul: { pass_no: number; seed: number } }
@@ -553,7 +557,7 @@ export const KNOWN_KEYS: ReadonlySet<string> = new Set([
   "prompts", "ruleTimers", "primaryAction", "canUndo", "winnerDisplay", "id", "label", "state", "played", "bouts",
   "scored", "closed", "canClose", "powerMeter", "selected", "onBoard", "bracket", "rounds", "thirdPlace", "places", "key", "number",
   "place", "entrant", "rerounds", "division", "phase", "board", "prompt", "active", "seconds",
-  "medicalLeft", "action", "by", "storedAs", "mode",
+  "medicalLeft", "action", "by", "storedAs", "mode", "coach", "region", "details",
   "tulPicker", "passNo", "chosen", "preview", "available", "teamMatch", "started", "redAbsent", "blueAbsent", "absentPenalty",
   "regularFights", "extraDue", "redFighters", "blueFighters", "extraFighters", "roundNo", "contestedPlace",
   "strikeLabels", "entries", "strikes", "Points", "basis", "targetBoards", "ChairChoice", "DrawnStrike",

@@ -1,7 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { initI18n } from "../../i18n";
 import type { BracketCell, BracketView, DivisionRow, MatCommand, OperatorView } from "../../lib/view";
-import { Bracket } from "../Bracket";
+import { Bracket, EntrantCard } from "../Bracket";
 import { DivisionList } from "../DivisionList";
 import { AFTER_DIALOG_MS, OperatorPanels } from "../OperatorScreen";
 import bracketJson from "../../fixtures/operator-bracket.json";
@@ -21,6 +21,17 @@ vi.mock("../../api", async (importActual) => {
 
 beforeAll(async () => {
   await initI18n("ru");
+});
+
+test("bracket_names_keep_the_given_name_and_details_disclose_the_coach_and_region", () => {
+  const person = { name: "Иванов Александр Сергеевич", number: 1, team: false,
+    club: "Север", region: "Томская область", coach: "Петров Иван Иванович" };
+  const view = render(<EntrantCard side="Red" person={person} winner={null} />);
+  expect(screen.getByText("Иванов Александр")).toBeInTheDocument();
+  view.rerender(<EntrantCard side="Red" person={person} winner={null} full />);
+  expect(screen.getByText("Иванов Александр Сергеевич")).toBeInTheDocument();
+  expect(screen.getByText("Тренер · Петров Иван Иванович")).toBeInTheDocument();
+  expect(screen.getByText("Томская область")).toBeInTheDocument();
 });
 
 const before = (a: Node, b: Node) => (a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0;
@@ -63,7 +74,7 @@ test("red_is_on_top_of_every_pair", () => {
   }
   // In the final, the red fighter's name comes first.
   const final = pairOf(5);
-  expect(before(within(final).getByText("Небывалов И."), within(final).getByText("Задумкина В."))).toBe(true);
+  expect(before(within(final).getByText("Небывалов Илья"), within(final).getByText("Задумкина Вера"))).toBe(true);
 });
 
 test("click_on_ready_selects", () => {
@@ -242,11 +253,11 @@ test("the_current_bout_is_scrolled_into_view", () => {
   }
 });
 
-test("cells_show_surname_and_initials_and_the_details_the_full_name", () => {
+test("cells_show_surname_and_given_name_and_details_show_the_full_name", () => {
   renderPanels(withBracket);
   const cell = pairOf(1);
-  expect(within(cell).getByText("Небывалов И.")).toBeInTheDocument();
-  expect(within(cell).queryByText("Небывалов Илья")).toBeNull();
+  expect(within(cell).getByText("Небывалов Илья")).toBeInTheDocument();
+  expect(within(cell).queryByText("Небывалов И.")).toBeNull();
   fireEvent.click(cell);
   const dialog = screen.getByRole("dialog");
   expect(within(dialog).getByText("Небывалов Илья")).toBeInTheDocument();
@@ -337,7 +348,7 @@ test("the_details_follow_the_view", () => {
 test("places_are_roman_numerals", () => {
   renderPanels(finished);
   const places = screen.getAllByTestId("place").map((p) => p.textContent);
-  expect(places).toEqual(["IНебывалов И.Горный край", "IIЗадумкина В.Северная обл.", "IIIОбразцова Н.Южный край"]);
+  expect(places).toEqual(["IНебывалов ИльяГорный край", "IIЗадумкина ВераСеверная обл.", "IIIОбразцова НинаЮжный край"]);
 });
 
 /** A full bracket of `entrants` (a power of two), every bout waiting but the first round's. */

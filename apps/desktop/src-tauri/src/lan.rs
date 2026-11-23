@@ -121,6 +121,16 @@ impl Pairing {
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 enum Request {
+    AssignmentRefresh {
+        token: String,
+        mat: u16,
+        known: Vec<i64>,
+    },
+    AssignmentReleased {
+        token: String,
+        mat: u16,
+        divisions: Vec<(i64, String)>,
+    },
     Join {
         code: String,
         mat: u16,
@@ -151,6 +161,86 @@ enum Request {
 
 type BracketRevision = (i64, String);
 type NetworkBracket = (Division, Bracket, BracketRevision);
+type NetworkAssignment = (
+    Division,
+    Option<Bracket>,
+    Option<champ_core::ScoredList>,
+    BracketRevision,
+);
+#[derive(Serialize, Deserialize)]
+struct AssignmentSnapshot {
+    current: Vec<i64>,
+    assigned: Vec<NetworkAssignment>,
+    release: Vec<(i64, String)>,
+    delegations: Vec<champ_core::Delegation>,
+    entries: Vec<champ_core::AthleteEntry>,
+    teams: Vec<champ_core::Team>,
+    receipts: Vec<WireRow>,
+}
+
+const ASSIGNMENT_WAITING: &str = "Перенос ожидает освобождения категории старым доянгом. Завершите бой и синхронизацию; затем повторите перенос. Для отмены верните прежнее назначение.";
+
+fn assignment_connection(path: &Path) -> Result<rusqlite::Connection, String> {
+    let c = rusqlite::Connection::open(path).map_err(message)?;
+    c.execute_batch("CREATE TABLE IF NOT EXISTS lan_assignment_release(division_id INTEGER PRIMARY KEY, old_mat INTEGER NOT NULL, new_mat INTEGER, released INTEGER NOT NULL DEFAULT 0, request_id TEXT NOT NULL)").map_err(message)?;
+    c.execute("DELETE FROM lan_assignment_release WHERE NOT EXISTS(SELECT 1 FROM division d WHERE d.id=division_id AND d.mat_id=old_mat)",[]).map_err(message)?;
+    Ok(c)
+}
+
+/// Caller holds the host action lock. Offline/legacy operators cannot acknowledge release.
+pub(crate) fn change_assignment<T>(
+    path: &Path,
+    division: DivisionId,
+    new_mat: Option<u16>,
+    action: impl FnOnce() -> Result<T, String>,
+) -> Result<T, String> {
+    let c = assignment_connection(path)?;
+    let old: Option<u16> = c
+        .query_row(
+            "SELECT mat_id FROM division WHERE id=?1",
+            [division.0],
+            |r| r.get(0),
+        )
+        .map_err(message)?;
+    if old == new_mat {
+        c.execute(
+            "DELETE FROM lan_assignment_release WHERE division_id=?1",
+            [division.0],
+        )
+        .map_err(message)?;
+        return action();
+    }
+    if let Some(old) = old.filter(|mat| was_shared(path, *mat)) {
+        c.execute("INSERT OR IGNORE INTO lan_assignment_release(division_id,old_mat,new_mat,request_id) VALUES(?1,?2,?3,?4)", (division.0,old,new_mat,token()?)).map_err(message)?;
+        let (target, released): (Option<u16>, bool) = c
+            .query_row(
+                "SELECT new_mat,released FROM lan_assignment_release WHERE division_id=?1",
+                [division.0],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .map_err(message)?;
+        if target != new_mat || !released {
+            return Err(ASSIGNMENT_WAITING.into());
+        }
+    }
+    let result = action()?;
+    c.execute(
+        "DELETE FROM lan_assignment_release WHERE division_id=?1",
+        [division.0],
+    )
+    .map_err(message)?;
+    Ok(result)
+}
+
+pub(crate) fn cancel_assignment(path: &Path, division: DivisionId) -> Result<(), String> {
+    assignment_connection(path)?
+        .execute(
+            "DELETE FROM lan_assignment_release WHERE division_id=?1",
+            [division.0],
+        )
+        .map_err(message)?;
+    Ok(())
+}
 
 #[derive(Serialize, Deserialize)]
 struct WireRow {
@@ -484,6 +574,8 @@ fn snapshot_bytes(path: &Path) -> Result<Vec<u8>, String> {
         DELETE FROM medical_admission;
         DELETE FROM entry_correction_change;
         DELETE FROM entry_correction;
+        CREATE TABLE IF NOT EXISTS lan_result_receipt(id TEXT PRIMARY KEY);
+        INSERT OR IGNORE INTO lan_result_receipt(id) SELECT id FROM mat_outbox;
         VACUUM;",
     )
     .map_err(message)?;
@@ -507,6 +599,117 @@ fn handle(
     }
     let request = read_packet(stream, MAX_REQUEST).map_err(message)?;
     match serde_json::from_slice(&request).map_err(message)? {
+        Request::AssignmentRefresh { token, mat, known } => {
+            if pairing.mats.get(&mat) != Some(&token) {
+                return Err("Mat pairing is no longer valid".into());
+            }
+            let _actions = actions
+                .try_lock()
+                .map_err(|_| "Secretary is busy; retry assignments")?;
+            let c = assignment_connection(path)?;
+            let release = c
+                .prepare(
+                    "SELECT division_id,request_id FROM lan_assignment_release WHERE old_mat=?1",
+                )
+                .map_err(message)?
+                .query_map([mat], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))
+                .map_err(message)?
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(message)?;
+            let store = Store::open(path).map_err(message)?;
+            let mut assigned = Vec::new();
+            let mut current = Vec::new();
+            for id in store.list_divisions_on_mat(mat).map_err(message)? {
+                if release.iter().any(|(released, _)| *released == id.0) {
+                    continue;
+                }
+                current.push(id.0);
+                if known.contains(&id.0) {
+                    continue;
+                }
+                let (division, bracket, scored) = store.load_division(id).map_err(message)?;
+                assigned.push((
+                    division,
+                    bracket,
+                    scored,
+                    store.bracket_revision(id).map_err(message)?,
+                ));
+            }
+            let mut snapshot = store.load_results_snapshot().map_err(message)?;
+            let incoming_ids: BTreeSet<_> = assigned.iter().map(|(d, _, _, _)| d.id).collect();
+            let receipts = store
+                .load_outbox()
+                .map_err(message)?
+                .into_iter()
+                .filter(|r| incoming_ids.contains(&r.division))
+                .map(WireRow::from)
+                .collect();
+            let mut athletes = BTreeSet::new();
+            let mut team_ids = BTreeSet::new();
+            for (division, _, _, _) in &assigned {
+                for entry in &division.entrants {
+                    match entry.participant {
+                        champ_core::Participant::Athlete(id) => {
+                            athletes.insert(id);
+                        }
+                        champ_core::Participant::Team(id) => {
+                            team_ids.insert(id);
+                        }
+                    }
+                }
+            }
+            snapshot.teams.retain(|team| team_ids.contains(&team.id));
+            for team in &snapshot.teams {
+                athletes.extend(team.members.iter().map(|m| m.entry_id));
+            }
+            snapshot
+                .entries
+                .retain(|entry| athletes.contains(&entry.id));
+            for entry in &mut snapshot.entries {
+                entry.document = None;
+                entry.source_file = None;
+            }
+            let delegations: BTreeSet<_> = snapshot
+                .entries
+                .iter()
+                .map(|e| e.delegation_id)
+                .chain(snapshot.teams.iter().map(|t| t.delegation_id))
+                .collect();
+            snapshot.delegations.retain(|d| delegations.contains(&d.id));
+            let bytes = serde_json::to_vec(&AssignmentSnapshot {
+                current,
+                assigned,
+                release,
+                delegations: snapshot.delegations,
+                entries: snapshot.entries,
+                teams: snapshot.teams,
+                receipts,
+            })
+            .map_err(message)?;
+            if bytes.len() > MAX_PACKET {
+                return Err("Assignments are too large for direct transfer".into());
+            }
+            write_response(stream, true, &bytes).map_err(message)?;
+        }
+        Request::AssignmentReleased {
+            token,
+            mat,
+            divisions,
+        } => {
+            if pairing.mats.get(&mat) != Some(&token) {
+                return Err("Mat pairing is no longer valid".into());
+            }
+            let _actions = actions
+                .try_lock()
+                .map_err(|_| "Secretary is busy; retry release")?;
+            let mut c = assignment_connection(path)?;
+            let tx = c.transaction().map_err(message)?;
+            for (id, request_id) in divisions {
+                tx.execute("UPDATE lan_assignment_release SET released=1 WHERE division_id=?1 AND old_mat=?2 AND request_id=?3", (id,mat,request_id)).map_err(message)?;
+            }
+            tx.commit().map_err(message)?;
+            write_response(stream, true, b"ok").map_err(message)?;
+        }
         Request::Join {
             code: submitted,
             mat,
@@ -515,6 +718,19 @@ fn handle(
             if submitted != pairing.code {
                 thread::sleep(Duration::from_secs(1));
                 return Err("Invalid pairing code".into());
+            }
+            let _actions = actions
+                .try_lock()
+                .map_err(|_| "Secretary is busy; retry pairing")?;
+            let c = assignment_connection(path)?;
+            if c.query_row(
+                "SELECT EXISTS(SELECT 1 FROM lan_assignment_release WHERE old_mat=?1)",
+                [mat],
+                |r| r.get::<_, bool>(0),
+            )
+            .map_err(message)?
+            {
+                return Err("A category transfer is pending; resume the existing mat copy or cancel the transfer".into());
             }
             let store = Store::open(path).map_err(message)?;
             if store
@@ -745,6 +961,20 @@ impl Client {
                     if let Request::Results { rows, .. } | Request::RevisionedResults { rows, .. } =
                         request_packet
                     {
+                        let mut c = rusqlite::Connection::open(&self.path).map_err(message)?;
+                        c.execute_batch(
+                            "CREATE TABLE IF NOT EXISTS lan_result_receipt(id TEXT PRIMARY KEY)",
+                        )
+                        .map_err(message)?;
+                        let tx = c.transaction().map_err(message)?;
+                        for row in &rows {
+                            tx.execute(
+                                "INSERT OR IGNORE INTO lan_result_receipt(id) VALUES(?1)",
+                                [&row.id],
+                            )
+                            .map_err(message)?;
+                        }
+                        tx.commit().map_err(message)?;
                         sent.extend(rows.into_iter().map(|row| row.id));
                     }
                     count = count.saturating_add(u32::from_be_bytes(bytes));
@@ -767,7 +997,137 @@ impl Client {
         }
     }
 
-    fn refresh(&self, actions: &Mutex<()>, refresh_view: impl FnOnce()) -> Result<(), String> {
+    fn refresh_assignments(
+        &self,
+        actions: &Mutex<()>,
+        refresh_view: &mut Option<impl FnOnce() -> Result<(), String>>,
+    ) -> Result<bool, String> {
+        let sent = self
+            .sent
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if self
+            .token
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .is_empty()
+        {
+            self.resume()?;
+        }
+        let mut local = Store::open(&self.path).map_err(message)?;
+        let assigned = local.list_divisions_on_mat(self.mat).map_err(message)?;
+        let token = self
+            .token
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        let bytes = match request(
+            self.server,
+            &Request::AssignmentRefresh {
+                token: token.clone(),
+                mat: self.mat,
+                known: assigned.iter().map(|id| id.0).collect(),
+            },
+        ) {
+            Ok((_, bytes)) => bytes,
+            Err(error)
+                if error.contains("unknown variant") && error.contains("assignment_refresh") =>
+            {
+                return Ok(false)
+            }
+            Err(error) => return Err(error),
+        };
+        let snapshot: AssignmentSnapshot = serde_json::from_slice(&bytes).map_err(message)?;
+        let _actions = actions.try_lock().map_err(|_| BRACKET_WAITING.to_owned())?;
+        let desired: BTreeSet<_> = snapshot.current.iter().map(|id| DivisionId(*id)).collect();
+        let removed: Vec<_> = assigned
+            .iter()
+            .filter(|id| !desired.contains(id))
+            .copied()
+            .collect();
+        let incoming: Vec<_> = snapshot
+            .assigned
+            .into_iter()
+            .filter(|(d, _, _, _)| !assigned.contains(&d.id))
+            .collect();
+        let changed = !removed.is_empty() || !incoming.is_empty();
+        if changed {
+            let c = rusqlite::Connection::open(&self.path).map_err(message)?;
+            c.execute_batch("CREATE TABLE IF NOT EXISTS lan_result_receipt(id TEXT PRIMARY KEY)")
+                .map_err(message)?;
+            let outbox = local.load_outbox().map_err(message)?;
+            for receipt in &snapshot.receipts {
+                if outbox.iter().any(|row| {
+                    row.id == receipt.id
+                        && row.division.0 == receipt.division
+                        && row.bout == receipt.bout
+                        && row.attempt_seq == receipt.attempt_seq
+                        && row.payload_json == receipt.payload_json
+                }) {
+                    c.execute(
+                        "INSERT OR IGNORE INTO lan_result_receipt(id) VALUES(?1)",
+                        [&receipt.id],
+                    )
+                    .map_err(message)?;
+                }
+            }
+            let receipts = c
+                .prepare("SELECT id FROM lan_result_receipt")
+                .map_err(message)?
+                .query_map([], |r| r.get::<_, String>(0))
+                .map_err(message)?
+                .collect::<Result<BTreeSet<_>, _>>()
+                .map_err(message)?;
+            let pending: BTreeSet<_> = local
+                .load_outbox()
+                .map_err(message)?
+                .into_iter()
+                .filter(|r| !sent.contains(&r.id) && !receipts.contains(&r.id))
+                .map(|r| r.division)
+                .collect();
+            if removed.iter().any(|id| pending.contains(id))
+                || incoming.iter().any(|(d, _, _, _)| pending.contains(&d.id))
+            {
+                return Err(BRACKET_CONFLICT.into());
+            }
+            local
+                .receive_assignments(
+                    self.mat,
+                    &removed,
+                    &incoming,
+                    (&snapshot.delegations, &snapshot.entries, &snapshot.teams),
+                )
+                .map_err(message)?;
+            if let Some(refresh) = refresh_view.take() {
+                refresh()?;
+            }
+        }
+        // The queue removal is durable before acknowledgement. A lost ACK is retried.
+        if !snapshot.release.is_empty() {
+            if let Some(refresh) = refresh_view.take() {
+                refresh()?;
+            }
+            request(
+                self.server,
+                &Request::AssignmentReleased {
+                    token,
+                    mat: self.mat,
+                    divisions: snapshot.release,
+                },
+            )?;
+        }
+        Ok(changed)
+    }
+
+    fn refresh(
+        &self,
+        actions: &Mutex<()>,
+        refresh_view: impl FnOnce() -> Result<(), String>,
+    ) -> Result<(), String> {
+        let mut refresh_view = Some(refresh_view);
+        if self.refresh_assignments(actions, &mut refresh_view)? {
+            return Ok(());
+        }
         let sent = self
             .sent
             .lock()
@@ -845,7 +1205,9 @@ impl Client {
             .collect();
         if !ready.is_empty() {
             local.receive_brackets(&ready).map_err(message)?;
-            refresh_view();
+            if let Some(refresh) = refresh_view.take() {
+                refresh()?;
+            }
         }
         if conflict {
             Err(BRACKET_CONFLICT.into())
@@ -857,7 +1219,7 @@ impl Client {
     pub(crate) fn synchronize(
         &self,
         actions: &Mutex<()>,
-        refresh_view: impl FnOnce(),
+        refresh_view: impl FnOnce() -> Result<(), String>,
     ) -> Result<u32, String> {
         let sent = self.send();
         let refreshed = self.refresh(actions, refresh_view);
@@ -1449,6 +1811,174 @@ pub(super) mod tests {
         .unwrap();
     }
 
+    fn assign_sql(path: &Path, id: DivisionId, mat: Option<u16>) -> Result<(), String> {
+        let c = rusqlite::Connection::open(path).map_err(message)?;
+        if let Some(mat) = mat {
+            c.execute(
+                "INSERT OR IGNORE INTO mat(id,name,seq) VALUES(?1,'Test',?1)",
+                [mat],
+            )
+            .map_err(message)?;
+        }
+        c.execute("UPDATE division SET mat_id=?1 WHERE id=?2", (mat, id.0))
+            .map_err(message)?;
+        Ok(())
+    }
+
+    #[test]
+    fn assignment_release_waits_for_idle_then_moves_to_another_actual_client() {
+        let (dir, head, host, client, id, bout) = swap_fixture();
+        // The destination joined a full snapshot earlier, with a different assignment.
+        let second_path = dir.path().join("second.champ");
+        crate::commands::copy_tournament(&head, &second_path).unwrap();
+        write_json(
+            &mat_file(&second_path),
+            &Pairing {
+                address: host.info.address.clone(),
+                code: host.info.code.clone(),
+                mat: 3,
+            },
+        )
+        .unwrap();
+        // Pair an empty destination only after temporarily assigning its category for Join.
+        assign_sql(&head, id, Some(3)).unwrap();
+        let second = join(
+            &host.info.address,
+            &host.info.code,
+            3,
+            dir.path().join("destination.champ"),
+        )
+        .unwrap();
+        assign_sql(&head, id, Some(2)).unwrap();
+        assign_sql(&second.path, id, None).unwrap();
+        let actions = Mutex::new(());
+        let mut local = Store::open(&client.path).unwrap();
+        local
+            .save_mat_state(Some(&champ_store::MatState {
+                division: id,
+                bout,
+                journal_path: "training.jnl".into(),
+                on_board: true,
+            }))
+            .unwrap();
+        assert_eq!(
+            change_assignment(&head, id, Some(3), || assign_sql(&head, id, Some(3))).unwrap_err(),
+            ASSIGNMENT_WAITING
+        );
+        assert!(client.synchronize(&actions, || Ok(())).is_err());
+        assert!(Store::open(&head)
+            .unwrap()
+            .list_divisions_on_mat(2)
+            .unwrap()
+            .contains(&id));
+        local.save_mat_state(None).unwrap();
+        finish_fixture_bout(&client, id, bout);
+        assert_eq!(client.synchronize(&actions, || Ok(())).unwrap(), 1);
+        assert!(!local.list_divisions_on_mat(2).unwrap().contains(&id));
+        change_assignment(&head, id, Some(3), || assign_sql(&head, id, Some(3))).unwrap();
+        // Older joined copies contain host history but have no persisted receipt table.
+        let canonical = Store::open(&head).unwrap();
+        let (historical_division, historical_bracket, _) = canonical.load_division(id).unwrap();
+        Store::open(&second.path)
+            .unwrap()
+            .save_bout_result(
+                &historical_division,
+                &historical_bracket.unwrap(),
+                &canonical.load_outbox().unwrap(),
+            )
+            .unwrap();
+        // A subsequent secretary registration/correction did not exist in the initial copy.
+        let mut head_store = Store::open(&head).unwrap();
+        let mut entries = head_store.load_entries().unwrap();
+        let mut added = entries[0].clone();
+        added.id = champ_core::EntryId(999);
+        added.full_name = "Newly registered athlete".into();
+        added.document = Some(champ_core::AthleteDocument::Numbered(
+            "private-number".into(),
+        ));
+        entries.push(added.clone());
+        head_store.save_entries(&entries).unwrap();
+        let (mut division, bracket, scored) = head_store.load_division(id).unwrap();
+        division.entrants[0].participant = champ_core::Participant::Athlete(added.id);
+        head_store
+            .save_division(&division, bracket.as_ref(), scored.as_ref())
+            .unwrap();
+        second.synchronize(&actions, || Ok(())).unwrap();
+        let destination = Store::open(&second.path).unwrap();
+        let incoming = destination
+            .load_entries()
+            .unwrap()
+            .into_iter()
+            .find(|entry| entry.id == added.id)
+            .unwrap();
+        assert_eq!(incoming.full_name, added.full_name);
+        assert!(incoming.document.is_none());
+        assert!(destination.list_divisions_on_mat(3).unwrap().contains(&id));
+        assert_eq!(
+            destination.load_division(id).unwrap().1,
+            Store::open(&head).unwrap().load_division(id).unwrap().1
+        );
+        assert_eq!(local.load_outbox().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn cancelled_release_restores_queue_after_restart_and_stale_ack_is_ignored() {
+        let (_dir, head, host, client, id, bout) = swap_fixture();
+        finish_fixture_bout(&client, id, bout);
+        assert!(change_assignment(&head, id, None, || assign_sql(&head, id, None)).is_err());
+        assert_eq!(
+            client.refresh(&Mutex::new(()), || Ok(())).unwrap_err(),
+            BRACKET_CONFLICT
+        );
+        let old_request: String = assignment_connection(&head)
+            .unwrap()
+            .query_row("SELECT request_id FROM lan_assignment_release", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(
+            client
+                .synchronize(&Mutex::new(()), || Err("view reload failed".into()))
+                .unwrap_err(),
+            "view reload failed"
+        );
+        assert_eq!(
+            change_assignment(&head, id, None, || assign_sql(&head, id, None)).unwrap_err(),
+            ASSIGNMENT_WAITING
+        );
+        client.synchronize(&Mutex::new(()), || Ok(())).unwrap();
+        cancel_assignment(&head, id).unwrap();
+        let restored = Client::restored(client.path.clone()).unwrap();
+        restored.synchronize(&Mutex::new(()), || Ok(())).unwrap();
+        assert!(Store::open(&client.path)
+            .unwrap()
+            .list_divisions_on_mat(2)
+            .unwrap()
+            .contains(&id));
+        assert!(change_assignment(&head, id, None, || assign_sql(&head, id, None)).is_err());
+        let token = restored.token.lock().unwrap().clone();
+        request(
+            server_addr(&host.info.address).unwrap(),
+            &Request::AssignmentReleased {
+                token,
+                mat: 2,
+                divisions: vec![(id.0, old_request)],
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            change_assignment(&head, id, None, || assign_sql(&head, id, None)).unwrap_err(),
+            ASSIGNMENT_WAITING
+        );
+        restored.synchronize(&Mutex::new(()), || Ok(())).unwrap();
+        change_assignment(&head, id, None, || assign_sql(&head, id, None)).unwrap();
+        assert!(Store::open(&head)
+            .unwrap()
+            .list_divisions_on_mat(2)
+            .unwrap()
+            .is_empty());
+    }
+
     fn finish_fixture_bout(client: &Client, id: DivisionId, bout: BoutKey) {
         let mut store = Store::open(&client.path).unwrap();
         let (division, bracket, _) = store.load_division(id).unwrap();
@@ -1491,7 +2021,7 @@ pub(super) mod tests {
 
         let actions = Mutex::new(());
         assert_eq!(
-            client.synchronize(&actions, || {}).unwrap_err(),
+            client.synchronize(&actions, || Ok(())).unwrap_err(),
             BRACKET_WAITING
         );
         assert_eq!(
@@ -1499,7 +2029,7 @@ pub(super) mod tests {
             BracketRevision::default()
         );
         local.save_mat_state(None).unwrap();
-        assert_eq!(client.synchronize(&actions, || {}).unwrap(), 0);
+        assert_eq!(client.synchronize(&actions, || Ok(())).unwrap(), 0);
         let (_, bracket, _) = local.load_division(id).unwrap();
         assert_eq!(
             bracket.unwrap().bout_entrants(bout).unwrap(),
@@ -1507,8 +2037,8 @@ pub(super) mod tests {
         );
 
         finish_fixture_bout(&client, id, bout);
-        assert_eq!(client.synchronize(&actions, || {}).unwrap(), 1);
-        assert_eq!(client.synchronize(&actions, || {}).unwrap(), 0);
+        assert_eq!(client.synchronize(&actions, || Ok(())).unwrap(), 1);
+        assert_eq!(client.synchronize(&actions, || Ok(())).unwrap(), 0);
         let stored = Store::open(&head).unwrap();
         let (_, bracket, _) = stored.load_division(id).unwrap();
         let bracket = bracket.unwrap();
@@ -1548,7 +2078,12 @@ pub(super) mod tests {
         let actions = Mutex::new(());
         let mut refreshed = false;
         assert_eq!(
-            client.synchronize(&actions, || refreshed = true).unwrap(),
+            client
+                .synchronize(&actions, || {
+                    refreshed = true;
+                    Ok(())
+                })
+                .unwrap(),
             0
         );
         assert!(refreshed);
@@ -1567,13 +2102,13 @@ pub(super) mod tests {
         finish_fixture_bout(&client, id, bout);
         let actions = Mutex::new(());
         assert_eq!(
-            client.synchronize(&actions, || {}).unwrap_err(),
+            client.synchronize(&actions, || Ok(())).unwrap_err(),
             BRACKET_CONFLICT
         );
 
         let restored = Client::restored(client.path.clone()).unwrap();
         assert_eq!(
-            restored.synchronize(&actions, || {}).unwrap_err(),
+            restored.synchronize(&actions, || Ok(())).unwrap_err(),
             BRACKET_CONFLICT
         );
         let local = Store::open(&client.path).unwrap();
@@ -1636,6 +2171,7 @@ Blue Two	Blue Club	2010	Ж	60",
                         store.bracket_revision(ids[1]).unwrap()
                     );
                     refreshed = true;
+                    Ok(())
                 })
                 .unwrap_err(),
             BRACKET_CONFLICT
@@ -1661,7 +2197,7 @@ Blue Two	Blue Club	2010	Ж	60",
     fn active_mat_sends_revisioned_results_only_in_a_distinct_request() {
         let (_dir, head, _host, mut client, id, bout) = swap_fixture();
         swap_fixture_colors(&head, id, bout);
-        client.synchronize(&Mutex::new(()), || {}).unwrap();
+        client.synchronize(&Mutex::new(()), || Ok(())).unwrap();
         finish_fixture_bout(&client, id, bout);
         let old_host = TcpListener::bind("127.0.0.1:0").unwrap();
         client.server = old_host.local_addr().unwrap();

@@ -2,7 +2,7 @@ import type { TFunction } from "i18next";
 import { memo, useEffect, useRef } from "react";
 import { useTranslation } from "react-i18next";
 import type { BracketCell, BracketView, EntrantLine, Place, Side, StageView } from "../lib/view";
-import { shortName } from "./names";
+import { bracketName } from "./names";
 
 /** A bout's key as a string, to compare keys and to key React's lists. */
 export function keyOf(cell: BracketCell): string {
@@ -70,7 +70,7 @@ export function sourcesOfThirdPlace(rounds: BracketCell[][]): [Source, Source] {
 
 /**
  * One entrant's line: the side's stripe, the draw number, the name and the region. The winner's
- * name is bold, the loser's grey. The bracket shows the surname and initials; `full` shows the
+ * name is bold, the loser's grey. The bracket shows surname and given name; `full` shows the
  * whole name, as the details do. A name too long for its cell takes two lines, never an ellipsis.
  */
 export function EntrantCard({
@@ -84,7 +84,8 @@ export function EntrantCard({
   winner: Side | null;
   full?: boolean;
 }) {
-  const name = full ? person.name : shortName(person.name, person.team);
+  const { t } = useTranslation();
+  const name = full ? person.name : bracketName(person.name, person.team);
   const state = winner === null ? "" : winner === side ? " op-won" : " op-lost";
   return (
     <span className={`op-entrant op-entrant-${side}${state}`} data-side={side}>
@@ -98,6 +99,8 @@ export function EntrantCard({
         <span className="op-entrant-club" title={person.club}>
           {person.club}
         </span>
+        {full && person.coach && <span className="op-entrant-club">{t("operator.details.coach", { name: person.coach })}</span>}
+        {full && person.region && person.region !== person.club && <span className="op-entrant-club">{person.region}</span>}
       </span>
     </span>
   );
@@ -289,7 +292,7 @@ export function BracketTree({ bracket, onSelect, onOpen, busy = false, readOnly 
         className="op-bracket"
         style={{
           gridTemplateColumns: `repeat(${rounds.length}, minmax(var(--op-round-min), 1fr)) var(--op-places)`,
-          minHeight: `calc(${firstPairs} * var(--op-slot))`,
+          minHeight: `calc(${firstPairs} * var(--op-slot) + 30px)`,
         }}
       >
         {rounds.map((round, r) => (
@@ -320,7 +323,7 @@ export function BracketTree({ bracket, onSelect, onOpen, busy = false, readOnly 
                 <span className="op-entrant">
                   <span className="op-entrant-text">
                     <span className="op-entrant-name" title={line.entrant.name}>
-                      {shortName(line.entrant.name, teams.has(line.entrant.name))}
+                      {bracketName(line.entrant.name, teams.has(line.entrant.name))}
                     </span>
                     <span className="op-entrant-club">{line.entrant.club}</span>
                   </span>

@@ -75,6 +75,10 @@ pub struct EntrantLine {
     pub club: String,
     /// A team's name stays whole; a person's is shortened to the surname and initials.
     pub team: bool,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub coach: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub region: String,
 }
 
 /// One side of the board. `cells` has a place for each of the five judges: `None` for the fifth
@@ -345,6 +349,8 @@ pub struct StrikeEntry {
     pub name: String,
     pub withdrawn: bool,
     pub strikes: Vec<Option<StrikeResult>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub details: Option<EntrantLine>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -417,6 +423,8 @@ pub struct ActiveRuleTimer {
     pub kind: RuleTimerKind,
     pub side: Side,
     pub seconds: u16,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub paused: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -557,6 +565,7 @@ impl MatSession {
                         kind,
                         side,
                         seconds,
+                        paused: rule_clock.paused(),
                     }),
                 medical_left: MedicalLeft {
                     red: rule_clock.medical_remaining(Side::Red),
@@ -1636,11 +1645,19 @@ fn person(roster: &Roster, id: DivisionEntryId) -> PersonLine {
 
 fn entrant(roster: &Roster, id: DivisionEntryId) -> EntrantLine {
     let p = roster.participant(id);
+    let region = roster.region(id);
+    let region = if region == p.club {
+        String::new()
+    } else {
+        region
+    };
     EntrantLine {
         number: roster.draw_number(id),
         name: p.name,
         club: p.club,
         team: roster.is_team(id),
+        coach: roster.coach(id),
+        region,
     }
 }
 
@@ -1805,7 +1822,7 @@ fn strike_rounds(list: &ScoredList, roster: &Roster) -> Vec<ScoredRoundView> {
                     .participants
                     .iter()
                     .filter_map(|id| {
-                        let entrant = list.entrants.iter().find(|e| e.id == *id)?;
+                        let scored_entrant = list.entrants.iter().find(|e| e.id == *id)?;
                         let row = list
                             .rows
                             .iter()
@@ -1813,8 +1830,13 @@ fn strike_rounds(list: &ScoredList, roster: &Roster) -> Vec<ScoredRoundView> {
                         Some(StrikeEntry {
                             entrant: *id,
                             name: roster.participant(*id).name,
-                            withdrawn: entrant.withdrawn,
+                            withdrawn: scored_entrant.withdrawn,
                             strikes: (1..=count).map(|i| row.strikes.get(&i).cloned()).collect(),
+                            details: {
+                                let details = entrant(roster, *id);
+                                (!details.coach.is_empty() || !details.region.is_empty())
+                                    .then_some(details)
+                            },
                         })
                     })
                     .collect(),
@@ -2415,7 +2437,11 @@ mod tests {
         let reading = Reading::new(&setup, Some(&state), Some(&journal));
         let (_, _, cells) = reading.captured_tul_screen(
             &setup,
-            &TulCaptureStatus { captured: 0, required: 2, can_capture: false },
+            &TulCaptureStatus {
+                captured: 0,
+                required: 2,
+                can_capture: false,
+            },
             &meeting,
             false,
         );

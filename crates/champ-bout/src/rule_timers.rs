@@ -23,6 +23,8 @@ pub struct RuleClock {
     /// Seconds of medical time spent per side (Red, Blue); cumulative per bout, ответ заказчика: «на
     /// бой у каждого спортсмена (у каждого есть 3мин на врача)».
     medical_used: [u16; 2],
+    #[serde(default)]
+    paused: bool,
 }
 
 impl RuleClock {
@@ -46,11 +48,15 @@ impl RuleClock {
             return Err(IgnoreReason::RuleTimerExhausted);
         }
         self.active = Some((kind, side, seconds));
+        self.paused = false;
         Ok(seconds)
     }
 
     /// One second passed. `Some` when the active timer reaches 0.
     pub fn on_second(&mut self) -> Option<(RuleTimerKind, Side)> {
+        if self.paused {
+            return None;
+        }
         let (kind, side, remaining) = self.active.as_mut()?;
         let (kind, side) = (*kind, *side);
         *remaining = remaining.saturating_sub(1);
@@ -68,6 +74,15 @@ impl RuleClock {
     /// Keeps the medical remainder.
     pub fn stop(&mut self) {
         self.active = None;
+        self.paused = false;
+    }
+
+    pub fn set_paused(&mut self, paused: bool) {
+        self.paused = self.active.is_some() && paused;
+    }
+
+    pub fn paused(&self) -> bool {
+        self.paused
     }
 
     pub fn active(&self) -> Option<(RuleTimerKind, Side, u16)> {

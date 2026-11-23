@@ -37,7 +37,7 @@ export function ContextActions({ target, label, actions, emptyLabel, onClose }: 
     const overlay = layer.current;
     if (!box || !overlay) return;
     overlay.showPopover?.();
-    anchor.dataset.contextActive = "";
+    anchor.setAttribute("data-context-active", "");
     const position = () => {
       const rect = anchor.getBoundingClientRect();
       const keyboard = x === 0 && y === 0;
@@ -49,7 +49,7 @@ export function ContextActions({ target, label, actions, emptyLabel, onClose }: 
     window.addEventListener("resize", position);
     return () => {
       window.removeEventListener("resize", position);
-      delete anchor.dataset.contextActive;
+      anchor.removeAttribute("data-context-active");
       overlay.hidePopover?.();
     };
   }, [anchor, x, y]);

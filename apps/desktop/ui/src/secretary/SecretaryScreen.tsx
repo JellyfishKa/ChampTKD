@@ -31,6 +31,7 @@ import {
   type SecretaryWorkbookPreview,
   type SecretaryWorkspace,
 } from "../api";
+import { useOperatorView } from "../lib/useView";
 import LanguageSwitch from "../components/LanguageSwitch";
 import { Dialog } from "../operator/Dialog";
 import { CallSheetButton } from "../print/CallSheet";
@@ -66,11 +67,27 @@ const errorKinds = new Set([
 const tabs = ["entries", "groups", "plan", "mandate", "results", "statistics"] as const;
 type Tab = typeof tabs[number];
 
-export default function SecretaryScreen({ onOpened }: { onOpened: () => void }) {
+function LiveMatStatus() {
+  const { t } = useTranslation();
+  const { view, error } = useOperatorView();
+  const bout = view?.bout;
+  if (error) return <p className="secretary-live">{t("secretary.liveUnavailable")}</p>;
+  if (!bout?.onBoard) return null;
+  const board = bout.board;
+  return <aside className="secretary-live" aria-label={t("secretary.liveTitle")}>
+    <strong>{t("secretary.liveBout", { number: bout.number })}</strong>
+    {"header" in board && <span>{board.header.category}</span>}
+    {"red" in board && <span>{board.red.name} · {board.blue.name}</span>}
+    {"time" in board && <time>{board.time}</time>}
+  </aside>;
+}
+
+export default function SecretaryScreen({ onOpened, matOpen = false }: { onOpened: () => void; matOpen?: boolean }) {
   const { t } = useTranslation();
   const [input, setInput] = useState<SecretaryInput>({ name: "", signups: "" });
   const [summary, setSummary] = useState<SecretarySummary | null>(null);
   const [saved, setSaved] = useState(false);
+  const [persistedCodes, setPersistedCodes] = useState<SecretarySummary["divisions"]>([]);
   const [tab, setTab] = useState<Tab>("entries");
   const [hasWorkspace, setHasWorkspace] = useState(false);
   const [lanHost, setLanHost] = useState<LanHost | null>(null);
@@ -100,6 +117,7 @@ export default function SecretaryScreen({ onOpened }: { onOpened: () => void }) 
   const [workbookMapping, setWorkbookMapping] = useState<{ workbook: SecretaryWorkbookPreview; kind: "signup" | "ldj"; replaceSource?: string; revision: number } | null>(null);
   const [confirmRosterImport, setConfirmRosterImport] = useState<SecretaryInput | null>(null);
   const [confirmCategoryChange, setConfirmCategoryChange] = useState<SecretaryInput | null>(null);
+  const [categorySearch, setCategorySearch] = useState("");
   const [drawDivision, setDrawDivision] = useState("");
   const [editDrawId, setEditDrawId] = useState<string | null>(null);
   const [notice, setNotice] = useState("");
@@ -122,7 +140,7 @@ export default function SecretaryScreen({ onOpened }: { onOpened: () => void }) 
     async function refresh() {
       try {
         const workspace = await loadSecretaryTournament();
-        if (active && workspace) setSummary(workspace.preview);
+        if (active && workspace) { setSummary(workspace.preview); setPersistedCodes(workspace.preview.divisions); setInput(workspace.input); }
       } catch {
         // Keep the last valid bracket and retry on the next poll.
       } finally {
@@ -226,6 +244,7 @@ export default function SecretaryScreen({ onOpened }: { onOpened: () => void }) 
     setEditorDirty(false);
     setWeightDirty(false);
     setLanHost(null);
+    setCategorySearch("");
     setDrawDivision("");
     setMat(1);
     setPractice(true);
@@ -277,7 +296,7 @@ export default function SecretaryScreen({ onOpened }: { onOpened: () => void }) 
     setMatDrafts((draft) => ({ ...draft, [id]: value }));
     setInput((draft) => {
       const matByDivision = { ...draft.matByDivision };
-      if (/^\d+$/.test(value) && Number(value) >= 1 && Number(value) <= 50) matByDivision[id] = Number(value);
+      if (/^\d+$/.test(value) && Number(value) >= 0 && Number(value) <= 50) matByDivision[id] = Number(value);
       return { ...draft, matByDivision };
     });
     setPlanDirty(true);
@@ -328,11 +347,15 @@ export default function SecretaryScreen({ onOpened }: { onOpened: () => void }) 
 
   const orderOf = (division: SecretarySummary["divisions"][number]) => input.orderByDivision?.[division.id] ?? division.order ?? 0;
   const sortedDivisions = [...(summary?.divisions ?? [])].sort((a, b) => orderOf(a) - orderOf(b));
+  const query = categorySearch.trim().toLocaleLowerCase();
+  const visibleDivisions = sortedDivisions.map((division, index) => ({ division, index }))
+    .filter(({ division }) => !query || [division.name, input.categoryCodes?.[division.id] ?? division.code]
+      .some((value) => value?.toLocaleLowerCase().includes(query)));
   const codeDivisions = sortedDivisions.map((division) => ({ ...division, mat: input.matByDivision?.[division.id] ?? division.mat }));
-  const codeErrors = validateCategoryCodes(codeDivisions, input.categoryCodes ?? {});
-  const invalidMats = Object.entries(matDrafts).filter(([, value]) => !/^\d+$/.test(value) || Number(value) < 1 || Number(value) > 50);
+  const codeErrors = validateCategoryCodes(codeDivisions, input.categoryCodes ?? {}, saved ? persistedCodes : []);
+  const invalidMats = Object.entries(matDrafts).filter(([, value]) => !/^\d+$/.test(value) || Number(value) < 0 || Number(value) > 50);
   const mats = [...new Set(sortedDivisions.filter((division) => division.boutCount || division.performanceCount)
-    .map((division) => input.matByDivision?.[division.id] ?? division.mat))].sort((a, b) => a - b);
+    .map((division) => input.matByDivision?.[division.id] ?? division.mat).filter((number) => number > 0))].sort((a, b) => a - b);
   const selectedMat = mats.includes(mat) ? mat : mats[0] ?? 1;
   const drawnDivisions = sortedDivisions.filter((division) => division.matches?.length);
   const drawn = drawnDivisions.find((division) => division.id === drawDivision) ?? drawnDivisions[0];
@@ -377,6 +400,18 @@ export default function SecretaryScreen({ onOpened }: { onOpened: () => void }) 
       <header className="secretary-header">
         <div className="secretary-identity"><h1>{t("route.secretary")}</h1>{input.name && <p>{input.name}</p>}</div>
         <LanguageSwitch />
+        <button type="button" className="secretary-button" disabled={busy} onClick={() => back("#/home")}>{t("route.home")}</button>
+        <button type="button" className="secretary-button" disabled={busy} onClick={() => back()}>{t("secretary.back")}</button>
+      </header>
+      {matOpen && <LiveMatStatus />}
+      <nav className="secretary-tabs" aria-label={t("route.secretary")}>
+        {tabs.filter((step) => !["results", "statistics"].includes(step) || saved).map((step) => <button type="button" key={step} className="secretary-button" disabled={busy}
+          aria-current={tab === step ? "step" : undefined} onClick={() => changeTab(step)}>{t(step === "results" || step === "statistics" ? `${step}.title` : `secretary.tabs.${step}`)}</button>)}
+      </nav>
+      <div className="secretary-tool-groups">
+      <details className="secretary-panel secretary-lan">
+        <summary>{t("secretary.fileTools")}</summary>
+        <div className="secretary-actions">
         <button type="button" className="secretary-button" disabled={busy} onClick={() => {
           if (unsaved) setConfirmNew(true);
           else clearDraft();
@@ -398,9 +433,8 @@ export default function SecretaryScreen({ onOpened }: { onOpened: () => void }) 
         {saved && <button type="button" className="secretary-button" disabled={busy} onClick={() => setPrivateExport("tournament")}>
           {t("secretary.backup")}
         </button>}
-        <button type="button" className="secretary-button" disabled={busy} onClick={() => back("#/home")}>{t("route.home")}</button>
-        <button type="button" className="secretary-button" disabled={busy} onClick={() => back()}>{t("secretary.back")}</button>
-      </header>
+        </div>
+      </details>
       {saved && <details className="secretary-panel secretary-lan">
         <summary>{t("secretary.publish.title")}</summary>
         <div className="secretary-actions">
@@ -447,10 +481,8 @@ export default function SecretaryScreen({ onOpened }: { onOpened: () => void }) 
           }
         })}>{t("lan.refresh")}</button>}
       </details>
-      <nav className="secretary-tabs" aria-label={t("route.secretary")}>
-        {tabs.filter((step) => !["results", "statistics"].includes(step) || saved).map((step) => <button type="button" key={step} className="secretary-button" disabled={busy}
-          aria-current={tab === step ? "step" : undefined} onClick={() => changeTab(step)}>{t(step === "results" || step === "statistics" ? `${step}.title` : `secretary.tabs.${step}`)}</button>)}
-      </nav>
+
+      </div>
       {initialLoadFailed && <p className="secretary-error" role="alert">{t("secretary.errors.failed")}</p>}
       {notice && <p className="secretary-notice" role="status">{notice}</p>}
       {error !== null && (
@@ -581,6 +613,10 @@ export default function SecretaryScreen({ onOpened }: { onOpened: () => void }) 
                   setSummary(await previewSecretaryTournament(next)); setInput(next);
                 })}
                 onBracket={changeBracket} />}
+              <label>{t("secretary.categorySearch")}
+                <input type="search" value={categorySearch} onChange={(event) => setCategorySearch(event.target.value)} />
+              </label>
+              {query && !visibleDivisions.length && <p role="status">{t("secretary.noCategoryMatches")}</p>}
               <div className="secretary-table-wrap">
                 <table className="secretary-table">
                   <thead><tr>
@@ -593,7 +629,7 @@ export default function SecretaryScreen({ onOpened }: { onOpened: () => void }) 
                       {tab === "plan" && <th scope="col">{t("secretary.reporting")}</th>}
                     {tab === "plan" && <th scope="col">{t("secretary.order.title")}</th>}
                   </tr></thead>
-                  <tbody>{sortedDivisions.map((division, index) => (
+                  <tbody>{visibleDivisions.map(({ division, index }) => (
                     <tr key={division.id}>
                       <th scope="row">{division.name}</th>
                       <td>{input.categoryCodes?.[division.id] ?? division.code ?? "—"}</td>
@@ -601,7 +637,7 @@ export default function SecretaryScreen({ onOpened }: { onOpened: () => void }) 
                       <td>{division.discipline === "scored" ? t("secretary.scoredAttempts", { count: division.performanceCount ?? 0 }) : division.boutCount}</td>
                       <td><input
                         type="number"
-                        min={1}
+                        min={0}
                         max={50}
                         step={1}
                         disabled={busy}
@@ -670,7 +706,7 @@ export default function SecretaryScreen({ onOpened }: { onOpened: () => void }) 
                   </table>
                 </section>
               )}
-              {tab === "plan" && <CategoryCodes divisions={codeDivisions} codes={input.categoryCodes} busy={busy}
+              {tab === "plan" && <CategoryCodes divisions={codeDivisions} codes={input.categoryCodes} persisted={saved ? persistedCodes : []} busy={busy}
                 onChange={(categoryCodes) => { setInput({ ...input, categoryCodes }); setPlanDirty(true); }} />}
               {tab === "plan" && <DayEstimate divisions={summary.divisions} assignments={input.matByDivision} codes={input.categoryCodes} busy={busy}
                 plan={input.dayPlan ?? defaultDayPlan} onChange={(dayPlan) => {

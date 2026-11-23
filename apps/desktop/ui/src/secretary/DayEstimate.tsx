@@ -28,6 +28,7 @@ export function DayEstimate({ divisions, assignments, codes, plan, onChange, bus
   const byDayMat = new Map<string, { day: number; mat: number } & TimeEstimate>();
   for (const division of divisions) {
     const mat = assignments?.[division.id] ?? division.mat;
+    if (mat === 0) continue;
     const code = codes?.[division.id] ?? division.code ?? "";
     const day = /^[1-9]\d{4}$/.test(code) ? Number(code[0]) : 1;
     const estimate = estimateDivisionTime(division, plan);
@@ -72,6 +73,7 @@ export function DayEstimate({ divisions, assignments, codes, plan, onChange, bus
         </label>
       </div>
       <div className="secretary-day-result" aria-live="polite">
+        {divisions.some((division) => (assignments?.[division.id] ?? division.mat) === 0) && <p role="alert">{t("operator.assignment.unassignedPlan")}</p>}
         {valid ? (
           <>
             <p><strong>{t(required > available ? "secretary.day.over" : risk ? "secretary.day.risk" : "secretary.day.fits")}</strong>{" "}

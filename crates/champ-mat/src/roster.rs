@@ -13,6 +13,8 @@ pub struct Roster {
     draw_numbers: HashMap<DivisionEntryId, u16>,
     /// The entrants that are teams: their name is a team's, not a person's.
     teams: HashSet<DivisionEntryId>,
+    coaches: HashMap<DivisionEntryId, String>,
+    regions: HashMap<DivisionEntryId, String>,
 }
 
 impl Roster {
@@ -37,6 +39,8 @@ impl Roster {
                 .unwrap_or_default()
         };
         let mut by_id = HashMap::new();
+        let mut coaches = HashMap::new();
+        let mut regions = HashMap::new();
         let draw_numbers = d
             .entrants
             .iter()
@@ -49,17 +53,60 @@ impl Roster {
             .map(|e| e.id)
             .collect();
         for e in &d.entrants {
-            let found = match e.participant {
+            let region = match e.participant {
                 champ_core::Participant::Athlete(id) => entries
                     .iter()
                     .find(|a| a.id == id)
-                    .map(|a| (a.full_name.clone(), club_of(a.delegation_id))),
+                    .map(|a| (&a.affiliation.region, a.delegation_id)),
                 champ_core::Participant::Team(id) => teams
                     .iter()
-                    .find(|t| t.id == id)
-                    .map(|t| (t.name.clone(), club_of(t.delegation_id))),
+                    .find(|a| a.id == id)
+                    .map(|a| (&a.affiliation.region, a.delegation_id)),
+            }
+            .map(|(region, delegation)| {
+                if region.is_empty() {
+                    delegations
+                        .iter()
+                        .find(|d| d.id == delegation)
+                        .map(|d| d.affiliation.region.clone())
+                        .unwrap_or_default()
+                } else {
+                    region.clone()
+                }
+            })
+            .unwrap_or_default();
+            regions.insert(e.id, region);
+            let found = match e.participant {
+                champ_core::Participant::Athlete(id) => {
+                    entries.iter().find(|a| a.id == id).map(|a| {
+                        (
+                            a.full_name.clone(),
+                            club_of(a.delegation_id),
+                            a.delegation_id,
+                            a.affiliation.coach.clone(),
+                        )
+                    })
+                }
+                champ_core::Participant::Team(id) => teams.iter().find(|t| t.id == id).map(|t| {
+                    (
+                        t.name.clone(),
+                        club_of(t.delegation_id),
+                        t.delegation_id,
+                        t.affiliation.coach.clone(),
+                    )
+                }),
             };
-            if let Some((name, club)) = found {
+            if let Some((name, club, delegation, coach)) = found {
+                let coach = if coach.trim().is_empty() {
+                    delegations
+                        .iter()
+                        .find(|d| d.id == delegation)
+                        .map(|d| d.affiliation.coach.clone())
+                        .unwrap_or_default()
+                } else {
+                    coach
+                };
+                coaches.insert(e.id, coach);
                 by_id.insert(e.id, champ_bout::Participant { name, club });
             }
         }
@@ -67,6 +114,8 @@ impl Roster {
             by_id,
             draw_numbers,
             teams: team_ids,
+            coaches,
+            regions,
         }
     }
 
@@ -78,6 +127,14 @@ impl Roster {
     /// Whether the entrant is a team.
     pub fn is_team(&self, id: DivisionEntryId) -> bool {
         self.teams.contains(&id)
+    }
+
+    pub fn coach(&self, id: DivisionEntryId) -> String {
+        self.coaches.get(&id).cloned().unwrap_or_default()
+    }
+
+    pub fn region(&self, id: DivisionEntryId) -> String {
+        self.regions.get(&id).cloned().unwrap_or_default()
     }
 
     /// Unknown id: name "—", club empty, never a panic.

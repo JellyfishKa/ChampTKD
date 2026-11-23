@@ -51,6 +51,9 @@ pub const COMMANDS: &[&str] = &[
     "start_lan_host",
     "join_lan_mat",
     "sync_lan_results",
+    "host_category_overview",
+    "host_assign_category",
+    "host_cancel_category_assignment",
     "secretary_load",
     "secretary_open_tournament",
     "secretary_save_plan",
@@ -313,7 +316,7 @@ impl AppState {
                 }
                 let next = match client.synchronize(&actions, || {
                     app.state::<AppState>()
-                        .refresh_received_bracket(&client.path);
+                        .refresh_received_bracket_checked(&client.path)
                 }) {
                     Ok(_) => None,
                     Err(error) if error == lan::BRACKET_CONFLICT => Some(lan::BRACKET_CONFLICT),
@@ -334,14 +337,19 @@ impl AppState {
 
     /// The LAN worker calls this after committing the received bracket, under mat_actions.
     fn refresh_received_bracket(&self, path: &Path) {
+        if let Err(error) = self.refresh_received_bracket_checked(path) {
+            tracing::warn!("the operator view will retry a received bracket refresh: {error}");
+        }
+    }
+
+    fn refresh_received_bracket_checked(&self, path: &Path) -> Result<(), String> {
         if self.current().last_tournament.as_deref() != Some(path) {
-            return;
+            return Ok(());
         }
         if let Ok(handle) = self.mat_handle() {
-            if let Err(error) = handle.command(MatCommand::Refresh) {
-                tracing::warn!("the operator view will retry a received bracket refresh: {error}");
-            }
+            handle.command(MatCommand::Refresh).map_err(|error| error.to_string())?;
         }
+        Ok(())
     }
 
     /// The mat this app was last working as, if the tournament beside it still knows its
@@ -889,11 +897,45 @@ fn current_lan_client(state: &AppState) -> Option<lan::Client> {
         .cloned()
 }
 
+fn owns_category_assignments(state: &AppState) -> bool {
+    let settings = state.current();
+    crate::category_assignment::owns_open_tournament(
+        settings.secretary_tournament.as_deref(), settings.last_tournament.as_deref(),
+        settings.last_mat_practice.unwrap_or(true), current_lan_client(state).is_some()
+            || settings.last_tournament.as_ref().is_some_and(|path| path.with_extension("mat").is_file()),
+    )
+}
+
+#[tauri::command(async)]
+pub fn host_category_overview(state: tauri::State<AppState>) -> Result<Option<crate::category_assignment::Overview>, String> {
+    if !owns_category_assignments(&state) { return Ok(None); }
+    crate::category_assignment::overview(&state.secretary_path()?).map(Some)
+}
+
+#[tauri::command(async)]
+pub fn host_cancel_category_assignment(state: tauri::State<AppState>, division: i64) -> Result<(), String> {
+    let _actions = lock(&state.mat_actions);
+    if !owns_category_assignments(&state) { return Err("operator.assignment.hostOnly".into()); }
+    lan::cancel_assignment(&state.secretary_path()?, DivisionId(division))
+}
+
+#[tauri::command(async)]
+pub fn host_assign_category(state: tauri::State<AppState>, division: i64, mat: Option<u16>, confirmed: bool) -> Result<crate::category_assignment::Overview, String> {
+    state.wait_started();
+    let _actions = lock(&state.mat_actions);
+    if !owns_category_assignments(&state) { return Err("operator.assignment.hostOnly".into()); }
+    let path = state.secretary_path()?;
+    crate::category_assignment::validate_assignment(&path, DivisionId(division), mat, confirmed)?;
+    let result = lan::change_assignment(&path, DivisionId(division), mat, || crate::category_assignment::assign(&path, DivisionId(division), mat, confirmed))?;
+    state.refresh_received_bracket_checked(&path)?;
+    Ok(result)
+}
+
 #[tauri::command(async)]
 pub fn sync_lan_results(state: tauri::State<AppState>) -> Result<u32, String> {
     let client = current_lan_client(&state).ok_or("This mat is not connected over the LAN")?;
     client.synchronize(&state.mat_actions, || {
-        state.refresh_received_bracket(&client.path)
+        state.refresh_received_bracket_checked(&client.path)
     })
 }
 
@@ -946,6 +988,11 @@ pub fn secretary_save_plan(
         state.refresh_received_bracket(&path);
         return Ok(document);
     }
+    if lan::has_saved_host(&path)
+        && plan.changes_shared_assignment(&secretary::load(&path)?, |mat| lan::was_shared(&path, mat))
+    {
+        return Err("Для переноса с участием сетевого ковра откройте меню категории на головном ноутбуке.".into());
+    }
     secretary::save_plan(&path, plan)
 }
 
@@ -961,25 +1008,26 @@ fn is_bracket_swap(edit: &secretary::BracketEdit) -> bool {
 
 #[tauri::command(async)]
 pub fn secretary_edit_bracket(
-    app: AppHandle,
     state: tauri::State<AppState>,
     edit: secretary::BracketEdit,
     confirmed: bool,
 ) -> Result<SecretaryDocument, String> {
     state.wait_started();
-    state.mutate_secretary(app, |path| {
+    let _actions = lock(&state.mat_actions);
+    let path = state.secretary_path()?;
         if !is_bracket_swap(&edit) {
-            let document = secretary::load(path)?;
+            let document = secretary::load(&path)?;
             let category = document
                 .preview
                 .divisions
                 .iter()
                 .find(|item| item.id == edit.group())
                 .ok_or("secretary.errors.groupEdit")?;
-            state.check_bracket_shared(path, category.mat)?;
+            state.check_bracket_shared(&path, category.mat)?;
         }
-        secretary::edit_bracket(path, edit, confirmed)
-    })
+    let document = secretary::edit_bracket(&path, edit, confirmed)?;
+    state.refresh_received_bracket(&path);
+    Ok(document)
 }
 
 #[tauri::command(async)]
@@ -1036,24 +1084,25 @@ pub fn mat_edit_bracket(
 
 #[tauri::command(async)]
 pub fn secretary_register_late_entry(
-    app: AppHandle,
     state: tauri::State<AppState>,
     group: String,
     row: secretary_excel::SignupRow,
     confirmed: bool,
 ) -> Result<SecretaryDocument, String> {
     state.wait_started();
-    state.mutate_secretary(app, |path| {
-        let document = secretary::load(path)?;
+    let _actions = lock(&state.mat_actions);
+    let path = state.secretary_path()?;
+        let document = secretary::load(&path)?;
         let category = document
             .preview
             .divisions
             .iter()
             .find(|item| item.id == group)
             .ok_or("secretary.errors.groupEdit")?;
-        state.check_bracket_shared(path, category.mat)?;
-        secretary::register_late_entry(path, group, row, confirmed)
-    })
+        state.check_bracket_shared(&path, category.mat)?;
+    let document = secretary::register_late_entry(&path, group, row, confirmed)?;
+    state.refresh_received_bracket(&path);
+    Ok(document)
 }
 
 #[tauri::command(async)]

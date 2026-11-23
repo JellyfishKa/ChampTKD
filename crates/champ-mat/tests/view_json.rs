@@ -944,6 +944,147 @@ fn lower(value: &Value) -> String {
 // ---- the tests ----
 
 #[test]
+fn operator_bracket_carries_the_full_name_coach_and_region() {
+    let mut store = two_divisions();
+    let mut entries = store.load_entries().unwrap();
+    for entry in &mut entries {
+        entry.affiliation.coach = "Тренер по записи".into();
+        entry.affiliation.region = "Область по записи".into();
+    }
+    store.save_entries(&entries).unwrap();
+    let mat = Mat::open(store);
+    let json = mat.operator_json();
+    let bracket = &json["selectedDivision"]["bracket"];
+    let first = &bracket["rounds"][0][0];
+    assert_eq!(first["red"]["coach"], "Тренер по записи");
+    assert_eq!(first["red"]["region"], "Область по записи");
+    assert!(first["red"]["name"].as_str().unwrap().contains(' '));
+}
+
+#[test]
+fn scored_entry_details_carry_the_full_name_coach_and_region() {
+    let mut store = scored_store();
+    let mut entries = store.load_entries().unwrap();
+    for entry in &mut entries {
+        entry.affiliation.coach = "Тренер оценочного вида".into();
+        entry.affiliation.region = "Регион участника".into();
+    }
+    store.save_entries(&entries).unwrap();
+    let mut mat = Mat::open(store);
+    mat.cmd(MatCommand::SelectDivision {
+        division: DivisionId(8),
+        confirmed: false,
+    });
+    let json = mat.operator_json();
+    let entry = &json["selectedDivision"]["scored"]["rounds"][0]["entries"][0];
+    assert_eq!(entry["details"]["coach"], "Тренер оценочного вида");
+    assert_eq!(entry["details"]["region"], "Регион участника");
+    assert_eq!(entry["details"]["name"], entry["name"]);
+}
+
+#[test]
+fn medical_and_equipment_timers_pause_resume_and_end_without_resetting_the_remainder() {
+    for kind in [RuleTimerKind::Medical, RuleTimerKind::Equipment] {
+        let mut mat = sparring_running();
+        let start = mat.now + 100;
+        mat.session
+            .handle(
+                MatCommand::RuleTimer {
+                    kind,
+                    side: Side::Red,
+                },
+                at(start),
+            )
+            .unwrap();
+        mat.session.pump(at(start + 10_500));
+        mat.session
+            .handle(
+                MatCommand::SetRuleTimerPaused { paused: true },
+                at(start + 10_500),
+            )
+            .unwrap();
+        mat.session.pump(at(start + 70_500));
+        assert_eq!(
+            mat.session.rule_clock().active(),
+            Some((kind, Side::Red, 170))
+        );
+        assert!(
+            mat.session
+                .operator_view()
+                .rule_timers
+                .active
+                .unwrap()
+                .paused
+        );
+        mat.session
+            .handle(
+                MatCommand::SetRuleTimerPaused { paused: false },
+                at(start + 70_500),
+            )
+            .unwrap();
+        mat.session.pump(at(start + 71_000));
+        assert_eq!(
+            mat.session.rule_clock().active(),
+            Some((kind, Side::Red, 169))
+        );
+        mat.session
+            .handle(MatCommand::StopRuleTimer, at(start + 71_000))
+            .unwrap();
+        assert_eq!(mat.session.rule_clock().active(), None);
+        mat.session
+            .handle(
+                MatCommand::RuleTimer {
+                    kind,
+                    side: Side::Red,
+                },
+                at(start + 72_000),
+            )
+            .unwrap();
+        let remaining = if kind == RuleTimerKind::Medical {
+            169
+        } else {
+            180
+        };
+        assert_eq!(
+            mat.session.rule_clock().active(),
+            Some((kind, Side::Red, remaining))
+        );
+    }
+}
+
+#[test]
+fn the_next_bout_restores_the_operators_medical_allowance() {
+    let mut mat = red_won();
+    let start = mat.now + 100;
+    mat.session
+        .handle(
+            MatCommand::RuleTimer {
+                kind: RuleTimerKind::Medical,
+                side: Side::Red,
+            },
+            at(start),
+        )
+        .unwrap();
+    mat.session.pump(at(start + 25_000));
+    assert_eq!(mat.session.rule_clock().medical_remaining(Side::Red), 155);
+    mat.session
+        .handle(
+            MatCommand::ConfirmResult {
+                winner: Side::Red,
+                by: WinBy::Votes,
+            },
+            at(start + 25_000),
+        )
+        .unwrap();
+    mat.session
+        .handle(MatCommand::ShowOnBoard, at(start + 26_000))
+        .unwrap();
+    assert_eq!(mat.session.rule_clock().active(), None);
+    assert_eq!(mat.session.rule_clock().medical_remaining(Side::Red), 180);
+    assert_eq!(mat.session.rule_clock().medical_remaining(Side::Blue), 180);
+}
+
+#[test]
 fn pause_reason_never_reaches_the_board() {
     for kind in [RuleTimerKind::Medical, RuleTimerKind::Equipment] {
         let mut mat = sparring_running();

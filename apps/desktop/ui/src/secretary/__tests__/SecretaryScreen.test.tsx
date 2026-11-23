@@ -611,3 +611,22 @@ test("navigation stays disabled while a workspace operation is pending", async (
   await act(async () => resolve(null));
   expect(screen.getByRole("button", { name: "Back to the mat" })).toBeEnabled();
 });
+
+test("finds the current category by its edited code or name without changing the draw", async () => {
+  vi.mocked(api.loadSecretaryTournament).mockResolvedValue({
+    input: { name: "Saved", signups: "", categoryCodes: { "2": "10214" } },
+    preview: summary,
+  });
+  render(<SecretaryScreen onOpened={vi.fn()} />);
+  const search = await screen.findByRole("searchbox", { name: "Find a category by code or name" });
+  for (const query of ["10214", "GIRLS"]) {
+    fireEvent.change(search, { target: { value: query } });
+    expect(screen.getByRole("rowheader", { name: "Junior girls" })).toBeVisible();
+    expect(screen.queryByRole("rowheader", { name: "Junior boys" })).toBeNull();
+  }
+  fireEvent.change(search, { target: { value: "99999" } });
+  expect(screen.getByText("No categories match your search.")).toBeVisible();
+  fireEvent.change(search, { target: { value: "" } });
+  expect(screen.getByRole("rowheader", { name: "Junior boys" })).toBeVisible();
+  expect(api.saveSecretaryPlan).not.toHaveBeenCalled();
+});

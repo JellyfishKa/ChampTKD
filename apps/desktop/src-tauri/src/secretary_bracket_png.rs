@@ -117,6 +117,7 @@ pub(crate) fn export_snapshot(
                 data.mat,
             ),
         }?;
+        let image = append_participants(image, snapshot, data)?;
         let mut temp = tempfile::NamedTempFile::new_in(folder).map_err(error)?;
         image.write(temp.as_file_mut())?;
         staged.push((temp, path));
@@ -195,6 +196,62 @@ fn person(snapshot: &ResultsSnapshot, participant: Participant) -> (&str, &str) 
             .map(|team| (team.name.as_str(), team.affiliation.club.as_str())),
     }
     .unwrap_or(("Участник не найден", ""))
+}
+
+fn append_participants<'a>(
+    image: Canvas<'a>,
+    snapshot: &ResultsSnapshot,
+    data: &ResultsDivision,
+) -> Result<Canvas<'a>, String> {
+    let base = image.height;
+    let height = base + 52 + data.division.entrants.len() * 76 + PAD;
+    let mut extended = Canvas::new(image.font, image.width, height)?;
+    extended.pixels[..image.pixels.len()].copy_from_slice(&image.pixels);
+    extended.text(
+        "Участники · клуб · регион · тренер",
+        PAD,
+        base + 26,
+        image.width - PAD * 2,
+        20.,
+        INK,
+    );
+    for (index, entrant) in data.division.entrants.iter().enumerate() {
+        let (name, _) = person(snapshot, entrant.participant);
+        let affiliation = match entrant.participant {
+            Participant::Athlete(id) => snapshot
+                .entries
+                .iter()
+                .find(|entry| entry.id == id)
+                .map(|entry| &entry.affiliation),
+            Participant::Team(id) => snapshot
+                .teams
+                .iter()
+                .find(|team| team.id == id)
+                .map(|team| &team.affiliation),
+        };
+        let top = base + 52 + index * 76;
+        extended.text(name, PAD, top + 18, image.width - PAD * 2, 19., INK);
+        if let Some(affiliation) = affiliation {
+            let place = [&affiliation.club, &affiliation.region]
+                .into_iter()
+                .filter(|value| !value.is_empty())
+                .map(String::as_str)
+                .collect::<Vec<_>>()
+                .join(" · ");
+            extended.text(&place, PAD, top + 39, image.width - PAD * 2, 16., MUTED);
+            if !affiliation.coach.is_empty() {
+                extended.text(
+                    &format!("Тренер · {}", affiliation.coach),
+                    PAD,
+                    top + 60,
+                    image.width - PAD * 2,
+                    16.,
+                    MUTED,
+                );
+            }
+        }
+    }
+    Ok(extended)
 }
 
 fn round_label(round: u8) -> String {

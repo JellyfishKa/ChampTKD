@@ -349,6 +349,21 @@ test("doctor_timer_is_visible_here", () => {
   expect(send).not.toHaveBeenCalled();
 });
 
+test("the_active_rule_timer_can_pause_resume_and_end", async () => {
+  const runningTimer = renderPanels(doctor);
+  await act(async () => { fireEvent.click(within(panel()).getByRole("button", { name: /Врач идёт.*Приостановить/ })); });
+  expect(runningTimer.send).toHaveBeenLastCalledWith({ SetRuleTimerPaused: { paused: true } });
+  await act(async () => { fireEvent.click(within(panel()).getByRole("button", { name: "Завершить таймер" })); });
+  expect(runningTimer.send).toHaveBeenLastCalledWith("StopRuleTimer");
+  runningTimer.unmount();
+  const paused: OperatorView = { ...doctor, ruleTimers: {
+    ...doctor.ruleTimers, active: { ...doctor.ruleTimers.active!, paused: true },
+  } };
+  const pausedTimer = renderPanels(paused);
+  await act(async () => { fireEvent.click(within(panel()).getByRole("button", { name: /Врач — пауза.*Продолжить/ })); });
+  expect(pausedTimer.send).toHaveBeenLastCalledWith({ SetRuleTimerPaused: { paused: false } });
+});
+
 test("a_rule_timer_starts_for_its_side", () => {
   const view: OperatorView = { ...running, ruleTimers: { active: null, medicalLeft: { red: 133, blue: 0 } } };
   const { send } = renderPanels(view);

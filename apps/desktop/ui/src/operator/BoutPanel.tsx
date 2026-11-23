@@ -300,6 +300,12 @@ export function BoutPanel({ view, commands, notice }: { view: OperatorView; comm
           onStart={(kind, side) => {
             if (ready()) void run({ RuleTimer: { kind, side } });
           }}
+          onPause={(paused) => {
+            if (ready()) void run({ SetRuleTimerPaused: { paused } });
+          }}
+          onStop={() => {
+            if (ready()) void run("StopRuleTimer");
+          }}
         />
       )}
 

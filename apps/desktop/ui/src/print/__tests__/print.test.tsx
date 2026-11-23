@@ -7,7 +7,7 @@ import { initI18n } from "../../i18n";
 import type { BracketView, CallSheetView, DivisionDetail, OperatorView, ProtocolView } from "../../lib/view";
 import { BoutJournal } from "../../operator/BoutJournal";
 import { OperatorPanels } from "../../operator/OperatorScreen";
-import { shortName } from "../../operator/names";
+import { bracketName } from "../../operator/names";
 import { CallSheetButton, CallSheetPaper } from "../CallSheet";
 import { PrintBracketButton, PrintedBracket } from "../PrintBracket";
 import { PowerPrintButton } from "../PowerPrint";
@@ -83,7 +83,7 @@ test("print_keeps_red_on_top", () => {
   // Red of the first pair is the upper entrant of the bracket's cell.
   const first = sixteen.rounds[0][0];
   const upper = within(pairs[0]).getAllByTestId("print-entrant")[0];
-  expect(upper).toHaveTextContent(shortName(first.red!.name));
+  expect(upper).toHaveTextContent(bracketName(first.red!.name));
   expect(upper).toHaveTextContent(String(first.red!.number));
 });
 
@@ -96,7 +96,7 @@ test("a_single_entrant_bracket_prints_the_place_without_rounds", () => {
   };
   render(<PrintedBracket title="Категория" bracket={bracket} printedAt="12:20" />);
   expect(screen.queryByTestId("print-round")).toBeNull();
-  expect(screen.getByTestId("print-places")).toHaveTextContent(shortName(entrant.name));
+  expect(screen.getByTestId("print-places")).toHaveTextContent(bracketName(entrant.name));
 });
 
 test("a_printed_name_is_whole_and_wraps", () => {
@@ -106,8 +106,8 @@ test("a_printed_name_is_whole_and_wraps", () => {
   const name = screen
     .getAllByTitle(long)
     .find((e) => e.classList.contains("pr-name"))!;
-  expect(name).toHaveTextContent(shortName(long));
-  expect(name.textContent).toBe("Воображаев С.-И.");
+  expect(name).toHaveTextContent(bracketName(long));
+  expect(name.textContent).toBe("Воображаев Семён-Иван");
   // No rule of the sheet cuts a name.
   const css = readFileSync(join(__dirname, "..", "print.css"), "utf8");
   expect(css).not.toMatch(/text-overflow|ellipsis|line-clamp/);
@@ -164,12 +164,12 @@ test("call_sheet_paper_lists_the_pairs_in_order_with_blank_columns_for_the_judge
   expect(screen.getAllByTestId("call-no").map((c) => c.textContent)).toEqual(["1", "2", "", "", "", ""]);
   // Pairs not yet complete say where their places come from.
   const reds = screen.getAllByTestId("call-red").map((c) => c.textContent);
-  expect(reds[2]).toBe("Небывалов И. или Выдумкин А.победитель боя 1");
+  expect(reds[2]).toBe("Небывалов Илья или Выдумкин Арсенийпобедитель боя 1");
   expect(screen.getAllByTestId("call-blue")[4]).toHaveTextContent("ждёт пары");
   // The first pair: red above blue in the row, the red entrant before the blue one.
   const red = screen.getAllByTestId("call-red")[0];
   const blue = screen.getAllByTestId("call-blue")[0];
-  expect(red).toHaveTextContent("Небывалов И.");
+  expect(red).toHaveTextContent("Небывалов Илья");
   expect(red.compareDocumentPosition(blue) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   expect(screen.getByTestId("call-tail")).toHaveTextContent("Это все пары в очереди ковра.");
 });
@@ -178,7 +178,7 @@ test("call_sheet_names_who_advanced", () => {
   render(<CallSheetPaper sheet={advanced} printedAt="12:20" />);
   // Bout 1 is played: its winner stands in the semifinal, with the bout he came from.
   const reds = screen.getAllByTestId("call-red");
-  expect(reds[1]).toHaveTextContent("Небывалов И.");
+  expect(reds[1]).toHaveTextContent("Небывалов Илья");
   expect(reds[1]).toHaveTextContent("победитель боя 1");
   expect(screen.getAllByTestId("call-no").map((c) => c.textContent)).toEqual(["2", "3", "", "", ""]);
 });
@@ -395,7 +395,7 @@ test("a_waiting_place_names_who_may_come_to_it", () => {
   render(<CallSheetPaper sheet={sheet} printedAt="12:20" />);
   const red = screen.getAllByTestId("call-red")[2];
   expect(screen.getAllByTestId("call-candidates")).toHaveLength(2);
-  expect(red).toHaveTextContent("Небывалов И. или Выдумкин А.");
+  expect(red).toHaveTextContent("Небывалов Илья или Выдумкин Арсений");
   expect(red).toHaveTextContent("победитель боя 1");
 });
 

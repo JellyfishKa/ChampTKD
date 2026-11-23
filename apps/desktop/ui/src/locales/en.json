@@ -215,14 +215,35 @@
   "categoryScheme": {
     "hint": "Add one rule per age group and discipline. Changes remain in this editor until you apply them. Create groups afterwards to check the result against the entries.",
     "row": "Rule {{number}}",
-    "name": "Category name", "mode": "Entry type", "sex": "Sex", "ageFrom": "Age from", "ageTo": "Age to (blank: no limit)",
-    "qualFrom": "Minimum grade", "qualTo": "Maximum grade", "discipline": "Discipline", "weights": "Weight limits, kg (separate with ;)",
-    "format": "Tul format", "tuls": "Tuls per meeting", "attempts": "Scored attempts",
-    "individual": "Individual", "team": "Team", "pair": "Pair", "male": "Male", "female": "Female", "open": "No limit",
-    "standard": "Standard", "festival": "Festival", "add": "Add category rule", "remove": "Remove rule {{number}}",
-    "advanced": "Advanced: paste or edit Excel rows", "apply": "Apply category rules", "cancel": "Undo editor changes",
-    "pending": "Unsaved editor: {{count}} rules. Apply them before creating groups.", "current": "Applied scheme: {{count}} rules. An empty scheme uses standard categories.",
-    "invalid": "Check the highlighted field before applying the scheme.", "invalidColumns": "Each row needs 9–12 tab-separated columns. Correct the advanced text to open the structured editor.",
+    "name": "Category name",
+    "mode": "Entry type",
+    "sex": "Sex",
+    "ageFrom": "Age from",
+    "ageTo": "Age to (blank: no limit)",
+    "qualFrom": "Minimum grade",
+    "qualTo": "Maximum grade",
+    "discipline": "Discipline",
+    "weights": "Weight limits, kg (separate with ;)",
+    "format": "Tul format",
+    "tuls": "Tuls per meeting",
+    "attempts": "Scored attempts",
+    "individual": "Individual",
+    "team": "Team",
+    "pair": "Pair",
+    "male": "Male",
+    "female": "Female",
+    "open": "No limit",
+    "standard": "Standard",
+    "festival": "Festival",
+    "add": "Add category rule",
+    "remove": "Remove rule {{number}}",
+    "advanced": "Advanced: paste or edit Excel rows",
+    "apply": "Apply category rules",
+    "cancel": "Undo editor changes",
+    "pending": "Unsaved editor: {{count}} rules. Apply them before creating groups.",
+    "current": "Applied scheme: {{count}} rules. An empty scheme uses standard categories.",
+    "invalid": "Check the highlighted field before applying the scheme.",
+    "invalidColumns": "Each row needs 9–12 tab-separated columns. Correct the advanced text to open the structured editor.",
     "weightHint": "Limits: {{limits}} kg. The grouping preview also includes the category above the final limit.",
     "autoPlaced": "{{name}} matches several categories ({{choices}}). Automatically assigned to {{category}}. Check the choice in the group editor.",
     "singleEntrant": "Only one entrant in {{category}}: {{names}}. Check this category before drawing.",
@@ -243,6 +264,12 @@
     "replaceRulesHint": "The current custom rules will be replaced. Cancel to keep them."
   },
   "secretary": {
+    "categorySearch": "Find a category by code or name",
+    "noCategoryMatches": "No categories match your search.",
+    "fileTools": "Tournament and settings",
+    "liveTitle": "Live mat",
+    "liveBout": "On the board · bout {{number}}",
+    "liveUnavailable": "Mat status unavailable",
     "publish": {
       "title": "Export brackets and protocols",
       "brackets": "Save all brackets as PNG",
@@ -261,7 +288,25 @@
       "stay": "Keep editing",
       "discard": "Discard and continue"
     },
-    "correctionFields": {"FullName":"Full name","Sex":"Sex","BirthDate":"Birth date","SportRank":"Sport rank","TechQual":"Technical grade","TulQual":"Tul grade","Weight":"Weight, g","WeightText":"Weight text","District":"District","Region":"Region","Department":"Department","Federation":"Federation","Club":"Club","City":"City","Coach":"Coach","Disciplines":"Disciplines","Document":"Document"},
+    "correctionFields": {
+      "FullName": "Full name",
+      "Sex": "Sex",
+      "BirthDate": "Birth date",
+      "SportRank": "Sport rank",
+      "TechQual": "Technical grade",
+      "TulQual": "Tul grade",
+      "Weight": "Weight, g",
+      "WeightText": "Weight text",
+      "District": "District",
+      "Region": "Region",
+      "Department": "Department",
+      "Federation": "Federation",
+      "Club": "Club",
+      "City": "City",
+      "Coach": "Coach",
+      "Disciplines": "Disciplines",
+      "Document": "Document"
+    },
     "programmes": {
       "standard": "Sparring",
       "fullLight": "Full light",
@@ -405,7 +450,6 @@
       },
       "undoSwap": "Undo last swap",
       "undoLocked": "An affected pair is already locked."
-
     },
     "privateExport": {
       "title": "This file may contain personal data",
@@ -710,7 +754,10 @@
     "simulateJudge": "Simulate judge {{judge}} pressing a button",
     "pictureTitle": "BOARD TEST",
     "winnerShowScore": "Show the score with the winner’s name",
-    "live": { "red": "Red", "blue": "Blue" },
+    "live": {
+      "red": "Red",
+      "blue": "Blue"
+    },
     "pictureIdle": "Waiting for a simulated handset press",
     "picturePress": "Signal from judge {{judge}}"
   },
@@ -948,6 +995,7 @@
       "withdrawn": "withdrawn"
     },
     "details": {
+      "coach": "Coach · {{name}}",
       "title": "Bout {{number}}, {{stage}}",
       "won": "{{name}} won",
       "reopenText": "If the result changes, another entrant may stand in the next round. The correction goes to the journal and the secretary sees it.",
@@ -1079,7 +1127,12 @@
         "left": "{{time}} left",
         "out": "time is up",
         "equipment": "Equipment",
-        "equipmentOn": "Equipment running"
+        "equipmentOn": "Equipment running",
+        "pause": "Pause timer",
+        "resume": "Resume timer",
+        "stop": "End timer",
+        "medicalPaused": "Doctor paused",
+        "equipmentPaused": "Equipment paused"
       },
       "prompt": {
         "chair": "The chair decides: {{name}} has {{penalty}}",
@@ -1184,6 +1237,30 @@
       "Searching": "The device is not connected: check the cable",
       "Manual": "Manual mode: you run the bout",
       "Emulator": "Training handsets on the screen"
+    },
+    "assignment": {
+      "overview": "Mats and participant counts",
+      "move": "Move to another mat…",
+      "remove": "Unassign from mat…",
+      "title": "Category assignments",
+      "cancel": "Cancel",
+      "apply": "Apply / retry",
+      "mat": "Mat",
+      "categories": "Categories",
+      "participants": "Participants",
+      "unassigned": "Unassigned",
+      "destination": "Destination mat",
+      "zeroHint": "Unassigned categories keep their entrants and results.",
+      "confirmStarted": "This category has started. I confirm the move, preserving results.",
+      "allCategories": "All categories by mat",
+      "matNumber": "Mat {{mat}}",
+      "onBoard": "Finish or clear the bout on the board first.",
+      "hostOnly": "Only the tournament host can assign categories.",
+      "failed": "Could not change the assignment. Please retry.",
+      "missing": "Category no longer found. Reopen the list.",
+      "invalidMat": "Choose mat 1–50, or 0 to unassign.",
+      "cancelFailed": "Could not cancel the move. Retry cancellation to let the source mat continue.",
+      "unassignedPlan": "Some categories have no mat. Their time is not included in the plan."
     }
   },
   "close": {
@@ -1217,7 +1294,10 @@
     "dismiss": "OK"
   },
   "print": {
-    "power": { "button": "Print power strike sheet", "title": "Power strike" },
+    "power": {
+      "button": "Print power strike sheet",
+      "title": "Power strike"
+    },
     "batch": {
       "title": "Print brackets",
       "allDisciplines": "All disciplines",

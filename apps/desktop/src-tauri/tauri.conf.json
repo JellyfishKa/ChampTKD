@@ -15,8 +15,8 @@
         "title": "ChampTKD",
         "width": 1280,
         "height": 800,
-        "minWidth": 1024,
-        "minHeight": 700
+        "minWidth": 800,
+        "minHeight": 540
       },
       {
         "label": "board",
@@ -35,7 +35,9 @@
   },
   "bundle": {
     "active": true,
-    "targets": ["nsis"],
+    "targets": [
+      "nsis"
+    ],
     "publisher": "The ChampTKD Authors",
     "copyright": "Copyright 2026 The ChampTKD Authors",
     "resources": {
@@ -50,8 +52,15 @@
       "icons/icon.ico"
     ],
     "windows": {
-      "webviewInstallMode": { "type": "offlineInstaller" },
-      "nsis": { "languages": ["Russian", "English"] }
+      "webviewInstallMode": {
+        "type": "offlineInstaller"
+      },
+      "nsis": {
+        "languages": [
+          "Russian",
+          "English"
+        ]
+      }
     }
   }
 }

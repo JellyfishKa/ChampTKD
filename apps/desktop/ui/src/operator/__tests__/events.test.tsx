@@ -16,6 +16,26 @@ function panels(view: unknown) {
   return send;
 }
 
+test("scored athlete names open the coach and region details without changing scores", () => {
+  const division = {
+    ...scored.selectedDivision,
+    scored: {
+      ...scored.selectedDivision.scored,
+      rounds: [{ roundNo: 1, contestedPlace: null, strikeLabels: [{ number: 1, name: null }], entries: [{
+        entrant: 801, name: "Full Athlete Name", withdrawn: false, strikes: [null],
+        details: { name: "Full Athlete Name", club: "North club", region: "North region", coach: "Full Coach Name", number: null, team: false },
+      }] }],
+    },
+  };
+  const send = panels({ ...scored, selectedDivision: division });
+  fireEvent.click(screen.getByRole("button", { name: "Full Athlete Name" }));
+  const dialog = within(screen.getByRole("dialog"));
+  expect(dialog.getByText("Coach · Full Coach Name")).toBeInTheDocument();
+  expect(dialog.getByText("North club")).toBeInTheDocument();
+  expect(dialog.getByText("North region")).toBeInTheDocument();
+  expect(send).not.toHaveBeenCalled();
+});
+
 test("an operator chooses the tul manually from the eligible list", async () => {
   const send = panels({
     ...tul,

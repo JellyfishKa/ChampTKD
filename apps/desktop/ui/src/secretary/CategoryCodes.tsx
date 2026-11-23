@@ -12,14 +12,14 @@ function codeFor(division: CategoryCodeDivision, codes: Codes): string {
   return codes[division.id] ?? division.code ?? "";
 }
 
-export function validateCategoryCodes(divisions: CategoryCodeDivision[], codes: Codes = {}): Issue[] {
+export function validateCategoryCodes(divisions: CategoryCodeDivision[], codes: Codes = {}, persisted: CategoryCodeDivision[] = []): Issue[] {
   const issues: Issue[] = [];
   const seen = new Map<string, string>();
   for (const division of divisions) {
     const code = codeFor(division, codes);
     if (!code) continue;
     if (!codePattern.test(code)) { issues.push({ id: division.id, kind: "format" }); continue; }
-    if (Number(code.slice(1, 3)) !== division.mat) issues.push({ id: division.id, kind: "mat" });
+    if (Number(code.slice(1, 3)) !== division.mat && !persisted.some((row) => row.id === division.id && row.code === code && row.mat === division.mat)) issues.push({ id: division.id, kind: "mat" });
     const first = seen.get(code);
     if (first) {
       if (!issues.some((issue) => issue.id === first && issue.kind === "duplicate")) issues.push({ id: first, kind: "duplicate" });
@@ -50,16 +50,17 @@ export function numberCategoryCodes(divisions: CategoryCodeDivision[], codes: Co
   return { codes: issues.length ? codes : numbered, issues };
 }
 
-export function CategoryCodes({ divisions, codes = {}, onChange, busy }: {
+export function CategoryCodes({ divisions, codes = {}, persisted = [], onChange, busy }: {
   divisions: CategoryCodeDivision[];
   codes?: Codes;
+  persisted?: CategoryCodeDivision[];
   onChange: (codes: Codes) => void;
   busy: boolean;
 }) {
   const { t } = useTranslation();
   const [confirm, setConfirm] = useState(false);
   const [numberIssues, setNumberIssues] = useState<Issue[]>([]);
-  const issues = [...validateCategoryCodes(divisions, codes), ...numberIssues];
+  const issues = [...validateCategoryCodes(divisions, codes, persisted), ...numberIssues];
   const update = (id: string, code: string) => { setNumberIssues([]); onChange({ ...codes, [id]: code }); };
   const assign = () => {
     const result = numberCategoryCodes(divisions, codes);

@@ -168,7 +168,7 @@ export default function App() {
     </main>
   );
   if (route === "secretary") {
-    return <Suspense fallback={<LoadingScreen />}><SecretaryScreen onOpened={() => {
+    return <Suspense fallback={<LoadingScreen />}><SecretaryScreen matOpen={status?.open === true} onOpened={() => {
       opened();
       window.location.hash = "#/";
     }} /></Suspense>;

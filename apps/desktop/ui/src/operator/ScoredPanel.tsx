@@ -1,9 +1,10 @@
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
-import type { DivisionId, MatCommand, ReroundBasis, ScoredRound, ScoredView, StrikeLabel, StrikeResult } from "../lib/view";
+import type { DivisionId, EntrantLine, MatCommand, ReroundBasis, ScoredRound, ScoredView, StrikeLabel, StrikeResult } from "../lib/view";
 import type { Commands } from "./BoutPanel";
 import { Dialog } from "./Dialog";
 import { PowerPrintButton } from "../print/PowerPrint";
+import { EntrantCard } from "./Bracket";
 
 interface StrikeCell {
   roundNo: number;
@@ -83,7 +84,7 @@ function ReroundEditor({ strikes, powerMeter, save }: {
   );
 }
 
-function StrikeTable({ round, edit, busy }: { round: ScoredRound; edit: (cell: StrikeCell) => void; busy: boolean }) {
+function StrikeTable({ round, edit, busy, showPerson }: { round: ScoredRound; edit: (cell: StrikeCell) => void; busy: boolean; showPerson: (person: EntrantLine) => void }) {
   const { t } = useTranslation();
   const limb = round.basis && "ChairChoice" in round.basis ? round.basis.ChairChoice : null;
   const choice = limb && t(limb === "Hand" ? "operator.scored.hand" : "operator.scored.foot");
@@ -110,7 +111,11 @@ function StrikeTable({ round, edit, busy }: { round: ScoredRound; edit: (cell: S
       <tbody>
         {round.entries.map((entry) => (
           <tr key={entry.entrant}>
-            <th scope="row">{entry.name}</th>
+            <th scope="row">
+              <button type="button" className="op-button" onClick={() => showPerson(entry.details ?? { name: entry.name, club: "", number: null, team: false })}>
+                {entry.name}
+              </button>
+            </th>
             {entry.strikes.map((result, index) => {
               const label = round.strikeLabels[index];
               const strikeNo = index + 1;
@@ -189,10 +194,12 @@ export function ScoredPanel({
   const { t } = useTranslation();
   const [cell, setCell] = useState<StrikeCell | null>(null);
   const [place, setPlace] = useState<number | null>(null);
+  const [person, setPerson] = useState<EntrantLine | null>(null);
   const close = () => {
     setFailed(false);
     setCell(null);
     setPlace(null);
+    setPerson(null);
     commands.dialogClosed();
   };
   const [failed, setFailed] = useState(false);
@@ -253,7 +260,7 @@ export function ScoredPanel({
         ))}
       </div>
       {rounds.map((round) => (
-        <StrikeTable key={round.roundNo} round={round} edit={setCell} busy={commands.busy || Boolean(scored.closed)} />
+        <StrikeTable key={round.roundNo} round={round} edit={setCell} busy={commands.busy || Boolean(scored.closed)} showPerson={setPerson} />
       ))}
       {cell && (
         <Dialog
@@ -279,6 +286,11 @@ export function ScoredPanel({
             powerMeter={scored.powerMeter}
             save={(basis, target_boards) => submit({ OpenReround: { division, contested_place: place, basis, target_boards } })}
           /></fieldset>
+        </Dialog>
+      )}
+      {person && (
+        <Dialog title={person.name} onClose={close} actions={cancel}>
+          <EntrantCard side="Red" person={person} winner={null} full />
         </Dialog>
       )}
     </section>

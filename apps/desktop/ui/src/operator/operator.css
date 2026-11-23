@@ -27,9 +27,9 @@
   --op-warn-ink: #7a4e00;
   --op-warn-line: #d9b36a;
   /* The bracket's geometry: the narrowest round, the places column, a first-round pair's slot. */
-  --op-round-min: 136px;
-  --op-places: 156px;
-  --op-slot: 112px;
+  --op-round-min: 176px;
+  --op-places: 176px;
+  --op-slot: 164px;
 
   position: fixed;
   inset: 0;
@@ -291,7 +291,7 @@
 .op-bracket {
   display: grid;
   gap: 8px;
-  height: 100%;
+  min-height: 100%;
   box-sizing: border-box;
   padding-bottom: 4px;
 }
@@ -328,7 +328,7 @@
 
 .op-slot {
   flex: 1 1 0;
-  min-height: 0;
+  min-height: var(--op-slot);
   display: flex;
   align-items: center;
 }
@@ -441,6 +441,7 @@ button.op-pair {
 /* A short name that still does not fit takes a second line; it is never cut. */
 .op-entrant-name {
   overflow-wrap: anywhere;
+  white-space: normal;
 }
 
 .op-entrant-name {
@@ -1121,6 +1122,20 @@ button.op-pair {
   line-height: 1.45;
 }
 
+.op-category-menu { position: fixed; min-width: 240px; max-width: calc(100vw - 16px); max-height: calc(100vh - 16px); padding: 6px; border: 1px solid #747b88; border-radius: 6px; color: var(--op-ink, #fff); background: var(--op-panel); z-index: 100; }
+.op-category-menu button { display: block; width: 100%; border: 0; padding: 12px; text-align: start; font: inherit; color: inherit; background: transparent; }
+.op-category-menu button:is(:hover, :focus-visible) { color: white; background: #344258; outline: 2px solid #89baff; outline-offset: -2px; }
+@supports (position-area: block-end) {
+  .op-category-menu { inset: auto; margin: 0; position-area: block-end span-inline-end; position-try-fallbacks: flip-block, flip-inline, flip-block flip-inline; }
+}
+@supports not (position-area: block-end) {
+  .op-category-menu { inset: auto; margin: 0; }
+}
+.op-assignment-content { max-height: 65vh; overflow: auto; display: grid; gap: 12px; }
+.op-assignment-content table { width: 100%; border-collapse: collapse; }
+.op-assignment-content :is(th,td) { padding: 6px; text-align: start; border-bottom: 1px solid #697180; }
+.op-assignment-content input[type="number"] { width: 5em; margin-inline-start: 10px; font: inherit; }
+
 .op-dialog-actions {
   display: flex;
   justify-content: flex-end;
@@ -1183,6 +1198,11 @@ button.op-pair {
   font-size: 16px;
 }
 
+.op-details .op-entrant-club {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
 .op-details-won {
   margin-top: 4px;
   font-weight: 600;
@@ -1203,3 +1223,31 @@ button.op-pair {
 
 /* Keep the print and equipment actions inside the centre panel on 1024px screens. */
 .op-centre > .pr-tools { flex-wrap: wrap; }
+
+/* Compact laptop windows retain readable controls and independent scrolling. */
+@media (max-height: 680px) {
+  .op-screen { padding: 8px; gap: 6px; }
+  .op-right { overflow: auto; overscroll-behavior: contain; }
+  .op-right > .op-actions { flex: 0 0 auto; }
+  .op-mini-board { max-block-size: 180px; }
+  .op-banner { min-height: 50px; padding-block: 6px; }
+}
+@media (max-width: 950px) {
+  .op-columns { display: grid; grid-template-columns: minmax(0, 1fr) minmax(300px, 42%); grid-template-rows: auto minmax(0, 1fr); }
+  .op-divisions { grid-column: 1 / -1; width: auto; max-block-size: 130px; padding: 6px; }
+  .op-divisions .op-panel-title { padding-block: 0; font-size: 15px; }
+  .op-division-list { display: flex; flex-direction: row; gap: 6px; overflow: auto; }
+  .op-division { flex: 0 0 220px; min-height: 48px; }
+  .op-divisions > .op-button { align-self: flex-start; min-height: 32px; padding: 4px 10px; }
+  .op-right { width: auto; overflow: auto; overscroll-behavior: contain; }
+  .op-right > .op-actions { flex: 0 0 auto; }
+  .op-panel { min-width: 0; padding: 8px; }
+  .op-centre > .pr-tools > * { max-inline-size: 100%; white-space: normal; }
+  .op-centre-title, .op-centre-sub { white-space: normal; overflow-wrap: anywhere; }
+}
+.op-assignment-content select { max-inline-size: 100%; margin-inline-start: 8px; padding: 6px; font: inherit; }
+.op-assignment-content li button { text-align: start; padding: 8px; margin-block: 3px; }
+@media (max-width: 950px) {
+  .op-actions-row { flex-wrap: wrap; }
+  .op-actions-row > .op-button { flex: 1 1 140px; }
+}

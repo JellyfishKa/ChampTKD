@@ -2,6 +2,7 @@
 
 pub mod board_window;
 pub mod commands;
+pub mod category_assignment;
 pub mod equipment;
 mod lan;
 pub mod logging;

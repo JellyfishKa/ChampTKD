@@ -3,7 +3,7 @@ import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { BracketCell, BracketView, EntrantLine, Side } from "../lib/view";
 import { keyOf, placeMark, sourcesOfPair, sourcesOfThirdPlace, stageOfRound, useStageText, type Source } from "../operator/Bracket";
-import { shortName } from "../operator/names";
+import { bracketName } from "../operator/names";
 import { Printout, useTimeOfDay } from "./Printout";
 
 function Entrant({
@@ -43,7 +43,7 @@ function Entrant({
       <span className="pr-who">
         {/* The name wraps and is never cut; the full name stays in the title. */}
         <span className="pr-name" title={person?.name}>
-          {person ? shortName(person.name, person.team) : text}
+          {person ? bracketName(person.name, person.team) : text}
         </span>
         {person && <span className="pr-club">{person.club}</span>}
       </span>
@@ -187,7 +187,7 @@ export function PrintedBracket({ title, bracket, printedAt }: { title: string; b
                       <div key={i} className="pr-place">
                         <span className="pr-place-mark">{placeMark(line.place, t)}</span>
                         <span className="pr-who">
-                          <span className="pr-name">{shortName(line.entrant.name, teams.has(line.entrant.name))}</span>
+                          <span className="pr-name">{bracketName(line.entrant.name, teams.has(line.entrant.name))}</span>
                           <span className="pr-club">{line.entrant.club}</span>
                         </span>
                       </div>

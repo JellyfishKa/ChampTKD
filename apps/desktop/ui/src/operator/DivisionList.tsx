@@ -14,14 +14,19 @@ function stateOf(row: DivisionRow): { key: string; tone: "live" | "done" | "plai
 export function DivisionList({
   rows,
   onPick,
+  onManage,
+  onOverview,
 }: {
   rows: DivisionRow[];
   onPick: (row: DivisionRow) => void;
+  onManage?: (row: DivisionRow, anchor: HTMLElement) => void;
+  onOverview?: (anchor: HTMLElement) => void;
 }) {
   const { t } = useTranslation();
   return (
     <nav className="op-panel op-divisions" aria-label={t("operator.divisions.title")}>
       <div className="op-panel-title">{t("operator.divisions.title")}</div>
+      {onOverview && <button type="button" className="op-button" onClick={(event) => onOverview(event.currentTarget)}>{t("operator.assignment.overview")}</button>}
       <div className="op-division-list">
         {rows.length === 0 && <div className="op-empty">{t("operator.divisions.none")}</div>}
         {rows.map((row) => {
@@ -34,6 +39,9 @@ export function DivisionList({
               aria-current={row.selected ? "true" : undefined}
               data-testid="division"
               onClick={() => onPick(row)}
+              aria-haspopup={onManage ? "menu" : undefined}
+              onContextMenu={onManage ? (event) => { event.preventDefault(); onManage(row, event.currentTarget); } : undefined}
+              onKeyDown={onManage ? (event) => { if (event.key === "ContextMenu" || (event.shiftKey && event.key === "F10")) { event.preventDefault(); onManage(row, event.currentTarget); } } : undefined}
             >
               <span className="op-division-label">{row.label}</span>
               <span className={`op-division-state op-tone-${state.tone}`} data-testid="division-state">

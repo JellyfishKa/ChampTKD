@@ -28,6 +28,8 @@ pub struct ResultsSnapshot {
     pub divisions: Vec<ResultsDivision>,
 }
 
+pub type AssignmentDivision = (Division, Option<Bracket>, Option<ScoredList>, (i64, String));
+
 pub struct ResultsDivision {
     pub division: Division,
     pub mat: Option<u16>,
@@ -334,8 +336,23 @@ impl Store {
         bracket: &Bracket,
         document: &str,
         roster: Option<(&[AthleteEntry], &[Delegation])>,
+        expected: (&Division, &Bracket),
     ) -> Result<(), StoreError> {
         self.write(|connection| {
+            if connection.query_row(
+                "SELECT EXISTS(SELECT 1 FROM mat_state WHERE division_id=?1 AND on_board=1)",
+                [division.id.0],
+                |row| row.get::<_, bool>(0),
+            )? {
+                return Err(StoreError::DivisionAlreadyStarted);
+            }
+            if mapping::read_division(connection, division.id)? != *expected.0
+                || mapping::read_bracket(connection, division.id)?.as_ref() != Some(expected.1)
+            {
+                return Err(StoreError::Corrupt(
+                    "category changed during secretary edit; reload and retry".into(),
+                ));
+            }
             if let Some((entries, delegations)) = roster {
                 mapping::write_delegations(connection, delegations)?;
                 mapping::write_entries(connection, entries)?;
@@ -420,6 +437,64 @@ impl Store {
 
     pub fn list_divisions(&self) -> Result<Vec<DivisionId>, StoreError> {
         self.read(mapping::read_division_ids)
+    }
+
+    /// A released remote assignment changes the queue, never deletes local history/outbox.
+    pub fn receive_assignments(
+        &mut self,
+        mat: u16,
+        removed: &[DivisionId],
+        incoming: &[AssignmentDivision],
+        roster: (&[Delegation], &[AthleteEntry], &[Team]),
+    ) -> Result<(), StoreError> {
+        self.write(|c| {
+            if c.query_row("SELECT EXISTS(SELECT 1 FROM mat_state WHERE on_board=1)", [], |r| r.get::<_, bool>(0))? {
+                return Err(StoreError::Corrupt("active bout cannot change assignments".into()));
+            }
+            if !incoming.is_empty() {
+                let mut delegations = mapping::read_delegations(c)?;
+                let mut entries = mapping::read_entries(c)?;
+                let mut teams = mapping::read_teams(c)?;
+                let mut athletes = std::collections::BTreeSet::new();
+                let mut needed_teams = std::collections::BTreeSet::new();
+                for (division,_,_,_) in incoming { for entrant in &division.entrants {
+                    match entrant.participant { champ_core::Participant::Athlete(id) => {athletes.insert(id);}, champ_core::Participant::Team(id) => {needed_teams.insert(id);} }
+                }}
+                for team in roster.2.iter().filter(|t| needed_teams.contains(&t.id)) { athletes.extend(team.members.iter().map(|m|m.entry_id)); }
+                let mut needed_delegations = std::collections::BTreeSet::new();
+                for entry in roster.1.iter().filter(|e| athletes.contains(&e.id)) {
+                    needed_delegations.insert(entry.delegation_id);
+                    entries.retain(|e| e.id != entry.id); entries.push(entry.clone());
+                }
+                for team in roster.2.iter().filter(|t| needed_teams.contains(&t.id)) {
+                    needed_delegations.insert(team.delegation_id);
+                    teams.retain(|t|t.id != team.id); teams.push(team.clone());
+                }
+                for delegation in roster.0.iter().filter(|d|needed_delegations.contains(&d.id)) {
+                    delegations.retain(|d|d.id != delegation.id); delegations.push(delegation.clone());
+                }
+                mapping::write_delegations(c,&delegations)?;
+                mapping::write_entries(c,&entries)?;
+                mapping::write_teams(c,&teams)?;
+            }
+            for id in removed {
+                c.execute("UPDATE division SET mat_id=NULL WHERE id=?1 AND mat_id=?2", (id.0, mat))?;
+                c.execute("DELETE FROM mat_state WHERE division_id=?1 AND on_board=0", [id.0])?;
+            }
+            for (division, bracket, scored, revision) in incoming {
+                mapping::write_division(c, division)?;
+                mapping::write_bracket(c, division.id, bracket.as_ref())?;
+                mapping::write_scored(c, division.id, scored.as_ref())?;
+                if revision.0 > 0 {
+                    write_bracket_revision(c, division.id, revision)?;
+                } else if c.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='lan_bracket_revision')", [], |r| r.get::<_,bool>(0))? {
+                    c.execute("DELETE FROM lan_bracket_revision WHERE division_id=?1", [division.id.0])?;
+                }
+                c.execute("INSERT OR IGNORE INTO mat(id,name,seq) VALUES(?1,?2,?1)", (mat, format!("Ковёр {mat}")))?;
+                c.execute("UPDATE division SET mat_id=?1 WHERE id=?2", (mat, division.id.0))?;
+            }
+            Ok(())
+        })
     }
 
     pub fn load_results_snapshot(&self) -> Result<ResultsSnapshot, StoreError> {

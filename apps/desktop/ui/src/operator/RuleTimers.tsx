@@ -19,10 +19,14 @@ function minutes(seconds: number): string {
 export function RuleTimers({
   timers,
   onStart,
+  onPause,
+  onStop,
   disabled,
 }: {
   timers: RuleTimersView;
   onStart: (kind: RuleTimerKind, side: Side) => void;
+  onPause: (paused: boolean) => void;
+  onStop: () => void;
   disabled: boolean;
 }) {
   const { t } = useTranslation();
@@ -43,17 +47,21 @@ export function RuleTimers({
       label = on ? t("operator.bout.timers.equipmentOn") : t("operator.bout.timers.equipment");
       value = on ? minutes(Math.max(EQUIPMENT_SECONDS - active.seconds, 0)) : "";
     }
-    const off = disabled || active !== null || (kind === "Medical" && left === 0);
+    if (on && active.paused) {
+      label = t(kind === "Medical" ? "operator.bout.timers.medicalPaused" : "operator.bout.timers.equipmentPaused");
+    }
+    const off = disabled || (active !== null && !on) || (kind === "Medical" && left === 0);
     return (
       <button
         type="button"
         className={`op-timer${on ? " op-timer-on" : ""}`}
         disabled={off}
         aria-pressed={on}
-        onClick={() => onStart(kind, side)}
+        onClick={() => on ? onPause(!active.paused) : onStart(kind, side)}
       >
         <span>{label}</span>
         <span className="op-timer-value">{value}</span>
+        {on && <span>{t(active.paused ? "operator.bout.timers.resume" : "operator.bout.timers.pause")}</span>}
       </button>
     );
   };
@@ -65,6 +73,11 @@ export function RuleTimers({
           {row(side, "Equipment")}
         </div>
       ))}
+      {active && (
+        <button type="button" className="op-button" disabled={disabled} onClick={onStop}>
+          {t("operator.bout.timers.stop")}
+        </button>
+      )}
     </div>
   );
 }

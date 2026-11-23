@@ -16,6 +16,7 @@ import { Bracket, EntrantCard, keyOf, stageOfRound, useStageText } from "./Brack
 import { ContextActions } from "./ContextActions";
 import { Dialog } from "./Dialog";
 import { DivisionList } from "./DivisionList";
+import { HostCategoryAssignments } from "./HostCategoryAssignments";
 import { EmulatorPanel } from "./EmulatorPanel";
 import { EDIT_REFUSALS, ManualPanel } from "./ManualPanel";
 import { MiniBoard } from "./MiniBoard";
@@ -234,38 +235,34 @@ export function OperatorPanels({ view, send, notices, footer }: { view: Operator
 
   const cells = bracket ? [...bracket.rounds.flat(), ...(bracket.thirdPlace ? [bracket.thirdPlace] : [])] : [];
   const contextCell = context?.division === divisionId ? cells.find((cell) => keyOf(cell) === context?.key) : undefined;
-  const contextActions = [];
-  if (contextCell?.state === "played") {
-    if (!inProgress && !contextCell.red?.team && !contextCell.blue?.team) {
-      contextActions.push({ label: t("operator.context.replay"), run: () => {
+  const played = contextCell?.state === "played";
+  const editablePair = contextCell && !bout?.onBoard && contextCell.key !== "ThirdPlace"
+    && contextCell.number !== null && ["ready", "selected"].includes(contextCell.state);
+  const contextActions = [
+    ...(played && !inProgress && !contextCell.red?.team && !contextCell.blue?.team ? [{
+      label: t("operator.context.replay"), run: () => {
         if (!ready()) return;
         setDetailsKey(contextCell.key);
         setConfirmReopen(true);
-      } });
-    }
-    contextActions.push(
+      },
+    }] : []),
+    ...(played ? [
       { label: t("operator.context.result"), run: () => openDetails(contextCell) },
       { label: t("operator.context.protocol"), run: () => {
-        if (!ready()) return;
-        setJournalKey(contextCell.key);
+        if (ready()) setJournalKey(contextCell.key);
       } },
-    );
-  } else if (contextCell) {
-    if (contextCell.state === "ready") {
-      contextActions.push({ label: t("operator.context.chooseBout"), run: () => pickBout(contextCell) });
-    }
-    if (contextCell.state === "selected" || contextCell.state === "onBoard") {
-      contextActions.push({ label: t("operator.context.controls"), run: () => boutTools.current?.focus() });
-    }
-    if (!bout?.onBoard && contextCell.key !== "ThirdPlace" && contextCell.number !== null &&
-        (contextCell.state === "ready" || contextCell.state === "selected")) {
-      const initialTarget = { number: contextCell.number, side: context?.side };
-      contextActions.push({
-        label: t(context?.side ? "operator.context.moveAthlete" : "operator.context.editPair"),
-        run: () => openBracket(initialTarget),
-      });
-    }
-  }
+    ] : []),
+    ...(contextCell?.state === "ready" ? [{
+      label: t("operator.context.chooseBout"), run: () => pickBout(contextCell),
+    }] : []),
+    ...(contextCell?.state === "selected" || contextCell?.state === "onBoard" ? [{
+      label: t("operator.context.controls"), run: () => boutTools.current?.focus(),
+    }] : []),
+    ...(editablePair && contextCell.number !== null ? [{
+      label: t(context?.side ? "operator.context.moveAthlete" : "operator.context.editPair"),
+      run: () => openBracket({ number: contextCell.number!, side: context?.side }),
+    }] : []),
+  ];
   const contextPerson = context?.side === "Red" ? contextCell?.red : context?.side === "Blue" ? contextCell?.blue : null;
   const contextLabel = contextPerson?.name ?? (contextCell?.number != null
     ? t("operator.bracket.bout", { number: contextCell.number })
@@ -303,7 +300,7 @@ export function OperatorPanels({ view, send, notices, footer }: { view: Operator
         />
       )}
       <div className="op-columns">
-        <DivisionList rows={view.divisions} onPick={pickDivision} />
+        <HostCategoryAssignments>{(onManage, onOverview) => <DivisionList rows={view.divisions} onPick={pickDivision} onManage={onManage} onOverview={onOverview} />}</HostCategoryAssignments>
 
         <section className="op-panel op-centre">
           {/* Printing: the call sheet of the mat's queue, and the selected category's bracket. */}

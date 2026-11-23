@@ -80,3 +80,12 @@ test("numbering existing codes requires explicit replacement and cancellation pr
   expect(screen.getByLabelText("Code for Senior boys")).toHaveValue("10101");
   expect(screen.getByLabelText("Code for Senior girls")).toHaveValue("10102");
 });
+
+test("preserves historical code only for unchanged persisted assignment and code", () => {
+  const persisted = [{ id: "a", name: "Moved", mat: 2, code: "10101" }];
+  expect(validateCategoryCodes(persisted, {}, persisted)).toEqual([]);
+  expect(validateCategoryCodes([{ ...persisted[0], mat: 0 }], {}, [{ ...persisted[0], mat: 0 }])).toEqual([]);
+  expect(validateCategoryCodes(persisted, { a: "10301" }, persisted)).toContainEqual({ id: "a", kind: "mat" });
+  expect(validateCategoryCodes([{ ...persisted[0], mat: 3 }], {}, persisted)).toContainEqual({ id: "a", kind: "mat" });
+  expect(validateCategoryCodes(persisted)).toContainEqual({ id: "a", kind: "mat" });
+});

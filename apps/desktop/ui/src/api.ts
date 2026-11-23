@@ -64,6 +64,16 @@ export function appVersion(): Promise<string> {
 
 // ---- the mat and the board (commands and events of the Tauri shell) ----
 
+export interface HostCategoryOverview {
+  divisions: { id: number; label: string; mat: number | null; participants: number; started: boolean; onBoard: boolean }[];
+  mats: { mat: number; categories: number; participants: number }[];
+}
+export function getHostCategoryOverview(): Promise<HostCategoryOverview | null> { return invoke("host_category_overview"); }
+export function assignHostCategory(division: number, mat: number | null, confirmed: boolean): Promise<HostCategoryOverview> {
+  return invoke("host_assign_category", { division, mat, confirmed });
+}
+export function cancelHostCategoryAssignment(division: number): Promise<void> { return invoke("host_cancel_category_assignment", { division }); }
+
 /** Why the last tournament was not opened at startup; the start screen says it in words. */
 export interface StartupNotice {
   kind: "LastTournamentMissing" | "LastTournamentLocked" | "LastTournamentUnreadable";

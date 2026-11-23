@@ -3,7 +3,7 @@ import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { getCallSheet } from "../api";
 import type { BoutPositionView, CallPair, CallSheetView, CallSlot } from "../lib/view";
-import { shortName } from "../operator/names";
+import { bracketName } from "../operator/names";
 import { useModalFocus } from "../operator/useModalFocus";
 import { Printout, useTimeOfDay } from "./Printout";
 import { useLoaded } from "./useLoaded";
@@ -29,7 +29,7 @@ function Slot({ slot, t }: { slot: CallSlot; t: TFunction }) {
       <>
         {a && b && (
           <span data-testid="call-candidates">
-            {t("print.or", { a: shortName(a.name, a.team), b: shortName(b.name, b.team) })}
+            {t("print.or", { a: bracketName(a.name, a.team), b: bracketName(b.name, b.team) })}
           </span>
         )}
         <span className="pr-source">{source ?? t("print.noPair")}</span>
@@ -39,7 +39,7 @@ function Slot({ slot, t }: { slot: CallSlot; t: TFunction }) {
   const who = slot.entrant;
   return (
     <>
-      <span title={who.name}>{shortName(who.name, who.team)}</span>
+      <span title={who.name}>{bracketName(who.name, who.team)}</span>
       <span className="pr-clubline">{who.club}</span>
       {/* The winner who advanced says which bout he won. */}
       {source && <span className="pr-source">{source}</span>}

@@ -205,6 +205,17 @@ pub struct SecretaryPlan {
 }
 
 impl SecretaryPlan {
+    pub(crate) fn changes_shared_assignment(
+        &self,
+        document: &SecretaryDocument,
+        shared: impl Fn(u16) -> bool,
+    ) -> bool {
+        document.preview.divisions.iter().any(|division| {
+            let next = self.mat_by_division.get(&division.id).copied().unwrap_or(1);
+            division.mat != next && (shared(division.mat.into()) || shared(next.into()))
+        })
+    }
+
     pub(crate) fn take_bout_formats(
         &mut self,
     ) -> Result<Option<BTreeMap<String, SecretaryBoutFormat>>, String> {
@@ -677,10 +688,11 @@ impl SecretaryBoutFormat {
 pub(crate) fn load_live_brackets(path: &Path) -> Result<SecretaryDocument, String> {
     let mut document = load(path)?;
     let store = Store::open(path).map_err(report_failure)?;
-    let on_board = store
+    let active_division = store
         .load_mat_state()
         .map_err(report_failure)?
-        .is_some_and(|state| state.on_board);
+        .filter(|state| state.on_board)
+        .map(|state| state.division);
     let snapshot = store.load_results_snapshot().map_err(report_failure)?;
     let names: BTreeMap<_, _> = snapshot
         .entries
@@ -694,6 +706,7 @@ pub(crate) fn load_live_brackets(path: &Path) -> Result<SecretaryDocument, Strin
         )
         .collect();
     for entry in snapshot.divisions {
+        let on_board = active_division == Some(entry.division.id);
         let group = crate::secretary_groups::key(&entry.division);
         let Some(displayed) = document
             .preview
@@ -991,6 +1004,33 @@ pub fn save_plan(path: &Path, plan: SecretaryPlan) -> Result<SecretaryDocument, 
         .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
         .map_err(report_failure)?;
     let mut document = read_document(&transaction)?;
+    let persisted_divisions: Vec<(String, i64)> = transaction
+        .prepare(
+            "SELECT COALESCE(CAST(source_category_id AS TEXT), 'manual-' || id), id FROM division",
+        )
+        .map_err(report_failure)?
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+        .map_err(report_failure)?
+        .collect::<Result<_, _>>()
+        .map_err(report_failure)?;
+    let persisted_count = persisted_divisions.len();
+    let division_ids: BTreeMap<_, _> = persisted_divisions.into_iter().collect();
+    let displayed_keys: BTreeSet<_> = document
+        .preview
+        .divisions
+        .iter()
+        .map(|division| division.id.as_str())
+        .collect();
+    if division_ids.len() != persisted_count
+        || displayed_keys.len() != document.preview.divisions.len()
+        || displayed_keys
+            .iter()
+            .any(|key| !division_ids.contains_key(*key))
+    {
+        return Err(report_failure(
+            "ambiguous or unknown secretary division key",
+        ));
+    }
     let existing = &document.input;
     let changed = existing.mat_by_division != plan.mat_by_division
         || existing.order_by_division != plan.order_by_division
@@ -1015,7 +1055,14 @@ pub fn save_plan(path: &Path, plan: SecretaryPlan) -> Result<SecretaryDocument, 
     document.input.order_by_division = plan.order_by_division;
     document.input.reporting_by_division = plan.reporting_by_division;
     document.input.day_plan = plan.day_plan;
-    validate_plan(&document.input)?;
+    // A live transfer preserves the public identifier printed on existing paperwork.
+    // Only the exact persisted code AND assignment may retain its historical mat digits.
+    let retained_codes: BTreeMap<String, (u8, String)> = transaction
+        .prepare("SELECT COALESCE(CAST(source_category_id AS TEXT), 'manual-' || id), COALESCE(mat_id,0), code FROM division WHERE code IS NOT NULL")
+        .map_err(report_failure)?
+        .query_map([], |row| Ok((row.get::<_,String>(0)?, (row.get::<_,u8>(1)?,row.get::<_,String>(2)?))))
+        .map_err(report_failure)?.collect::<Result<_,_>>().map_err(report_failure)?;
+    validate_plan_with_retained_codes(&document.input, &retained_codes)?;
     for division in &mut document.preview.divisions {
         division.code = document.input.category_codes.get(&division.id).cloned();
         if let Some(&reporting) = document.input.reporting_by_division.get(&division.id) {
@@ -1044,43 +1091,54 @@ pub fn save_plan(path: &Path, plan: SecretaryPlan) -> Result<SecretaryDocument, 
             {
                 continue;
             }
-            let category: i64 = division.id.parse().map_err(report_failure)?;
+            let division_id = division_ids[&division.id];
             let started: bool = transaction
                 .query_row(
-                    "SELECT EXISTS(SELECT 1 FROM division d WHERE d.source_category_id = ?1 AND (
+                    "SELECT EXISTS(SELECT 1 FROM division d WHERE d.id = ?1 AND (
                  EXISTS(SELECT 1 FROM mat_state s WHERE s.division_id = d.id) OR
                  EXISTS(SELECT 1 FROM mat_outbox o WHERE o.division_id = d.id)))",
-                    [category],
+                    [division_id],
                     |row| row.get(0),
                 )
                 .map_err(report_failure)?;
             if started {
                 return Err("secretary.errors.alreadyStarted".into());
             }
-            upsert_mat(&transaction, division.mat)?;
+            if division.mat > 0 {
+                upsert_mat(&transaction, division.mat)?;
+            }
             transaction
                 .execute(
-                    "UPDATE division SET mat_id = ?1, seq = ?2, reporting = ?4 WHERE source_category_id = ?3",
+                    "UPDATE division SET mat_id = ?1, seq = ?2, reporting = ?4 WHERE id = ?3",
                     (
-                        division.mat,
+                        (division.mat > 0).then_some(division.mat),
                         division.order,
-                        category,
-                        if division.reporting { "reporting" } else { "non_reporting" },
+                        division_id,
+                        if division.reporting {
+                            "reporting"
+                        } else {
+                            "non_reporting"
+                        },
                     ),
                 )
                 .map_err(report_failure)?;
         }
     }
     // Clear first so exchanging two valid public codes does not hit the unique index mid-update.
-    transaction
-        .execute("UPDATE division SET code = NULL", [])
-        .map_err(report_failure)?;
     for division in &document.preview.divisions {
-        let category: i64 = division.id.parse().map_err(report_failure)?;
         transaction
             .execute(
-                "UPDATE division SET code = ?1 WHERE source_category_id = ?2",
-                (&division.code, category),
+                "UPDATE division SET code = NULL WHERE id = ?1",
+                [division_ids[&division.id]],
+            )
+            .map_err(report_failure)?;
+    }
+    for division in &document.preview.divisions {
+        let division_id = division_ids[&division.id];
+        transaction
+            .execute(
+                "UPDATE division SET code = ?1 WHERE id = ?2",
+                (&division.code, division_id),
             )
             .map_err(report_failure)?;
     }
@@ -1335,6 +1393,7 @@ fn save(path: &Path, input: &SecretaryInput, draft: &Draft) -> Result<(), String
         .divisions
         .iter()
         .map(|division| division.mat)
+        .filter(|mat| *mat > 0)
         .collect();
     let mats: Vec<_> = mats
         .into_iter()
@@ -1371,7 +1430,7 @@ fn save(path: &Path, input: &SecretaryInput, draft: &Draft) -> Result<(), String
         transaction
             .execute(
                 "UPDATE division SET mat_id = ?1 WHERE id = ?2",
-                (projected.mat, division.id.0),
+                ((projected.mat > 0).then_some(projected.mat), division.id.0),
             )
             .map_err(report_failure)?;
     }
@@ -1983,19 +2042,29 @@ fn compatible_group_ids(source: &Division, divisions: &[Division]) -> Vec<String
 }
 
 fn validate_plan(input: &SecretaryInput) -> Result<(), String> {
+    validate_plan_with_retained_codes(input, &BTreeMap::new())
+}
+
+fn validate_plan_with_retained_codes(
+    input: &SecretaryInput,
+    retained: &BTreeMap<String, (u8, String)>,
+) -> Result<(), String> {
     let mut codes = BTreeSet::new();
     for (id, code) in &input.category_codes {
         if code.is_empty() {
             continue;
         }
         let bytes = code.as_bytes();
+        let mat = input.mat_by_division.get(id).copied().unwrap_or(1);
+        let unchanged = retained
+            .get(id)
+            .is_some_and(|(saved_mat, saved_code)| *saved_mat == mat && saved_code == code);
         if bytes.len() != 5
             || !bytes.iter().all(u8::is_ascii_digit)
             || bytes[0] == b'0'
             || &code[1..3] == "00"
             || &code[3..5] == "00"
-            || code[1..3].parse::<u8>().ok()
-                != Some(input.mat_by_division.get(id).copied().unwrap_or(1))
+            || (!unchanged && code[1..3].parse::<u8>().ok() != Some(mat))
         {
             return Err("secretary.errors.invalidCategoryCode".into());
         }
@@ -2003,11 +2072,7 @@ fn validate_plan(input: &SecretaryInput) -> Result<(), String> {
             return Err("secretary.errors.duplicateCategoryCode".into());
         }
     }
-    if input
-        .mat_by_division
-        .values()
-        .any(|&mat| !(1..=MAX_MATS).contains(&mat))
-    {
+    if input.mat_by_division.values().any(|&mat| mat > MAX_MATS) {
         return Err("secretary.errors.invalidMat".into());
     }
     if let Some(plan) = &input.day_plan {
@@ -3519,6 +3584,97 @@ mod tests {
     }
 
     #[test]
+    fn live_transfer_retains_historical_code_but_changed_codes_and_assignments_are_validated() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("historical-code.champ");
+        let mut data = input(SIGNUPS);
+        let key = preview(data.clone()).unwrap().divisions[0].id.clone();
+        data.category_codes.insert(key.clone(), "10101".into());
+        prepare(&path, data).unwrap();
+        let id = Store::open(&path).unwrap().list_divisions().unwrap()[0];
+        crate::category_assignment::assign(&path, id, Some(2), true).unwrap();
+        let plan = |document: SecretaryDocument| {
+            serde_json::from_value::<SecretaryPlan>(serde_json::to_value(document.input).unwrap())
+                .unwrap()
+        };
+        let saved = save_plan(&path, plan(load(&path).unwrap())).unwrap();
+        assert_eq!(saved.input.category_codes[&key], "10101");
+        let mut changed = plan(load(&path).unwrap());
+        changed.category_codes.insert(key.clone(), "10102".into());
+        assert_eq!(
+            save_plan(&path, changed).unwrap_err(),
+            "secretary.errors.invalidCategoryCode"
+        );
+        let mut moved = plan(load(&path).unwrap());
+        moved.mat_by_division.insert(key.clone(), 3);
+        assert_eq!(
+            save_plan(&path, moved).unwrap_err(),
+            "secretary.errors.invalidCategoryCode"
+        );
+        let mut valid = plan(load(&path).unwrap());
+        valid.category_codes.insert(key.clone(), "10202".into());
+        save_plan(&path, valid).unwrap();
+        crate::category_assignment::assign(&path, id, None, true).unwrap();
+        let saved = save_plan(&path, plan(load(&path).unwrap())).unwrap();
+        assert_eq!(saved.input.category_codes[&key], "10202");
+        assert_eq!(saved.input.mat_by_division[&key], 0);
+    }
+
+    #[test]
+    fn save_plan_resolves_manual_divisions_and_retains_their_historical_codes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("manual-category.champ");
+        let data = input(SIGNUPS);
+        prepare(&path, data).unwrap();
+        let store = Store::open(&path).unwrap();
+        let id = store.list_divisions().unwrap()[0];
+        let before = store.load_results_snapshot().unwrap();
+        drop(store);
+        let mut document = load(&path).unwrap();
+        let manual_key = format!("manual-{}", id.0);
+        let old_key = document.preview.divisions[0].id.clone();
+        document.preview.divisions[0].id = manual_key.clone();
+        document.input.mat_by_division.remove(&old_key);
+        document.input.mat_by_division.insert(manual_key.clone(), 2);
+        document
+            .input
+            .category_codes
+            .insert(manual_key.clone(), "10101".into());
+        let connection = rusqlite::Connection::open(&path).unwrap();
+        connection
+            .execute("INSERT INTO mat(id,name,seq) VALUES (2,'Ковёр 2',2)", [])
+            .unwrap();
+        connection
+            .execute(
+                "UPDATE division SET source_category_id=NULL,mat_id=2,code='10101' WHERE id=?1",
+                [id.0],
+            )
+            .unwrap();
+        write_document(&connection, &document.input, &document.preview).unwrap();
+        drop(connection);
+        let plan = |input: SecretaryInput| {
+            serde_json::from_value::<SecretaryPlan>(serde_json::to_value(input).unwrap()).unwrap()
+        };
+        let unchanged = save_plan(&path, plan(document.input)).unwrap();
+        assert_eq!(unchanged.input.category_codes[&manual_key], "10101");
+        let mut changed = plan(unchanged.input);
+        changed.mat_by_division.insert(manual_key.clone(), 3);
+        changed
+            .category_codes
+            .insert(manual_key.clone(), "10301".into());
+        save_plan(&path, changed).unwrap();
+        let store = Store::open(&path).unwrap();
+        assert_eq!(store.list_divisions_on_mat(3).unwrap(), vec![id]);
+        let after = store.load_results_snapshot().unwrap();
+        assert_eq!(before.divisions.len(), after.divisions.len());
+        for (before, after) in before.divisions.iter().zip(&after.divisions) {
+            assert_eq!(before.division.id, after.division.id);
+            assert_eq!(before.bracket, after.bracket);
+        }
+        assert_eq!(after.divisions[0].division.code.as_deref(), Some("10301"));
+    }
+
+    #[test]
     fn creates_a_different_tournament_with_drawn_groups_and_playable_bouts() {
         let dir = tempfile::tempdir().unwrap();
         let db = dir.path().join("demo.db");
@@ -3936,13 +4092,6 @@ fn edit_bracket_with_signup(
 ) -> Result<SecretaryDocument, String> {
     let mut document = load(path)?;
     let mut store = Store::open(path).map_err(report_failure)?;
-    if store
-        .load_mat_state()
-        .map_err(report_failure)?
-        .is_some_and(|state| state.on_board)
-    {
-        return Err("secretary.errors.boutOnBoard".into());
-    }
     let mut all = store
         .list_divisions()
         .map_err(report_failure)?
@@ -3956,6 +4105,15 @@ fn edit_bracket_with_signup(
         .cloned()
         .ok_or("secretary.errors.groupEdit")?;
     let mut bracket = bracket.ok_or("secretary.errors.groupEdit")?;
+    if store
+        .load_mat_state()
+        .map_err(report_failure)?
+        .is_some_and(|state| state.on_board && state.division == division.id)
+    {
+        return Err("secretary.errors.boutOnBoard".into());
+    }
+    let original_division = division.clone();
+    let original_bracket = bracket.clone();
     let settings = store.load_settings().map_err(report_failure)?;
     let scheme = store
         .load_scheme(settings.scheme_id)
@@ -4097,9 +4255,10 @@ fn edit_bracket_with_signup(
             &bracket,
             &json,
             roster_changed.then_some((&entries, &delegations)),
+            (&original_division, &original_bracket),
         )
         .map_err(report_failure)?;
-    Ok(document)
+    load_live_brackets(path)
 }
 
 #[cfg(test)]
@@ -4112,6 +4271,152 @@ mod group_edit_tests {
             .collect::<Vec<_>>()
             .join("\n");
         serde_json::from_value(serde_json::json!({"name":"Правки", "signups":signups})).unwrap()
+    }
+
+    #[test]
+    fn live_other_category_edits_and_late_signup_preserve_the_running_board() {
+        use champ_bout::{BoutSetup, Emulator, Ticks, UnixMillis, ROUND_PRESETS};
+        use champ_mat::{DeviceSlot, MatCommand, MatSession};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("live-edits.champ");
+        let mut input = data(6);
+        input.signups = (0..6)
+            .map(|i| {
+                format!(
+                    "Athlete {i}\tClub\t2010\t{}\t60",
+                    if i < 3 { "М" } else { "Ж" }
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        prepare(&path, input).unwrap();
+        let mut emulator = Emulator::new(BoutSetup::sparring(ROUND_PRESETS[0])).unwrap();
+        emulator.power_on(Ticks(0));
+        let mut session = MatSession::open_on_mat(
+            Store::open(&path).unwrap(),
+            dir.path().join("journals"),
+            DeviceSlot::Emulator(emulator),
+            Box::new(|_| unreachable!()),
+            UnixMillis(1),
+            Some(1),
+        )
+        .unwrap();
+        session
+            .handle(MatCommand::ShowOnBoard, UnixMillis(2))
+            .unwrap();
+        session.pump(UnixMillis(2));
+        let selected = session.selected().unwrap();
+        let board = serde_json::to_value(session.board_view()).unwrap();
+        let store = Store::open(&path).unwrap();
+        let running = store.load_division(selected.0).unwrap();
+        let other = store
+            .list_divisions()
+            .unwrap()
+            .into_iter()
+            .find(|id| *id != selected.0)
+            .unwrap();
+        let (division, _, _) = store.load_division(other).unwrap();
+        let group = crate::secretary_groups::key(&division);
+        let live = load_live_brackets(&path).unwrap();
+        let category = live
+            .preview
+            .divisions
+            .iter()
+            .find(|d| d.id == group)
+            .unwrap();
+        let number = category.matches.iter().find(|m| m.can_swap).unwrap().number;
+        edit_bracket(
+            &path,
+            BracketEdit::SwapColors {
+                group: group.clone(),
+                number,
+            },
+            true,
+        )
+        .unwrap();
+        let crate::secretary_excel::WorkbookImport::Signup(rows) =
+            registered_workbooks(&path, crate::secretary_excel::WorkbookKind::Signup)
+                .unwrap()
+                .remove(0)
+        else {
+            panic!("signup")
+        };
+        let mut added = rows.iter().find(|r| r.sex == "Ж").unwrap().clone();
+        added.full_name = "New athlete".into();
+        register_late_entry(&path, group, added, true).unwrap();
+        session.handle(MatCommand::Refresh, UnixMillis(3)).unwrap();
+        assert_eq!(session.selected(), Some(selected));
+        assert_eq!(serde_json::to_value(session.board_view()).unwrap(), board);
+        assert_eq!(store.load_division(selected.0).unwrap(), running);
+        assert!(store.load_mat_state().unwrap().unwrap().on_board);
+        assert_eq!(store.load_entries().unwrap().len(), 7);
+        let current_group = crate::secretary_groups::key(&running.0);
+        assert_eq!(
+            edit_bracket(
+                &path,
+                BracketEdit::ThirdPlace {
+                    group: current_group,
+                    enabled: true
+                },
+                true
+            )
+            .unwrap_err(),
+            "secretary.errors.boutOnBoard"
+        );
+        assert!(mandate(&path, &dir.path().join("copy.champ"), "1\t61\tда").is_err());
+    }
+
+    #[test]
+    fn secretary_edit_transaction_rechecks_active_and_changed_target() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("guard.champ");
+        prepare(&path, data(4)).unwrap();
+        let mut store = Store::open(&path).unwrap();
+        let id = store.list_divisions().unwrap()[0];
+        let (division, bracket, _) = store.load_division(id).unwrap();
+        let original = bracket.unwrap();
+        let bout = original.pending_bouts()[0];
+        store
+            .save_mat_state(Some(&champ_store::MatState {
+                division: id,
+                bout,
+                journal_path: "active.jnl".into(),
+                on_board: true,
+            }))
+            .unwrap();
+        assert!(matches!(
+            store.save_division_with_secretary_document(
+                &division,
+                &original,
+                "invalid",
+                None,
+                (&division, &original)
+            ),
+            Err(champ_store::StoreError::DivisionAlreadyStarted)
+        ));
+        store.save_mat_state(None).unwrap();
+        let mut changed = original.clone();
+        changed
+            .decide(
+                bout,
+                champ_core::Side::Red,
+                champ_core::WinMethod::ManualEntry,
+            )
+            .unwrap();
+        store
+            .save_division(&division, Some(&changed), None)
+            .unwrap();
+        assert!(store
+            .save_division_with_secretary_document(
+                &division,
+                &original,
+                "invalid",
+                None,
+                (&division, &original)
+            )
+            .is_err());
+        assert_eq!(store.load_division(id).unwrap().1, Some(changed));
+        assert!(load(&path).is_ok());
     }
 
     #[test]

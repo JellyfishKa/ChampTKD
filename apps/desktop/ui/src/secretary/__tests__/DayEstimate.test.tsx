@@ -42,7 +42,8 @@ test("base forms fall back without adding uncertainty to the fixed reserve", () 
     seconds: 240 + 100,
     variation: 10,
   });
-  const { tulOverheadSeconds: _overhead, ...legacyPlan } = defaultDayPlan;
+  const legacyPlan = { ...defaultDayPlan };
+  delete legacyPlan.tulOverheadSeconds;
   expect(estimateDivisionTime(tulDivision, legacyPlan)).toEqual({ seconds: 240, variation: 0 });
   expect(estimateDivisionTime(tulWith([]), legacyPlan)).toEqual({ seconds: 0, variation: 0 });
 });
