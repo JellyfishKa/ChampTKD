@@ -32,6 +32,7 @@ const PAIR_PITCH: usize = 104;
 const HEADER_ACCENT: Color = [172, 196, 227];
 const HEADER_HEIGHT: usize = 135;
 const TOP: usize = 185;
+const SIGNATURE_HEIGHT: usize = 106;
 
 fn error(problem: impl std::fmt::Display) -> String {
     problem.to_string()
@@ -53,7 +54,10 @@ enum PublicSheet<'a> {
 }
 
 fn public_sheet(data: &ResultsDivision) -> Option<PublicSheet<'_>> {
-    if data.division.discipline == Discipline::PowerMeter {
+    if matches!(
+        data.division.discipline,
+        Discipline::PowerMeter | Discipline::Breaking
+    ) {
         return data.scored.as_ref().map(PublicSheet::Power);
     }
     data.bracket.as_ref().map(PublicSheet::Bracket)
@@ -204,7 +208,8 @@ fn append_participants<'a>(
     data: &ResultsDivision,
 ) -> Result<Canvas<'a>, String> {
     let base = image.height;
-    let height = base + 52 + data.division.entrants.len() * 76 + PAD;
+    let signature_top = base + 52 + data.division.entrants.len() * 76;
+    let height = signature_top + SIGNATURE_HEIGHT + PAD;
     let mut extended = Canvas::new(image.font, image.width, height)?;
     extended.pixels[..image.pixels.len()].copy_from_slice(&image.pixels);
     extended.text(
@@ -251,7 +256,24 @@ fn append_participants<'a>(
             }
         }
     }
+    draw_signatures(&mut extended, signature_top);
     Ok(extended)
+}
+
+fn draw_signatures(canvas: &mut Canvas<'_>, top: usize) {
+    let width = (canvas.width - 3 * PAD) / 2;
+    for (column, role) in [
+        "Главный судья соревнований",
+        "Главный секретарь соревнований",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let x = PAD + column * (width + PAD);
+        canvas.text(role, x, top + 26, width, 19., INK);
+        canvas.rect(x, top + 72, width, 2, INK);
+        canvas.text("Подпись / ФИО", x, top + 94, width, 16., MUTED);
+    }
 }
 
 fn round_label(round: u8) -> String {
@@ -806,6 +828,20 @@ mod tests {
             &expected.pixels[discipline_line],
             "the discipline and doyang must be rendered as their own header line",
         );
+        let signature_width = (width - 3 * PAD) / 2;
+        let line_start = ((image.height as usize - PAD - SIGNATURE_HEIGHT + 72) * width + PAD) * 3;
+        let signature_line = &pixels[line_start..line_start + (signature_width * 2 + PAD) * 3];
+        assert!(signature_line[..signature_width * 3]
+            .chunks_exact(3)
+            .all(|pixel| pixel == INK));
+        assert!(
+            signature_line[signature_width * 3..(signature_width + PAD) * 3]
+                .chunks_exact(3)
+                .all(|pixel| pixel == PAGE)
+        );
+        assert!(signature_line[(signature_width + PAD) * 3..]
+            .chunks_exact(3)
+            .all(|pixel| pixel == INK));
         assert!(export(&source, &output).is_err());
         assert_eq!(fs::read(path).unwrap(), bytes);
 

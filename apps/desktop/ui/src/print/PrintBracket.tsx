@@ -5,6 +5,7 @@ import type { BracketCell, BracketView, EntrantLine, Side } from "../lib/view";
 import { keyOf, placeMark, sourcesOfPair, sourcesOfThirdPlace, stageOfRound, useStageText, type Source } from "../operator/Bracket";
 import { bracketName } from "../operator/names";
 import { Printout, useTimeOfDay } from "./Printout";
+import { PrintSignatures } from "./PrintSignatures";
 
 function Entrant({
   side,
@@ -196,6 +197,7 @@ export function PrintedBracket({ title, bracket, printedAt }: { title: string; b
                 </div>
               )}
             </div>
+            <PrintSignatures />
           </div>
         );
       })}

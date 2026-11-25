@@ -1409,6 +1409,11 @@
     "fromWinner": "winner of bout {{number}}",
     "fromLoser": "loser of bout {{number}}",
     "noPair": "waiting for a pair",
+    "signatures": {
+      "chiefJudge": "Chief judge",
+      "chiefSecretary": "Chief secretary",
+      "caption": "Signature / full name"
+    },
     "bracket": {
       "button": "Print the bracket",
       "bout": "Bout {{number}}",

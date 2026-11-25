@@ -2,6 +2,7 @@ import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { ScoredView } from "../lib/view";
 import { Printout, useTimeOfDay } from "./Printout";
+import { PrintSignatures } from "./PrintSignatures";
 
 export function PowerPrintButton({ label, scored }: { label: string; scored: ScoredView }) {
   const { t } = useTranslation();
@@ -62,6 +63,7 @@ export function PowerPrintButton({ label, scored }: { label: string; scored: Sco
             </tr>
           ))}</tbody>
         </table>}
+        <PrintSignatures />
       </article>
     </Printout>}
   </>;

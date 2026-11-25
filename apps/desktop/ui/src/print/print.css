@@ -147,6 +147,22 @@
   font-size: 12px;
 }
 
+.pr-signatures {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 24px;
+  margin-block-start: 10px;
+  break-inside: avoid;
+}
+
+.pr-signature-line {
+  display: block;
+  margin-block-start: 16px;
+  border-block-start: 1px solid currentColor;
+  padding-block-start: 2px;
+  font-size: 10px;
+}
+
 .pr-power-table {
   width: 100%;
   margin-block: 12px;
@@ -201,7 +217,7 @@
 
 .pr-slot {
   position: relative;
-  padding: 2px 0;
+  padding: 1px 0;
 }
 
 /* The line out of a pair to the next round, joined with its neighbour's. */
@@ -240,7 +256,7 @@
 }
 
 .pr-pair-label {
-  padding: 1px 4px;
+  padding: 0 4px;
   border-bottom: 1px solid #000000;
   background: #f0f0ec;
   font-size: 10px;
@@ -251,8 +267,8 @@
   display: flex;
   align-items: flex-start;
   gap: 4px;
-  padding: 2px 4px;
-  min-height: 32px;
+  padding: 1px 4px;
+  min-height: 28px;
   box-sizing: border-box;
 }
 

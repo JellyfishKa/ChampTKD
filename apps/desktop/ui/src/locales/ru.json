@@ -1409,6 +1409,11 @@
     "fromWinner": "победитель боя {{number}}",
     "fromLoser": "проигравший боя {{number}}",
     "noPair": "ждёт пары",
+    "signatures": {
+      "chiefJudge": "Главный судья соревнований",
+      "chiefSecretary": "Главный секретарь соревнований",
+      "caption": "Подпись / ФИО"
+    },
     "bracket": {
       "button": "Напечатать сетку",
       "bout": "Бой {{number}}",

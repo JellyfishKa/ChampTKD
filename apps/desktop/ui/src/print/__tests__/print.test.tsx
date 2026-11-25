@@ -63,6 +63,8 @@ test("a power sheet prints the performance queue and a separate tie-break", () =
   const [main, tieBreak] = paper.getAllByRole("table");
   expect(within(main).getAllByRole("cell")[1]).toBeEmptyDOMElement();
   expect(within(tieBreak).getByText("123")).toBeInTheDocument();
+  expect(paper.getByText("Главный судья соревнований")).toBeInTheDocument();
+  expect(paper.getByText("Главный секретарь соревнований")).toBeInTheDocument();
   expect(print).toHaveBeenCalledTimes(1);
   act(() => window.dispatchEvent(new Event("afterprint")));
   expect(screen.queryByTestId("print-sheet")).not.toBeInTheDocument();
@@ -97,6 +99,9 @@ test("a_single_entrant_bracket_prints_the_place_without_rounds", () => {
   render(<PrintedBracket title="Категория" bracket={bracket} printedAt="12:20" />);
   expect(screen.queryByTestId("print-round")).toBeNull();
   expect(screen.getByTestId("print-places")).toHaveTextContent(bracketName(entrant.name));
+  expect(screen.getByText("Главный судья соревнований")).toBeInTheDocument();
+  expect(screen.getByText("Главный секретарь соревнований")).toBeInTheDocument();
+  expect(screen.getAllByText("Подпись / ФИО")).toHaveLength(2);
 });
 
 test("a_printed_name_is_whole_and_wraps", () => {
@@ -352,6 +357,8 @@ test("a_bracket_of_thirty_two_is_printed_by_halves", () => {
   for (const sheet of sheets) {
     expect(within(sheet).getAllByTestId("print-round").length).toBeGreaterThan(1);
     expect(within(sheet).getAllByText(/финал/i).length).toBeGreaterThan(0);
+    expect(within(sheet).getByText("Главный судья соревнований")).toBeInTheDocument();
+    expect(within(sheet).getByText("Главный секретарь соревнований")).toBeInTheDocument();
   }
   expect(within(sheets[0]).getAllByTestId("print-round")).toHaveLength(4);
   expect(within(sheets[2]).getAllByTestId("print-round")).toHaveLength(2);
