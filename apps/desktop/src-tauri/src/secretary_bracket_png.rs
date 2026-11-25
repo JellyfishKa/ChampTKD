@@ -7,7 +7,8 @@ use std::{
 };
 
 use champ_core::{
-    BoutKey, Bracket, Discipline, DivisionEntryId, Participant, ScoredList, Side, StrikeResult,
+    places, BoutKey, Bracket, Discipline, DivisionEntryId, DivisionState, Medal, Participant,
+    ScoredList, Side, StrikeResult,
 };
 use champ_mat::{board_category, Lang};
 use champ_store::{ResultsDivision, ResultsSnapshot, Store};
@@ -33,6 +34,8 @@ const HEADER_ACCENT: Color = [172, 196, 227];
 const HEADER_HEIGHT: usize = 135;
 const TOP: usize = 185;
 const SIGNATURE_HEIGHT: usize = 106;
+const PODIUM_HEADING_HEIGHT: usize = 49;
+const PODIUM_ROW_HEIGHT: usize = 32;
 
 fn error(problem: impl std::fmt::Display) -> String {
     problem.to_string()
@@ -101,7 +104,7 @@ pub(crate) fn export_snapshot(
             .iter()
             .map(|entry| (entry.id, person(snapshot, entry.participant)))
             .collect();
-        let image = match sheet {
+        let image = match &sheet {
             PublicSheet::Bracket(bracket) => draw(
                 &font,
                 bracket,
@@ -121,7 +124,8 @@ pub(crate) fn export_snapshot(
                 data.mat,
             ),
         }?;
-        let image = append_participants(image, snapshot, data)?;
+        let podium = prize_names(&sheet, data.division.discipline, &participants);
+        let image = append_details(image, snapshot, data, &podium)?;
         let mut temp = tempfile::NamedTempFile::new_in(folder).map_err(error)?;
         image.write(temp.as_file_mut())?;
         staged.push((temp, path));
@@ -202,16 +206,57 @@ fn person(snapshot: &ResultsSnapshot, participant: Participant) -> (&str, &str) 
     .unwrap_or(("Участник не найден", ""))
 }
 
-fn append_participants<'a>(
+fn prize_names<'a>(
+    sheet: &PublicSheet<'_>,
+    discipline: Discipline,
+    participants: &BTreeMap<DivisionEntryId, (&'a str, &str)>,
+) -> [Vec<&'a str>; 3] {
+    let results = match sheet {
+        PublicSheet::Bracket(bracket) if bracket.state() == DivisionState::Finished => {
+            places(bracket)
+        }
+        PublicSheet::Power(list) if discipline != Discipline::PowerMeter || list.closed => list
+            .placings()
+            .into_iter()
+            .filter_map(|row| row.place.map(|place| (row.id, place)))
+            .collect(),
+        _ => BTreeMap::new(),
+    };
+    let mut podium: [Vec<&str>; 3] = Default::default();
+    for (id, place) in results {
+        let index = match place.medal() {
+            Some(Medal::Gold) => 0,
+            Some(Medal::Silver) => 1,
+            Some(Medal::Bronze) => 2,
+            None => continue,
+        };
+        if let Some(&(name, _)) = participants.get(&id) {
+            podium[index].push(name);
+        }
+    }
+    podium
+}
+
+fn append_details<'a>(
     image: Canvas<'a>,
     snapshot: &ResultsSnapshot,
     data: &ResultsDivision,
+    podium: &[Vec<&str>; 3],
 ) -> Result<Canvas<'a>, String> {
-    let base = image.height;
+    let podium_height = if podium.iter().all(Vec::is_empty) {
+        0
+    } else {
+        PODIUM_HEADING_HEIGHT
+            + podium.iter().map(|names| names.len().max(1)).sum::<usize>() * PODIUM_ROW_HEIGHT
+    };
+    let base = image.height + podium_height;
     let signature_top = base + 52 + data.division.entrants.len() * 76;
     let height = signature_top + SIGNATURE_HEIGHT + PAD;
     let mut extended = Canvas::new(image.font, image.width, height)?;
     extended.pixels[..image.pixels.len()].copy_from_slice(&image.pixels);
+    if podium_height != 0 {
+        draw_podium(&mut extended, image.height, podium_height, podium);
+    }
     extended.text(
         "Участники · клуб · регион · тренер",
         PAD,
@@ -258,6 +303,35 @@ fn append_participants<'a>(
     }
     draw_signatures(&mut extended, signature_top);
     Ok(extended)
+}
+
+fn draw_podium(canvas: &mut Canvas<'_>, top: usize, height: usize, podium: &[Vec<&str>; 3]) {
+    let width = canvas.width - PAD * 2;
+    canvas.rect(PAD, top, width, height, WHITE);
+    canvas.text("Призовые места", PAD + 16, top + 29, width - 32, 23., INK);
+    let mut y = top + PODIUM_HEADING_HEIGHT;
+    let colors = [[245, 232, 186], [232, 238, 243], [240, 226, 216]];
+    for (index, names) in podium.iter().enumerate() {
+        let names = if names.is_empty() {
+            &["—"][..]
+        } else {
+            names
+        };
+        for name in names {
+            canvas.rect(PAD + 16, y - 6, 85, 26, colors[index]);
+            canvas.text(
+                &format!("{} место", index + 1),
+                PAD + 24,
+                y + 12,
+                73,
+                16.,
+                INK,
+            );
+            canvas.text(name, PAD + 121, y + 12, width - 137, 19., INK);
+            y += PODIUM_ROW_HEIGHT;
+        }
+    }
+    canvas.rect(PAD, top + height - 1, width, 1, LINE);
 }
 
 fn draw_signatures(canvas: &mut Canvas<'_>, top: usize) {
@@ -672,6 +746,55 @@ mod tests {
     use super::*;
 
     #[test]
+    fn finished_bracket_lists_both_bronze_medalists() {
+        use champ_core::{draw, DrawEntrant, DrawMode, SparringVariant, WinMethod};
+
+        let names = BTreeMap::from([
+            (DivisionEntryId(1), ("Иван Тестов", "")),
+            (DivisionEntryId(2), ("Пётр Примеров", "")),
+            (DivisionEntryId(3), ("Олег Макетов", "")),
+            (DivisionEntryId(4), ("Андрей Образцов", "")),
+        ]);
+        let entrants: Vec<_> = names
+            .keys()
+            .map(|&id| DrawEntrant {
+                id,
+                key: None,
+                seed: None,
+            })
+            .collect();
+        let (mut bracket, _, _) = draw(&entrants, DrawMode::Spread, 3).unwrap();
+        let discipline = Discipline::Sparring(SparringVariant::Standard);
+        let mut bronze = Vec::new();
+        for key in bracket.pending_bouts() {
+            let (_, loser) = bracket.bout_entrants(key).unwrap();
+            bronze.push(loser.unwrap());
+            bracket
+                .decide(key, Side::Red, WinMethod::ManualEntry)
+                .unwrap();
+        }
+        assert!(
+            prize_names(&PublicSheet::Bracket(&bracket), discipline, &names)
+                .iter()
+                .all(Vec::is_empty)
+        );
+        let final_bout = bracket.pending_bouts()[0];
+        let (gold, silver) = bracket.bout_entrants(final_bout).unwrap();
+        bracket
+            .decide(final_bout, Side::Red, WinMethod::ManualEntry)
+            .unwrap();
+        bronze.sort_unstable();
+        assert_eq!(
+            prize_names(&PublicSheet::Bracket(&bracket), discipline, &names),
+            [
+                vec![names[&gold.unwrap()].0],
+                vec![names[&silver.unwrap()].0],
+                bronze.iter().map(|id| names[id].0).collect(),
+            ]
+        );
+    }
+
+    #[test]
     fn power_scorecard_is_shared_with_vk_and_updates_after_tiebreak() {
         use champ_core::ReroundBasis;
 
@@ -722,6 +845,16 @@ mod tests {
                 .set_strike(division, entrant, 2, 1, StrikeResult::Points(points), None)
                 .unwrap();
         }
+        let (_, _, list) = store.load_division(division).unwrap();
+        let scored = PublicSheet::Power(list.as_ref().unwrap());
+        let names = BTreeMap::from([(left, ("Иван Тестов", "")), (right, ("Пётр Примеров", ""))]);
+        assert!(prize_names(&scored, Discipline::PowerMeter, &names)
+            .iter()
+            .all(Vec::is_empty));
+        assert_eq!(
+            prize_names(&scored, Discipline::Breaking, &names),
+            [vec!["Иван Тестов"], vec!["Пётр Примеров"], vec![]]
+        );
         store.set_scored_closed(division, true, None).unwrap();
         let after_folder = dir.path().join("after");
         fs::create_dir(&after_folder).unwrap();
@@ -737,7 +870,11 @@ mod tests {
         };
         let (width, height, before) = decode(&before);
         let (after_width, after_height, after) = decode(&after);
-        assert_eq!((after_width, after_height), (width, height));
+        assert_eq!(after_width, width);
+        assert_eq!(
+            after_height,
+            height + PODIUM_HEADING_HEIGHT + 3 * PODIUM_ROW_HEIGHT
+        );
         let vertical_span = (TOP + 39 + 2)..(TOP + 39 + 36);
         for (column_start, column_width) in [(640, 94), (734, 105), (839, 119), (958, 82)] {
             let ranges = vertical_span.clone().map(|y| {

@@ -93,6 +93,7 @@ pub(super) fn build(
             group.discipline,
             Discipline::Tul
                 | Discipline::Sparring(_)
+                | Discipline::Breaking
                 | Discipline::PowerMeter
                 | Discipline::ChildPower
         ) {
@@ -290,6 +291,27 @@ mod tests {
                 .collect::<Vec<_>>()
         );
         assert_eq!(list.format.strikes, 1);
+    }
+
+    #[test]
+    fn imported_breaking_keeps_its_discipline_and_five_strike_format() {
+        let directory = tempfile::tempdir().unwrap();
+        let file = directory.path().join("breaking.champ");
+        let mut input = input();
+        input.legacy_draw = true;
+        let group = &mut input.legacy_groups.as_mut().unwrap()[1];
+        group.discipline = Discipline::Breaking;
+        group.strikes = Some(5);
+
+        super::super::prepare(&file, input).unwrap();
+
+        let store = Store::open(&file).unwrap();
+        let (division, bracket, list) = store.load_division(DivisionId(79)).unwrap();
+        assert_eq!(division.discipline, Discipline::Breaking);
+        assert!(bracket.is_none());
+        let list = list.unwrap();
+        assert_eq!(list.format.strikes, 5);
+        assert!(list.rows.iter().all(|row| row.strikes.is_empty()));
     }
 
     #[test]
