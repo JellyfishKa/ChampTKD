@@ -321,19 +321,20 @@
   text-overflow: ellipsis;
 }
 
-/* Every pair sits in an equal share of its round: pair p of a round lands between pairs 2p and
-   2p + 1 of the round before, as on a paper bracket. */
+/* Equal tracks grow to fit the tallest pair. Each following round uses the same column height,
+   so its pairs stay centred between the preceding pairs even when names wrap. */
 .op-round-pairs {
   flex: 1;
-  display: flex;
-  flex-direction: column;
+  display: grid;
+  grid-auto-rows: minmax(min-content, 1fr);
 }
 
 .op-slot {
-  flex: 1 1 0;
   min-height: var(--op-slot);
   display: flex;
   align-items: center;
+  padding-block: 4px;
+  box-sizing: border-box;
 }
 
 .op-pair {
