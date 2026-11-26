@@ -10,7 +10,10 @@ import type {
   MatCommand,
   OperatorView,
   ProtocolView,
+  ReportOfficials,
 } from "./lib/view";
+
+export type { ReportOfficials } from "./lib/view";
 
 export type Language = "ru" | "en";
 export type DeviceChoice = "Auto" | "Hardware" | "Emulator" | "Manual";
@@ -295,10 +298,23 @@ export function exportSecretaryBracketPng(): Promise<number | null> {
   return invoke<number | null>("secretary_export_bracket_png");
 }
 
+export function exportSecretaryResultBrackets(division?: string): Promise<number | null> {
+  return invoke("secretary_export_result_brackets", { division });
+}
+
+export function saveSecretaryReportOfficials(officials: ReportOfficials): Promise<ReportOfficials> {
+  return invoke("secretary_save_report_officials", { officials });
+}
+
+export function getMatReportOfficials(): Promise<ReportOfficials> {
+  return invoke("mat_report_officials");
+}
+
 export interface SecretaryPrintBracket {
   id: string;
   title: string;
   bracket: BracketView;
+  officials?: ReportOfficials;
 }
 
 export function loadSecretaryPrintBrackets(divisionIds: string[]): Promise<SecretaryPrintBracket[]> {
@@ -640,7 +656,16 @@ export interface SecretaryResultRow {
 export interface SecretaryResults {
   tournament: string;
   provisional: boolean;
-  divisions: { id: string; label: string; code?: string | null; state: "Draft" | "Drawn" | "Running" | "Finished"; rows: SecretaryResultRow[] }[];
+  officials?: ReportOfficials;
+  divisions: {
+    id: string;
+    label: string;
+    code?: string | null;
+    state: "Draft" | "Drawn" | "Running" | "Finished";
+    isFestival?: boolean;
+    canExportBrackets?: boolean;
+    rows: SecretaryResultRow[];
+  }[];
   standings: { label: string; medals: { gold: number; silver: number; bronze: number; festival: number }; points: number }[];
   standingsSettings: {
     order: "Medals" | "Points";
@@ -672,6 +697,7 @@ export interface StatisticsCategory {
   code: string | null;
   label: string;
   state: "Draft" | "Drawn" | "Running" | "Finished";
+  isFestival?: boolean;
   mat: number | null;
   discipline: "sparring" | "tul" | "traditional" | "breaking" | "powerMeter" | "childPower" | "specialTechnique";
   rows: StatisticsRow[];

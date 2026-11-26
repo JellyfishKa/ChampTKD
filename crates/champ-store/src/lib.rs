@@ -10,8 +10,8 @@ mod store;
 
 pub use migrations::SCHEMA_VERSION;
 pub use store::{
-    AssignmentDivision, AssignmentMetadata, MatState, OutboxItem, ResultsDivision, ResultsSnapshot,
-    SecretaryProtestRecord, Store, StoreError,
+    AssignmentDivision, AssignmentMetadata, MatState, OutboxItem, ReportOfficials, ResultsDivision,
+    ResultsSnapshot, SecretaryProtestRecord, Store, StoreError,
 };
 
 pub mod bout_journal;

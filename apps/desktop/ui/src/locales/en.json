@@ -91,6 +91,16 @@
     "allCategories": "All categories",
     "refresh": "Refresh results",
     "print": "Print / save PDF",
+    "exportBrackets": "Export final brackets as PNG",
+    "noFinalBrackets": "There are no completed brackets to export for this selection.",
+    "bracketsExportFailed": "The final brackets could not be exported. Refresh the results and try again.",
+    "officialsTitle": "Report signatories",
+    "chiefJudge": "Chief judge's full name",
+    "chiefSecretary": "Chief secretary's full name",
+    "officialsRequired": "Enter and save both full names to print or export the reports.",
+    "saveOfficials": "Save full names",
+    "officialsSaved": "The signatories were saved for this tournament.",
+    "officialsSaveFailed": "The signatories could not be saved. Try again.",
     "loading": "Loading saved results…",
     "failed": "Results could not be loaded. Try refreshing the report.",
     "snapshotNote": "The report shows saved results at the time of loading. Refresh it after confirming bouts on the mat.",
@@ -671,6 +681,9 @@
       "workbookFlag": "Check the participation marks in row {{line}}.",
       "workbookExtension": "Choose an .xlsx filename.",
       "confirmDocuments": "Confirm the export of a file with personal data.",
+      "reportOfficialsRequired": "Enter and save the full names of the chief judge and chief secretary in Secretariat → Results.",
+      "reportOfficialsInvalid": "Check the full names. Each field allows up to 120 characters with no line breaks.",
+      "reportBracketsExist": "This folder already contains brackets with the same names. Choose another folder.",
       "backupInsideJournals": "Save the backup outside the source tournament’s journals folder.",
       "activeBoutExport": "Finish the bout or take it off the board before exporting the database copy.",
       "legacyFormat": "This tournament uses an older format. Open it at the mat or prepare it again in the tournament desk.",
@@ -1385,7 +1398,9 @@
   "print": {
     "power": {
       "button": "Print power strike sheet",
-      "title": "Power strike"
+      "title": "Power strike",
+      "scoredButton": "Print performance report",
+      "scoredTitle": "Performance report"
     },
     "batch": {
       "title": "Print brackets",
@@ -1412,7 +1427,7 @@
     "signatures": {
       "chiefJudge": "Chief judge",
       "chiefSecretary": "Chief secretary",
-      "caption": "Signature / full name"
+      "caption": "Signature"
     },
     "bracket": {
       "button": "Print the bracket",

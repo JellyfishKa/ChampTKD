@@ -1,11 +1,10 @@
 import type { TFunction } from "i18next";
-import { useState } from "react";
 import { useTranslation } from "react-i18next";
-import type { BracketCell, BracketView, EntrantLine, Side } from "../lib/view";
+import type { BracketCell, BracketView, EntrantLine, ReportOfficials, Side } from "../lib/view";
 import { keyOf, placeMark, sourcesOfPair, sourcesOfThirdPlace, stageOfRound, useStageText, type Source } from "../operator/Bracket";
 import { bracketName } from "../operator/names";
 import { Printout, useTimeOfDay } from "./Printout";
-import { PrintSignatures } from "./PrintSignatures";
+import { PrintSignatures, useReportPrint } from "./PrintSignatures";
 
 function Entrant({
   side,
@@ -123,7 +122,9 @@ export function sheetsOf(rounds: BracketCell[][]): Sheet[] {
  * The bracket as paper: a column for each round from the first to the final, red on top of every
  * pair and every name whole. A large bracket is printed in parts, one sheet each (`sheetsOf`).
  */
-export function PrintedBracket({ title, bracket, printedAt }: { title: string; bracket: BracketView; printedAt: string }) {
+export function PrintedBracket({ title, bracket, printedAt, officials }: {
+  title: string; bracket: BracketView; printedAt: string; officials?: ReportOfficials;
+}) {
   const { t } = useTranslation();
   const stageText = useStageText();
   const { rounds, thirdPlace, places } = bracket;
@@ -197,7 +198,7 @@ export function PrintedBracket({ title, bracket, printedAt }: { title: string; b
                 </div>
               )}
             </div>
-            <PrintSignatures />
+            <PrintSignatures officials={officials} />
           </div>
         );
       })}
@@ -212,15 +213,17 @@ export function PrintedBracket({ title, bracket, printedAt }: { title: string; b
 export function PrintBracketButton({ label, bracket }: { label: string; bracket: BracketView }) {
   const { t } = useTranslation();
   const timeOfDay = useTimeOfDay();
-  const [printing, setPrinting] = useState<Date | null>(null);
+  const { job, loading, error, prepare, done } = useReportPrint<{ label: string; bracket: BracketView }>();
   return (
     <>
-      <button type="button" className="pr-button" onClick={() => setPrinting(new Date())}>
+      <button type="button" className="pr-button" disabled={loading || !!job} onClick={() => void prepare({ label, bracket })}>
         {t("print.bracket.button")}
       </button>
-      {printing && (
-        <Printout onDone={() => setPrinting(null)}>
-          <PrintedBracket title={label} bracket={bracket} printedAt={timeOfDay(printing)} />
+      {error && <p role="alert">{t(error)}</p>}
+      {job && (
+        <Printout onDone={done}>
+          <PrintedBracket title={job.report.label} bracket={job.report.bracket} printedAt={timeOfDay(job.at)}
+            officials={job.officials} />
         </Printout>
       )}
     </>

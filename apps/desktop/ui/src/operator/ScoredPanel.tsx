@@ -241,7 +241,7 @@ export function ScoredPanel({
         >
           {t("operator.scored.leaders")}
         </button>
-        {scored.powerMeter && <PowerPrintButton label={label} scored={scored} />}
+        <PowerPrintButton label={label} scored={scored} />
         {scored.powerMeter && scored.closed && <span role="status">{t("operator.scored.closed")}</span>}
         {scored.powerMeter && (scored.canClose || scored.closed) && (
           <button

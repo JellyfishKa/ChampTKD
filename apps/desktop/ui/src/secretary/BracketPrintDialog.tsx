@@ -16,7 +16,7 @@ export function BracketPrintDialog({ divisions, onClose }: { divisions: Secretar
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [copies, setCopies] = useState("1");
   const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<"failed" | "selectionChanged" | null>(null);
+  const [error, setError] = useState<string | null>(null);
   const [job, setJob] = useState<{ brackets: SecretaryPrintBracket[]; copies: number; printedAt: string } | null>(null);
   const inProgress = useRef(false);
   const brackets = divisions.filter(({ hasBracket }) => hasBracket);
@@ -32,7 +32,7 @@ export function BracketPrintDialog({ divisions, onClose }: { divisions: Secretar
     const number = Number(copies);
     if (inProgress.current || !count || !Number.isInteger(number) || number < 1 || number > MAX_COPIES) return;
     if (selected.size !== count) {
-      setError("selectionChanged");
+      setError("print.batch.selectionChanged");
       return;
     }
     inProgress.current = true;
@@ -48,7 +48,8 @@ export function BracketPrintDialog({ divisions, onClose }: { divisions: Secretar
     } catch (error) {
       inProgress.current = false;
       const message = error instanceof Error ? error.message : error;
-      setError(message === "print.bracket.selectionChanged" ? "selectionChanged" : "failed");
+      setError(message === "secretary.errors.reportOfficialsRequired" ? message
+        : message === "print.bracket.selectionChanged" ? "print.batch.selectionChanged" : "print.batch.failed");
     } finally {
       setLoading(false);
     }
@@ -109,7 +110,7 @@ export function BracketPrintDialog({ divisions, onClose }: { divisions: Secretar
               disabled={busy} aria-describedby={copiesHint} onChange={(event) => setCopies(event.target.value)} />
           </label>
           <p className="secretary-muted" id={copiesHint}>{t("print.batch.copiesHint")}</p>
-          {error && <p className="secretary-error" role="alert">{t(`print.batch.${error}`)}</p>}
+          {error && <p className="secretary-error" role="alert">{t(error)}</p>}
           <div className="secretary-actions">
             <button type="submit" className="secretary-button secretary-primary" disabled={busy || !count}>
               {t(loading ? "print.batch.preparing" : "print.batch.submit")}
@@ -119,8 +120,8 @@ export function BracketPrintDialog({ divisions, onClose }: { divisions: Secretar
       </form>
       {job && (
         <Printout onDone={() => { inProgress.current = false; setJob(null); }}>
-          {Array.from({ length: job.copies }, (_, copy) => job.brackets.map(({ id, title, bracket }) => (
-            <PrintedBracket key={`${copy}:${id}`} title={title} bracket={bracket} printedAt={job.printedAt} />
+          {Array.from({ length: job.copies }, (_, copy) => job.brackets.map(({ id, title, bracket, officials }) => (
+            <PrintedBracket key={`${copy}:${id}`} title={title} bracket={bracket} printedAt={job.printedAt} officials={officials} />
           )))}
         </Printout>
       )}

@@ -4,17 +4,18 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use champ_core::{
-    places, standings, DivisionEntryId, DivisionState, Participant, Place, PlacePoints,
-    SeparationLevel, StandingRow, StandingsInput, StandingsOrder,
+    places, standings, Discipline, DivisionEntryId, DivisionState, Participant, Place, PlacePoints,
+    SeparationLevel, StandingRow, StandingsInput, StandingsOrder, TulFormat,
 };
 use champ_mat::{category_label, Lang};
-use champ_store::{ResultsSnapshot, Store};
+use champ_store::{ReportOfficials, ResultsDivision, ResultsSnapshot, Store};
 use serde::Serialize;
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ResultsReport {
     pub tournament: String,
+    pub officials: ReportOfficials,
     pub provisional: bool,
     pub divisions: Vec<ResultsCategory>,
     pub standings: Vec<StandingRow>,
@@ -38,6 +39,8 @@ pub struct ResultsCategory {
     pub code: Option<String>,
     pub label: String,
     pub state: DivisionState,
+    pub is_festival: bool,
+    pub can_export_brackets: bool,
     pub rows: Vec<ResultsRow>,
 }
 
@@ -60,47 +63,61 @@ pub fn load(path: &Path, lang: Lang) -> Result<ResultsReport, String> {
     Ok(build(snapshot, lang))
 }
 
+pub(crate) fn is_festival(data: &ResultsDivision) -> bool {
+    (data.division.discipline == Discipline::Tul && data.division.tul_format == TulFormat::Festival)
+        || data.bracket.as_ref().is_some_and(|bracket| bracket.festival.is_some())
+}
+
+pub(crate) fn division_state(data: &ResultsDivision) -> DivisionState {
+    if let Some(bracket) = &data.bracket {
+        return bracket.state();
+    }
+    let Some(list) = &data.scored else {
+        return DivisionState::Draft;
+    };
+    let board = list.leaderboard();
+    let needs_explicit_close = matches!(
+        data.division.discipline,
+        champ_core::Discipline::PowerMeter | champ_core::Discipline::ChildPower
+    );
+    if list.closed
+        || (!needs_explicit_close
+            && !board.is_empty()
+            && board.iter().all(|row| row.finished || row.withdrawn)
+            && list.placings().iter().all(|row| row.place.is_some())
+            && list.required_rerounds().is_empty())
+    {
+        DivisionState::Finished
+    } else if board.iter().any(|row| row.strikes_done > 0 || row.withdrawn) {
+        DivisionState::Running
+    } else {
+        DivisionState::Drawn
+    }
+}
+
 pub(crate) fn build(snapshot: ResultsSnapshot, lang: Lang) -> ResultsReport {
     let mut brackets = Vec::new();
     let mut scored_lists = Vec::new();
     let mut divisions = Vec::new();
     for data in snapshot.divisions {
+        let state = division_state(&data);
+        let is_festival = is_festival(&data);
+        let can_export_brackets = state == DivisionState::Finished
+            && crate::secretary_bracket_png::has_public_image(&data);
         let division = data.division;
         let mut festival_medals = BTreeMap::<DivisionEntryId, u32>::new();
-        let (state, table) = if let Some(bracket) = &data.bracket {
+        let table = if let Some(bracket) = &data.bracket {
             for medal in bracket.festival_medals() {
                 *festival_medals.entry(medal.entrant).or_default() += 1;
             }
-            (bracket.state(), places(bracket))
+            places(bracket)
         } else if let Some(list) = &data.scored {
-            let placings = list.placings();
-            let board = list.leaderboard();
-            let power_meter = matches!(
-                division.discipline,
-                champ_core::Discipline::PowerMeter | champ_core::Discipline::ChildPower
-            );
-            let state = if list.closed
-                || (!power_meter
-                    && !board.is_empty()
-                    && board.iter().all(|r| r.finished || r.withdrawn)
-                    && placings.iter().all(|r| r.place.is_some())
-                    && list.required_rerounds().is_empty())
-            {
-                DivisionState::Finished
-            } else if board.iter().any(|r| r.strikes_done > 0 || r.withdrawn) {
-                DivisionState::Running
-            } else {
-                DivisionState::Drawn
-            };
-            (
-                state,
-                placings
-                    .into_iter()
-                    .filter_map(|p| p.place.map(|v| (p.id, v)))
-                    .collect(),
-            )
+            list.placings()
+                .into_iter()
+                .filter_map(|p| p.place.map(|v| (p.id, v)))
+                .collect()
         } else {
-            (DivisionState::Draft, BTreeMap::new())
+            BTreeMap::new()
         };
         let mut rows: Vec<_> = division
             .entrants
@@ -148,6 +165,8 @@ pub(crate) fn build(snapshot: ResultsSnapshot, lang: Lang) -> ResultsReport {
                 category_label(&plain, lang)
             },
             state,
+            is_festival,
+            can_export_brackets,
             rows,
         });
         if let Some(bracket) = data.bracket {
@@ -169,6 +188,7 @@ pub(crate) fn build(snapshot: ResultsSnapshot, lang: Lang) -> ResultsReport {
     );
     ResultsReport {
         tournament: snapshot.settings.name,
+        officials: snapshot.officials,
         provisional: divisions.is_empty()
             || divisions.iter().any(|d| d.state != DivisionState::Finished),
         divisions,
@@ -341,6 +361,14 @@ mod tests {
     }
 
     #[test]
+    fn a_sparring_category_with_a_saved_festival_tul_format_is_not_festival() {
+        let mut data = snapshot();
+        data.divisions[0].division.discipline = Discipline::Sparring(champ_core::SparringVariant::Standard);
+        data.divisions[0].division.tul_format = TulFormat::Festival;
+        assert!(!is_festival(&data.divisions[0]));
+    }
+
+    #[test]
     fn festival_medals_are_shown_but_only_counted_when_enabled() {
         for enabled in [false, true] {
             let mut data = snapshot();
@@ -358,6 +386,7 @@ mod tests {
             data.settings.standings.count_festival_medals = enabled;
             finish(&mut data);
             let report = build(data, Lang::En);
+            assert!(report.divisions[0].is_festival);
             assert_eq!(
                 report.divisions[0]
                     .rows

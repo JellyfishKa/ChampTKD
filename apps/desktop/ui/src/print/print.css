@@ -163,6 +163,18 @@
   font-size: 10px;
 }
 
+.pr-signature-details {
+  display: grid;
+  grid-template-columns: minmax(3rem, 1fr) minmax(0, 2fr);
+  gap: 8px;
+  align-items: start;
+}
+
+.pr-signature-name {
+  padding-block-start: 7px;
+  overflow-wrap: anywhere;
+}
+
 .pr-power-table {
   width: 100%;
   margin-block: 12px;

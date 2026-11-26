@@ -12,7 +12,7 @@ const second: StatisticsRow = { ...athlete, id: "athlete:2", name: "Example Seco
 const team: StatisticsRow = { ...athlete, id: "team:1", name: "North Team", team: true, athleteIds: ["1", "2", "3", "4", "5"], qualifications: [5, 10], sportRanks: ["I", "II"], festivalMedals: 2 };
 const report: SecretaryStatistics = { tournament: "Statistics Cup", categories: [
   { id: "one", code: "10101", label: "Junior sparring", state: "Finished", mat: 1, discipline: "sparring", rows: [athlete, second] },
-  { id: "two", code: "10201", label: "Team tul", state: "Running", mat: 2, discipline: "tul", rows: [team] },
+  { id: "two", code: "10201", label: "Team tul", state: "Running", mat: 2, discipline: "tul", isFestival: true, rows: [team] },
   { id: "three", code: "20201", label: "Individual tul", state: "Finished", mat: 2, discipline: "tul", rows: [{ ...athlete, medal: "Bronze" }] },
 ] };
 
@@ -70,8 +70,10 @@ test("filter controls update the category list and reset restores the selection"
   fireEvent.change(screen.getByLabelText("Federation"), { target: { value: "Federation B" } });
   expect(screen.queryByRole("rowheader", { name: "Team tul" })).not.toBeInTheDocument();
   expect(screen.getByRole("rowheader", { name: "Junior sparring" })).toBeInTheDocument();
+  expect(screen.queryByRole("columnheader", { name: "Festival medals" })).not.toBeInTheDocument();
   fireEvent.click(screen.getByRole("button", { name: "Clear filters" }));
   expect(screen.getByRole("rowheader", { name: "Team tul" })).toBeInTheDocument();
+  expect(screen.getByRole("columnheader", { name: "Festival medals" })).toBeInTheDocument();
   expect(screen.getByLabelText("Federation")).toHaveValue("");
   fireEvent.change(screen.getByLabelText("Show leaders by"), { target: { value: "athlete" } });
   expect(screen.getByText(/Team medals are not added to each member/)).toBeInTheDocument();

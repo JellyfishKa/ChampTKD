@@ -1,31 +1,31 @@
-import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { ScoredView } from "../lib/view";
 import { Printout, useTimeOfDay } from "./Printout";
-import { PrintSignatures } from "./PrintSignatures";
+import { PrintSignatures, useReportPrint } from "./PrintSignatures";
 
 export function PowerPrintButton({ label, scored }: { label: string; scored: ScoredView }) {
   const { t } = useTranslation();
   const time = useTimeOfDay();
-  const [job, setJob] = useState<{ scores: ScoredView; at: Date } | null>(null);
-  const ranked = job?.scores.rows.filter((row) => row.rank !== null && !row.withdrawn) ?? [];
+  const { job, loading, error, prepare, done } = useReportPrint<{ label: string; scores: ScoredView }>();
+  const ranked = job?.report.scores.rows.filter((row) => row.rank !== null && !row.withdrawn) ?? [];
 
   return <>
-    <button type="button" className="op-button" disabled={!!job}
-      onClick={() => setJob({ scores: scored, at: new Date() })}>
-      {t("print.power.button")}
+    <button type="button" className="op-button" disabled={loading || !!job}
+      onClick={() => void prepare({ label, scores: scored })}>
+      {t(scored.powerMeter ? "print.power.button" : "print.power.scoredButton")}
     </button>
-    {job && <Printout onDone={() => setJob(null)}>
+    {error && <p role="alert">{t(error)}</p>}
+    {job && <Printout onDone={done}>
       <article className="pr-paper pr-portrait">
         <header className="pr-head">
           <div>
-            <h2 className="pr-title">{t("print.power.title")}</h2>
-            <p>{label}</p>
+            <h2 className="pr-title">{t(job.report.scores.powerMeter ? "print.power.title" : "print.power.scoredTitle")}</h2>
+            <p>{job.report.label}</p>
           </div>
           <p className="pr-printed">{t("print.printedAt", { time: time(job.at) })}</p>
         </header>
-        <p className="pr-note">{t(job.scores.closed ? "operator.scored.closed" : "results.provisional")}</p>
-        {job.scores.rounds.map((round) => (
+        <p className="pr-note">{t(job.report.scores.closed ? "operator.scored.closed" : "results.provisional")}</p>
+        {job.report.scores.rounds.map((round) => (
           <table key={round.roundNo} className="pr-power-table">
             <caption>{round.contestedPlace === null
               ? t("operator.scored.main")
@@ -63,7 +63,7 @@ export function PowerPrintButton({ label, scored }: { label: string; scored: Sco
             </tr>
           ))}</tbody>
         </table>}
-        <PrintSignatures />
+        <PrintSignatures officials={job.officials} />
       </article>
     </Printout>}
   </>;

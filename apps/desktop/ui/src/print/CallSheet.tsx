@@ -1,6 +1,7 @@
 import type { TFunction } from "i18next";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
+import { hasReportOfficials, PrintSignatures } from "./PrintSignatures";
 import { getCallSheet } from "../api";
 import type { BoutPositionView, CallPair, CallSheetView, CallSlot } from "../lib/view";
 import { bracketName } from "../operator/names";
@@ -123,6 +124,7 @@ export function CallSheetPaper({ sheet, printedAt }: { sheet: CallSheetView; pri
             ? t("print.callSheet.more", { count: sheet.more })
             : t("print.callSheet.last")}
       </div>
+      <PrintSignatures officials={sheet.officials} />
     </div>
   );
 }
@@ -159,7 +161,7 @@ function CallSheetDialog({ load, onClose }: { load: Load; onClose: () => void })
               ))}
             </select>
           </label>
-          <button type="button" className="pr-button pr-button-main" disabled={!sheet} onClick={() => setPrinting(true)}>
+          <button type="button" className="pr-button pr-button-main" disabled={!hasReportOfficials(sheet?.officials)} onClick={() => setPrinting(true)}>
             {t("print.print")}
           </button>
           <button ref={first} type="button" className="pr-button" onClick={onClose}>
@@ -168,6 +170,7 @@ function CallSheetDialog({ load, onClose }: { load: Load; onClose: () => void })
         </div>
         <div className="pr-preview">
           {paper}
+          {sheet && !hasReportOfficials(sheet.officials) && <p role="status">{t("secretary.errors.reportOfficialsRequired")}</p>}
           {!sheet && !failed && <div className="pr-state">{t("print.callSheet.loading")}</div>}
           {failed && (
             <div className="pr-state pr-state-failed" role="alert">

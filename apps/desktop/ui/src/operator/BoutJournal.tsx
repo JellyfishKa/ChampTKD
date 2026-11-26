@@ -14,6 +14,7 @@ import type {
 } from "../lib/view";
 import { Printout, useTimeOfDay } from "../print/Printout";
 import { useLoaded } from "../print/useLoaded";
+import { hasReportOfficials, PrintSignatures } from "../print/PrintSignatures";
 import { useModalFocus } from "./useModalFocus";
 import "../print/print.css";
 
@@ -164,6 +165,7 @@ export function ProtocolPaper({ protocol }: { protocol: ProtocolView }) {
             : t("print.protocol.rulesNone")}
         </div>
       )}
+      <PrintSignatures officials={protocol.officials} />
     </div>
   );
 }
@@ -199,7 +201,7 @@ export function BoutJournal({
           <button
             type="button"
             className="pr-button pr-button-main"
-            disabled={!protocol}
+            disabled={!hasReportOfficials(protocol?.officials)}
             onClick={() => setPrinting(true)}
           >
             {t("print.print")}
@@ -210,6 +212,7 @@ export function BoutJournal({
         </div>
         <div className="pr-preview">
           {protocol && <ProtocolPaper protocol={protocol} />}
+          {protocol && !hasReportOfficials(protocol.officials) && <p role="status">{t("secretary.errors.reportOfficialsRequired")}</p>}
           {!protocol && !failed && <div className="pr-state">{t("print.protocol.loading")}</div>}
           {failed && (
             <div className="pr-state pr-state-failed" role="alert">

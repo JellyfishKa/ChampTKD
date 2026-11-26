@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { useState } from "react";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { getBoutProtocol } from "../../api";
+import { getBoutProtocol, getMatReportOfficials } from "../../api";
 import { initI18n } from "../../i18n";
 import type { BracketView, CallSheetView, DivisionDetail, OperatorView, ProtocolView } from "../../lib/view";
 import { BoutJournal } from "../../operator/BoutJournal";
@@ -27,10 +27,11 @@ const advanced = advancedJson as unknown as CallSheetView;
 const protocol = protocolJson as unknown as ProtocolView;
 const damaged = damagedJson as unknown as ProtocolView;
 const missing = missingJson as unknown as ProtocolView;
+const officials = { chiefJudge: "Главный Судья Тестович", chiefSecretary: "Главный Секретарь Тестович" };
 
 vi.mock("../../api", async (importActual) => {
   const actual = await importActual<typeof import("../../api")>();
-  return { ...actual, logUiError: vi.fn(), getBoutProtocol: vi.fn() };
+  return { ...actual, logUiError: vi.fn(), getBoutProtocol: vi.fn(), getMatReportOfficials: vi.fn() };
 });
 
 beforeAll(async () => {
@@ -46,8 +47,9 @@ function spyOnPrint() {
   return vi.spyOn(window, "print").mockImplementation(() => {});
 }
 
-test("a power sheet prints the performance queue and a separate tie-break", () => {
+test("a power sheet prints the performance queue and a separate tie-break", async () => {
   const print = spyOnPrint();
+  vi.mocked(getMatReportOfficials).mockResolvedValue(officials);
   const strikeLabels = [{ number: 1, name: null }];
   const athlete = { entrant: 7, name: "Спортсмен", withdrawn: false, strikes: [null] };
   render(<PowerPrintButton label="10303" scored={{
@@ -58,13 +60,14 @@ test("a power sheet prints the performance queue and a separate tie-break", () =
     ],
   }} />);
   fireEvent.click(screen.getByRole("button", { name: "Печать листа силы удара" }));
-  const paper = within(screen.getByTestId("print-sheet"));
+  const paper = within(await screen.findByTestId("print-sheet"));
   expect(paper.getByText("10303")).toBeInTheDocument();
   const [main, tieBreak] = paper.getAllByRole("table");
   expect(within(main).getAllByRole("cell")[1]).toBeEmptyDOMElement();
   expect(within(tieBreak).getByText("123")).toBeInTheDocument();
   expect(paper.getByText("Главный судья соревнований")).toBeInTheDocument();
   expect(paper.getByText("Главный секретарь соревнований")).toBeInTheDocument();
+  expect(paper.getByText(officials.chiefSecretary)).toBeInTheDocument();
   expect(print).toHaveBeenCalledTimes(1);
   act(() => window.dispatchEvent(new Event("afterprint")));
   expect(screen.queryByTestId("print-sheet")).not.toBeInTheDocument();
@@ -101,7 +104,7 @@ test("a_single_entrant_bracket_prints_the_place_without_rounds", () => {
   expect(screen.getByTestId("print-places")).toHaveTextContent(bracketName(entrant.name));
   expect(screen.getByText("Главный судья соревнований")).toBeInTheDocument();
   expect(screen.getByText("Главный секретарь соревнований")).toBeInTheDocument();
-  expect(screen.getAllByText("Подпись / ФИО")).toHaveLength(2);
+  expect(screen.getAllByText("Подпись")).toHaveLength(2);
 });
 
 test("a_printed_name_is_whole_and_wraps", () => {
@@ -126,14 +129,16 @@ test("the_printed_page_shows_only_the_sheet", () => {
   expect(css).toMatch(/size:\s*A4 landscape/);
 });
 
-test("the_print_button_prints_the_bracket_once_and_clears_the_sheet", () => {
+test("the_print_button_prints_the_bracket_once_and_clears_the_sheet", async () => {
   const print = spyOnPrint();
+  vi.mocked(getMatReportOfficials).mockResolvedValue(officials);
   render(<PrintBracketButton label="Мужчины, до 64 кг" bracket={sixteen} />);
   expect(screen.queryByTestId("print-sheet")).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "Напечатать сетку" }));
+  const sheetEl = await screen.findByTestId("print-sheet");
   expect(print).toHaveBeenCalledTimes(1);
-  const sheetEl = screen.getByTestId("print-sheet");
   expect(sheetEl).toHaveTextContent("Мужчины, до 64 кг");
+  expect(sheetEl).toHaveTextContent(officials.chiefJudge);
   expect(within(sheetEl).getAllByTestId("print-pair")).toHaveLength(15);
   // A new render while the print dialog is open prints nothing more.
   fireEvent.keyDown(window, { key: "a" });
@@ -198,7 +203,7 @@ test("the_call_sheet_says_what_is_left_off_by_its_limit", () => {
 
 test("the_call_sheet_button_opens_the_sheet_asks_for_the_count_and_prints", async () => {
   const print = spyOnPrint();
-  const load = vi.fn<(limit: number | null) => Promise<CallSheetView>>().mockResolvedValue(sheet);
+  const load = vi.fn<(limit: number | null) => Promise<CallSheetView>>().mockResolvedValue({ ...sheet, officials });
   render(<CallSheetButton load={load} />);
   expect(load).not.toHaveBeenCalled();
   fireEvent.click(screen.getByRole("button", { name: "Лист вызова" }));
@@ -214,6 +219,7 @@ test("the_call_sheet_button_opens_the_sheet_asks_for_the_count_and_prints", asyn
   expect(print).toHaveBeenCalledTimes(1);
   // The printed copy is the same sheet, on its own.
   expect(within(screen.getByTestId("print-sheet")).getByTestId("call-sheet-paper")).toBeInTheDocument();
+  expect(screen.getByTestId("print-sheet")).toHaveTextContent(officials.chiefJudge);
   act(() => {
     window.dispatchEvent(new Event("afterprint"));
   });
@@ -302,11 +308,12 @@ test("a_tul_tie_break_is_printed_with_one_numbering", async () => {
 
 test("the_journal_prints_the_protocol_and_closes", async () => {
   const print = spyOnPrint();
-  const { onClose } = renderJournal(protocol);
+  const { onClose } = renderJournal({ ...protocol, officials });
   await screen.findAllByTestId("protocol-line");
   fireEvent.click(screen.getByRole("button", { name: "Печать" }));
   expect(print).toHaveBeenCalledTimes(1);
   expect(within(screen.getByTestId("print-sheet")).getByTestId("protocol-paper")).toBeInTheDocument();
+  expect(screen.getByTestId("print-sheet")).toHaveTextContent(officials.chiefSecretary);
   act(() => {
     window.dispatchEvent(new Event("afterprint"));
   });
@@ -418,7 +425,7 @@ test("the_pair_on_the_mat_is_marked_on_the_sheet", () => {
 // ---- the dialogs keep the focus ----
 
 test("the_call_sheet_dialog_holds_the_focus_and_gives_it_back", async () => {
-  const load = vi.fn<(limit: number | null) => Promise<CallSheetView>>().mockResolvedValue(sheet);
+  const load = vi.fn<(limit: number | null) => Promise<CallSheetView>>().mockResolvedValue({ ...sheet, officials });
   render(<CallSheetButton load={load} />);
   const opener = screen.getByRole("button", { name: "Лист вызова" });
   opener.focus();
@@ -442,7 +449,7 @@ test("the_call_sheet_dialog_holds_the_focus_and_gives_it_back", async () => {
 });
 
 test("the_journal_dialog_holds_the_focus_and_gives_it_back", async () => {
-  const load = vi.fn().mockResolvedValue(protocol);
+  const load = vi.fn().mockResolvedValue({ ...protocol, officials });
   function Host() {
     const [open, setOpen] = useState(false);
     return (
@@ -471,12 +478,22 @@ test("the_journal_dialog_holds_the_focus_and_gives_it_back", async () => {
 });
 
 test("escape_does_not_close_a_dialog_while_the_print_dialog_is_open", async () => {
-  spyOnPrint();
-  renderJournal(protocol);
+  const print = spyOnPrint();
+  renderJournal({ ...protocol, officials });
   await screen.findAllByTestId("protocol-line");
   fireEvent.click(screen.getByRole("button", { name: "Печать" }));
+  expect(print).toHaveBeenCalledTimes(1);
   fireEvent.keyDown(window, { key: "Escape" });
   expect(screen.getByRole("dialog")).toBeInTheDocument();
+});
+
+test("a bracket cannot be printed until the tournament has both officials", async () => {
+  const print = spyOnPrint();
+  vi.mocked(getMatReportOfficials).mockRejectedValueOnce("secretary.errors.reportOfficialsRequired");
+  render(<PrintBracketButton label="Категория" bracket={sixteen} />);
+  fireEvent.click(screen.getByRole("button", { name: "Напечатать сетку" }));
+  expect(await screen.findByRole("alert")).toHaveTextContent("Укажите и сохраните ФИО");
+  expect(print).not.toHaveBeenCalled();
 });
 
 // ---- the protocol: a journal that cannot be read, the header, the meeting's tuls ----

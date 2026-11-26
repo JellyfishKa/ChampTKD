@@ -610,7 +610,13 @@ export interface CallCategory {
   pairs: CallPair[];
 }
 
+export interface ReportOfficials {
+  chiefJudge: string;
+  chiefSecretary: string;
+}
+
 export interface CallSheetView {
+  officials?: ReportOfficials;
   tournament: string;
   mat: number | null;
   categories: CallCategory[];
@@ -655,6 +661,7 @@ export interface ProtocolOutcome {
 }
 
 export interface ProtocolView {
+  officials?: ReportOfficials;
   division: DivisionId;
   key: BoutKey;
   number: number;

@@ -13,6 +13,7 @@ export function Statistics() {
   const { data, failed } = useLoaded(async () => ({ report: await getSecretaryStatistics(), at: new Date() }), String(revision));
   const loading = !data && !failed;
   const categories = data ? filterStatistics(data.report, filters) : [];
+  const includesFestival = categories.some((category) => category.isFestival === true);
   const totals = summarizeStatistics(categories);
   const leaders = statisticsLeaders(categories, grouping);
   const allCategories = data?.report.categories ?? [];
@@ -63,7 +64,7 @@ export function Statistics() {
           <div><dt>{t("statistics.categories")}</dt><dd>{totals.categories}</dd><p>{t("statistics.finished", { count: totals.finished })}</p></div>
           <div><dt>{t("statistics.athletes")}</dt><dd>{totals.athletes}</dd><p>{t("statistics.unique")}</p></div>
           <div><dt>{t("statistics.participations")}</dt><dd>{totals.participations}</dd><p>{t("statistics.teamParticipations", { count: totals.teams })}</p></div>
-          <div><dt>{t("statistics.medals")}</dt><dd>{totals.medals.gold + totals.medals.silver + totals.medals.bronze}</dd><p>{t("statistics.festivalCount", { count: totals.medals.festival })}</p></div>
+          <div><dt>{t("statistics.medals")}</dt><dd>{totals.medals.gold + totals.medals.silver + totals.medals.bronze}</dd>{includesFestival && <p>{t("statistics.festivalCount", { count: totals.medals.festival })}</p>}</div>
         </dl>
         <dl className="statistics-medals">{(["gold", "silver", "bronze"] as const).map((medal) => <div key={medal}><dt>{t(`results.${medal}`)}</dt><dd>{totals.medals[medal]}</dd></div>)}</dl>
         <section className="statistics-leaders" aria-labelledby="statistics-leaders-title">
@@ -74,9 +75,9 @@ export function Statistics() {
           <p className="secretary-muted">{t("statistics.leaderRule")}</p>
           {grouping === "athlete" && <p className="secretary-muted">{t("statistics.individualOnly")}</p>}
           {leaders.length ? <div className="secretary-table-wrap" tabIndex={0} role="region" aria-labelledby="statistics-leaders-title"><table className="secretary-table"><thead><tr><th scope="col">{t(`statistics.group.${grouping}`)}</th>
-            <th scope="col">{t("results.gold")}</th><th scope="col">{t("results.silver")}</th><th scope="col">{t("results.bronze")}</th><th scope="col">{t("results.festival")}</th>
+            <th scope="col">{t("results.gold")}</th><th scope="col">{t("results.silver")}</th><th scope="col">{t("results.bronze")}</th>{includesFestival && <th scope="col">{t("results.festival")}</th>}
           </tr></thead><tbody>{leaders.map((row) => <tr key={row.id}><th scope="row">{row.name || t("results.unspecified")}</th>
-            <td>{row.gold}</td><td>{row.silver}</td><td>{row.bronze}</td><td>{row.festival}</td></tr>)}</tbody></table></div> : <p>{t("statistics.noMedals")}</p>}
+            <td>{row.gold}</td><td>{row.silver}</td><td>{row.bronze}</td>{includesFestival && <td>{row.festival}</td>}</tr>)}</tbody></table></div> : <p>{t("statistics.noMedals")}</p>}
         </section>
         <section aria-labelledby="statistics-categories-title"><h3 id="statistics-categories-title">{t("statistics.categoryList")}</h3>
           <div className="secretary-table-wrap" tabIndex={0} role="region" aria-labelledby="statistics-categories-title"><table className="secretary-table"><thead><tr><th scope="col">{t("categoryCodes.code")}</th><th scope="col">{t("results.category")}</th>

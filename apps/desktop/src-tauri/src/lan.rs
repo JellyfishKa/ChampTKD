@@ -272,6 +272,8 @@ struct AssignmentSnapshot {
     metadata: Vec<AssignmentMetadata>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     stale_codes: Vec<(DivisionId, String)>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    report_officials: Option<champ_store::ReportOfficials>,
 }
 
 const ASSIGNMENT_WAITING: &str = "Перенос ожидает освобождения категории старым доянгом. Завершите бой и синхронизацию; затем повторите перенос. Для отмены верните прежнее назначение.";
@@ -887,6 +889,7 @@ fn handle(
                 delegations,
                 entries,
                 teams,
+                report_officials: metadata.then(|| store.load_report_officials()).transpose().map_err(message)?,
                 receipts,
                 metadata: plan,
                 stale_codes,
@@ -1593,6 +1596,11 @@ impl Client {
         };
         let snapshot: AssignmentSnapshot = serde_json::from_slice(&bytes).map_err(message)?;
         let _actions = actions.try_lock().map_err(|_| BRACKET_WAITING.to_owned())?;
+        if let Some(officials) = snapshot.report_officials.as_ref() {
+            if local.load_report_officials().map_err(message)? != *officials {
+                local.save_report_officials(officials).map_err(message)?;
+            }
+        }
         let desired: BTreeSet<_> = snapshot.current.iter().map(|id| DivisionId(*id)).collect();
         let removed: Vec<_> = local_metadata
             .keys()
@@ -3163,6 +3171,25 @@ pub(super) mod tests {
         assert_eq!(payload["assigned"], json!([]));
         assert!(payload.get("metadata").is_none());
         assert!(payload.get("stale_codes").is_none());
+        assert!(payload.get("report_officials").is_none());
+    }
+
+    #[test]
+    fn a_paired_mat_receives_report_officials_without_rejoining() {
+        let (_dir, head, _host, client, _, _) = swap_fixture();
+        let mut head = Store::open(&head).unwrap();
+        let mat = Store::open(&client.path).unwrap();
+        assert!(!mat.load_report_officials().unwrap().is_complete());
+        let actions = Mutex::new(());
+        for secretary in ["Chief Secretary", "Updated Chief Secretary"] {
+            let officials = champ_store::ReportOfficials {
+                chief_judge: "Chief Judge".into(),
+                chief_secretary: secretary.into(),
+            };
+            head.save_report_officials(&officials).unwrap();
+            assert_eq!(client.synchronize(&actions, || Ok(())).unwrap(), 0);
+            assert_eq!(mat.load_report_officials().unwrap(), officials);
+        }
     }
 
     #[test]

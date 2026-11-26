@@ -7,14 +7,14 @@ use std::{
 };
 
 use champ_core::{
-    places, BoutKey, Bracket, Discipline, DivisionEntryId, DivisionState, Medal, Participant,
-    ScoredList, Side, StrikeResult,
+    places, BoutKey, Bracket, Discipline, DivisionEntryId, DivisionId, DivisionState, Medal,
+    Participant, ScoredList, Side, StrikeResult,
 };
 use champ_mat::{board_category, Lang};
 use champ_store::{ResultsDivision, ResultsSnapshot, Store};
 use fontdue::{Font, FontSettings};
 
-use crate::secretary_protocol::discipline_label;
+use crate::{secretary_protocol::discipline_label, secretary_reports::division_state};
 
 type Color = [u8; 3];
 const INK: Color = [23, 35, 58];
@@ -34,8 +34,11 @@ const HEADER_ACCENT: Color = [172, 196, 227];
 const HEADER_HEIGHT: usize = 135;
 const TOP: usize = 185;
 const SIGNATURE_HEIGHT: usize = 106;
+const SIGNATURE_NAME_SIZE: f32 = 18.;
+const SIGNATURE_LINE_HEIGHT: usize = 21;
 const PODIUM_HEADING_HEIGHT: usize = 49;
 const PODIUM_ROW_HEIGHT: usize = 32;
+const FILE_EXISTS: &str = "secretary.errors.reportBracketsExist";
 
 fn error(problem: impl std::fmt::Display) -> String {
     problem.to_string()
@@ -46,8 +49,24 @@ pub fn export(source: &Path, folder: &Path) -> Result<usize, String> {
     let snapshot = Store::open(source)
         .and_then(|store| store.load_results_snapshot())
         .map_err(error)?;
-    export_snapshot(&snapshot, folder, |id, title| {
-        format!("{} [{id}].png", file_stem(title))
+    export_snapshot(&snapshot, folder, desktop_file_name)
+}
+
+/// Exports only completed categories, optionally restricted to one selected category.
+pub fn export_results(
+    source: &Path,
+    folder: &Path,
+    division: Option<DivisionId>,
+) -> Result<usize, String> {
+    let snapshot = Store::open(source)
+        .and_then(|store| store.load_results_snapshot())
+        .map_err(error)?;
+    if !snapshot.officials.is_complete() {
+        return Err("secretary.errors.reportOfficialsRequired".into());
+    }
+    export_images(&snapshot, folder, desktop_file_name, false, |data| {
+        division.is_none_or(|id| data.division.id == id)
+            && division_state(data) == DivisionState::Finished
     })
 }
 
@@ -75,9 +94,20 @@ pub(crate) fn export_snapshot(
     folder: &Path,
     file_name: impl Fn(i64, &str) -> String,
 ) -> Result<usize, String> {
+    export_images(snapshot, folder, file_name, true, |_| true)
+}
+
+fn export_images(
+    snapshot: &ResultsSnapshot,
+    folder: &Path,
+    file_name: impl Fn(i64, &str) -> String,
+    include_roster: bool,
+    include: impl Fn(&ResultsDivision) -> bool,
+) -> Result<usize, String> {
     let jobs: Vec<_> = snapshot
         .divisions
         .iter()
+        .filter(|data| include(data))
         .filter_map(|data| {
             let sheet = public_sheet(data)?;
             let title = board_category(&data.division, Lang::Ru);
@@ -89,7 +119,7 @@ pub(crate) fn export_snapshot(
         .collect();
     for (_, _, _, _, path) in &jobs {
         if path.try_exists().map_err(error)? {
-            return Err(format!("Файл уже существует: {}", path.display()));
+            return Err(FILE_EXISTS.into());
         }
     }
     if jobs.is_empty() {
@@ -124,8 +154,8 @@ pub(crate) fn export_snapshot(
                 data.mat,
             ),
         }?;
-        let podium = prize_names(&sheet, data.division.discipline, &participants);
-        let image = append_details(image, snapshot, data, &podium)?;
+        let podium = prize_names(&sheet, division_state(data), &participants);
+        let image = append_details(image, snapshot, include_roster.then_some(data), &podium)?;
         let mut temp = tempfile::NamedTempFile::new_in(folder).map_err(error)?;
         image.write(temp.as_file_mut())?;
         staged.push((temp, path));
@@ -137,11 +167,18 @@ pub(crate) fn export_snapshot(
             for output in created {
                 let _ = fs::remove_file(output);
             }
+            if problem.error.kind() == io::ErrorKind::AlreadyExists {
+                return Err(FILE_EXISTS.into());
+            }
             return Err(error(problem));
         }
         created.push(path);
     }
     Ok(created.len())
+}
+
+fn desktop_file_name(id: i64, title: &str) -> String {
+    format!("{} [{id}].png", file_stem(title))
 }
 
 fn file_title(title: &str, code: Option<&str>, discipline: &str) -> String {
@@ -208,21 +245,21 @@ fn person(snapshot: &ResultsSnapshot, participant: Participant) -> (&str, &str) 
 
 fn prize_names<'a>(
     sheet: &PublicSheet<'_>,
-    discipline: Discipline,
+    state: DivisionState,
     participants: &BTreeMap<DivisionEntryId, (&'a str, &str)>,
 ) -> [Vec<&'a str>; 3] {
+    let mut podium: [Vec<&str>; 3] = Default::default();
+    if state != DivisionState::Finished {
+        return podium;
+    }
     let results = match sheet {
-        PublicSheet::Bracket(bracket) if bracket.state() == DivisionState::Finished => {
-            places(bracket)
-        }
-        PublicSheet::Power(list) if discipline != Discipline::PowerMeter || list.closed => list
+        PublicSheet::Bracket(bracket) => places(bracket),
+        PublicSheet::Power(list) => list
             .placings()
             .into_iter()
             .filter_map(|row| row.place.map(|place| (row.id, place)))
             .collect(),
-        _ => BTreeMap::new(),
     };
-    let mut podium: [Vec<&str>; 3] = Default::default();
     for (id, place) in results {
         let index = match place.medal() {
             Some(Medal::Gold) => 0,
@@ -240,7 +277,7 @@ fn prize_names<'a>(
 fn append_details<'a>(
     image: Canvas<'a>,
     snapshot: &ResultsSnapshot,
-    data: &ResultsDivision,
+    roster: Option<&ResultsDivision>,
     podium: &[Vec<&str>; 3],
 ) -> Result<Canvas<'a>, String> {
     let podium_height = if podium.iter().all(Vec::is_empty) {
@@ -250,21 +287,43 @@ fn append_details<'a>(
             + podium.iter().map(|names| names.len().max(1)).sum::<usize>() * PODIUM_ROW_HEIGHT
     };
     let base = image.height + podium_height;
-    let signature_top = base + 52 + data.division.entrants.len() * 76;
-    let height = signature_top + SIGNATURE_HEIGHT + PAD;
+    let signature_top = base + roster.map_or(PAD, |data| 52 + data.division.entrants.len() * 76);
+    let signature_width = (image.width - 3 * PAD) / 2;
+    let names = [
+        &snapshot.officials.chief_judge,
+        &snapshot.officials.chief_secretary,
+    ]
+    .map(|name| wrap_signature_name(image.font, name, signature_width));
+    let extra_height = names
+        .iter()
+        .map(Vec::len)
+        .max()
+        .unwrap_or(0)
+        .saturating_sub(1)
+        * SIGNATURE_LINE_HEIGHT;
+    let height = signature_top + SIGNATURE_HEIGHT + extra_height + PAD;
     let mut extended = Canvas::new(image.font, image.width, height)?;
     extended.pixels[..image.pixels.len()].copy_from_slice(&image.pixels);
     if podium_height != 0 {
         draw_podium(&mut extended, image.height, podium_height, podium);
     }
-    extended.text(
-        "Участники · клуб · регион · тренер",
-        PAD,
-        base + 26,
-        image.width - PAD * 2,
-        20.,
-        INK,
-    );
+    if let Some(data) = roster {
+        extended.text(
+            "Участники · клуб · регион · тренер",
+            PAD,
+            base + 26,
+            image.width - PAD * 2,
+            20.,
+            INK,
+        );
+        draw_roster(&mut extended, snapshot, data, base);
+    }
+    draw_signatures(&mut extended, signature_top, extra_height, &names);
+    Ok(extended)
+}
+
+fn draw_roster(canvas: &mut Canvas<'_>, snapshot: &ResultsSnapshot, data: &ResultsDivision, base: usize) {
+    let width = canvas.width - PAD * 2;
     for (index, entrant) in data.division.entrants.iter().enumerate() {
         let (name, _) = person(snapshot, entrant.participant);
         let affiliation = match entrant.participant {
@@ -280,7 +339,7 @@ fn append_details<'a>(
                 .map(|team| &team.affiliation),
         };
         let top = base + 52 + index * 76;
-        extended.text(name, PAD, top + 18, image.width - PAD * 2, 19., INK);
+        canvas.text(name, PAD, top + 18, width, 19., INK);
         if let Some(affiliation) = affiliation {
             let place = [&affiliation.club, &affiliation.region]
                 .into_iter()
@@ -288,21 +347,19 @@ fn append_details<'a>(
                 .map(String::as_str)
                 .collect::<Vec<_>>()
                 .join(" · ");
-            extended.text(&place, PAD, top + 39, image.width - PAD * 2, 16., MUTED);
+            canvas.text(&place, PAD, top + 39, width, 16., MUTED);
             if !affiliation.coach.is_empty() {
-                extended.text(
+                canvas.text(
                     &format!("Тренер · {}", affiliation.coach),
                     PAD,
                     top + 60,
-                    image.width - PAD * 2,
+                    width,
                     16.,
                     MUTED,
                 );
             }
         }
     }
-    draw_signatures(&mut extended, signature_top);
-    Ok(extended)
 }
 
 fn draw_podium(canvas: &mut Canvas<'_>, top: usize, height: usize, podium: &[Vec<&str>; 3]) {
@@ -334,7 +391,38 @@ fn draw_podium(canvas: &mut Canvas<'_>, top: usize, height: usize, podium: &[Vec
     canvas.rect(PAD, top + height - 1, width, 1, LINE);
 }
 
-fn draw_signatures(canvas: &mut Canvas<'_>, top: usize) {
+fn wrap_signature_name<'a>(font: &Font, name: &'a str, width: usize) -> Vec<&'a str> {
+    let mut rest = name.trim();
+    let mut lines = Vec::new();
+    while !rest.is_empty() {
+        let mut used = 0.;
+        let mut end = rest.len();
+        for (index, ch) in rest.char_indices() {
+            used += font.metrics(ch, SIGNATURE_NAME_SIZE).advance_width;
+            // Leave room for a glyph that extends beyond its advance width.
+            if used > width.saturating_sub(4) as f32 && index > 0 {
+                end = index;
+                if !ch.is_whitespace() {
+                    end = rest[..end]
+                        .rfind(char::is_whitespace)
+                        .filter(|index| *index > 0)
+                        .unwrap_or(end);
+                }
+                break;
+            }
+        }
+        lines.push(rest[..end].trim_end());
+        rest = rest[end..].trim_start();
+    }
+    lines
+}
+
+fn draw_signatures(
+    canvas: &mut Canvas<'_>,
+    top: usize,
+    extra_height: usize,
+    names: &[Vec<&str>; 2],
+) {
     let width = (canvas.width - 3 * PAD) / 2;
     for (column, role) in [
         "Главный судья соревнований",
@@ -345,8 +433,23 @@ fn draw_signatures(canvas: &mut Canvas<'_>, top: usize) {
     {
         let x = PAD + column * (width + PAD);
         canvas.text(role, x, top + 26, width, 19., INK);
-        canvas.rect(x, top + 72, width, 2, INK);
-        canvas.text("Подпись / ФИО", x, top + 94, width, 16., MUTED);
+        for (line, name) in names[column].iter().enumerate() {
+            canvas.text(
+                name,
+                x,
+                top + 52 + line * SIGNATURE_LINE_HEIGHT,
+                width,
+                SIGNATURE_NAME_SIZE,
+                INK,
+            );
+        }
+        canvas.rect(x, top + 72 + extra_height, width, 2, INK);
+        let caption = if names[column].is_empty() {
+            "Подпись / ФИО"
+        } else {
+            "Подпись"
+        };
+        canvas.text(caption, x, top + 94 + extra_height, width, 16., MUTED);
     }
 }
 
@@ -744,10 +847,11 @@ impl<'a> Canvas<'a> {
 #[cfg(all(test, windows))]
 mod tests {
     use super::*;
+    use champ_store::ReportOfficials;
 
     #[test]
     fn finished_bracket_lists_both_bronze_medalists() {
-        use champ_core::{draw, DrawEntrant, DrawMode, SparringVariant, WinMethod};
+        use champ_core::{draw, DrawEntrant, DrawMode, WinMethod};
 
         let names = BTreeMap::from([
             (DivisionEntryId(1), ("Иван Тестов", "")),
@@ -764,7 +868,6 @@ mod tests {
             })
             .collect();
         let (mut bracket, _, _) = draw(&entrants, DrawMode::Spread, 3).unwrap();
-        let discipline = Discipline::Sparring(SparringVariant::Standard);
         let mut bronze = Vec::new();
         for key in bracket.pending_bouts() {
             let (_, loser) = bracket.bout_entrants(key).unwrap();
@@ -774,7 +877,7 @@ mod tests {
                 .unwrap();
         }
         assert!(
-            prize_names(&PublicSheet::Bracket(&bracket), discipline, &names)
+            prize_names(&PublicSheet::Bracket(&bracket), bracket.state(), &names)
                 .iter()
                 .all(Vec::is_empty)
         );
@@ -785,7 +888,7 @@ mod tests {
             .unwrap();
         bronze.sort_unstable();
         assert_eq!(
-            prize_names(&PublicSheet::Bracket(&bracket), discipline, &names),
+            prize_names(&PublicSheet::Bracket(&bracket), bracket.state(), &names),
             [
                 vec![names[&gold.unwrap()].0],
                 vec![names[&silver.unwrap()].0],
@@ -828,6 +931,16 @@ mod tests {
         assert_eq!(category["bracketFile"], stable_name);
         assert_eq!(fs::read(vk_folder.join(&stable_name)).unwrap(), before);
 
+        let results_folder = dir.path().join("results");
+        fs::create_dir(&results_folder).unwrap();
+        assert!(export_results(&source, &results_folder, Some(division)).is_err());
+        store
+            .save_report_officials(&ReportOfficials {
+                chief_judge: "Судейкин Сергей Александрович".into(),
+                chief_secretary: "Секретарёв Андрей Валерьевич".into(),
+            })
+            .unwrap();
+
         let (_, _, list) = store.load_division(division).unwrap();
         let list = list.unwrap();
         let left = list.entrants[0].id;
@@ -848,14 +961,26 @@ mod tests {
         let (_, _, list) = store.load_division(division).unwrap();
         let scored = PublicSheet::Power(list.as_ref().unwrap());
         let names = BTreeMap::from([(left, ("Иван Тестов", "")), (right, ("Пётр Примеров", ""))]);
-        assert!(prize_names(&scored, Discipline::PowerMeter, &names)
+        assert!(prize_names(&scored, DivisionState::Running, &names)
             .iter()
             .all(Vec::is_empty));
         assert_eq!(
-            prize_names(&scored, Discipline::Breaking, &names),
+            prize_names(&scored, DivisionState::Finished, &names),
             [vec!["Иван Тестов"], vec!["Пётр Примеров"], vec![]]
         );
+        assert_eq!(
+            export_results(&source, &results_folder, Some(division)).unwrap(),
+            0
+        );
         store.set_scored_closed(division, true, None).unwrap();
+        assert_eq!(
+            export_results(&source, &results_folder, Some(DivisionId(99_999))).unwrap(),
+            0
+        );
+        assert_eq!(
+            export_results(&source, &results_folder, Some(division)).unwrap(),
+            1
+        );
         let after_folder = dir.path().join("after");
         fs::create_dir(&after_folder).unwrap();
         let after_bundle = crate::vk_coach_export::export(&source, &after_folder).unwrap();
@@ -891,6 +1016,21 @@ mod tests {
     }
 
     #[test]
+    fn long_official_names_wrap_without_losing_characters() {
+        let font = system_font().unwrap();
+        let name = "Оченьдлиннаяфамилияизнеобычнобольшогочислабуквиможетбытьбольшеоднойстрокинаподписи НесокращённоеИмя ДлинноеОтчество";
+        let width = (850 - 3 * PAD) / 2;
+        let lines = wrap_signature_name(&font, name, width);
+        assert!(lines.len() > 1);
+        assert_eq!(lines.concat().replace(' ', ""), name.replace(' ', ""));
+        assert!(lines.iter().all(|line| line
+            .chars()
+            .map(|ch| font.metrics(ch, SIGNATURE_NAME_SIZE).advance_width)
+            .sum::<f32>()
+            <= (width - 4) as f32));
+    }
+
+    #[test]
     fn exports_a_decodable_png_and_refuses_to_replace_it() {
         let dir = tempfile::TempDir::new().unwrap();
         let source = dir.path().join("sample.champ");
@@ -911,6 +1051,14 @@ mod tests {
             .category_codes
             .insert(preview.divisions[1].id.clone(), "10131".into());
         crate::secretary::prepare(&source, input).unwrap();
+        let officials = ReportOfficials {
+            chief_judge: "Судейкин Сергей Александрович".into(),
+            chief_secretary: "Секретарёв Андрей Валерьевич".into(),
+        };
+        Store::open(&source)
+            .unwrap()
+            .save_report_officials(&officials)
+            .unwrap();
 
         assert_eq!(export(&source, &output).unwrap(), 2);
         let files: Vec<_> = fs::read_dir(&output)
@@ -966,6 +1114,26 @@ mod tests {
             "the discipline and doyang must be rendered as their own header line",
         );
         let signature_width = (width - 3 * PAD) / 2;
+        let signature_top = (image.height as usize - PAD - SIGNATURE_HEIGHT) * width * 3;
+        let mut expected = Canvas::new(&font, width, SIGNATURE_HEIGHT).unwrap();
+        for (index, name) in [officials.chief_judge, officials.chief_secretary]
+            .iter()
+            .enumerate()
+        {
+            expected.text(
+                name,
+                PAD + index * (signature_width + PAD),
+                52,
+                signature_width,
+                SIGNATURE_NAME_SIZE,
+                INK,
+            );
+        }
+        let names_range = 31 * width * 3..61 * width * 3;
+        assert_eq!(
+            &pixels[signature_top + names_range.start..signature_top + names_range.end],
+            &expected.pixels[names_range],
+        );
         let line_start = ((image.height as usize - PAD - SIGNATURE_HEIGHT + 72) * width + PAD) * 3;
         let signature_line = &pixels[line_start..line_start + (signature_width * 2 + PAD) * 3];
         assert!(signature_line[..signature_width * 3]

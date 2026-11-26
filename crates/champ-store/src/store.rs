@@ -17,11 +17,26 @@ use thiserror::Error;
 
 use crate::{mapping, migrations};
 
+/// Officials named in the tournament's printed and exported reports.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReportOfficials {
+    pub chief_judge: String,
+    pub chief_secretary: String,
+}
+
+impl ReportOfficials {
+    pub fn is_complete(&self) -> bool {
+        !self.chief_judge.trim().is_empty() && !self.chief_secretary.trim().is_empty()
+    }
+}
+
 /// A report reads every aggregate in one SQLite snapshot, even while a mat writes results.
 pub struct ResultsSnapshot {
     /// Last durable outbox position in the same database snapshot as the results.
     pub revision: i64,
     pub settings: TournamentSettings,
+    pub officials: ReportOfficials,
     pub entries: Vec<AthleteEntry>,
     pub teams: Vec<Team>,
     pub delegations: Vec<Delegation>,
@@ -255,6 +270,31 @@ impl Store {
 
     pub fn load_settings(&self) -> Result<TournamentSettings, StoreError> {
         self.read(mapping::read_settings)
+    }
+
+    pub fn save_report_officials(&mut self, officials: &ReportOfficials) -> Result<(), StoreError> {
+        self.write(|connection| {
+            // An additive extension. Older builds can still open this file.
+            connection.execute_batch(
+                "CREATE TABLE IF NOT EXISTS tournament_report_officials (
+                     id INTEGER PRIMARY KEY CHECK (id = 1),
+                     chief_judge TEXT NOT NULL,
+                     chief_secretary TEXT NOT NULL
+                 );",
+            )?;
+            connection.execute(
+                "INSERT INTO tournament_report_officials (id, chief_judge, chief_secretary)
+                 VALUES (1, ?1, ?2)
+                 ON CONFLICT(id) DO UPDATE SET chief_judge = excluded.chief_judge,
+                     chief_secretary = excluded.chief_secretary",
+                (officials.chief_judge.trim(), officials.chief_secretary.trim()),
+            )?;
+            Ok(())
+        })
+    }
+
+    pub fn load_report_officials(&self) -> Result<ReportOfficials, StoreError> {
+        self.read(read_report_officials)
     }
 
     pub fn save_scheme(&mut self, s: &CategoryScheme) -> Result<(), StoreError> {
@@ -615,6 +655,7 @@ impl Store {
                     |row| row.get(0),
                 )?,
                 settings,
+                officials: read_report_officials(c)?,
                 entries,
                 teams,
                 delegations,
@@ -946,6 +987,30 @@ impl Store {
             Ok(top + 1)
         })
     }
+}
+
+fn read_report_officials(connection: &Connection) -> Result<ReportOfficials, StoreError> {
+    let exists: bool = connection.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name = 'tournament_report_officials' AND type = 'table')",
+        [],
+        |row| row.get(0),
+    )?;
+    if !exists {
+        return Ok(ReportOfficials::default());
+    }
+    Ok(connection
+        .query_row(
+            "SELECT chief_judge, chief_secretary FROM tournament_report_officials WHERE id = 1",
+            [],
+            |row| {
+                Ok(ReportOfficials {
+                    chief_judge: row.get(0)?,
+                    chief_secretary: row.get(1)?,
+                })
+            },
+        )
+        .optional()?
+        .unwrap_or_default())
 }
 
 // Optional in pre-LAN-revision files. Keeping it separate preserves access to unaffected

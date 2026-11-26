@@ -745,6 +745,7 @@ pub struct PrintableBracket {
     id: String,
     title: String,
     bracket: champ_mat::views::BracketView,
+    officials: champ_store::ReportOfficials,
 }
 
 /// Reads the selected brackets and their rosters from one snapshot of the saved tournament.
@@ -787,6 +788,7 @@ pub(crate) fn print_brackets(
                 id,
                 title: champ_mat::category_label(division, lang),
                 bracket: champ_mat::views::printable_bracket(bracket, &roster),
+                officials: snapshot.officials.clone(),
             })
         })
         .collect()
@@ -1342,7 +1344,16 @@ pub fn mandate(source: &Path, target: &Path, rows: &str) -> Result<SecretaryDocu
             return Err(error);
         }
     } else {
+        let officials = store.load_report_officials().map_err(report_failure)?;
         document.preview = prepare(target, document.input.clone())?;
+        if officials != champ_store::ReportOfficials::default() {
+            let saved = Store::open(target)
+                .and_then(|mut target_store| target_store.save_report_officials(&officials));
+            if let Err(error) = saved {
+                let _ = fs::remove_file(target);
+                return Err(report_failure(error));
+            }
+        }
     }
     Ok(document)
 }

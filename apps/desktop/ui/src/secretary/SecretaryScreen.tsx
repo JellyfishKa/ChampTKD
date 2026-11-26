@@ -68,6 +68,7 @@ const errorKinds = new Set([
   "legacyFormat", "workbookExtension",
   "invalidTeam", "unassigned", "noChanges", "groupEdit", "groupEligibility", "boutOnBoard", "rowScheme",
   "activeBoutExport", "backupInsideJournals", "confirmDocuments", "conflictingAthlete",
+  "reportOfficialsRequired", "reportOfficialsInvalid", "reportBracketsExist",
   "invalidCategoryCode", "duplicateCategoryCode", "sharedBracket", "sharedRoster", "undoSwapUnavailable", "invalidBoutFormat",
 ]);
 const tabs = ["entries", "groups", "plan", "mandate", "results", "statistics", "protests"] as const;

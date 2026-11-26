@@ -21,6 +21,7 @@ pub struct Category {
     pub state: DivisionState,
     pub mat: Option<u16>,
     pub discipline: &'static str,
+    pub is_festival: bool,
     pub rows: Vec<Row>,
 }
 
@@ -148,6 +149,7 @@ fn build(snapshot: ResultsSnapshot, lang: Lang) -> Statistics {
                     state: category.state,
                     mat,
                     discipline,
+                    is_festival: category.is_festival,
                     rows: category
                         .rows
                         .into_iter()

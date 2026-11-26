@@ -8,7 +8,7 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use champ_core::*;
-use champ_store::{Store, StoreError, SCHEMA_VERSION};
+use champ_store::{ReportOfficials, Store, StoreError, SCHEMA_VERSION};
 use rusqlite::Connection;
 use tempfile::TempDir;
 
@@ -599,6 +599,45 @@ fn settings_round_trip_with_every_rule_setting() {
     };
     store.save_settings(&changed).unwrap();
     assert_eq!(store.load_settings().unwrap(), changed);
+}
+
+#[test]
+fn report_officials_survive_reopening_without_a_schema_upgrade() {
+    let (_dir, path) = temp_db();
+    let mut store = Store::open(&path).unwrap();
+    store
+        .save_settings(&TournamentSettings::default())
+        .unwrap();
+    let old = Store::open_read_only(&path).unwrap();
+    assert_eq!(
+        old.load_report_officials().unwrap(),
+        ReportOfficials::default()
+    );
+    assert!(!old.load_results_snapshot().unwrap().officials.is_complete());
+    drop(old);
+
+    let previous = ReportOfficials {
+        chief_judge: "Иванов Иван Иванович".into(),
+        chief_secretary: "Петров Пётр Петрович".into(),
+    };
+    store.save_report_officials(&previous).unwrap();
+    store
+        .save_report_officials(&ReportOfficials {
+            chief_judge: "  Сидоров Сергей Сергеевич  ".into(),
+            chief_secretary: previous.chief_secretary.clone(),
+        })
+        .unwrap();
+    assert_eq!(store.schema_version().unwrap(), SCHEMA_VERSION);
+    drop(store);
+
+    let reopened = Store::open_read_only(&path).unwrap();
+    let expected = ReportOfficials {
+        chief_judge: "Сидоров Сергей Сергеевич".into(),
+        chief_secretary: previous.chief_secretary,
+    };
+    assert!(expected.is_complete());
+    assert_eq!(reopened.load_report_officials().unwrap(), expected);
+    assert_eq!(reopened.load_results_snapshot().unwrap().officials, expected);
 }
 
 #[test]

@@ -7,8 +7,8 @@ use std::{
 
 use champ_core::{places, Affiliation, Discipline, Mode, Participant, Place, QualKind};
 use champ_mat::{board_category, Lang};
-use champ_store::{ResultsSnapshot, Store};
-use rust_xlsxwriter::{Format, Workbook, XlsxError};
+use champ_store::{ReportOfficials, ResultsSnapshot, Store};
+use rust_xlsxwriter::{Format, FormatAlign, FormatBorder, Workbook, Worksheet, XlsxError};
 
 const HEADERS: [(&str, f64); 11] = [
     ("№", 7.0),
@@ -241,6 +241,7 @@ fn workbook(mut snapshot: ResultsSnapshot, final_results: bool) -> Result<Workbo
             number += 1;
         }
     }
+    append_signatures(sheet, row + 1, last_column, &snapshot.officials)?;
     let mut used = BTreeSet::from(["протокол".to_owned(), "history".to_owned()]);
     for (region, mut rows) in regions {
         rows.sort(); // club → coach → athlete → category; every participation stays a row.
@@ -274,8 +275,44 @@ fn workbook(mut snapshot: ResultsSnapshot, final_results: bool) -> Result<Workbo
         if !rows.is_empty() {
             sheet.autofilter(2, 0, rows.len() as u32 + 2, 7)?;
         }
+        append_signatures(sheet, rows.len() as u32 + 4, 7, &snapshot.officials)?;
     }
     Ok(book)
+}
+
+fn append_signatures(
+    sheet: &mut Worksheet,
+    first_row: u32,
+    last_column: u16,
+    officials: &ReportOfficials,
+) -> Result<(), XlsxError> {
+    let name_format = Format::new()
+        .set_align(FormatAlign::VerticalCenter)
+        .set_text_wrap();
+    let role_format = name_format.clone().set_bold();
+    let line = Format::new().set_border_bottom(FormatBorder::Thin);
+    let caption = Format::new()
+        .set_font_size(9)
+        .set_align(FormatAlign::Center);
+    for (row, role, name) in [
+        (
+            first_row,
+            "Главный судья соревнований",
+            &officials.chief_judge,
+        ),
+        (
+            first_row + 2,
+            "Главный секретарь соревнований",
+            &officials.chief_secretary,
+        ),
+    ] {
+        sheet.set_row_height(row, 44)?;
+        sheet.merge_range(row, 0, row, 2, role, &role_format)?;
+        sheet.merge_range(row, 3, row, 5, name.trim(), &name_format)?;
+        sheet.merge_range(row, 6, row, last_column, "", &line)?;
+        sheet.merge_range(row + 1, 6, row + 1, last_column, "Подпись", &caption)?;
+    }
+    Ok(())
 }
 
 fn nonempty(value: &str, fallback: &str) -> String {
@@ -474,7 +511,7 @@ mod tests {
         let mut book: Xlsx<_> = open_workbook(&path).unwrap();
         assert_eq!(book.sheet_names(), ["Протокол", "Север"]);
         let region = book.worksheet_range("Север").unwrap();
-        let rows: Vec<_> = region.rows().skip(3).collect();
+        let rows: Vec<_> = region.rows().skip(3).take(4).collect();
         assert_eq!(rows.len(), 4);
         assert_eq!(rows[0][0].to_string(), "А клуб");
         assert_eq!(rows[1][0].to_string(), "А клуб");
@@ -491,6 +528,45 @@ mod tests {
                 .count(),
             2
         );
+    }
+
+    #[test]
+    fn protocol_footers_name_both_officials_on_every_sheet() {
+        const JUDGE: &str = "Судейкин Сергей Александрович";
+        const SECRETARY: &str = "Секретарёв Андрей Валерьевич";
+        let dir = tempfile::tempdir().unwrap();
+        for final_results in [false, true] {
+            let mut snapshot = mixed_snapshot();
+            snapshot.officials = ReportOfficials {
+                chief_judge: JUDGE.into(),
+                chief_secretary: SECRETARY.into(),
+            };
+            let path = dir.path().join(format!("protocol-{final_results}.xlsx"));
+            workbook(snapshot, final_results)
+                .unwrap()
+                .save(&path)
+                .unwrap();
+            let mut book: Xlsx<_> = open_workbook(&path).unwrap();
+            assert_eq!(book.sheet_names().len(), if final_results { 2 } else { 1 });
+            for name in book.sheet_names() {
+                let sheet = book.worksheet_range(&name).unwrap();
+                let rows: Vec<_> = sheet.rows().collect();
+                if name == "Протокол" {
+                    assert_eq!(rows[2][0].to_string(), "№");
+                    assert_eq!(rows[2][1].to_string(), "ФИО");
+                    assert_eq!(sheet.width(), if final_results { 11 } else { 10 });
+                }
+                let footer = &rows[rows.len() - 4..];
+                assert_eq!(footer[0][0].to_string(), "Главный судья соревнований");
+                assert_eq!(footer[0][3].to_string(), JUDGE);
+                assert_eq!(footer[0][6], Data::Empty);
+                assert_eq!(footer[1][6].to_string(), "Подпись");
+                assert_eq!(footer[2][0].to_string(), "Главный секретарь соревнований");
+                assert_eq!(footer[2][3].to_string(), SECRETARY);
+                assert_eq!(footer[2][6], Data::Empty);
+                assert_eq!(footer[3][6].to_string(), "Подпись");
+            }
+        }
     }
 
     #[test]

@@ -70,6 +70,9 @@ pub const COMMANDS: &[&str] = &[
     "import_mapped_secretary_workbook",
     "secretary_export_xlsx",
     "secretary_export_bracket_png",
+    "secretary_export_result_brackets",
+    "secretary_save_report_officials",
+    "mat_report_officials",
     "secretary_print_brackets",
     "secretary_export_vk_coach",
     "secretary_export_protocol",
@@ -1301,10 +1304,85 @@ pub fn secretary_export_bracket_png(
     state: tauri::State<AppState>,
 ) -> Result<Option<usize>, String> {
     let source = state.secretary_path()?;
+    require_report_officials(&source)?;
     let Some(folder) = file_dialog(&app).pick_folder() else {
         return Ok(None);
     };
     crate::secretary_bracket_png::export(&source, &folder).map(Some)
+}
+
+fn report_officials(source: &Path) -> Result<champ_store::ReportOfficials, String> {
+    champ_store::Store::open_read_only(source)
+        .and_then(|store| store.load_report_officials())
+        .map_err(|error| error.to_string())
+}
+
+fn require_report_officials(source: &Path) -> Result<champ_store::ReportOfficials, String> {
+    let officials = report_officials(source)?;
+    if !officials.is_complete() {
+        return Err("secretary.errors.reportOfficialsRequired".into());
+    }
+    Ok(officials)
+}
+
+fn mat_report_source(state: &AppState) -> Result<PathBuf, String> {
+    let current = state.current();
+    current.practice_source.filter(|path| path.is_file())
+        .or(current.last_tournament)
+        .ok_or_else(|| "the mat is not open yet".to_owned())
+}
+
+#[tauri::command(async)]
+pub fn mat_report_officials(state: tauri::State<AppState>) -> Result<champ_store::ReportOfficials, String> {
+    let _actions = lock(&state.mat_actions);
+    require_report_officials(&mat_report_source(&state)?)
+}
+
+#[tauri::command(async)]
+pub fn secretary_save_report_officials(
+    state: tauri::State<AppState>,
+    mut officials: champ_store::ReportOfficials,
+) -> Result<champ_store::ReportOfficials, String> {
+    officials.chief_judge = officials.chief_judge.trim().to_owned();
+    officials.chief_secretary = officials.chief_secretary.trim().to_owned();
+    if !officials.is_complete() {
+        return Err("secretary.errors.reportOfficialsRequired".into());
+    }
+    if [&officials.chief_judge, &officials.chief_secretary]
+        .into_iter()
+        .any(|name| name.chars().count() > 120 || name.chars().any(char::is_control))
+    {
+        return Err("secretary.errors.reportOfficialsInvalid".into());
+    }
+    let _actions = lock(&state.mat_actions);
+    let source = state.secretary_path()?;
+    champ_store::Store::open(&source)
+        .and_then(|mut store| store.save_report_officials(&officials))
+        .map_err(|error| error.to_string())?;
+    Ok(officials)
+}
+
+#[tauri::command(async)]
+pub fn secretary_export_result_brackets(
+    app: AppHandle,
+    state: tauri::State<AppState>,
+    division: Option<String>,
+) -> Result<Option<usize>, String> {
+    let source = state.secretary_path()?;
+    let division = division
+        .map(|id| {
+            id.parse::<i64>()
+                .ok()
+                .filter(|value| *value > 0)
+                .map(DivisionId)
+                .ok_or_else(|| "print.bracket.selectionChanged".to_owned())
+        })
+        .transpose()?;
+    require_report_officials(&source)?;
+    let Some(folder) = file_dialog(&app).pick_folder() else {
+        return Ok(None);
+    };
+    crate::secretary_bracket_png::export_results(&source, &folder, division).map(Some)
 }
 
 #[tauri::command(async)]
@@ -1316,7 +1394,9 @@ pub fn secretary_print_brackets(
         Language::Ru => Lang::Ru,
         Language::En => Lang::En,
     };
-    secretary::print_brackets(&state.secretary_path()?, division_ids, lang)
+    let source = state.secretary_path()?;
+    require_report_officials(&source)?;
+    secretary::print_brackets(&source, division_ids, lang)
 }
 
 #[tauri::command(async)]
@@ -1342,6 +1422,7 @@ pub fn secretary_export_protocol(
         return Err("secretary.errors.confirmDocuments".into());
     }
     let source = state.secretary_path()?;
+    require_report_officials(&source)?;
     let name = if final_results {
         "Итоговый протокол.xlsx"
     } else {
@@ -1465,15 +1546,24 @@ pub fn secretary_call_sheet(
     state: tauri::State<AppState>,
     mat: Option<u16>,
     limit: Option<usize>,
-) -> Result<CallSheetView, String> {
+) -> Result<SignedReport<CallSheetView>, String> {
     let path = state.secretary_path()?;
     let store = champ_store::Store::open(&path).map_err(|error| error.to_string())?;
     let lang = match state.current().language {
         Language::Ru => Lang::Ru,
         Language::En => Lang::En,
     };
-    champ_mat::MatSession::tournament_call_sheet(&store, lang, mat, limit)
-        .map_err(|error| error.to_string())
+    let report = champ_mat::MatSession::tournament_call_sheet(&store, lang, mat, limit)
+        .map_err(|error| error.to_string())?;
+    let officials = store.load_report_officials().map_err(|error| error.to_string())?;
+    Ok(SignedReport { report, officials })
+}
+
+#[derive(Serialize)]
+pub struct SignedReport<T> {
+    #[serde(flatten)]
+    report: T,
+    officials: champ_store::ReportOfficials,
 }
 
 #[derive(Debug, Serialize)]
@@ -1750,11 +1840,14 @@ pub fn get_operator_view(state: tauri::State<AppState>) -> Result<OperatorView, 
 pub fn get_call_sheet(
     state: tauri::State<AppState>,
     limit: Option<usize>,
-) -> Result<CallSheetView, String> {
-    state
+) -> Result<SignedReport<CallSheetView>, String> {
+    let _actions = lock(&state.mat_actions);
+    let report = state
         .mat_handle()?
         .call_sheet(limit)
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string())?;
+    let officials = report_officials(&mat_report_source(&state)?)?;
+    Ok(SignedReport { report, officials })
 }
 
 #[tauri::command(async)]
@@ -1762,11 +1855,14 @@ pub fn get_bout_protocol(
     state: tauri::State<AppState>,
     division: DivisionId,
     key: BoutKey,
-) -> Result<ProtocolView, String> {
-    state
+) -> Result<SignedReport<ProtocolView>, String> {
+    let _actions = lock(&state.mat_actions);
+    let report = state
         .mat_handle()?
         .bout_protocol(division, key)
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string())?;
+    let officials = report_officials(&mat_report_source(&state)?)?;
+    Ok(SignedReport { report, officials })
 }
 
 #[tauri::command(async)]
