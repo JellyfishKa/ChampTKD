@@ -177,6 +177,7 @@ fn main() {
             commands::host_category_overview,
             commands::host_assign_category,
             commands::host_cancel_category_assignment,
+            commands::host_save_category_format,
             commands::secretary_load,
             commands::secretary_open_tournament,
             commands::secretary_save_plan,

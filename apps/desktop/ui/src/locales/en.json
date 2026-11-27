@@ -1069,7 +1069,10 @@
       "played": "{{played}} of {{bouts}} played",
       "waiting": "Waiting, bouts: {{bouts}}",
       "scoredRunning": "Performances under way",
-      "scoredWaiting": "Waiting for performances"
+      "scoredWaiting": "Waiting for performances",
+      "boardElsewhere": "On the board",
+      "started": "In progress",
+      "planned": "Queued"
     },
     "bracket": {
       "choose": "Choose a category on the left",
@@ -1341,9 +1344,20 @@
       "Emulator": "Training handsets on the screen"
     },
     "assignment": {
+      "sidebar": "Tournament categories",
       "overview": "Mats and participant counts",
+      "thisMat": "Current mat",
+      "categoryCount": "Categories: {{count}}",
+      "actionsFor": "Actions for category {{category}}",
+      "openCategory": "Open to conduct",
+      "openResults": "View bracket and results",
+      "assign": "Assign to a mat…",
       "move": "Move to another mat…",
       "remove": "Unassign from mat…",
+      "format": "Change format…",
+      "formatTitle": "Category format",
+      "formatShared": "This category has already been sent to the mat. Unassign it, wait for the release, change the format, then assign it again.",
+      "formatFailed": "Could not save the category format.",
       "title": "Category assignments",
       "cancel": "Cancel",
       "apply": "Apply / retry",

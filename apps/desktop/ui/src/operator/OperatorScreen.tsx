@@ -15,7 +15,6 @@ import { BracketEditor } from "../secretary/BracketEditor";
 import { Bracket, EntrantCard, keyOf, stageOfRound, useStageText } from "./Bracket";
 import { ContextActions } from "./ContextActions";
 import { Dialog } from "./Dialog";
-import { DivisionList } from "./DivisionList";
 import { HostCategoryAssignments } from "./HostCategoryAssignments";
 import { EmulatorPanel } from "./EmulatorPanel";
 import { EDIT_REFUSALS, ManualPanel } from "./ManualPanel";
@@ -300,7 +299,7 @@ export function OperatorPanels({ view, send, notices, footer }: { view: Operator
         />
       )}
       <div className="op-columns">
-        <HostCategoryAssignments>{(onManage, onOverview) => <DivisionList rows={view.divisions} onPick={pickDivision} onManage={onManage} onOverview={onOverview} />}</HostCategoryAssignments>
+        <HostCategoryAssignments rows={view.divisions} onPick={pickDivision} />
 
         <section className="op-panel op-centre">
           {/* Printing: the call sheet of the mat's queue, and the selected category's bracket. */}

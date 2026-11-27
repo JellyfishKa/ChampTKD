@@ -56,6 +56,7 @@ pub const COMMANDS: &[&str] = &[
     "host_category_overview",
     "host_assign_category",
     "host_cancel_category_assignment",
+    "host_save_category_format",
     "secretary_load",
     "secretary_open_tournament",
     "secretary_save_plan",
@@ -988,8 +989,11 @@ fn owns_category_assignments(state: &AppState) -> bool {
 
 #[tauri::command(async)]
 pub fn host_category_overview(state: tauri::State<AppState>) -> Result<Option<crate::category_assignment::Overview>, String> {
+    let _actions = lock(&state.mat_actions);
     if !owns_category_assignments(&state) { return Ok(None); }
-    crate::category_assignment::overview(&state.secretary_path()?).map(Some)
+    let mut result = crate::category_assignment::overview(&state.secretary_path()?)?;
+    result.current_mat = state.current().last_mat;
+    Ok(Some(result))
 }
 
 #[tauri::command(async)]
@@ -1006,8 +1010,28 @@ pub fn host_assign_category(state: tauri::State<AppState>, division: i64, mat: O
     if !owns_category_assignments(&state) { return Err("operator.assignment.hostOnly".into()); }
     let path = state.secretary_path()?;
     crate::category_assignment::validate_assignment(&path, DivisionId(division), mat, confirmed)?;
-    let result = lan::change_assignment(&path, DivisionId(division), mat, || crate::category_assignment::assign(&path, DivisionId(division), mat, confirmed))?;
+    let mut result = lan::change_assignment(&path, DivisionId(division), mat, || crate::category_assignment::assign(&path, DivisionId(division), mat, confirmed))?;
+    result.current_mat = state.current().last_mat;
     state.refresh_received_bracket_checked(&path)?;
+    Ok(result)
+}
+
+#[tauri::command(async)]
+pub fn host_save_category_format(
+    state: tauri::State<AppState>,
+    division: i64,
+    format: secretary::SecretaryBoutFormat,
+) -> Result<crate::category_assignment::Overview, String> {
+    state.wait_started();
+    let _actions = lock(&state.mat_actions);
+    if !owns_category_assignments(&state) {
+        return Err("operator.assignment.hostOnly".into());
+    }
+    let path = state.secretary_path()?;
+    crate::category_assignment::save_format(&path, DivisionId(division), format)?;
+    state.refresh_received_bracket(&path);
+    let mut result = crate::category_assignment::overview(&path)?;
+    result.current_mat = state.current().last_mat;
     Ok(result)
 }
 

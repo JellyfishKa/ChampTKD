@@ -3616,6 +3616,46 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn released_category_format_reaches_the_previously_paired_mat() {
+        use crate::category_assignment;
+        use crate::secretary::SecretaryBoutFormat;
+
+        let (_dir, head, _host, client, id, _) = swap_fixture();
+        let store = Store::open(&head).unwrap();
+        let original = store.load_division(id).unwrap();
+        let format = SecretaryBoutFormat::Sparring {
+            rounds: 1,
+            round_seconds: 90,
+            fixed_rounds: false,
+        };
+        assert!(category_assignment::overview(&head).unwrap().divisions[0].format_locked);
+        assert_eq!(
+            category_assignment::save_format(&head, id, format).unwrap_err(),
+            "operator.assignment.formatShared"
+        );
+        assert_eq!(store.load_division(id).unwrap(), original);
+        let unassign = || category_assignment::assign(&head, id, None, false);
+        assert_eq!(
+            change_assignment(&head, id, None, unassign).err().unwrap(),
+            ASSIGNMENT_WAITING
+        );
+        let actions = Mutex::new(());
+        client.synchronize(&actions, || Ok(())).unwrap();
+        change_assignment(&head, id, None, unassign).unwrap();
+        category_assignment::save_format(&head, id, format).unwrap();
+        change_assignment(&head, id, Some(2), || {
+            category_assignment::assign(&head, id, Some(2), false)
+        })
+        .unwrap();
+        client.synchronize(&actions, || Ok(())).unwrap();
+        let local = Store::open(&client.path).unwrap();
+        let (received_division, received_bracket, _) = local.load_division(id).unwrap();
+        assert_eq!(SecretaryBoutFormat::of(&received_division), Some(format));
+        assert_eq!(received_bracket, original.1);
+        assert!(local.load_outbox().unwrap().is_empty());
+    }
+
+    #[test]
     fn sparring_format_saved_by_the_secretary_reaches_a_paired_mat_without_redrawing() {
         let (_dir, head, _host, client, id, _) = swap_fixture();
         let local = Store::open(&client.path).unwrap();

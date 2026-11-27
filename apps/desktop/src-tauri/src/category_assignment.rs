@@ -4,11 +4,14 @@ use champ_store::Store;
 use serde::Serialize;
 use std::{collections::BTreeMap, path::Path};
 
+use crate::secretary::SecretaryBoutFormat;
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Overview {
     pub divisions: Vec<Category>,
     pub mats: Vec<MatCount>,
+    pub current_mat: Option<u16>,
 }
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -19,6 +22,9 @@ pub struct Category {
     pub participants: usize,
     pub started: bool,
     pub on_board: bool,
+    pub state: DivisionState,
+    pub bout_format: Option<SecretaryBoutFormat>,
+    pub format_locked: bool,
 }
 #[derive(Serialize)]
 pub struct MatCount {
@@ -43,9 +49,17 @@ pub fn overview(path: &Path) -> Result<Overview, String> {
                 .map(|id| (id, (0, 0)))
         })
         .collect();
-    let divisions = snapshot
+    let mut divisions_by_id: BTreeMap<_, _> = snapshot
         .divisions
         .into_iter()
+        .map(|item| (item.division.id, item))
+        .collect();
+    let mut shared_mats = BTreeMap::new();
+    let divisions = store
+        .list_divisions_in_queue_order()
+        .map_err(failure)?
+        .into_iter()
+        .filter_map(|id| divisions_by_id.remove(&id))
         .map(|item| {
             let key = crate::secretary_groups::key(&item.division);
             let mut label = document
@@ -71,26 +85,29 @@ pub fn overview(path: &Path) -> Result<Overview, String> {
                 count.0 += 1;
                 count.1 += item.division.entrants.len();
             }
-            let started = item.bracket.as_ref().is_some_and(|b| {
-                matches!(b.state(), DivisionState::Running | DivisionState::Finished)
-            }) || item.scored.as_ref().is_some_and(|s| {
-                s.rows.iter().any(|row| !row.strikes.is_empty())
-                    || s.entrants.iter().any(|entry| entry.withdrawn)
-            });
+            let state = crate::secretary_reports::division_state(&item);
             Category {
                 id: item.division.id.0,
                 label,
                 mat: item.mat,
                 participants: item.division.entrants.len(),
-                started,
+                started: matches!(state, DivisionState::Running | DivisionState::Finished),
                 on_board: active
                     .as_ref()
                     .is_some_and(|state| state.division == item.division.id && state.on_board),
+                state,
+                bout_format: SecretaryBoutFormat::of(&item.division),
+                format_locked: item.mat.is_some_and(|mat| {
+                    *shared_mats
+                        .entry(mat)
+                        .or_insert_with(|| crate::lan::was_shared(path, mat))
+                }),
             }
         })
         .collect();
     Ok(Overview {
         divisions,
+        current_mat: None,
         mats: mats
             .into_iter()
             .map(|(mat, (categories, participants))| MatCount {
@@ -100,6 +117,21 @@ pub fn overview(path: &Path) -> Result<Overview, String> {
             })
             .collect(),
     })
+}
+
+/// The caller holds the host action lock. A paired mat may have results not yet reported.
+pub fn save_format(path: &Path, id: DivisionId, format: SecretaryBoutFormat) -> Result<(), String> {
+    let store = Store::open(path).map_err(failure)?;
+    let (division, _, _) = store
+        .load_division(id)
+        .map_err(|_| "operator.assignment.missing")?;
+    let mat = store.division_mat(id).map_err(failure)?;
+    if mat.is_some_and(|mat| crate::lan::was_shared(path, mat)) {
+        return Err("operator.assignment.formatShared".into());
+    }
+    let key = crate::secretary_groups::key(&division);
+    crate::secretary::save_bout_formats(path, BTreeMap::from([(key, format)]))?;
+    Ok(())
 }
 
 pub fn validate_assignment(
@@ -336,6 +368,72 @@ mod tests {
             "operator.assignment.invalidMat"
         );
     }
+    #[test]
+    fn saving_format_checks_live_category_and_keeps_draw() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("formats.champ");
+        let id = tournament(&path);
+        let mut store = Store::open(&path).unwrap();
+        let bracket = store.load_division(id).unwrap().1.unwrap();
+        let format = SecretaryBoutFormat::Sparring {
+            rounds: 1,
+            round_seconds: 90,
+            fixed_rounds: false,
+        };
+        let original_revision = store.bracket_revision(id).unwrap();
+        store
+            .save_mat_state(Some(&champ_store::MatState {
+                division: id,
+                bout: bracket.pending_bouts()[0],
+                journal_path: "live.jsonl".into(),
+                on_board: true,
+            }))
+            .unwrap();
+        assert_eq!(
+            save_format(&path, id, format).unwrap_err(),
+            "secretary.errors.alreadyStarted"
+        );
+        assert_eq!(store.bracket_revision(id).unwrap(), original_revision);
+        store.save_mat_state(None).unwrap();
+        save_format(&path, id, format).unwrap();
+        let listed = overview(&path).unwrap();
+        assert_eq!(listed.divisions[0].bout_format, Some(format));
+        assert_eq!(listed.divisions[0].state, DivisionState::Drawn);
+        assert_eq!(store.load_division(id).unwrap().1, Some(bracket));
+        assert_eq!(
+            store.bracket_revision(id).unwrap().0,
+            original_revision.0 + 1
+        );
+    }
+
+    #[test]
+    fn overview_follows_the_actual_mat_queue_order() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("order.champ");
+        let input = serde_json::from_value(serde_json::json!({
+            "name": "Test order",
+            "signups": "Имя\tКлуб\tГод рождения\tПол\tВес, кг\nИванов Иван\tСевер\t2010\tМ\t60\nПетров Пётр\tЮг\t2010\tМ\t60\nСидоров Сидор\tСевер\t2010\tМ\t70\nОрлов Олег\tЮг\t2010\tМ\t70"
+        })).unwrap();
+        crate::secretary::prepare(&path, input).unwrap();
+        let store = Store::open(&path).unwrap();
+        let ids = store.list_divisions().unwrap();
+        assert_eq!(ids.len(), 2);
+        let db = rusqlite::Connection::open(&path).unwrap();
+        db.execute("UPDATE division SET seq=2 WHERE id=?1", [ids[0].0])
+            .unwrap();
+        db.execute("UPDATE division SET seq=1 WHERE id=?1", [ids[1].0])
+            .unwrap();
+        let mats = store.list_divisions_on_mat(1).unwrap();
+        assert_eq!(mats, vec![ids[1], ids[0]]);
+        let listed: Vec<_> = overview(&path)
+            .unwrap()
+            .divisions
+            .into_iter()
+            .map(|category| DivisionId(category.id))
+            .collect();
+        assert_eq!(listed, mats);
+    }
+
     #[test]
     fn moving_other_category_and_refresh_preserve_active_host_session() {
         use champ_bout::{BoutSetup, Emulator, Ticks, UnixMillis, ROUND_PRESETS};

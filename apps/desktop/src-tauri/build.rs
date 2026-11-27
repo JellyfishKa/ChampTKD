@@ -21,6 +21,7 @@ const COMMANDS: &[&str] = &[
     "host_category_overview",
     "host_assign_category",
     "host_cancel_category_assignment",
+    "host_save_category_format",
     "secretary_load",
     "secretary_open_tournament",
     "secretary_save_plan",

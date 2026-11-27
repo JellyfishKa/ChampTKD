@@ -24,6 +24,7 @@
     "allow-host-category-overview",
     "allow-host-assign-category",
     "allow-host-cancel-category-assignment",
+    "allow-host-save-category-format",
     "allow-secretary-load",
     "allow-secretary-open-tournament",
     "allow-secretary-save-plan",

@@ -67,8 +67,21 @@ export function appVersion(): Promise<string> {
 
 // ---- the mat and the board (commands and events of the Tauri shell) ----
 
+export interface HostCategory {
+  id: number;
+  label: string;
+  mat: number | null;
+  participants: number;
+  started: boolean;
+  onBoard: boolean;
+  state: import("./lib/view").DivisionState;
+  boutFormat: SecretaryBoutFormat | null;
+  formatLocked: boolean;
+}
+
 export interface HostCategoryOverview {
-  divisions: { id: number; label: string; mat: number | null; participants: number; started: boolean; onBoard: boolean }[];
+  currentMat: number | null;
+  divisions: HostCategory[];
   mats: { mat: number; categories: number; participants: number }[];
 }
 export function getHostCategoryOverview(): Promise<HostCategoryOverview | null> { return invoke("host_category_overview"); }
@@ -76,6 +89,9 @@ export function assignHostCategory(division: number, mat: number | null, confirm
   return invoke("host_assign_category", { division, mat, confirmed });
 }
 export function cancelHostCategoryAssignment(division: number): Promise<void> { return invoke("host_cancel_category_assignment", { division }); }
+export function saveHostCategoryFormat(division: number, format: SecretaryBoutFormat): Promise<HostCategoryOverview> {
+  return invoke("host_save_category_format", { division, format });
+}
 
 /** Why the last tournament was not opened at startup; the start screen says it in words. */
 export interface StartupNotice {

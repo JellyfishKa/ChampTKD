@@ -630,7 +630,7 @@ fn sparring_round_rules(division: &Division) -> champ_core::RoundRules {
 }
 
 impl SecretaryBoutFormat {
-    fn of(division: &Division) -> Option<Self> {
+    pub(crate) fn of(division: &Division) -> Option<Self> {
         match division.discipline {
             Discipline::Tul => Some(Self::Tul {
                 tuls: match division.tuls_per_meeting {

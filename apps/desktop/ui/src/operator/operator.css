@@ -198,6 +198,74 @@
   gap: 2px;
 }
 
+.op-division-entry {
+  display: flex;
+  align-items: flex-start;
+  flex: none;
+  min-width: 0;
+}
+
+.op-button.op-overview-button {
+  flex: none;
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.op-division-list-grouped {
+  gap: 6px;
+}
+
+.op-division-folder {
+  flex: none;
+  min-width: 0;
+  border: 1px solid #d9e1eb;
+  border-radius: 7px;
+}
+
+.op-division-folder > summary {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 7px 8px;
+  border-radius: 6px;
+  font-weight: 600;
+  cursor: pointer;
+  list-style: none;
+}
+
+.op-division-folder > summary::-webkit-details-marker { display: none; }
+.op-division-folder > summary::before {
+  content: "";
+  flex: none;
+  width: 6px;
+  height: 6px;
+  margin-inline-end: 2px;
+  border: solid currentColor;
+  border-width: 0 2px 2px 0;
+  transform: rotate(-45deg);
+}
+.op-division-folder[open] > summary::before { transform: rotate(45deg); }
+.op-division-folder > summary:hover,
+.op-division-actions:hover { background: var(--op-hover); }
+.op-division-folder > summary small {
+  display: block;
+  color: var(--op-ink-soft);
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.op-division-count {
+  margin-inline-start: auto;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--op-hover);
+  color: var(--op-ink-soft);
+  font-size: 12px;
+}
+
+.op-division-folder-rows { padding: 0 3px 3px; }
+
 .op-division {
   display: block;
   flex: 0 0 auto;
@@ -211,6 +279,23 @@
   text-align: left;
   line-height: 1.3;
   overflow-wrap: break-word;
+  cursor: pointer;
+}
+
+.op-division-entry > .op-division { flex: 1; min-width: 0; }
+.op-division-actions {
+  flex: 0 0 28px;
+  min-height: 28px;
+  margin-block-start: 5px;
+  padding: 0;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--op-ink-soft);
+  font: inherit;
+  font-size: 19px;
+  font-weight: 700;
+  line-height: 1;
   cursor: pointer;
 }
 
@@ -1127,19 +1212,11 @@ button.op-pair {
   line-height: 1.45;
 }
 
-.op-category-menu { position: fixed; min-width: 240px; max-width: calc(100vw - 16px); max-height: calc(100vh - 16px); padding: 6px; border: 1px solid #747b88; border-radius: 6px; color: var(--op-ink, #fff); background: var(--op-panel); z-index: 100; }
-.op-category-menu button { display: block; width: 100%; border: 0; padding: 12px; text-align: start; font: inherit; color: inherit; background: transparent; }
-.op-category-menu button:is(:hover, :focus-visible) { color: white; background: #344258; outline: 2px solid #89baff; outline-offset: -2px; }
-@supports (position-area: block-end) {
-  .op-category-menu { inset: auto; margin: 0; position-area: block-end span-inline-end; position-try-fallbacks: flip-block, flip-inline, flip-block flip-inline; }
-}
-@supports not (position-area: block-end) {
-  .op-category-menu { inset: auto; margin: 0; }
-}
 .op-assignment-content { max-height: 65vh; overflow: auto; display: grid; gap: 12px; }
 .op-assignment-content table { width: 100%; border-collapse: collapse; }
 .op-assignment-content :is(th,td) { padding: 6px; text-align: start; border-bottom: 1px solid #697180; }
 .op-assignment-content input[type="number"] { width: 5em; margin-inline-start: 10px; font: inherit; }
+.op-category-format { display: grid; gap: 10px; }
 
 .op-dialog-actions {
   display: flex;
@@ -1242,7 +1319,10 @@ button.op-pair {
   .op-divisions { grid-column: 1 / -1; width: auto; max-block-size: 130px; padding: 6px; }
   .op-divisions .op-panel-title { padding-block: 0; font-size: 15px; }
   .op-division-list { display: flex; flex-direction: row; gap: 6px; overflow: auto; }
-  .op-division { flex: 0 0 220px; min-height: 48px; }
+  .op-division-list:not(.op-division-list-grouped) > .op-division-entry { flex: 0 0 220px; }
+  .op-divisions-host { max-block-size: min(270px, 35vh); }
+  .op-division-list-grouped { flex-direction: column; }
+  .op-division { min-height: 48px; }
   .op-divisions > .op-button { align-self: flex-start; min-height: 32px; padding: 4px 10px; }
   .op-right { width: auto; overflow: auto; overscroll-behavior: contain; }
   .op-right > .op-actions { flex: 0 0 auto; }

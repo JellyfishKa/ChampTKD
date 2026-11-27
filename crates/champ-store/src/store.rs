@@ -493,6 +493,15 @@ impl Store {
         self.read(mapping::read_division_ids)
     }
 
+    /// Includes unassigned categories, in their planned order within each mat.
+    pub fn list_divisions_in_queue_order(&self) -> Result<Vec<DivisionId>, StoreError> {
+        self.read(|connection| {
+            let mut query = connection.prepare("SELECT id FROM division ORDER BY mat_id, seq, id")?;
+            let ids = query.query_map([], |row| row.get(0).map(DivisionId))?;
+            Ok(ids.collect::<Result<_, _>>()?)
+        })
+    }
+
     pub fn assignment_metadata(&self, mat: u16) -> Result<Vec<AssignmentMetadata>, StoreError> {
         self.read(|c| {
             let mut statement = c.prepare(
@@ -670,6 +679,16 @@ impl Store {
                 c.prepare("SELECT id FROM division WHERE mat_id = ?1 ORDER BY seq, id")?;
             let ids = query.query_map([mat], |row| row.get(0).map(DivisionId))?;
             Ok(ids.collect::<Result<_, _>>()?)
+        })
+    }
+
+    pub fn division_mat(&self, id: DivisionId) -> Result<Option<u16>, StoreError> {
+        self.read(|connection| {
+            Ok(connection.query_row(
+                "SELECT mat_id FROM division WHERE id = ?1",
+                [id.0],
+                |row| row.get(0),
+            )?)
         })
     }
 
