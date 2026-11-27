@@ -959,6 +959,17 @@ impl MatSession {
             MatCommand::TakeOverManually => self.take_over(now),
             MatCommand::Refresh => {
                 self.refresh_views();
+                if let Some(last) = &self.last_confirmed {
+                    // A received ruling may replace the confirmation even if the winner's
+                    // side is the same. Keep Undo tied to its original journal.
+                    if self
+                        .standing_rows(last.division, last.key, Some(&journal_name(&last.path)))?
+                        .is_empty()
+                    {
+                        self.finished_board = None;
+                        self.last_confirmed = None;
+                    }
+                }
                 if self.queue_mat.is_some() && self.board.is_none() {
                     let ids = self.division_ids()?;
                     if self
@@ -1490,6 +1501,11 @@ impl MatSession {
             return Ok(None);
         };
         let path = self.journal_path_of(row);
+        let has_local_journal =
+            !row.journal.is_empty() && !row.journal.contains(['/', '\\', ':']) && path.is_file();
+        if !has_local_journal && self.store.is_foreign_result_receipt(&row.id)? {
+            return Ok(None);
+        }
         let carried = recovery::confirmation_of(&row.payload_json);
         Ok(Some(Confirmed {
             division: row.division,

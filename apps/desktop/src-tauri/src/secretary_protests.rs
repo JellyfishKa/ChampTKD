@@ -13,6 +13,52 @@ use serde::{Deserialize, Serialize};
 
 const UNAVAILABLE: &str = "secretary.protestUnavailable";
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ResultChangeScope {
+    Local,
+    UnassignedOnly,
+    MatCopy,
+}
+
+impl ResultChangeScope {
+    fn permits(self, mat: Option<u16>) -> bool {
+        match self {
+            Self::Local => true,
+            Self::UnassignedOnly => mat.is_none(),
+            Self::MatCopy => false,
+        }
+    }
+
+    fn check(self, path: &Path, id: ProtestId) -> Result<(), String> {
+        let allowed = match self {
+            Self::Local => true,
+            Self::MatCopy => false,
+            Self::UnassignedOnly => {
+                let store = Store::open_read_only(path).map_err(public_error)?;
+                let division = store
+                    .protest_division(id)
+                    .map_err(public_error)?
+                    .ok_or(UNAVAILABLE)?;
+                self.permits(store.division_mat(division).map_err(public_error)?)
+            }
+        };
+        if !allowed {
+            return Err("secretary.protestShared".into());
+        }
+        Ok(())
+    }
+}
+
+impl From<bool> for ResultChangeScope {
+    fn from(shared: bool) -> Self {
+        if shared {
+            Self::MatCopy
+        } else {
+            Self::Local
+        }
+    }
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProtestView {
@@ -103,10 +149,6 @@ impl DecideProtest {
     pub fn changes_result(&self) -> bool {
         !matches!(self.decision, SupportedDecision::Rejected)
     }
-
-    pub fn has_review(&self) -> bool {
-        self.expected_impact.is_some()
-    }
 }
 
 impl From<SupportedDecision> for ProtestDecision {
@@ -132,7 +174,12 @@ pub fn check_workspace(path: &Path, expected: &str) -> Result<(), String> {
     Ok(())
 }
 
-pub fn view(path: &Path, lang: Lang, shared: bool) -> Result<ProtestView, String> {
+pub fn view(
+    path: &Path,
+    lang: Lang,
+    scope: impl Into<ResultChangeScope>,
+) -> Result<ProtestView, String> {
+    let scope = scope.into();
     let store = Store::open_read_only(path).map_err(public_error)?;
     let data = store.load_results_snapshot().map_err(public_error)?;
     let records = store.load_secretary_protests().map_err(public_error)?;
@@ -141,7 +188,7 @@ pub fn view(path: &Path, lang: Lang, shared: bool) -> Result<ProtestView, String
     let mut candidates = Vec::new();
     for item in &data.divisions {
         let category = category_label(&item.division, lang);
-        categories.insert(item.division.id, category.clone());
+        categories.insert(item.division.id, (category.clone(), item.mat));
         let Some(bracket) = item.bracket.as_ref() else {
             continue;
         };
@@ -175,13 +222,13 @@ pub fn view(path: &Path, lang: Lang, shared: bool) -> Result<ProtestView, String
             let bout_number = protest
                 .bout
                 .and_then(|bout| bout_numbers.get(&(protest.division_id, bout)).copied());
+            let category = categories.get(&protest.division_id);
             ProtestLine {
                 id: protest.id,
                 division_id: protest.division_id,
                 bout: protest.bout,
-                category: categories
-                    .get(&protest.division_id)
-                    .cloned()
+                category: category
+                    .map(|(label, _)| label.clone())
                     .unwrap_or(protest.category_number),
                 bout_number,
                 coach: protest.coach_name,
@@ -209,7 +256,8 @@ pub fn view(path: &Path, lang: Lang, shared: bool) -> Result<ProtestView, String
                     reason: record.reason,
                     reverted: ruling.reverted.len(),
                 }),
-                can_change_result: !shared && record.can_change_result,
+                can_change_result: record.can_change_result
+                    && category.is_some_and(|(_, mat)| scope.permits(*mat)),
             }
         })
         .collect();
@@ -278,25 +326,41 @@ pub fn file(path: &Path, lang: Lang, input: FileProtest, now: i64) -> Result<(),
 pub fn preview(
     path: &Path,
     input: PreviewProtest,
-    shared: bool,
+    scope: impl Into<ResultChangeScope>,
 ) -> Result<SecretaryProtestImpact, String> {
     check_workspace(path, &input.workspace)?;
-    if shared {
-        return Err("secretary.protestShared".into());
-    }
+    scope.into().check(path, input.id)?;
     Store::open_read_only(path)
         .map_err(public_error)?
         .preview_secretary_protest(input.id, input.decision.into())
         .map_err(public_error)
 }
 
+#[cfg(test)]
 pub fn decide(path: &Path, input: DecideProtest, now: i64, shared: bool) -> Result<(), String> {
+    decide_inner(path, input, now, shared.into(), false)
+}
+
+pub fn decide_reviewed(
+    path: &Path,
+    input: DecideProtest,
+    now: i64,
+    scope: ResultChangeScope,
+) -> Result<(), String> {
+    decide_inner(path, input, now, scope, true)
+}
+
+fn decide_inner(
+    path: &Path,
+    input: DecideProtest,
+    now: i64,
+    scope: ResultChangeScope,
+    require_review: bool,
+) -> Result<(), String> {
     check_workspace(path, &input.workspace)?;
     if input.changes_result() {
-        if shared {
-            return Err("secretary.protestShared".into());
-        }
-        if !input.confirmed {
+        scope.check(path, input.id)?;
+        if !input.confirmed || (require_review && input.expected_impact.is_none()) {
             return Err("secretary.protestConfirm".into());
         }
     }
@@ -538,6 +602,80 @@ mod tests {
         assert_eq!(store.load_division(division).unwrap().1, before);
         assert_eq!(store.load_outbox().unwrap().len(), 1);
         assert_eq!(store.bracket_revision(division).unwrap().0, 0);
+    }
+
+    #[test]
+    fn a_network_head_reviews_and_applies_only_while_the_category_is_unassigned() {
+        let (_folder, path, store, division, key) = completed();
+        let connection = rusqlite::Connection::open(&path).unwrap();
+        connection
+            .execute("INSERT INTO mat(id,name,seq) VALUES(1,'Mat 1',1)", [])
+            .unwrap();
+        let assign = |mat: Option<u16>| {
+            connection
+                .execute(
+                    "UPDATE division SET mat_id=?1 WHERE id=?2",
+                    (mat, division.0),
+                )
+                .unwrap();
+        };
+        let request_preview = || PreviewProtest {
+            workspace: workspace(&path).unwrap(),
+            id: ProtestId(1),
+            decision: SupportedDecision::AwardWinToLoser,
+        };
+        let scope = ResultChangeScope::UnassignedOnly;
+        assign(Some(1));
+        file(&path, Lang::Ru, request(&path, division, key), NOW).unwrap();
+        assert!(view(&path, Lang::Ru, false).unwrap().protests[0].can_change_result);
+        assert!(!view(&path, Lang::Ru, scope).unwrap().protests[0].can_change_result);
+        assert_eq!(
+            preview(&path, request_preview(), scope).unwrap_err(),
+            "secretary.protestShared"
+        );
+
+        assign(None);
+        assert!(view(&path, Lang::Ru, scope).unwrap().protests[0].can_change_result);
+        assert!(
+            !view(&path, Lang::Ru, ResultChangeScope::MatCopy)
+                .unwrap()
+                .protests[0]
+                .can_change_result
+        );
+        assert_eq!(
+            preview(&path, request_preview(), ResultChangeScope::MatCopy).unwrap_err(),
+            "secretary.protestShared"
+        );
+        let impact = preview(&path, request_preview(), scope).unwrap();
+        let reviewed = || {
+            let mut input = decision(&path, SupportedDecision::AwardWinToLoser);
+            input.expected_impact = Some(impact.clone());
+            input
+        };
+        assign(Some(1));
+        assert_eq!(
+            decide_reviewed(&path, reviewed(), NOW + 100, scope),
+            Err("secretary.protestShared".into())
+        );
+        assert!(store.load_protests().unwrap()[0].ruling.is_none());
+
+        assign(None);
+        assert_eq!(
+            decide_reviewed(
+                &path,
+                decision(&path, SupportedDecision::AwardWinToLoser),
+                NOW + 200,
+                scope,
+            ),
+            Err("secretary.protestConfirm".into())
+        );
+        assert_eq!(
+            decide_reviewed(&path, reviewed(), NOW + 200, ResultChangeScope::MatCopy),
+            Err("secretary.protestShared".into())
+        );
+        decide_reviewed(&path, reviewed(), NOW + 300, scope).unwrap();
+        let bracket = store.load_division(division).unwrap().1.unwrap();
+        assert_eq!(bracket.bout(key).unwrap().winner, Some(Side::Blue));
     }
 
     #[test]

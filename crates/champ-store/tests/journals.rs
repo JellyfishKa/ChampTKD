@@ -543,6 +543,15 @@ fn protest_round_trip_with_every_field() {
         store.load_protests().unwrap(),
         vec![unruled.clone(), scored.clone(), ruled.clone()]
     );
+    assert_eq!(
+        store.protest_division(ruled.id).unwrap(),
+        Some(DivisionId(5))
+    );
+    assert_eq!(store.protest_division(ProtestId(4)).unwrap(), None);
+    assert_eq!(
+        store.protest_corrected_divisions().unwrap(),
+        [DivisionId(5)]
+    );
 
     // Saving again replaces the row and the athletes.
     let mut edited = unruled.clone();
@@ -1033,6 +1042,7 @@ fn a_rejected_protest_changes_nothing_and_still_names_the_person() {
         .unwrap();
     assert_eq!(effect.still_disqualified, vec![entrant_of(&d, PERSON)]);
     assert_eq!(store.load_division(d.id).unwrap().1.unwrap(), before);
+    assert!(store.protest_corrected_divisions().unwrap().is_empty());
 }
 
 #[test]

@@ -1,5 +1,5 @@
 use super::*;
-use champ_core::{Bout, Side, WinMethod};
+use champ_core::{Bout, ProtestRuling, Side, WinMethod};
 use std::collections::{BTreeMap, BTreeSet};
 
 pub struct SecretaryProtestRecord {
@@ -144,6 +144,39 @@ struct RulingInput<'a> {
 }
 
 impl Store {
+    pub fn protest_division(&self, id: ProtestId) -> Result<Option<DivisionId>, StoreError> {
+        self.read(|connection| {
+            Ok(connection
+                .query_row(
+                    "SELECT division_id FROM protest WHERE id=?1",
+                    [id.0],
+                    |row| row.get(0).map(DivisionId),
+                )
+                .optional()?)
+        })
+    }
+
+    /// Categories whose standing results were changed by a ruling, even if no result rows existed.
+    pub fn protest_corrected_divisions(&self) -> Result<Vec<DivisionId>, StoreError> {
+        self.read(|connection| {
+            let mut statement = connection.prepare(
+                "SELECT division_id, ruling_json FROM protest WHERE ruling_json IS NOT NULL",
+            )?;
+            let rows = statement.query_map([], |row| {
+                Ok((DivisionId(row.get(0)?), row.get::<_, String>(1)?))
+            })?;
+            let mut corrected = BTreeSet::new();
+            for row in rows {
+                let (division, json) = row?;
+                let ruling: ProtestRuling = serde_json::from_str(&json)?;
+                if ruling.decision != ProtestDecision::Rejected {
+                    corrected.insert(division);
+                }
+            }
+            Ok(corrected.into_iter().collect())
+        })
+    }
+
     /// File a new protest with a frozen copy of the contested bout, in the same transaction.
     pub fn file_secretary_protest(
         &mut self,

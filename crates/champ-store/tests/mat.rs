@@ -4,7 +4,7 @@ use std::path::PathBuf;
 
 use champ_bout::UnixMillis;
 use champ_core::*;
-use champ_store::{MatState, OutboxItem, Store, StoreError, SCHEMA_VERSION};
+use champ_store::{AssignmentMetadata, MatState, OutboxItem, Store, StoreError, SCHEMA_VERSION};
 use rusqlite::Connection;
 
 const FINAL: BoutKey = BoutKey::Main { round: 1, pair: 0 };
@@ -81,6 +81,216 @@ fn item(id: &str, payload: &str) -> OutboxItem {
         journal: "bout-00001-1762300000000.jnl".to_string(),
         payload_json: payload.to_string(),
     }
+}
+
+#[test]
+fn corrected_assignment_installs_complete_ordered_history_and_receipts() {
+    let temporary = tempfile::tempdir().unwrap();
+    let path = temporary.path().join("mat.champ");
+    let mut store = Store::open(&path).unwrap();
+    let (division, mut bracket) = final_of_two(&mut store);
+    red_wins(&mut bracket);
+    let prefix = item("1-authority-prefix", "{}");
+    let local = item("1-original-result", "{}");
+    let correction = item("1-protest", "{}");
+    let mut other = item("2-unrelated-result", "{}");
+    other.division = DivisionId(2);
+    let other_ids = [DivisionEntryId(3), DivisionEntryId(4)];
+    let other_division = self::division(2, &other_ids);
+    let other_entrants = other_ids.map(|id| DrawEntrant {
+        id,
+        key: None,
+        seed: None,
+    });
+    let (mut other_bracket, _, _) = draw(&other_entrants, DrawMode::Spread, 2).unwrap();
+    store
+        .save_division(&other_division, Some(&other_bracket), None)
+        .unwrap();
+    red_wins(&mut other_bracket);
+    store
+        .save_bout_result(
+            &other_division,
+            &other_bracket,
+            std::slice::from_ref(&other),
+        )
+        .unwrap();
+    store
+        .save_bout_result(&division, &bracket, std::slice::from_ref(&local))
+        .unwrap();
+    let connection = Connection::open(&path).unwrap();
+    connection
+        .execute_batch(
+            "CREATE TABLE lan_local_result_receipt(id TEXT PRIMARY KEY);
+         INSERT INTO lan_local_result_receipt VALUES ('1-original-result');",
+        )
+        .unwrap();
+    let old_position: i64 = connection
+        .query_row("SELECT MAX(pos) FROM mat_outbox", [], |row| row.get(0))
+        .unwrap();
+
+    bracket.reopen_bout(FINAL, RevertCause::Correction).unwrap();
+    bracket
+        .decide(FINAL, Side::Blue, WinMethod::ProtestDecision)
+        .unwrap();
+    let revision = (1, String::from("after-protest"));
+    let incoming = [(
+        division.clone(),
+        Some(bracket.clone()),
+        None,
+        revision.clone(),
+    )];
+    let authority = [(
+        division.id,
+        vec![prefix.clone(), local.clone(), correction.clone()],
+    )];
+    for _ in 0..2 {
+        store
+            .receive_assignments(2, &[], &incoming, &[], &[], (&[], &[], &[]), &authority)
+            .unwrap();
+        assert_eq!(
+            store.load_outbox().unwrap(),
+            vec![
+                other.clone(),
+                prefix.clone(),
+                local.clone(),
+                correction.clone()
+            ]
+        );
+        assert_eq!(
+            store.load_division(division.id).unwrap().1,
+            Some(bracket.clone())
+        );
+        assert_eq!(
+            store.received_assignment_history(2).unwrap(),
+            [(division.id.0, revision.clone())]
+        );
+        assert!(store.received_assignment_history(1).unwrap().is_empty());
+        let position: i64 = connection
+            .query_row("SELECT MAX(pos) FROM mat_outbox", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(position, old_position + 3);
+    }
+    drop(store);
+    let mut store = Store::open(&path).unwrap();
+    assert_eq!(
+        store.received_assignment_history(2).unwrap(),
+        [(division.id.0, revision.clone())]
+    );
+    assert!(store.is_foreign_result_receipt(&prefix.id).unwrap());
+    assert!(store.is_foreign_result_receipt(&correction.id).unwrap());
+    assert!(!store.is_foreign_result_receipt(&local.id).unwrap());
+    assert!(!store.is_foreign_result_receipt(&other.id).unwrap());
+
+    for outdated in [(0, String::new()), (1, String::from("different-branch"))] {
+        let incoming = [(division.clone(), Some(bracket.clone()), None, outdated)];
+        let error = store
+            .receive_assignments(2, &[], &incoming, &[], &[], (&[], &[], &[]), &authority)
+            .unwrap_err();
+        assert!(matches!(error, StoreError::AssignmentHistoryConflict));
+        assert_eq!(
+            store.received_assignment_history(2).unwrap(),
+            [(division.id.0, revision.clone())]
+        );
+    }
+    store
+        .receive_brackets(&[(division, bracket, (2, "later-edit".into()))])
+        .unwrap();
+    assert!(store.received_assignment_history(2).unwrap().is_empty());
+}
+
+#[test]
+fn corrected_assignment_tracks_empty_history_for_a_new_division() {
+    let mut authority = Store::open_in_memory().unwrap();
+    let (division, bracket) = final_of_two(&mut authority);
+    let mut mat = Store::open_in_memory().unwrap();
+    let revision = (1, String::from("repeat-bout"));
+    let incoming = [(
+        division.clone(),
+        Some(bracket.clone()),
+        None,
+        revision.clone(),
+    )];
+    let history = [(division.id, Vec::new())];
+    mat.receive_assignments(2, &[], &incoming, &[], &[], (&[], &[], &[]), &history)
+        .unwrap();
+    assert_eq!(
+        mat.received_assignment_history(2).unwrap(),
+        [(division.id.0, revision)]
+    );
+    assert_eq!(mat.load_division(division.id).unwrap().1, Some(bracket));
+    assert!(mat.load_outbox().unwrap().is_empty());
+}
+
+#[test]
+fn corrected_assignment_rejects_divergent_history_atomically() {
+    let mut store = Store::open_in_memory().unwrap();
+    let (division, bracket) = final_of_two(&mut store);
+    let local = item("1-unacknowledged", "{}");
+    let known = item("1-authority", "{}");
+    store
+        .save_bout_result(&division, &bracket, std::slice::from_ref(&local))
+        .unwrap();
+    let incoming = [(
+        division.clone(),
+        Some(bracket.clone()),
+        None,
+        (1, "received".into()),
+    )];
+    let change_journal = OutboxItem {
+        journal: "different.jnl".into(),
+        ..local.clone()
+    };
+    let conflicting_groups = [
+        vec![known.clone()],                 // Locally saved result is missing.
+        vec![known.clone(), change_journal], // Same ID names another journal.
+        vec![local.clone(), known.clone(), known.clone()], // Duplicate authority ID.
+        vec![],                              // Empty authority cannot erase results.
+    ];
+    for rows in conflicting_groups {
+        let error = store
+            .receive_assignments(
+                3,
+                &[],
+                &incoming,
+                &[],
+                &[],
+                (&[], &[], &[]),
+                &[(division.id, rows)],
+            )
+            .unwrap_err();
+        assert!(matches!(error, StoreError::AssignmentHistoryConflict));
+        assert_eq!(store.load_outbox().unwrap(), vec![local.clone()]);
+        assert_eq!(
+            store.load_division(division.id).unwrap().1,
+            Some(bracket.clone())
+        );
+        assert!(store.list_divisions_on_mat(3).unwrap().is_empty());
+        assert!(store.received_assignment_history(3).unwrap().is_empty());
+        assert!(!store.is_foreign_result_receipt(&known.id).unwrap());
+    }
+    // The history itself is admissible. A later queue conflict still rolls back both
+    // its new row and the receipt written earlier in the assignment transaction.
+    let unowned = AssignmentMetadata {
+        id: DivisionId(99),
+        code: None,
+        seq: 1,
+    };
+    let valid_history = [(division.id, vec![local.clone(), known.clone()])];
+    assert!(store
+        .receive_assignments(
+            3,
+            &[],
+            &incoming,
+            &[unowned],
+            &[],
+            (&[], &[], &[]),
+            &valid_history,
+        )
+        .is_err());
+    assert_eq!(store.load_outbox().unwrap(), vec![local]);
+    assert!(store.list_divisions_on_mat(3).unwrap().is_empty());
+    assert!(store.received_assignment_history(3).unwrap().is_empty());
+    assert!(!store.is_foreign_result_receipt(&known.id).unwrap());
 }
 
 #[test]

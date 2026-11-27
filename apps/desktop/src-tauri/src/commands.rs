@@ -21,6 +21,7 @@ use crate::mat::{self, CommandError, MatPlace, OpenMat, StartupNotice};
 use crate::paths;
 use crate::secretary::{self, SecretaryDocument, SecretaryInput, SecretaryPlan, SecretaryPreview};
 use crate::secretary_excel::{self, WorkbookImport, WorkbookKind};
+use crate::secretary_protests::ResultChangeScope;
 use crate::settings::{self, BoardSettings, Language, Settings};
 use crate::sound::{SoundPlayer, SoundSlot};
 
@@ -1492,11 +1493,23 @@ fn protest_language(state: &AppState) -> Lang {
     }
 }
 
-fn protests_shared(state: &AppState, path: &Path) -> bool {
-    let shared_sidecar = |file: &Path| lan::has_paired_mats(file) || file.with_extension("mat").exists();
-    state.check_bracket_shared(path, 0).is_err()
-        || shared_sidecar(path)
-        || path.canonicalize().ok().is_some_and(|file| shared_sidecar(&file))
+fn protest_result_scope(state: &AppState, path: &Path) -> ResultChangeScope {
+    let canonical = path.canonicalize().ok();
+    let mut files = std::iter::once(path).chain(canonical.as_deref());
+    if files.clone().any(|file| file.with_extension("mat").exists())
+        || lock(&state.lan_client).as_ref().is_some_and(|client| {
+            client.path == path
+                || same_tournament_file(Some(&client.path), Some(path)) == Some(true)
+        })
+    {
+        ResultChangeScope::MatCopy
+    } else if state.check_bracket_shared(path, 0).is_err()
+        || files.any(lan::has_paired_mats)
+    {
+        ResultChangeScope::UnassignedOnly
+    } else {
+        ResultChangeScope::Local
+    }
 }
 
 #[tauri::command(async)]
@@ -1506,7 +1519,11 @@ pub fn secretary_protests(
     state.wait_started();
     let _actions = lock(&state.mat_actions);
     let path = state.secretary_path()?;
-    crate::secretary_protests::view(&path, protest_language(&state), protests_shared(&state, &path))
+    crate::secretary_protests::view(
+        &path,
+        protest_language(&state),
+        protest_result_scope(&state, &path),
+    )
 }
 
 #[tauri::command(async)]
@@ -1519,7 +1536,7 @@ pub fn secretary_file_protest(
     let path = state.secretary_path()?;
     let lang = protest_language(&state);
     crate::secretary_protests::file(&path, lang, input, SystemClock.now().0)?;
-    crate::secretary_protests::view(&path, lang, protests_shared(&state, &path))
+    crate::secretary_protests::view(&path, lang, protest_result_scope(&state, &path))
 }
 
 #[tauri::command(async)]
@@ -1530,12 +1547,9 @@ pub fn secretary_decide_protest(
     state.wait_started();
     let _actions = lock(&state.mat_actions);
     let path = state.secretary_path()?;
-    let shared = protests_shared(&state, &path);
+    let scope = protest_result_scope(&state, &path);
     let changed = input.changes_result();
-    if changed && !shared && !input.has_review() {
-        return Err("secretary.protestConfirm".into());
-    }
-    crate::secretary_protests::decide(&path, input, SystemClock.now().0, shared)?;
+    crate::secretary_protests::decide_reviewed(&path, input, SystemClock.now().0, scope)?;
     if changed {
         if let Some(open) = state.current().last_tournament.filter(|open| {
             open == &path || path.canonicalize().ok().is_some_and(|file| open.canonicalize().ok().as_ref() == Some(&file))
@@ -1543,7 +1557,7 @@ pub fn secretary_decide_protest(
             state.refresh_received_bracket(&open);
         }
     }
-    crate::secretary_protests::view(&path, protest_language(&state), shared)
+    crate::secretary_protests::view(&path, protest_language(&state), scope)
 }
 
 #[tauri::command(async)]
@@ -1554,7 +1568,7 @@ pub fn secretary_preview_protest(
     state.wait_started();
     let _actions = lock(&state.mat_actions);
     let path = state.secretary_path()?;
-    crate::secretary_protests::preview(&path, input, protests_shared(&state, &path))
+    crate::secretary_protests::preview(&path, input, protest_result_scope(&state, &path))
 }
 
 #[tauri::command(async)]
@@ -2123,6 +2137,36 @@ pub fn test_sound(state: tauri::State<AppState>, cue: SoundCue) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn protest_scope_distinguishes_a_local_tournament_the_head_and_a_mat_copy() {
+        let root = tempfile::tempdir().unwrap();
+        let state = AppState::new(
+            root.path().to_owned(),
+            root.path().to_owned(),
+            Settings::default(),
+        );
+        let tournament = root.path().join("rounds.champ");
+        std::fs::write(&tournament, b"tournament").unwrap();
+        assert_eq!(
+            protest_result_scope(&state, &tournament),
+            ResultChangeScope::Local
+        );
+        std::fs::write(
+            tournament.with_extension("lan"),
+            br#"{"code":"test-code","mats":{"1":"test-session"}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            protest_result_scope(&state, &tournament),
+            ResultChangeScope::UnassignedOnly
+        );
+        std::fs::write(tournament.with_extension("mat"), b"saved mat pairing").unwrap();
+        assert_eq!(
+            protest_result_scope(&state, &tournament),
+            ResultChangeScope::MatCopy
+        );
+    }
+
     #[test]
     fn live_tournament_relation_compares_files_instead_of_tournament_names() {
         let root = tempfile::tempdir().unwrap();

@@ -31,6 +31,10 @@ const TIMEOUT: Duration = Duration::from_secs(5);
 const MAGIC: &[u8; 8] = b"CTKD0001";
 pub(crate) const BRACKET_CONFLICT: &str = "lan.bracketConflict";
 pub(crate) const BRACKET_WAITING: &str = "lan.bracketWaiting";
+const HISTORY_UPGRADE_REQUIRED: &str =
+    "Обновите ChampTKD на ковре, чтобы получить категорию с исправленными результатами.";
+const HISTORY_HEAD_UPGRADE_REQUIRED: &str =
+    "Обновите ChampTKD у секретариата, чтобы получить сетку вместе с историей исправлений.";
 pub(crate) const BACKUP_RECOVERY_CONFLICT: &str = "lan.backupRecoveryConflict";
 pub(crate) const BRACKET_STATUS_EVENT: &str = "lan-bracket-sync";
 
@@ -146,6 +150,9 @@ enum Request {
         metadata: bool,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         cached_codes: Vec<(DivisionId, String)>,
+        /// Some(empty) advertises support before the first history is received.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        history_proofs: Option<Vec<(i64, AssignmentHistoryProof)>>,
     },
     AssignmentReleased {
         token: String,
@@ -155,6 +162,8 @@ enum Request {
     Join {
         code: String,
         mat: u16,
+        #[serde(default)]
+        canonical_history: bool,
     },
     /// Prove knowledge of the existing pairing without receiving either credential.
     AddressProof {
@@ -213,6 +222,12 @@ struct OutboxPrefix {
     digest: [u8; 32],
 }
 
+#[derive(Clone, Serialize, Deserialize)]
+struct AssignmentHistoryProof {
+    revision: BracketRevision,
+    prefix: OutboxPrefix,
+}
+
 fn outbox_prefix<'a>(
     rows: impl IntoIterator<Item = &'a OutboxItem>,
 ) -> Result<OutboxPrefix, String> {
@@ -251,6 +266,14 @@ fn host_outbox_prefix(path: &Path, mat: u16, division: DivisionId) -> Result<Out
     outbox_prefix(outbox.iter().filter(|row| row.division == division))
 }
 
+fn bracket_has_protest_history(bracket: &Bracket) -> bool {
+    bracket.bouts.values().any(|bout| {
+        bout.reverted.iter().any(|result| {
+            matches!(result.cause, champ_core::RevertCause::Protest(_))
+        })
+    })
+}
+
 type BracketRevision = (i64, String);
 type NetworkBracket = (Division, Bracket, BracketRevision);
 type NetworkAssignment = (
@@ -268,6 +291,8 @@ struct AssignmentSnapshot {
     entries: Vec<champ_core::AthleteEntry>,
     teams: Vec<champ_core::Team>,
     receipts: Vec<WireRow>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    canonical_history: Vec<DivisionId>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     metadata: Vec<AssignmentMetadata>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -771,6 +796,7 @@ fn handle(
             known,
             metadata,
             cached_codes,
+            history_proofs,
         } => {
             if pairing.mats.get(&mat) != Some(&token) {
                 return Err("Mat pairing is no longer valid".into());
@@ -789,7 +815,16 @@ fn handle(
                 .collect::<Result<Vec<_>, _>>()
                 .map_err(message)?;
             let store = Store::open(path).map_err(message)?;
+            let corrected: BTreeSet<_> = store
+                .protest_corrected_divisions()
+                .map_err(message)?
+                .into_iter()
+                .collect();
+            let history_proofs =
+                history_proofs.map(|items| items.into_iter().collect::<BTreeMap<_, _>>());
+            let mut canonical_outbox = None;
             let mut assigned = Vec::new();
+            let mut canonical_history = Vec::new();
             let mut current = Vec::new();
             let mut plan = Vec::new();
             for item in store.assignment_metadata(mat).map_err(message)? {
@@ -798,6 +833,30 @@ fn handle(
                     continue;
                 }
                 current.push(id.0);
+                if corrected.contains(&id) {
+                    let proofs = history_proofs.as_ref().ok_or(HISTORY_UPGRADE_REQUIRED)?;
+                    let revision = store.bracket_revision(id).map_err(message)?;
+                    let history_matches = if let Some(proof) = proofs
+                        .get(&id.0)
+                        .filter(|proof| known.contains(&id.0) && proof.revision == revision)
+                    {
+                        if canonical_outbox.is_none() {
+                            canonical_outbox = Some(store.load_outbox().map_err(message)?);
+                        }
+                        let prefix = outbox_prefix(
+                            canonical_outbox.iter().flatten().filter(|row| row.division == id)
+                        )?;
+                        proof.prefix == prefix
+                    } else {
+                        false
+                    };
+                    if !history_matches {
+                        let (division, bracket, scored) = store.load_division(id).map_err(message)?;
+                        assigned.push((division, bracket, scored, revision));
+                        canonical_history.push(id);
+                        continue;
+                    }
+                }
                 if known.contains(&id.0) {
                     if metadata {
                         plan.push(item);
@@ -819,9 +878,10 @@ fn handle(
             } else {
                 let mut snapshot = store.load_results_snapshot().map_err(message)?;
                 let incoming_ids: BTreeSet<_> = assigned.iter().map(|(d, _, _, _)| d.id).collect();
-                let receipts = store
-                    .load_outbox()
-                    .map_err(message)?
+                let receipts = match canonical_outbox {
+                    Some(rows) => rows,
+                    None => store.load_outbox().map_err(message)?,
+                }
                     .into_iter()
                     .filter(|r| incoming_ids.contains(&r.division))
                     .map(WireRow::from)
@@ -891,6 +951,7 @@ fn handle(
                 teams,
                 report_officials: metadata.then(|| store.load_report_officials()).transpose().map_err(message)?,
                 receipts,
+                canonical_history,
                 metadata: plan,
                 stale_codes,
             })
@@ -922,6 +983,7 @@ fn handle(
         Request::Join {
             code: submitted,
             mat,
+            canonical_history,
         } => {
             tracing::info!(peer = ?stream.peer_addr(), mat, "Secretary LAN received pairing request");
             if submitted != pairing.code {
@@ -942,12 +1004,18 @@ fn handle(
                 return Err("A category transfer is pending; resume the existing mat copy or cancel the transfer".into());
             }
             let store = Store::open(path).map_err(message)?;
-            if store
-                .list_divisions_on_mat(mat)
-                .map_err(message)?
-                .is_empty()
-            {
+            let assigned = store.list_divisions_on_mat(mat).map_err(message)?;
+            if assigned.is_empty() {
                 return Err("This mat has no assigned groups".into());
+            }
+            if !canonical_history
+                && store
+                    .protest_corrected_divisions()
+                    .map_err(message)?
+                    .iter()
+                    .any(|id| assigned.contains(id))
+            {
+                return Err(HISTORY_UPGRADE_REQUIRED.into());
             }
             drop(store);
             let bytes = snapshot_bytes(path)?;
@@ -1083,6 +1151,11 @@ fn handle(
                 .map_err(|_| "Secretary is busy; retry refresh")?;
             let store = Store::open(path).map_err(message)?;
             let revisions = revisions.into_iter().collect::<BTreeMap<_, _>>();
+            let corrected: BTreeSet<_> = store
+                .protest_corrected_divisions()
+                .map_err(message)?
+                .into_iter()
+                .collect();
             let mut changed = Vec::<NetworkBracket>::new();
             for division in store.list_divisions_on_mat(mat).map_err(message)? {
                 let revision = store.bracket_revision(division).map_err(message)?;
@@ -1091,6 +1164,10 @@ fn handle(
                     return Err(BRACKET_CONFLICT.into());
                 }
                 if revision.0 > supplied.0 {
+                    // A revisioned bracket without its correction history is not usable.
+                    if corrected.contains(&division) {
+                        return Err(HISTORY_UPGRADE_REQUIRED.into());
+                    }
                     let (division, bracket, _) = store.load_division(division).map_err(message)?;
                     changed.push((
                         division,
@@ -1139,6 +1216,7 @@ pub(crate) fn join(address: &str, code: &str, mat: u16, path: PathBuf) -> Result
         &Request::Join {
             code: code.clone(),
             mat,
+            canonical_history: true,
         },
     )?;
     let token = String::from_utf8(session).map_err(message)?;
@@ -1541,7 +1619,7 @@ impl Client {
         actions: &Mutex<()>,
         refresh_view: &mut Option<impl FnOnce() -> Result<(), String>>,
     ) -> Result<bool, String> {
-        let sent = self
+        let mut sent = self
             .sent
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -1561,6 +1639,21 @@ impl Client {
             .map(|item| (item.id, item))
             .collect();
         let cached_codes = local.cached_assignment_codes(self.mat).map_err(message)?;
+        let history_revisions = local.received_assignment_history(self.mat).map_err(message)?;
+        let history_proofs = if history_revisions.is_empty() {
+            Vec::new()
+        } else {
+            let outbox = local.load_outbox().map_err(message)?;
+            history_revisions
+                .into_iter()
+                .map(|(id, revision)| {
+                    let prefix = outbox_prefix(
+                        outbox.iter().filter(|row| row.division.0 == id && sent.contains(&row.id))
+                    )?;
+                    Ok((id, AssignmentHistoryProof { revision, prefix }))
+                })
+                .collect::<Result<Vec<_>, String>>()?
+        };
         let receive = || {
             let token = self
                 .token
@@ -1575,6 +1668,7 @@ impl Client {
                     known: local_metadata.keys().map(|id| id.0).collect(),
                     metadata: true,
                     cached_codes: cached_codes.clone(),
+                    history_proofs: Some(history_proofs.clone()),
                 },
             )
         };
@@ -1602,6 +1696,18 @@ impl Client {
             }
         }
         let desired: BTreeSet<_> = snapshot.current.iter().map(|id| DivisionId(*id)).collect();
+        let mut history_ids: BTreeSet<_> = snapshot.canonical_history.into_iter().collect();
+        // Older heads already send all receipts for incoming categories. Detect rulings
+        // made before the tournament was shared, even without the new declaration.
+        for (division, bracket, _, _) in &snapshot.assigned {
+            if bracket.as_ref().is_some_and(bracket_has_protest_history)
+                || snapshot.receipts.iter().any(|row| {
+                    row.division == division.id.0 && row.id.starts_with("protest-")
+                })
+            {
+                history_ids.insert(division.id);
+            }
+        }
         let removed: Vec<_> = local_metadata
             .keys()
             .filter(|id| !desired.contains(id))
@@ -1610,8 +1716,13 @@ impl Client {
         let incoming: Vec<_> = snapshot
             .assigned
             .into_iter()
-            .filter(|(d, _, _, _)| !local_metadata.contains_key(&d.id))
+            .filter(|(d, _, _, _)| history_ids.contains(&d.id) || !local_metadata.contains_key(&d.id))
             .collect();
+        if !history_ids.iter().all(|id| {
+            desired.contains(id) && incoming.iter().any(|(division, _, _, _)| division.id == *id)
+        }) {
+            return Err(BRACKET_CONFLICT.into());
+        }
         let membership_changed = !removed.is_empty() || !incoming.is_empty();
         let metadata = snapshot
             .metadata
@@ -1630,12 +1741,18 @@ impl Client {
         {
             return Err(BRACKET_WAITING.into());
         }
+        let mut history: BTreeMap<_, Vec<OutboxItem>> =
+            history_ids.iter().map(|&id| (id, Vec::new())).collect();
         if membership_changed {
             let c = rusqlite::Connection::open(&self.path).map_err(message)?;
             c.execute_batch("CREATE TABLE IF NOT EXISTS lan_result_receipt(id TEXT PRIMARY KEY)")
                 .map_err(message)?;
             let outbox = local.load_outbox().map_err(message)?;
-            for receipt in &snapshot.receipts {
+            for receipt in snapshot.receipts {
+                if let Some(rows) = history.get_mut(&DivisionId(receipt.division)) {
+                    rows.push(receipt.into());
+                    continue;
+                }
                 if outbox.iter().any(|row| {
                     row.id == receipt.id
                         && row.division.0 == receipt.division
@@ -1665,12 +1782,15 @@ impl Client {
                 .map(|r| r.division)
                 .collect();
             if removed.iter().any(|id| pending.contains(id))
-                || incoming.iter().any(|(d, _, _, _)| pending.contains(&d.id))
+                || incoming.iter().any(|(d, _, _, _)| {
+                    !history_ids.contains(&d.id) && pending.contains(&d.id)
+                })
             {
                 return Err(BRACKET_CONFLICT.into());
             }
         }
         if changed {
+            let history: Vec<_> = history.into_iter().collect();
             local
                 .receive_assignments(
                     self.mat,
@@ -1679,8 +1799,17 @@ impl Client {
                     &metadata,
                     &snapshot.stale_codes,
                     (&snapshot.delegations, &snapshot.entries, &snapshot.teams),
+                    &history,
                 )
-                .map_err(message)?;
+                .map_err(|error| match error {
+                    champ_store::StoreError::AssignmentHistoryConflict => BRACKET_CONFLICT.into(),
+                    other => message(other),
+                })?;
+            sent.extend(
+                history
+                    .into_iter()
+                    .flat_map(|(_, rows)| rows.into_iter().map(|row| row.id)),
+            );
             self.assignment_view_pending.store(true, Ordering::Release);
         }
         let view_pending = self.assignment_view_pending.load(Ordering::Acquire);
@@ -1769,6 +1898,9 @@ impl Client {
         let changed: Vec<NetworkBracket> = serde_json::from_slice(&bytes).map_err(message)?;
         if changed.is_empty() {
             return Ok(());
+        }
+        if changed.iter().any(|(_, bracket, _)| bracket_has_protest_history(bracket)) {
+            return Err(HISTORY_HEAD_UPGRADE_REQUIRED.into());
         }
         let _actions = actions.try_lock().map_err(|_| BRACKET_WAITING.to_owned())?;
         if local
@@ -3653,6 +3785,148 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn corrected_protests_return_complete_history_to_same_and_other_mats() {
+        use crate::secretary_protests::{self, ResultChangeScope};
+        use champ_mat::Lang;
+
+        const NOW: i64 = 1_795_447_400_111;
+        for (destination, restore_stale_copy, decision) in [
+            (2, false, "awardWinToLoser"),
+            (2, true, "awardWinToLoser"),
+            (3, false, "repeatBout"),
+        ] {
+            let (dir, head, host, client, division, bout) = swap_fixture();
+            let actions = Mutex::new(());
+            let destination_client = if destination == client.mat {
+                client.clone()
+            } else {
+                assign_sql(&head, division, Some(destination)).unwrap();
+                let second = join(
+                    &host.info.address,
+                    &host.info.code,
+                    destination,
+                    dir.path().join("second.champ"),
+                )
+                .unwrap();
+                assign_sql(&head, division, Some(client.mat)).unwrap();
+                second.synchronize(&actions, || Ok(())).unwrap();
+                second
+            };
+            finish_fixture_bout(&client, division, bout);
+            assert_eq!(client.synchronize(&actions, || Ok(())).unwrap(), 1);
+            let stale = dir.path().join("before-release.champ");
+            if restore_stale_copy {
+                crate::commands::copy_tournament(&client.path, &stale).unwrap();
+                fs::copy(mat_file(&client.path), mat_file(&stale)).unwrap();
+            }
+            let workspace = secretary_protests::workspace(&head).unwrap();
+            secretary_protests::file(
+                &head,
+                Lang::Ru,
+                serde_json::from_value(json!({
+                    "workspace": workspace, "divisionId": division, "bout": bout,
+                    "coach": "Coach", "club": "Club", "content": "Review this result"
+                }))
+                .unwrap(),
+                NOW,
+            )
+            .unwrap();
+            let store = Store::open(&head).unwrap();
+            let id = store.load_protests().unwrap()[0].id;
+            let preview = || serde_json::from_value(json!({
+                "workspace": workspace, "id": id, "decision": decision
+            })).unwrap();
+            let scope = ResultChangeScope::UnassignedOnly;
+            assert_eq!(
+                secretary_protests::preview(&head, preview(), scope).unwrap_err(),
+                "secretary.protestShared"
+            );
+            assert_eq!(
+                change_assignment(&head, division, None, || assign_sql(&head, division, None)).unwrap_err(),
+                ASSIGNMENT_WAITING
+            );
+            assert_eq!(client.synchronize(&actions, || Ok(())).unwrap(), 0);
+            change_assignment(&head, division, None, || assign_sql(&head, division, None)).unwrap();
+            let award = decision == "awardWinToLoser";
+            let impact = secretary_protests::preview(&head, preview(), scope).unwrap();
+            secretary_protests::decide_reviewed(
+                &head,
+                serde_json::from_value(json!({
+                    "workspace": workspace, "id": id, "decision": decision, "decidedBy": "Referee",
+                    "reason": "The commission decided", "confirmed": true, "expectedImpact": impact
+                }))
+                .unwrap(),
+                NOW + 1,
+                scope,
+            )
+            .unwrap();
+            change_assignment(&head, division, Some(destination), || assign_sql(&head, division, Some(destination))).unwrap();
+            let server = server_addr(&host.info.address).unwrap();
+            let token = destination_client.token.lock().unwrap().clone();
+            let old_join = Request::Join { code: host.info.code.clone(), mat: destination, canonical_history: false };
+            assert_eq!(request(server, &old_join).unwrap_err(), HISTORY_UPGRADE_REQUIRED);
+            let old_poll = Request::AssignmentRefresh {
+                token: token.clone(), mat: destination, known: vec![], metadata: true, cached_codes: vec![], history_proofs: None,
+            };
+            assert_eq!(request(server, &old_poll).unwrap_err(), HISTORY_UPGRADE_REQUIRED);
+            let bare_bracket = Request::BracketRefresh {
+                token, mat: destination, revisions: vec![(division.0, BracketRevision::default())],
+            };
+            assert_eq!(request(server, &bare_bracket).unwrap_err(), HISTORY_UPGRADE_REQUIRED);
+
+            let destination_path = if restore_stale_copy { stale } else { destination_client.path.clone() };
+            let mat = Client::restored(destination_path.clone()).unwrap();
+            let history = store.load_outbox().unwrap();
+            assert_eq!(history.len(), if award { 3 } else { 2 });
+            assert_eq!(mat.synchronize(&actions, || Ok(())).unwrap(), 0);
+            let local = Store::open(&destination_path).unwrap();
+            let (category, bracket, _) = local.load_division(division).unwrap();
+            let mut bracket = bracket.unwrap();
+            assert_eq!(bracket.bout(bout).unwrap().winner, award.then_some(Side::Blue));
+            assert_eq!(local.load_outbox().unwrap(), history);
+            assert_eq!(saved_result_receipts(&destination_path).len(), history.len());
+            assert!(saved_local_receipts(&destination_path).unwrap().iter().all(|id| !id.starts_with("protest-")));
+            assert_eq!(local.received_assignment_history(destination).unwrap().len(), 1);
+            let restarted = Client::restored(destination_path.clone()).unwrap();
+            assert_eq!(restarted.synchronize(&actions, || Ok(())).unwrap(), 0);
+            if !award {
+                let old_result_copy = dir.path().join("before-rematch-result.champ");
+                crate::commands::copy_tournament(&destination_path, &old_result_copy).unwrap();
+                fs::copy(mat_file(&destination_path), mat_file(&old_result_copy)).unwrap();
+                let revision = store.bracket_revision(division).unwrap();
+                bracket.decide(bout, Side::Blue, WinMethod::ManualEntry).unwrap();
+                let mut local = local;
+                local.save_bout_result(&category, &bracket, &[OutboxItem {
+                    id: "new-confirmation-after-protest".into(),
+                    at: UnixMillis(NOW + 10),
+                    division,
+                    bout,
+                    attempt_seq: 2,
+                    journal: "rematch.jnl".into(),
+                    payload_json: json!({"kind":"decided","side": Side::Blue, "method": WinMethod::ManualEntry}).to_string(),
+                }]).unwrap();
+                assert_eq!(restarted.synchronize(&actions, || Ok(())).unwrap(), 1);
+                assert_eq!(restarted.synchronize(&actions, || Ok(())).unwrap(), 0);
+                assert_eq!(store.bracket_revision(division).unwrap(), revision);
+                assert_eq!(store.load_outbox().unwrap().len(), history.len() + 1);
+                assert_eq!(store.load_division(division).unwrap().1.unwrap().bout(bout).unwrap().winner, Some(Side::Blue));
+                let restored = Client::restored(old_result_copy.clone()).unwrap();
+                let old_local = Store::open(&old_result_copy).unwrap();
+                assert_eq!(old_local.bracket_revision(division).unwrap(), revision);
+                assert_eq!(old_local.load_outbox().unwrap(), history);
+                // The draw version and ownership already match. The missing result must
+                // still be restored when comparing the acknowledged history.
+                assert_eq!(restored.synchronize(&actions, || Ok(())).unwrap(), 0);
+                assert_eq!(old_local.load_outbox().unwrap(), store.load_outbox().unwrap());
+                assert_eq!(old_local.load_division(division).unwrap().1, store.load_division(division).unwrap().1);
+                assert_eq!(restored.synchronize(&actions, || Ok(())).unwrap(), 0);
+            } else {
+                assert_eq!(store.load_outbox().unwrap(), history);
+            }
+        }
+    }
+
+    #[test]
     fn changed_colors_refresh_when_the_mat_is_idle_then_result_reaches_new_pair() {
         let (_dir, head, _host, client, id, bout) = swap_fixture();
         let mut local = Store::open(&client.path).unwrap();
@@ -3925,6 +4199,7 @@ Blue Two	Blue Club	2010	Ж	60",
         let request = Request::Join {
             code: "invalid".into(),
             mat: 2,
+            canonical_history: false,
         };
         write_packet(&mut stream, &serde_json::to_vec(&request).unwrap()).unwrap();
         let mut status = [1];

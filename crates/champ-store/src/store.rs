@@ -98,6 +98,8 @@ pub enum StoreError {
     /// An outbox id is stored with other content: two results would share a row.
     #[error("outbox id {0} is taken by another result")]
     DuplicateOutboxId(String),
+    #[error("the mat's retained history conflicts with the secretary's assignment")]
+    AssignmentHistoryConflict,
     #[error("the category has already started")]
     DivisionAlreadyStarted,
     /// SQLite answers with the mode it really took, so a file that cannot run WAL is seen here.
@@ -541,6 +543,8 @@ impl Store {
 
     /// A released remote assignment changes the queue and retains the history and outbox.
     /// Plan metadata updates only the code and position of categories already on this mat.
+    /// Incoming corrected categories include the secretary's complete, ordered history.
+    #[allow(clippy::too_many_arguments)]
     pub fn receive_assignments(
         &mut self,
         mat: u16,
@@ -549,11 +553,13 @@ impl Store {
         metadata: &[AssignmentMetadata],
         stale_codes: &[(DivisionId, String)],
         roster: (&[Delegation], &[AthleteEntry], &[Team]),
+        canonical_history: &[(DivisionId, Vec<OutboxItem>)],
     ) -> Result<(), StoreError> {
         self.write(|c| {
             if c.query_row("SELECT EXISTS(SELECT 1 FROM mat_state WHERE on_board=1)", [], |r| r.get::<_, bool>(0))? {
                 return Err(StoreError::Corrupt("active bout cannot change assignments".into()));
             }
+            receive_assignment_history(c, incoming, canonical_history)?;
             if !incoming.is_empty() {
                 let mut delegations = mapping::read_delegations(c)?;
                 let mut entries = mapping::read_entries(c)?;
@@ -633,6 +639,36 @@ impl Store {
                 )?;
             }
             Ok(())
+        })
+    }
+
+    /// Which owned categories have received the secretary's complete history for this revision.
+    pub fn received_assignment_history(
+        &self,
+        mat: u16,
+    ) -> Result<Vec<(i64, (i64, String))>, StoreError> {
+        self.read(|connection| {
+            let exists: bool = connection.query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='lan_assignment_history')",
+                [],
+                |row| row.get(0),
+            )?;
+            if !exists {
+                return Ok(Vec::new());
+            }
+            let mut statement = connection.prepare(
+                "SELECT h.division_id, h.ordinal, h.fingerprint FROM lan_assignment_history h
+                 JOIN division d ON d.id=h.division_id WHERE d.mat_id=?1 ORDER BY h.division_id",
+            )?;
+            let rows = statement.query_map([mat], |row| Ok((row.get(0)?, (row.get(1)?, row.get(2)?))))?;
+            let mut current = Vec::new();
+            for row in rows {
+                let (division, revision) = row?;
+                if read_bracket_revision(connection, DivisionId(division))? == revision {
+                    current.push((division, revision));
+                }
+            }
+            Ok(current)
         })
     }
 
@@ -1107,10 +1143,12 @@ pub struct OutboxItem {
 impl OutboxItem {
     /// Equal but for `at`: a replay writes the same row later.
     fn same_row(&self, other: &OutboxItem) -> bool {
-        OutboxItem {
-            at: other.at,
-            ..self.clone()
-        } == *other
+        self.id == other.id
+            && self.division == other.division
+            && self.bout == other.bout
+            && self.attempt_seq == other.attempt_seq
+            && self.journal == other.journal
+            && self.payload_json == other.payload_json
     }
 }
 
@@ -1167,6 +1205,36 @@ impl Store {
         })
     }
 
+    /// A result acknowledged by the secretary with no receipt proving this mat sent it.
+    pub fn is_foreign_result_receipt(&self, id: &str) -> Result<bool, StoreError> {
+        self.read(|connection| {
+            let table_exists = |table: &str| {
+                connection.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name=?1 AND type='table')",
+                    [table],
+                    |row| row.get::<_, bool>(0),
+                )
+            };
+            if !table_exists("lan_result_receipt")?
+                || !connection.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM lan_result_receipt WHERE id=?1)",
+                    [id],
+                    |row| row.get::<_, bool>(0),
+                )?
+            {
+                return Ok(false);
+            }
+            if !table_exists("lan_local_result_receipt")? {
+                return Ok(true);
+            }
+            Ok(connection.query_row(
+                "SELECT NOT EXISTS(SELECT 1 FROM lan_local_result_receipt WHERE id=?1)",
+                [id],
+                |row| row.get(0),
+            )?)
+        })
+    }
+
     /// `None` clears it.
     pub fn save_mat_state(&mut self, s: Option<&MatState>) -> Result<(), StoreError> {
         self.write(|c| {
@@ -1213,6 +1281,102 @@ impl Store {
 const OUTBOX_SELECT: &str =
     "SELECT id, \"at\", division_id, bout, attempt_seq, journal, payload_json FROM mat_outbox";
 
+fn receive_assignment_history(
+    connection: &Connection,
+    incoming: &[AssignmentDivision],
+    histories: &[(DivisionId, Vec<OutboxItem>)],
+) -> Result<(), StoreError> {
+    if histories.is_empty() {
+        return Ok(());
+    }
+    connection.execute_batch(
+        "CREATE TABLE IF NOT EXISTS lan_result_receipt(id TEXT PRIMARY KEY);
+         CREATE TABLE IF NOT EXISTS lan_assignment_history(
+             division_id INTEGER PRIMARY KEY REFERENCES division(id) ON DELETE CASCADE
+                 DEFERRABLE INITIALLY DEFERRED,
+             ordinal INTEGER NOT NULL,
+             fingerprint TEXT NOT NULL
+         );",
+    )?;
+    let mut receipt =
+        connection.prepare("INSERT OR IGNORE INTO lan_result_receipt(id) VALUES(?1)")?;
+    let mut position: i64 =
+        connection.query_row("SELECT COALESCE(MAX(pos), 0) FROM mat_outbox", [], |row| {
+            row.get(0)
+        })?;
+    let mut divisions = BTreeSet::new();
+    for (division, history) in histories {
+        let mut matches = incoming
+            .iter()
+            .filter(|(entry, _, _, _)| entry.id == *division);
+        let Some((_, _, _, revision)) = matches.next() else {
+            return Err(StoreError::AssignmentHistoryConflict);
+        };
+        let local_revision = read_bracket_revision(connection, *division)?;
+        if !divisions.insert(*division)
+            || matches.next().is_some()
+            || revision.0 < local_revision.0
+            || (revision.0 == local_revision.0 && *revision != local_revision)
+        {
+            return Err(StoreError::AssignmentHistoryConflict);
+        }
+
+        let mut ids = BTreeSet::new();
+        for row in history {
+            if row.division != *division
+                || row.id.is_empty()
+                || !ids.insert(row.id.as_str())
+                || read_outbox_item(connection, &row.id)?.is_some_and(|local| !local.same_row(row))
+            {
+                return Err(StoreError::AssignmentHistoryConflict);
+            }
+        }
+
+        let mut statement = connection.prepare(&format!(
+            "{OUTBOX_SELECT} WHERE division_id = ?1 ORDER BY pos"
+        ))?;
+        let local = statement
+            .query_and_then([division.0], outbox_item)?
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut rows = history.iter();
+        if !local
+            .iter()
+            .all(|row| rows.any(|candidate| row.same_row(candidate)))
+        {
+            return Err(StoreError::AssignmentHistoryConflict);
+        }
+
+        let start = if local
+            .iter()
+            .zip(history)
+            .all(|(row, authority)| row.same_row(authority))
+        {
+            local.len()
+        } else {
+            // A cached mat may hold later rows without earlier history from another mat.
+            // All retained rows were matched above. Reinstall this division in canonical
+            // order without rewinding the outbox position or touching other divisions.
+            connection.execute("DELETE FROM mat_outbox WHERE division_id=?1", [division.0])?;
+            0
+        };
+        for row in &history[start..] {
+            position = position
+                .checked_add(1)
+                .ok_or(StoreError::AssignmentHistoryConflict)?;
+            write_outbox_row(connection, row, Some(position))?;
+        }
+        for row in history {
+            receipt.execute([&row.id])?;
+        }
+        connection.execute(
+            "INSERT OR REPLACE INTO lan_assignment_history(division_id, ordinal, fingerprint)
+             VALUES (?1, ?2, ?3)",
+            (division.0, revision.0, &revision.1),
+        )?;
+    }
+    Ok(())
+}
+
 fn outbox_item(row: &rusqlite::Row) -> Result<OutboxItem, StoreError> {
     Ok(OutboxItem {
         id: row.get("id")?,
@@ -1233,10 +1397,16 @@ fn insert_outbox_row(c: &Connection, item: &OutboxItem) -> Result<bool, StoreErr
         Some(_) => return Err(StoreError::DuplicateOutboxId(item.id.clone())),
         None => {}
     }
+    write_outbox_row(c, item, None)?;
+    Ok(true)
+}
+
+fn write_outbox_row(c: &Connection, item: &OutboxItem, pos: Option<i64>) -> Result<(), StoreError> {
     c.execute(
-        "INSERT INTO mat_outbox (id, \"at\", division_id, bout, attempt_seq, journal, payload_json)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        "INSERT INTO mat_outbox (pos, id, \"at\", division_id, bout, attempt_seq, journal, payload_json)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
         rusqlite::params![
+            pos,
             item.id,
             item.at.0,
             item.division.0,
@@ -1246,7 +1416,7 @@ fn insert_outbox_row(c: &Connection, item: &OutboxItem) -> Result<bool, StoreErr
             item.payload_json,
         ],
     )?;
-    Ok(true)
+    Ok(())
 }
 
 fn read_outbox_item(c: &Connection, id: &str) -> Result<Option<OutboxItem>, StoreError> {

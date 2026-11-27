@@ -2303,6 +2303,109 @@ fn undo_after_a_restart_takes_back_the_last_result() {
 }
 
 #[test]
+fn a_received_result_needs_local_evidence_to_be_the_last_undo_after_restart() {
+    let (crash, mut session) = crashable_mid_bout();
+    let (division, key) = session.on_board().unwrap();
+    let journal = session.journal_path().unwrap().to_path_buf();
+    crash.pump(&mut session, board([1, 1, 1, 0], [0, 0, 0, 1], false), 40);
+    let confirmation = confirm(Side::Red, WinBy::Votes);
+    session.handle(confirmation.clone(), at(50)).unwrap();
+    drop(session);
+
+    let mut store = crash.store();
+    let (category, bracket, scored) = store.load_division(division).unwrap();
+    let history = store.load_outbox().unwrap();
+    store
+        .receive_assignments(
+            2,
+            &[],
+            &[(category, bracket.clone(), scored, (1, "corrected".into()))],
+            &[],
+            &[],
+            (&[], &[], &[]),
+            &[(division, history.clone())],
+        )
+        .unwrap();
+    assert!(store.is_foreign_result_receipt(&history[0].id).unwrap());
+
+    // This copy can still prove a local confirmation while it has its journal.
+    let mut session = crash.reopen(at(1_000));
+    session.handle(confirmation, at(1_100)).unwrap();
+    drop(session);
+    std::fs::remove_file(&journal).unwrap();
+
+    let mut session = crash.reopen(at(2_000));
+    assert!(matches!(
+        session.handle(MatCommand::UndoResult { confirmed: true }, at(2_100)),
+        Err(MatError::NothingToConfirm)
+    ));
+    assert_eq!(session.store().load_outbox().unwrap(), history);
+    let saved = bracket_of(&session, division.0);
+    assert_eq!(saved.bout(key).unwrap().winner, Some(champ_core::Side::Red));
+    assert_eq!(Some(saved), bracket);
+}
+
+#[test]
+fn a_refresh_invalidates_the_previous_confirmation_even_for_the_same_winning_side() {
+    let (crash, mut session) = crashable_mid_bout();
+    let (division, key) = session.on_board().unwrap();
+    crash.pump(&mut session, board([1, 1, 1, 0], [0, 0, 0, 1], false), 40);
+    session
+        .handle(confirm(Side::Red, WinBy::Votes), at(50))
+        .unwrap();
+
+    let mut store = crash.store();
+    let (category, bracket, scored) = store.load_division(division).unwrap();
+    let mut corrected = bracket.unwrap();
+    corrected
+        .reopen_bout(key, champ_core::RevertCause::Correction)
+        .unwrap();
+    corrected
+        .decide(key, champ_core::Side::Red, WinMethod::ProtestDecision)
+        .unwrap();
+    let mut history = store.load_outbox().unwrap();
+    let original = history[0].clone();
+    history.push(champ_store::OutboxItem {
+        id: "protest-1-cancelled".into(),
+        journal: String::new(),
+        payload_json: serde_json::json!({"kind":"cancelled","cancels":[original.id]}).to_string(),
+        ..original.clone()
+    });
+    history.push(champ_store::OutboxItem {
+        id: "protest-1-decided".into(),
+        attempt_seq: original.attempt_seq + 1,
+        journal: String::new(),
+        payload_json: serde_json::json!({"kind":"decided","side":"Red","method":"ProtestDecision"})
+            .to_string(),
+        ..original
+    });
+    store
+        .receive_assignments(
+            2,
+            &[],
+            &[(
+                category,
+                Some(corrected.clone()),
+                scored,
+                (1, "corrected".into()),
+            )],
+            &[],
+            &[],
+            (&[], &[], &[]),
+            &[(division, history.clone())],
+        )
+        .unwrap();
+
+    session.handle(MatCommand::Refresh, at(100)).unwrap();
+    assert!(matches!(
+        session.handle(MatCommand::UndoResult { confirmed: true }, at(110)),
+        Err(MatError::NothingToConfirm)
+    ));
+    assert_eq!(session.store().load_outbox().unwrap(), history);
+    assert_eq!(bracket_of(&session, division.0), corrected);
+}
+
+#[test]
 fn link_lost_keeps_the_bout() {
     let mut mat = red_won_on_the_board();
     let on_board = mat.session.on_board();
