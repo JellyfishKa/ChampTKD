@@ -937,14 +937,13 @@ mod tests {
             })
             .unwrap();
         std::thread::sleep(Duration::from_millis(3 * EMIT_MIN_MS));
-        assert_ne!(
-            label(&mat),
-            "Юноши, перенесено",
+        assert!(
+            !label(&mat).ends_with("Юноши, перенесено"),
             "not read before the refresh"
         );
         mat.handle.command(MatCommand::Refresh).unwrap();
         wait_until("the new name", || {
-            label(&mat).starts_with("Юноши, перенесено")
+            label(&mat).ends_with("Юноши, перенесено")
         });
     }
 

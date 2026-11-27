@@ -52,7 +52,7 @@ fn rule_set(d: &Division) -> RuleSet {
     }
 }
 
-/// `d.name` when set, else built from sex, age, qualification, weight and discipline.
+/// Category title with the discipline, including when a custom title is set.
 pub fn category_label(d: &Division, lang: Lang) -> String {
     with_code(d, label(d, lang, true))
 }
@@ -71,6 +71,24 @@ fn with_code(d: &Division, label: String) -> String {
 
 fn label(d: &Division, lang: Lang, with_discipline: bool) -> String {
     if let Some(name) = &d.name {
+        if with_discipline {
+            let discipline = discipline_text(d.discipline, lang);
+            let normalized = name.to_lowercase();
+            let needle = discipline.to_lowercase();
+            let already_labeled = normalized.match_indices(&needle).any(|(index, word)| {
+                normalized[..index]
+                    .chars()
+                    .next_back()
+                    .is_none_or(|character| !character.is_alphanumeric())
+                    && normalized[index + word.len()..]
+                        .chars()
+                        .next()
+                        .is_none_or(|character| !character.is_alphanumeric())
+            });
+            if !already_labeled {
+                return format!("{discipline} · {name}");
+            }
+        }
         return name.clone();
     }
     let mut parts: Vec<String> = Vec::new();
@@ -294,7 +312,7 @@ mod tests {
         let id = d.id;
         let name = d.name.clone();
         d.code = Some("20307".into());
-        assert_eq!(category_label(&d, Lang::En), "20307 · Cadets");
+        assert_eq!(category_label(&d, Lang::En), "20307 · Sparring · Cadets");
         assert_eq!(board_category(&d, Lang::Ru), "20307 · Cadets");
         assert_eq!(d.id, id);
         assert_eq!(d.name, name);
@@ -302,7 +320,7 @@ mod tests {
         old.as_object_mut().unwrap().remove("code");
         let old: Division = serde_json::from_value(old).unwrap();
         assert!(old.code.is_none());
-        assert_eq!(category_label(&old, Lang::En), "Cadets");
+        assert_eq!(category_label(&old, Lang::En), "Sparring · Cadets");
     }
 
     fn bracket(ids: &[i64]) -> Bracket {
@@ -477,10 +495,23 @@ mod tests {
     }
 
     #[test]
-    fn label_uses_name_when_set() {
+    fn label_adds_discipline_to_the_custom_name() {
         let d = sparring(&[1, 2]);
-        assert_eq!(category_label(&d, Lang::Ru), "Cadets");
-        assert_eq!(final_setup(&d).unwrap().category, "Cadets");
+        assert_eq!(category_label(&d, Lang::Ru), "Спарринг · Cadets");
+        assert_eq!(final_setup(&d).unwrap().category, "Sparring · Cadets");
+    }
+
+    #[test]
+    fn a_custom_tul_title_uses_the_discipline_once() {
+        let mut d = division(champ_core::Mode::Individual, Discipline::Tul, &[1, 2]);
+        d.code = Some("10110".into());
+        d.name = Some("Первенство. Юниоры 14–17 лет · от 1 дана".into());
+        assert_eq!(
+            category_label(&d, Lang::Ru),
+            "10110 · Туль · Первенство. Юниоры 14–17 лет · от 1 дана"
+        );
+        d.name = Some("ТУЛЬ — юниоры".into());
+        assert_eq!(category_label(&d, Lang::Ru), "10110 · ТУЛЬ — юниоры");
     }
 
     #[test]

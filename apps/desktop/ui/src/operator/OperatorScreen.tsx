@@ -321,9 +321,9 @@ export function OperatorPanels({ view, send, notices, footer }: { view: Operator
           {division ? (
             <>
               <div className="op-centre-head">
-                <div className="op-centre-title" data-testid="bracket-title">
+                <h1 className="op-centre-title" data-testid="bracket-title">
                   {division.label}
-                </div>
+                </h1>
                 {row && bracket && (
                   <div className="op-centre-sub" data-testid="bracket-sub">
                     {t("operator.bracket.sub", { entrants, played: row.played, bouts: row.bouts })}

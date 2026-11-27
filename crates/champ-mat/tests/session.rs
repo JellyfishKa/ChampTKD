@@ -400,7 +400,7 @@ fn show_on_board_writes_setup_first() {
     let RecordBody::Setup(setup) = &body[0] else {
         panic!("the first record is the setup, got {:?}", body[0]);
     };
-    assert_eq!(setup.category, "Группа 2");
+    assert_eq!(setup.category, "Спарринг · Группа 2");
     assert_eq!(mat.fake.setups(), 1);
     let state = mat.session.store().load_mat_state().unwrap().unwrap();
     assert!(state.on_board);

@@ -263,11 +263,10 @@
 }
 
 .op-centre-title {
+  margin: 0;
   min-width: 0;
   max-width: 100%;
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
+  overflow-wrap: break-word;
   font-size: 19px;
   font-weight: 600;
 }
@@ -326,6 +325,7 @@
 .op-round-pairs {
   flex: 1;
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   grid-auto-rows: minmax(min-content, 1fr);
 }
 
@@ -342,6 +342,7 @@
   flex-direction: column;
   gap: 3px;
   width: 100%;
+  min-width: 0;
   box-sizing: border-box;
   padding: 3px;
   border: 2px solid transparent;
