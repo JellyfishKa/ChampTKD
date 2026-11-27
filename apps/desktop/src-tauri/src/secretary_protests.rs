@@ -7,7 +7,7 @@ use champ_core::{
     Timestamp,
 };
 use champ_mat::{category_label, Lang, Roster};
-use champ_store::{ResultsSnapshot, Store, StoreError};
+use champ_store::{ResultsSnapshot, SecretaryProtestImpact, Store, StoreError};
 use chrono::{Datelike, TimeZone, Timelike, Utc};
 use serde::{Deserialize, Serialize};
 
@@ -44,6 +44,7 @@ struct ProtestLine {
     coach: String,
     club: String,
     content: String,
+    athletes: Vec<String>,
     filed_at: i64,
     ruling: Option<RulingLine>,
     can_change_result: bool,
@@ -79,6 +80,15 @@ pub struct DecideProtest {
     decided_by: String,
     reason: String,
     confirmed: bool,
+    expected_impact: Option<SecretaryProtestImpact>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PreviewProtest {
+    pub workspace: String,
+    id: ProtestId,
+    decision: SupportedDecision,
 }
 
 #[derive(Clone, Copy, Deserialize)]
@@ -92,6 +102,20 @@ enum SupportedDecision {
 impl DecideProtest {
     pub fn changes_result(&self) -> bool {
         !matches!(self.decision, SupportedDecision::Rejected)
+    }
+
+    pub fn has_review(&self) -> bool {
+        self.expected_impact.is_some()
+    }
+}
+
+impl From<SupportedDecision> for ProtestDecision {
+    fn from(value: SupportedDecision) -> Self {
+        match value {
+            SupportedDecision::Rejected => Self::Rejected,
+            SupportedDecision::RepeatBout => Self::RepeatBout,
+            SupportedDecision::AwardWinToLoser => Self::AwardWinToLoser,
+        }
     }
 }
 
@@ -163,6 +187,11 @@ pub fn view(path: &Path, lang: Lang, shared: bool) -> Result<ProtestView, String
                 coach: protest.coach_name,
                 club: protest.region_or_club,
                 content: protest.content,
+                athletes: protest
+                    .athletes
+                    .into_iter()
+                    .map(|athlete| athlete.full_name)
+                    .collect(),
                 filed_at: record
                     .filed_at_ms
                     .unwrap_or_else(|| millis(protest.filed_at)),
@@ -246,6 +275,21 @@ pub fn file(path: &Path, lang: Lang, input: FileProtest, now: i64) -> Result<(),
     Ok(())
 }
 
+pub fn preview(
+    path: &Path,
+    input: PreviewProtest,
+    shared: bool,
+) -> Result<SecretaryProtestImpact, String> {
+    check_workspace(path, &input.workspace)?;
+    if shared {
+        return Err("secretary.protestShared".into());
+    }
+    Store::open_read_only(path)
+        .map_err(public_error)?
+        .preview_secretary_protest(input.id, input.decision.into())
+        .map_err(public_error)
+}
+
 pub fn decide(path: &Path, input: DecideProtest, now: i64, shared: bool) -> Result<(), String> {
     check_workspace(path, &input.workspace)?;
     if input.changes_result() {
@@ -258,22 +302,29 @@ pub fn decide(path: &Path, input: DecideProtest, now: i64, shared: bool) -> Resu
     }
     let decided_by = required(input.decided_by, 160)?;
     let reason = required(input.reason, 4000)?;
-    let decision = match input.decision {
-        SupportedDecision::Rejected => ProtestDecision::Rejected,
-        SupportedDecision::RepeatBout => ProtestDecision::RepeatBout,
-        SupportedDecision::AwardWinToLoser => ProtestDecision::AwardWinToLoser,
-    };
-    Store::open(path)
-        .map_err(public_error)?
-        .rule_secretary_protest(
+    let mut store = Store::open(path).map_err(public_error)?;
+    let at = timestamp(now)?;
+    let decision = input.decision.into();
+    match input.expected_impact {
+        Some(impact) => store.rule_secretary_protest_reviewed(
             input.id,
             decision,
             decided_by,
-            timestamp(now)?,
+            at,
             UnixMillis(now),
             &reason,
-        )
-        .map_err(public_error)
+            &impact,
+        ),
+        None => store.rule_secretary_protest(
+            input.id,
+            decision,
+            decided_by,
+            at,
+            UnixMillis(now),
+            &reason,
+        ),
+    }
+    .map_err(public_error)
 }
 
 fn roster(data: &ResultsSnapshot, division: &champ_core::Division) -> Roster {
@@ -383,6 +434,7 @@ mod tests {
             decided_by: "Главный судья".into(),
             reason: "Решение комиссии".into(),
             confirmed: true,
+            expected_impact: None,
         }
     }
 

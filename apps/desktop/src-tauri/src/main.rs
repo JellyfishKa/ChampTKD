@@ -204,6 +204,8 @@ fn main() {
             commands::secretary_protests,
             commands::secretary_file_protest,
             commands::secretary_decide_protest,
+            commands::secretary_preview_protest,
+            commands::secretary_export_protests,
             commands::secretary_statistics,
             commands::secretary_export_tournament,
             commands::secretary_import_journals,

@@ -3,8 +3,9 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
+use champ_bout::UnixMillis;
 use champ_core::*;
-use champ_store::{Store, StoreError, SCHEMA_VERSION};
+use champ_store::{OutboxItem, Store, StoreError, SCHEMA_VERSION};
 use rusqlite::{params, Connection};
 use tempfile::TempDir;
 
@@ -844,6 +845,131 @@ fn person_won_the_semifinal(store: &mut Store) -> (Division, BoutKey) {
     b.decide(semifinal, side, WinMethod::JudgesVotes).unwrap();
     store.save_division(&d, Some(&b), None).unwrap();
     (d, semifinal)
+}
+
+#[test]
+fn secretary_protest_preview_names_each_reverted_bout_and_the_new_winner() {
+    let mut store = mem();
+    let (division, semifinal) = person_won_the_semifinal(&mut store);
+    let mut bracket = store.load_division(division.id).unwrap().1.unwrap();
+    let other = bracket.pending_bouts()[0];
+    bracket
+        .decide(other, Side::Red, WinMethod::ManualEntry)
+        .unwrap();
+    bracket
+        .decide(FINAL, Side::Red, WinMethod::ManualEntry)
+        .unwrap();
+    store
+        .save_division(&division, Some(&bracket), None)
+        .unwrap();
+    let id = store
+        .file_secretary_protest(protest(0, division.id.0, Some(semifinal)), 1)
+        .unwrap();
+    let decision = ProtestDecision::AwardWinToLoser;
+    let preview = store
+        .preview_secretary_protest(id, decision.clone())
+        .unwrap();
+
+    let mut affected_bouts = vec![
+        bracket.bout(semifinal).unwrap().number,
+        bracket.bout(FINAL).unwrap().number,
+    ];
+    affected_bouts.sort_unstable();
+    assert_eq!(preview.affected_bouts, affected_bouts);
+    assert_eq!(
+        preview.winner,
+        bracket.bout(semifinal).unwrap().winner.map(Side::other)
+    );
+    assert_eq!(store.load_division(division.id).unwrap().1, Some(bracket));
+    assert!(store.load_outbox().unwrap().is_empty());
+    assert!(store.load_secretary_protests().unwrap()[0]
+        .protest
+        .ruling
+        .is_none());
+
+    store
+        .rule_secretary_protest_reviewed(
+            id,
+            decision,
+            "Referee".into(),
+            ts(16, 0),
+            UnixMillis(2),
+            "Test ruling",
+            &preview,
+        )
+        .unwrap();
+    let result = store.load_division(division.id).unwrap().1.unwrap();
+    assert_eq!(result.bout(semifinal).unwrap().winner, preview.winner);
+    assert_eq!(result.bout(FINAL).unwrap().winner, None);
+    let records = store.load_secretary_protests().unwrap();
+    assert_eq!(
+        records[0].protest.ruling.as_ref().unwrap().reverted,
+        vec![semifinal, FINAL]
+    );
+}
+
+#[test]
+fn reviewed_protest_does_not_take_back_a_final_played_since_the_preview() {
+    let mut store = mem();
+    let (division, semifinal) = person_won_the_semifinal(&mut store);
+    let mut bracket = store.load_division(division.id).unwrap().1.unwrap();
+    let other = bracket.pending_bouts()[0];
+    bracket
+        .decide(other, Side::Red, WinMethod::ManualEntry)
+        .unwrap();
+    store
+        .save_division(&division, Some(&bracket), None)
+        .unwrap();
+    let id = store
+        .file_secretary_protest(protest(0, division.id.0, Some(semifinal)), 1)
+        .unwrap();
+    let decision = ProtestDecision::RepeatBout;
+    let preview = store
+        .preview_secretary_protest(id, decision.clone())
+        .unwrap();
+    assert_eq!(
+        preview.affected_bouts,
+        vec![bracket.bout(semifinal).unwrap().number]
+    );
+    assert_eq!(preview.winner, None);
+
+    let revision = store.bracket_revision(division.id).unwrap();
+    bracket
+        .decide(FINAL, Side::Blue, WinMethod::ManualEntry)
+        .unwrap();
+    let row = OutboxItem {
+        id: "final-played-after-review".into(),
+        at: UnixMillis(2),
+        division: division.id,
+        bout: FINAL,
+        attempt_seq: 1,
+        journal: "final.jnl".into(),
+        payload_json: r#"{"kind":"decided","side":"Blue","method":"ManualEntry"}"#.into(),
+    };
+    store
+        .save_bout_result(&division, &bracket, std::slice::from_ref(&row))
+        .unwrap();
+    assert_eq!(store.bracket_revision(division.id).unwrap(), revision);
+
+    assert!(matches!(
+        store.rule_secretary_protest_reviewed(
+            id,
+            decision,
+            "Referee".into(),
+            ts(16, 0),
+            UnixMillis(3),
+            "Test ruling",
+            &preview,
+        ),
+        Err(StoreError::SecretaryProtest("secretary.protestChanged"))
+    ));
+    assert_eq!(store.load_division(division.id).unwrap().1, Some(bracket));
+    assert_eq!(store.load_outbox().unwrap(), vec![row]);
+    assert_eq!(store.bracket_revision(division.id).unwrap(), revision);
+    assert!(store.load_secretary_protests().unwrap()[0]
+        .protest
+        .ruling
+        .is_none());
 }
 
 fn repeat_bout(store: &mut Store) -> ProtestEffect {

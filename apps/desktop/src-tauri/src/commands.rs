@@ -83,6 +83,8 @@ pub const COMMANDS: &[&str] = &[
     "secretary_protests",
     "secretary_file_protest",
     "secretary_decide_protest",
+    "secretary_preview_protest",
+    "secretary_export_protests",
     "secretary_statistics",
     "secretary_export_tournament",
     "secretary_import_journals",
@@ -1530,6 +1532,9 @@ pub fn secretary_decide_protest(
     let path = state.secretary_path()?;
     let shared = protests_shared(&state, &path);
     let changed = input.changes_result();
+    if changed && !shared && !input.has_review() {
+        return Err("secretary.protestConfirm".into());
+    }
     crate::secretary_protests::decide(&path, input, SystemClock.now().0, shared)?;
     if changed {
         if let Some(open) = state.current().last_tournament.filter(|open| {
@@ -1539,6 +1544,56 @@ pub fn secretary_decide_protest(
         }
     }
     crate::secretary_protests::view(&path, protest_language(&state), shared)
+}
+
+#[tauri::command(async)]
+pub fn secretary_preview_protest(
+    state: tauri::State<'_, AppState>,
+    input: crate::secretary_protests::PreviewProtest,
+) -> Result<champ_store::SecretaryProtestImpact, String> {
+    state.wait_started();
+    let _actions = lock(&state.mat_actions);
+    let path = state.secretary_path()?;
+    crate::secretary_protests::preview(&path, input, protests_shared(&state, &path))
+}
+
+#[tauri::command(async)]
+pub fn secretary_export_protests(
+    app: AppHandle,
+    state: tauri::State<'_, AppState>,
+    workspace: String,
+) -> Result<bool, String> {
+    state.wait_started();
+    let source = state.secretary_path()?;
+    crate::secretary_protests::check_workspace(&source, &workspace)?;
+    require_report_officials(&source)?;
+    let name = match protest_language(&state) {
+        Lang::Ru => "Журнал протестов.xlsx",
+        Lang::En => "Protest log.xlsx",
+    };
+    let Some(target) = file_dialog(&app)
+        .add_filter("Excel", &["xlsx"])
+        .set_file_name(name)
+        .save_file()
+    else {
+        return Ok(false);
+    };
+    let target = if target.extension().is_none() {
+        target.with_extension("xlsx")
+    } else {
+        target
+    };
+    if !target
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("xlsx"))
+    {
+        return Err("secretary.errors.workbookExtension".into());
+    }
+    let _actions = lock(&state.mat_actions);
+    let source = state.secretary_path()?;
+    crate::secretary_protests::check_workspace(&source, &workspace)?;
+    crate::secretary_protest_export::export(&source, &target)?;
+    Ok(true)
 }
 
 #[tauri::command(async)]

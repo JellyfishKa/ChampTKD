@@ -45,7 +45,7 @@ pub struct ResultsSnapshot {
 
 #[path = "secretary_protests.rs"]
 mod secretary_protests;
-pub use secretary_protests::SecretaryProtestRecord;
+pub use secretary_protests::{SecretaryProtestImpact, SecretaryProtestRecord};
 
 pub type AssignmentDivision = (Division, Option<Bracket>, Option<ScoredList>, (i64, String));
 

@@ -280,7 +280,7 @@ fn workbook(mut snapshot: ResultsSnapshot, final_results: bool) -> Result<Workbo
     Ok(book)
 }
 
-fn append_signatures(
+pub(crate) fn append_signatures(
     sheet: &mut Worksheet,
     first_row: u32,
     last_column: u16,

@@ -51,6 +51,8 @@
     "allow-secretary-protests",
     "allow-secretary-file-protest",
     "allow-secretary-decide-protest",
+    "allow-secretary-preview-protest",
+    "allow-secretary-export-protests",
     "allow-secretary-statistics",
     "allow-secretary-export-tournament",
     "allow-secretary-import-journals",

@@ -48,6 +48,8 @@ const COMMANDS: &[&str] = &[
     "secretary_protests",
     "secretary_file_protest",
     "secretary_decide_protest",
+    "secretary_preview_protest",
+    "secretary_export_protests",
     "secretary_statistics",
     "secretary_export_tournament",
     "secretary_import_journals",

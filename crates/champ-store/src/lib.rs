@@ -11,7 +11,7 @@ mod store;
 pub use migrations::SCHEMA_VERSION;
 pub use store::{
     AssignmentDivision, AssignmentMetadata, MatState, OutboxItem, ReportOfficials, ResultsDivision,
-    ResultsSnapshot, SecretaryProtestRecord, Store, StoreError,
+    ResultsSnapshot, SecretaryProtestImpact, SecretaryProtestRecord, Store, StoreError,
 };
 
 pub mod bout_journal;

@@ -1,6 +1,6 @@
 use super::*;
 use champ_core::{Bout, Side, WinMethod};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 pub struct SecretaryProtestRecord {
     pub protest: Protest,
@@ -8,6 +8,14 @@ pub struct SecretaryProtestRecord {
     pub ruled_at_ms: Option<i64>,
     pub reason: String,
     pub can_change_result: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SecretaryProtestImpact {
+    /// Existing results or partial results the ruling takes back, by bout number.
+    pub affected_bouts: Vec<u32>,
+    pub winner: Option<Side>,
 }
 
 type ChallengedBout = (Bout, (Option<DivisionEntryId>, Option<DivisionEntryId>));
@@ -50,6 +58,89 @@ fn active(c: &Connection, division: DivisionId) -> Result<bool, StoreError> {
         [division.0],
         |row| row.get(0),
     )?)
+}
+
+fn pending_protest(c: &Connection, id: ProtestId) -> Result<(Protest, String), StoreError> {
+    let protest = mapping::read_protest(c, id)?.ok_or(UNAVAILABLE)?;
+    if protest.ruling.is_some() {
+        return Err(CHANGED);
+    }
+    let audit = if present(c)? {
+        read_audit(c, id)?
+    } else {
+        None
+    };
+    Ok((protest, audit.ok_or(UNAVAILABLE)?.0))
+}
+
+struct PreparedResult {
+    bracket: Bracket,
+    target: BoutKey,
+    reverted: Vec<BoutKey>,
+    impact: SecretaryProtestImpact,
+}
+
+fn prepare_result_change(
+    c: &Connection,
+    protest: &mut Protest,
+    original: &str,
+    decision: ProtestDecision,
+    decided_by: String,
+    at: Timestamp,
+) -> Result<PreparedResult, StoreError> {
+    if !matches!(
+        decision,
+        ProtestDecision::RepeatBout | ProtestDecision::AwardWinToLoser
+    ) {
+        return Err(UNAVAILABLE);
+    }
+    if active(c, protest.division_id)? {
+        return Err(ACTIVE);
+    }
+    let target = protest.bout.ok_or(UNAVAILABLE)?;
+    let mut bracket = existing_bracket(c, protest.division_id)?;
+    let expected: ChallengedBout = serde_json::from_str(original)?;
+    let contested = current_bout(&bracket, target).map_err(|_| CHANGED)?;
+    if contested != expected {
+        return Err(CHANGED);
+    }
+    let previous_winner = contested.0.winner.ok_or(CHANGED)?;
+    let award = decision == ProtestDecision::AwardWinToLoser;
+    let bout_numbers: BTreeMap<_, _> = bracket
+        .bouts
+        .iter()
+        .map(|(&key, bout)| (key, bout.number))
+        .collect();
+    let effect = apply_protest_decision(protest, &mut bracket, decision, decided_by, false, at)?;
+    reapply_disqualifications(c, protest.division_id, &mut bracket)?;
+    // A journaled disqualification can invalidate the requested new winner.
+    let winner = bracket.bout(target)?.winner;
+    if (award && winner != Some(previous_winner.other())) || (!award && winner.is_some()) {
+        return Err(CHANGED);
+    }
+    let mut affected_bouts = effect
+        .reverted
+        .iter()
+        .map(|key| bout_numbers.get(key).copied().ok_or(CHANGED))
+        .collect::<Result<Vec<_>, _>>()?;
+    affected_bouts.sort_unstable();
+    Ok(PreparedResult {
+        bracket,
+        target,
+        reverted: effect.reverted,
+        impact: SecretaryProtestImpact {
+            affected_bouts,
+            winner,
+        },
+    })
+}
+
+struct RulingInput<'a> {
+    decision: ProtestDecision,
+    decided_by: String,
+    at: Timestamp,
+    at_ms: UnixMillis,
+    reason: &'a str,
 }
 
 impl Store {
@@ -130,6 +221,22 @@ impl Store {
         })
     }
 
+    /// Read the prospective ruling in one snapshot, without writing the protest or bracket.
+    pub fn preview_secretary_protest(
+        &self,
+        id: ProtestId,
+        decision: ProtestDecision,
+    ) -> Result<SecretaryProtestImpact, StoreError> {
+        self.read(|c| {
+            let (mut protest, original) = pending_protest(c, id)?;
+            let at = protest.filed_at;
+            Ok(
+                prepare_result_change(c, &mut protest, &original, decision, String::new(), at)?
+                    .impact,
+            )
+        })
+    }
+
     /// Apply a ruling with its explanation and synchronize the standing result history
     /// atomically. The caller serializes with the head LAN service and the operator.
     pub fn rule_secretary_protest(
@@ -141,64 +248,75 @@ impl Store {
         at_ms: UnixMillis,
         reason: &str,
     ) -> Result<(), StoreError> {
+        let input = RulingInput {
+            decision,
+            decided_by,
+            at,
+            at_ms,
+            reason,
+        };
+        self.rule_secretary_protest_inner(id, input, None)
+    }
+
+    /// Apply a reviewed result change only while the scope still matches the preview.
+    #[allow(clippy::too_many_arguments)]
+    pub fn rule_secretary_protest_reviewed(
+        &mut self,
+        id: ProtestId,
+        decision: ProtestDecision,
+        decided_by: String,
+        at: Timestamp,
+        at_ms: UnixMillis,
+        reason: &str,
+        expected: &SecretaryProtestImpact,
+    ) -> Result<(), StoreError> {
+        let input = RulingInput {
+            decision,
+            decided_by,
+            at,
+            at_ms,
+            reason,
+        };
+        self.rule_secretary_protest_inner(id, input, Some(expected))
+    }
+
+    fn rule_secretary_protest_inner(
+        &mut self,
+        id: ProtestId,
+        input: RulingInput<'_>,
+        expected: Option<&SecretaryProtestImpact>,
+    ) -> Result<(), StoreError> {
+        let RulingInput {
+            decision,
+            decided_by,
+            at,
+            at_ms,
+            reason,
+        } = input;
         self.write(|c| {
-            let mut protest = mapping::read_protest(c, id)?.ok_or(UNAVAILABLE)?;
-            if protest.ruling.is_some() {
-                return Err(CHANGED);
-            }
-            let audit = if present(c)? {
-                read_audit(c, id)?
-            } else {
-                None
-            };
-            let (original, _, _, _) = audit.ok_or(UNAVAILABLE)?;
+            let (mut protest, original) = pending_protest(c, id)?;
             if decision == ProtestDecision::Rejected {
                 // A rejection records a ruling without rewriting any bracket or outbox row.
-                record_protest_on_scored(&mut protest, decision, decided_by, false, at)?;
-            } else {
-                if !matches!(
-                    decision,
-                    ProtestDecision::RepeatBout | ProtestDecision::AwardWinToLoser
-                ) {
-                    return Err(UNAVAILABLE);
-                }
-                if active(c, protest.division_id)? {
-                    return Err(ACTIVE);
-                }
-                let key = protest.bout.ok_or(UNAVAILABLE)?;
-                let mut bracket = existing_bracket(c, protest.division_id)?;
-                let expected: ChallengedBout = serde_json::from_str(&original)?;
-                let contested = current_bout(&bracket, key).map_err(|_| CHANGED)?;
-                if contested != expected {
+                if expected.is_some() {
                     return Err(CHANGED);
                 }
-                let previous_winner = contested.0.winner.ok_or(CHANGED)?;
-                let award = decision == ProtestDecision::AwardWinToLoser;
-                let effect = apply_protest_decision(
-                    &mut protest,
-                    &mut bracket,
-                    decision,
-                    decided_by,
-                    false,
-                    at,
-                )?;
-                reapply_disqualifications(c, protest.division_id, &mut bracket)?;
-                // A journaled disqualification can invalidate the requested new winner.
-                let after = bracket.bout(key)?.winner;
-                if (award && after != Some(previous_winner.other())) || (!award && after.is_some())
-                {
+                record_protest_on_scored(&mut protest, decision, decided_by, false, at)?;
+            } else {
+                let change =
+                    prepare_result_change(c, &mut protest, &original, decision, decided_by, at)?;
+                if expected.is_some_and(|preview| preview != &change.impact) {
                     return Err(CHANGED);
                 }
                 replace_outbox_results(
                     c,
                     protest.division_id,
-                    key,
+                    change.target,
                     id,
-                    &effect.reverted,
+                    &change.reverted,
                     at_ms,
-                    after,
+                    change.impact.winner,
                 )?;
-                mapping::write_bracket(c, protest.division_id, Some(&bracket))?;
+                mapping::write_bracket(c, protest.division_id, Some(&change.bracket))?;
                 advance_bracket_revision(c, protest.division_id)?;
             }
             mapping::write_protest(c, &protest)?;

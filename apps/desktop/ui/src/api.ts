@@ -11,6 +11,7 @@ import type {
   OperatorView,
   ProtocolView,
   ReportOfficials,
+  Side,
 } from "./lib/view";
 
 export type { ReportOfficials } from "./lib/view";
@@ -237,6 +238,11 @@ export function exportSecretaryWorkbook(workbook: SecretaryWorkbook, confirmed =
 
 export type SecretaryProtestDecision = "rejected" | "repeatBout" | "awardWinToLoser";
 
+export interface SecretaryProtestImpact {
+  affectedBouts: number[];
+  winner: Side | null;
+}
+
 export interface SecretaryProtestCandidate {
   divisionId: number;
   bout: BoutKey;
@@ -255,6 +261,7 @@ export interface SecretaryProtest {
   coach: string;
   club: string;
   content: string;
+  athletes: string[];
   filedAt: number;
   canChangeResult: boolean;
   ruling: {
@@ -285,8 +292,19 @@ export function fileSecretaryProtest(input: {
 
 export function decideSecretaryProtest(input: {
   workspace: string; id: number; decision: SecretaryProtestDecision; decidedBy: string; reason: string; confirmed: boolean;
+  expectedImpact?: SecretaryProtestImpact;
 }): Promise<SecretaryProtestsView> {
   return invoke<SecretaryProtestsView>("secretary_decide_protest", { input });
+}
+
+export function previewSecretaryProtest(input: {
+  workspace: string; id: number; decision: Exclude<SecretaryProtestDecision, "rejected">;
+}): Promise<SecretaryProtestImpact> {
+  return invoke("secretary_preview_protest", { input });
+}
+
+export function exportSecretaryProtests(workspace: string): Promise<boolean> {
+  return invoke("secretary_export_protests", { workspace });
 }
 
 export interface SecretaryJournalReport {

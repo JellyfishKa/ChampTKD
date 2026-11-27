@@ -3572,6 +3572,87 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn rejecting_a_remote_bout_protest_keeps_the_result_and_receipt() {
+        use crate::secretary_protests;
+        use champ_core::ProtestDecision;
+        use champ_mat::Lang;
+
+        const NOW: i64 = 1_795_447_400_111;
+        let (_dir, head, _host, client, division, bout) = swap_fixture();
+        let actions = Mutex::new(());
+        finish_fixture_bout(&client, division, bout);
+        assert_eq!(client.synchronize(&actions, || Ok(())).unwrap(), 1);
+        let shared = has_paired_mats(&head);
+        assert!(shared);
+
+        let store = Store::open_read_only(&head).unwrap();
+        let before = store.load_division(division).unwrap().1.unwrap();
+        assert_eq!(before.bout(bout).unwrap().winner, Some(Side::Red));
+        let revision = store.bracket_revision(division).unwrap();
+        let results = store.load_outbox().unwrap();
+        assert_eq!(results.len(), 1);
+        let workspace = secretary_protests::workspace(&head).unwrap();
+        secretary_protests::file(
+            &head,
+            Lang::Ru,
+            serde_json::from_value(json!({
+                "workspace": workspace,
+                "divisionId": division,
+                "bout": bout,
+                "coach": "Coach",
+                "club": "Club",
+                "content": "Review the confirmed result"
+            }))
+            .unwrap(),
+            NOW,
+        )
+        .unwrap();
+        let id = store.load_secretary_protests().unwrap()[0].protest.id;
+        let decision = |kind: &str| {
+            serde_json::from_value(json!({
+                "workspace": workspace,
+                "id": id,
+                "decision": kind,
+                "decidedBy": "Chief referee",
+                "reason": "The original result stands",
+                "confirmed": true
+            }))
+            .unwrap()
+        };
+        assert_eq!(
+            secretary_protests::decide(&head, decision("repeatBout"), NOW + 1, shared),
+            Err("secretary.protestShared".into())
+        );
+        assert!(store.load_secretary_protests().unwrap()[0]
+            .protest
+            .ruling
+            .is_none());
+        assert_eq!(store.load_outbox().unwrap(), results);
+        assert_eq!(store.bracket_revision(division).unwrap(), revision);
+        assert_eq!(store.load_division(division).unwrap().1, Some(before.clone()));
+
+        secretary_protests::decide(&head, decision("rejected"), NOW + 2, shared).unwrap();
+        assert_eq!(
+            secretary_protests::decide(&head, decision("rejected"), NOW + 3, shared),
+            Err("secretary.protestChanged".into())
+        );
+        let mat = Client::restored(client.path.clone()).unwrap();
+        assert!(mat.sent.lock().unwrap().contains(&results[0].id));
+        assert_eq!(mat.synchronize(&actions, || Ok(())).unwrap(), 0);
+        assert_eq!(mat.synchronize(&actions, || Ok(())).unwrap(), 0);
+        assert_eq!(store.load_outbox().unwrap(), results);
+        assert_eq!(store.bracket_revision(division).unwrap(), revision);
+        assert_eq!(store.load_division(division).unwrap().1, Some(before.clone()));
+        let local = Store::open_read_only(&mat.path).unwrap();
+        assert_eq!(local.load_division(division).unwrap().1, Some(before));
+        let rulings = store.load_secretary_protests().unwrap();
+        assert_eq!(rulings.len(), 1);
+        let ruling = rulings[0].protest.ruling.as_ref().unwrap();
+        assert_eq!(ruling.decision, ProtestDecision::Rejected);
+        assert_eq!(rulings[0].ruled_at_ms, Some(NOW + 2));
+    }
+
+    #[test]
     fn changed_colors_refresh_when_the_mat_is_idle_then_result_reaches_new_pair() {
         let (_dir, head, _host, client, id, bout) = swap_fixture();
         let mut local = Store::open(&client.path).unwrap();

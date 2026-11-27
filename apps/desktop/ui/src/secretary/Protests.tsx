@@ -1,8 +1,9 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { useTranslation } from "react-i18next";
 import {
-  decideSecretaryProtest, fileSecretaryProtest, loadSecretaryProtests,
-  type SecretaryProtest, type SecretaryProtestCandidate, type SecretaryProtestDecision, type SecretaryProtestsView,
+  decideSecretaryProtest, exportSecretaryProtests, fileSecretaryProtest, loadSecretaryProtests, previewSecretaryProtest,
+  type SecretaryProtest, type SecretaryProtestCandidate, type SecretaryProtestDecision, type SecretaryProtestImpact,
+  type SecretaryProtestsView,
 } from "../api";
 import { Dialog } from "../operator/Dialog";
 
@@ -10,6 +11,8 @@ const protestErrors = new Set([
   "secretary.protestUnavailable", "secretary.protestInvalid", "secretary.protestDuplicate",
   "secretary.protestShared", "secretary.protestActive", "secretary.protestChanged",
   "secretary.protestConfirm", "secretary.protestFailed",
+  "secretary.protestExportFailed", "secretary.protestExportExists", "secretary.errors.reportOfficialsRequired",
+  "secretary.errors.workbookExtension",
 ]);
 
 function candidateKey(candidate: SecretaryProtestCandidate): string {
@@ -33,6 +36,7 @@ export function Protests({ onBracketChanged }: { onBracketChanged?: () => void }
   const [decidedBy, setDecidedBy] = useState("");
   const [reason, setReason] = useState("");
   const [confirm, setConfirm] = useState(false);
+  const [impact, setImpact] = useState<SecretaryProtestImpact | null>(null);
   const [reload, setReload] = useState(0);
   const time = (value: number) => new Intl.DateTimeFormat(i18n.language, {
     dateStyle: "short", timeStyle: "short",
@@ -59,6 +63,19 @@ export function Protests({ onBracketChanged }: { onBracketChanged?: () => void }
   const candidates = (view?.candidates ?? []).filter((candidate) =>
     candidateLabel(candidate).toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()));
   const selected = candidates.find((candidate) => candidateKey(candidate) === candidateId);
+  const newWinner = impact?.winner ? ruling?.athletes[impact.winner === "Red" ? 0 : 1] : undefined;
+
+  async function exportLog() {
+    if (busy || !view) return;
+    setBusy(true);
+    setError(null);
+    setNotice(null);
+    try {
+      if (await exportSecretaryProtests(view.workspace)) setNotice("secretary.protests.exported");
+    } catch (failure) {
+      setError(protestError(failure));
+    } finally { setBusy(false); }
+  }
 
   async function register(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -84,20 +101,38 @@ export function Protests({ onBracketChanged }: { onBracketChanged?: () => void }
   function startRuling(protest: SecretaryProtest) {
     setRuling(protest);
     setConfirm(false);
+    setImpact(null);
     setDecision("rejected");
     setDecidedBy("");
     setReason("");
     setError(null);
   }
 
+  async function reviewRuling() {
+    if (busy || !view || !ruling) return;
+    setError(null);
+    if (decision === "rejected") {
+      setConfirm(true);
+      return;
+    }
+    setBusy(true);
+    try {
+      setImpact(await previewSecretaryProtest({ workspace: view.workspace, id: ruling.id, decision }));
+      setConfirm(true);
+    } catch (failure) {
+      setError(protestError(failure));
+    } finally { setBusy(false); }
+  }
+
   async function applyRuling() {
-    if (busy || !ruling || !view) return;
+    if (busy || !ruling || !view || !confirm || (decision !== "rejected" && !impact)) return;
     setBusy(true);
     setError(null);
     setNotice(null);
     try {
       setView(await decideSecretaryProtest({
         workspace: view.workspace, id: ruling.id, decision, decidedBy, reason, confirmed: true,
+        ...(impact ? { expectedImpact: impact } : {}),
       }));
       setRuling(null);
       setNotice("secretary.protests.decided");
@@ -106,6 +141,7 @@ export function Protests({ onBracketChanged }: { onBracketChanged?: () => void }
       setError(protestError(failure));
     } finally {
       setConfirm(false);
+      setImpact(null);
       setBusy(false);
     }
   }
@@ -114,6 +150,8 @@ export function Protests({ onBracketChanged }: { onBracketChanged?: () => void }
     <section className="secretary-panel" aria-labelledby="secretary-protest-heading" aria-busy={loading || busy}>
       <div className="secretary-panel-header">
         <h2 id="secretary-protest-heading">{t("secretary.protests.title")}</h2>
+        {view && <button type="button" className="secretary-button" disabled={busy || loading}
+          onClick={() => void exportLog()}>{t("secretary.protests.export")}</button>}
         <button type="button" className="secretary-button" disabled={busy || loading} onClick={() => {
           setError(null); setLoading(true); setReload((value) => value + 1);
         }}>{t("secretary.protests.refresh")}</button>
@@ -150,6 +188,7 @@ export function Protests({ onBracketChanged }: { onBracketChanged?: () => void }
               <span className="secretary-protest-state">{t(`secretary.protests.decision.${protest.ruling?.decision ?? "pending"}`)}</span>
             </div>
             <p>{protest.coach} · {protest.club} · <time>{time(protest.filedAt)}</time></p>
+            {protest.athletes.length > 0 && <p>{protest.athletes.join(" / ")}</p>}
             <p className="secretary-protest-text">{protest.content}</p>
             {protest.ruling
               ? <p>{protest.ruling.decidedBy} · <time>{time(protest.ruling.decidedAt)}</time>{protest.ruling.reason && <> · {protest.ruling.reason}</>}
@@ -162,15 +201,20 @@ export function Protests({ onBracketChanged }: { onBracketChanged?: () => void }
         { label: t("secretary.protests.cancel"), disabled: busy, onClick: () => setRuling(null) },
         { label: t(confirm ? "secretary.protests.apply" : "secretary.protests.next"), tone: confirm && decision !== "rejected" ? "danger" : "main",
           disabled: busy || !decidedBy.trim() || !reason.trim(),
-          onClick: () => { if (confirm) void applyRuling(); else setConfirm(true); } },
+          onClick: () => { if (confirm) void applyRuling(); else void reviewRuling(); } },
       ]}>
         <div className="secretary-form secretary-protest-ruling">
           <strong>{ruling.category} · {t("secretary.protests.boutNumber", { number: ruling.boutNumber ?? "—" })}</strong>
           {error && <p role="alert" className="secretary-error">{t(error)}</p>}
           {confirm ? <>
             <p>{t(`secretary.protests.decision.${decision}`)} · {decidedBy}</p>
-            <p>{t(decision === "rejected" ? "secretary.protests.keepResult" : "secretary.protests.resultWillChange")}</p>
-            <button type="button" className="secretary-button" disabled={busy} onClick={() => setConfirm(false)}>{t("secretary.protests.editRuling")}</button>
+            {decision === "rejected" ? <p>{t("secretary.protests.keepResult")}</p> : impact && <>
+              <p>{t("secretary.protests.affectedBouts", { numbers: impact.affectedBouts.join(", ") })}</p>
+              {newWinner && <p>{t("secretary.protests.newWinner", { name: newWinner })}</p>}
+            </>}
+            <button type="button" className="secretary-button" disabled={busy} onClick={() => {
+              setConfirm(false); setImpact(null);
+            }}>{t("secretary.protests.editRuling")}</button>
           </> : <>
             {!ruling.canChangeResult && <p>{t("secretary.protests.rulingLimited")}</p>}
             <label>{t("secretary.protests.ruling")}<select disabled={busy} value={decision} onChange={(event) => setDecision(event.target.value as SecretaryProtestDecision)}>

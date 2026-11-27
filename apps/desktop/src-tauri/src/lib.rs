@@ -14,6 +14,7 @@ pub mod secretary_bracket_png;
 pub mod secretary_excel;
 pub mod secretary_groups;
 mod secretary_journals;
+mod secretary_protest_export;
 pub mod secretary_protocol;
 pub mod secretary_reports;
 pub mod secretary_protests;
