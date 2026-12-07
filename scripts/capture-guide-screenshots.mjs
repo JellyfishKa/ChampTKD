@@ -1,0 +1,759 @@
+#!/usr/bin/env node
+/**
+ * Reproducible screenshot server & capture utility for ChampTKD user guides (`docs/guide/images/`).
+ *
+ * Serves the real built production bundle (`apps/desktop/ui/dist`) with synthetic Russian tournament
+ * data (zero PII) injected via `/__mock_tauri.js` (for desktop screens) and `/api/*` (for `judge.html`).
+ *
+ * Usage:
+ *   node scripts/capture-guide-screenshots.mjs --serve [--port 4173]
+ *   node scripts/capture-guide-screenshots.mjs               # auto-captures all PNGs via Chrome/Edge headless
+ */
+
+import http from "node:http";
+import fs from "node:fs";
+import path from "node:path";
+import { execFileSync } from "node:child_process";
+
+const REPO_ROOT = path.resolve(import.meta.dirname, "..");
+const DIST_DIR = path.join(REPO_ROOT, "apps", "desktop", "ui", "dist");
+const OUT_DIR = path.join(REPO_ROOT, "docs", "guide", "images");
+
+const MIME = {
+  ".html": "text/html; charset=utf-8",
+  ".js": "application/javascript; charset=utf-8",
+  ".css": "text/css; charset=utf-8",
+  ".svg": "image/svg+xml",
+  ".png": "image/png",
+  ".json": "application/json; charset=utf-8",
+  ".ico": "image/x-icon",
+  ".woff2": "font/woff2",
+};
+
+/** Generate a crisp authentic-looking QR SVG for demo URL `http://192.168.1.42:47832/?pin=4829`. */
+function makeDemoQrSvg() {
+  const n = 29;
+  const grid = Array.from({ length: n }, () => Array(n).fill(false));
+  const finder = (r0, c0) => {
+    for (let r = 0; r < 7; r++) {
+      for (let c = 0; c < 7; c++) {
+        const edge = r === 0 || r === 6 || c === 0 || c === 6;
+        const inner = r >= 2 && r <= 4 && c >= 2 && c <= 4;
+        grid[r0 + r][c0 + c] = edge || inner;
+      }
+    }
+  };
+  finder(0, 0);
+  finder(0, n - 7);
+  finder(n - 7, 0);
+  for (let i = 8; i < n - 8; i++) {
+    grid[6][i] = i % 2 === 0;
+    grid[i][6] = i % 2 === 0;
+  }
+  // Alignment pattern at (20, 20)
+  for (let r = -2; r <= 2; r++) {
+    for (let c = -2; c <= 2; c++) {
+      grid[22 + r][22 + c] = Math.abs(r) === 2 || Math.abs(c) === 2 || (r === 0 && c === 0);
+    }
+  }
+  let seed = 4829173;
+  const next = () => {
+    seed = (seed * 1664525 + 1013904223) >>> 0;
+    return seed;
+  };
+  const inReserved = (r, c) =>
+    (r < 8 && c < 8) ||
+    (r < 8 && c >= n - 8) ||
+    (r >= n - 8 && c < 8) ||
+    r === 6 ||
+    c === 6 ||
+    (r >= 20 && r <= 24 && c >= 20 && c <= 24);
+  for (let r = 0; r < n; r++) {
+    for (let c = 0; c < n; c++) {
+      if (!inReserved(r, c)) grid[r][c] = (next() & 1) === 1;
+    }
+  }
+  const quiet = 3;
+  const size = n + quiet * 2;
+  let d = "";
+  for (let r = 0; r < n; r++) {
+    for (let c = 0; c < n; c++) {
+      if (grid[r][c]) d += `M${c + quiet} ${r + quiet}h1v1h-1z`;
+    }
+  }
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${size} ${size}" shape-rendering="crispEdges"><rect width="100%" height="100%" fill="#ffffff"/><path d="${d}" fill="#0f172a"/></svg>`;
+}
+
+const DEMO_QR_SVG = makeDemoQrSvg();
+
+const SPARRING_BOARD = {
+  screen: "sparring",
+  header: {
+    mat: 1,
+    category: "Юниоры 14–15 лет, до 60 кг",
+    position: { stage: { kind: "semifinal" }, index: 1, count: 2 },
+  },
+  time: "01:18",
+  round: { kind: "Regular", index: 2, count: 2 },
+  paused: false,
+  inBreak: false,
+  red: {
+    name: "Соколов Д. А.",
+    club: "СК «Олимп»",
+    cells: [14, 15, 13, 16, null],
+    remarks: 1,
+    warnings: 0,
+    total: null,
+  },
+  blue: {
+    name: "Морозов И. В.",
+    club: "СК «Титан»",
+    cells: [11, 12, 13, 12, null],
+    remarks: 2,
+    warnings: 1,
+    total: null,
+  },
+  votes: { red: 3, blue: 0, draw: 1 },
+  winner: null,
+};
+
+const TUL_BOARD = {
+  screen: "tul",
+  header: {
+    mat: 1,
+    category: "Юниорки 14–15 лет, туль II дан",
+    position: { stage: { kind: "final" }, index: 1, count: 1 },
+  },
+  team: false,
+  tulName: "Чун-Му",
+  stage: { stage: "firstTul", attempt: 1, tieBreak: false, tuls: 2 },
+  red: {
+    name: "Ковалёва А. С.",
+    club: "СК «Витязь»",
+    cells: [94, 93, 95, 92, 94],
+    remarks: 0,
+    warnings: 0,
+    total: 468,
+  },
+  blue: {
+    name: "Орлова Е. П.",
+    club: "СК «Авангард»",
+    cells: [91, 92, 90, 93, 91],
+    remarks: 0,
+    warnings: 0,
+    total: 457,
+  },
+  votes: { red: 4, blue: 1, draw: 0 },
+  winner: null,
+};
+
+const CALL_SHEET = [
+  {
+    category: "Юниоры 14–15 лет, до 60 кг",
+    boutNumber: 12,
+    stage: "1/2",
+    redName: "Соколов Д. А.",
+    redClub: "СК «Олимп»",
+    blueName: "Морозов И. В.",
+    blueClub: "СК «Титан»",
+    onBoard: true,
+  },
+  {
+    category: "Юниоры 14–15 лет, до 60 кг",
+    boutNumber: 13,
+    stage: "1/2",
+    redName: "Волков А. Н.",
+    redClub: "СК «Витязь»",
+    blueName: "Лебедев К. П.",
+    blueClub: "СК «Авангард»",
+    onBoard: false,
+  },
+  {
+    category: "Юниорки 14–15 лет, туль II дан",
+    boutNumber: 14,
+    stage: "Final",
+    redName: "Ковалёва А. С.",
+    redClub: "СК «Витязь»",
+    blueName: "Орлова Е. П.",
+    blueClub: "СК «Авангард»",
+    onBoard: false,
+  },
+  {
+    category: "Мужчины 18+, до 71 кг",
+    boutNumber: 15,
+    stage: "1/4",
+    redName: "Кузнецов М. О.",
+    redClub: "СК «Север»",
+    blueName: "Павлов С. Е.",
+    blueClub: "СК «Олимп»",
+    onBoard: false,
+  },
+];
+
+const OPERATOR_VIEW = {
+  device: { kind: "Emulator", link: null },
+  banner: null,
+  resultsBehind: 0,
+  hints: [],
+  divisions: [
+    {
+      id: 1,
+      label: "Юниоры 14–15 лет, до 60 кг",
+      state: "Running",
+      played: 2,
+      bouts: 5,
+      scored: false,
+      selected: true,
+      onBoard: true,
+    },
+    {
+      id: 2,
+      label: "Юниорки 14–15 лет, туль II дан",
+      state: "Drawn",
+      played: 0,
+      bouts: 3,
+      scored: false,
+      selected: false,
+      onBoard: false,
+    },
+    {
+      id: 3,
+      label: "Мужчины 18+, до 71 кг",
+      state: "Drawn",
+      played: 0,
+      bouts: 7,
+      scored: false,
+      selected: false,
+      onBoard: false,
+    },
+  ],
+  selectedDivision: {
+    id: 1,
+    label: "Юниоры 14–15 лет, до 60 кг",
+    bracket: {
+      rounds: [
+        [
+          {
+            key: { round: 0, slot: 0 },
+            number: 10,
+            position: { stage: { kind: "quarterfinal" }, index: 1, count: 2 },
+            red: { number: 1, name: "Соколов Д. А.", club: "СК «Олимп»", team: false },
+            blue: { number: 2, name: "Фёдоров Р. И.", club: "СК «Север»", team: false },
+            winner: "Red",
+            state: "played",
+          },
+          {
+            key: { round: 0, slot: 1 },
+            number: 11,
+            position: { stage: { kind: "quarterfinal" }, index: 2, count: 2 },
+            red: { number: 3, name: "Громов Е. В.", club: "СК «Барс»", team: false },
+            blue: { number: 4, name: "Морозов И. В.", club: "СК «Титан»", team: false },
+            winner: "Blue",
+            state: "played",
+          },
+        ],
+        [
+          {
+            key: { round: 1, slot: 0 },
+            number: 12,
+            position: { stage: { kind: "semifinal" }, index: 1, count: 2 },
+            red: { number: 1, name: "Соколов Д. А.", club: "СК «Олимп»", team: false },
+            blue: { number: 4, name: "Морозов И. В.", club: "СК «Титан»", team: false },
+            winner: null,
+            state: "onBoard",
+          },
+          {
+            key: { round: 1, slot: 1 },
+            number: 13,
+            position: { stage: { kind: "semifinal" }, index: 2, count: 2 },
+            red: { number: 5, name: "Волков А. Н.", club: "СК «Витязь»", team: false },
+            blue: { number: 6, name: "Лебедев К. П.", club: "СК «Авангард»", team: false },
+            winner: null,
+            state: "ready",
+          },
+        ],
+        [
+          {
+            key: { round: 2, slot: 0 },
+            number: 14,
+            position: { stage: { kind: "final" }, index: 1, count: 1 },
+            red: null,
+            blue: null,
+            winner: null,
+            state: "waiting",
+          },
+        ],
+      ],
+      thirdPlace: null,
+      places: [],
+    },
+    scored: null,
+  },
+  bout: {
+    division: 1,
+    key: { round: 1, slot: 0 },
+    number: 12,
+    onBoard: true,
+    phase: "running",
+    board: SPARRING_BOARD,
+  },
+  prompts: [],
+  ruleTimers: { active: null, medicalLeft: { red: 120, blue: 120 } },
+  primaryAction: { action: "none" },
+  canUndo: false,
+  hybridJudges: ["default", "phone", "default", "default", "phone"],
+};
+
+const PHONE_SERVER_STATUS = {
+  running: true,
+  port: 47832,
+  url: "http://192.168.1.42:47832",
+  addresses: ["192.168.1.42"],
+  qrSvg: DEMO_QR_SVG,
+  pin: "4829",
+  locked: false,
+  allowTimekeeper: true,
+  autoHybrid: true,
+  seats: [
+    {
+      role: { kind: "judge", judge: 2 },
+      label: "iPhone 14 (Судья 2)",
+      online: true,
+      lastSeenMs: 320,
+      rttMs: 14,
+      batteryPct: 86,
+      lastPressMs: 1200,
+    },
+    {
+      role: { kind: "judge", judge: 5 },
+      label: "Samsung A54 (5-й на туль)",
+      online: true,
+      lastSeenMs: 410,
+      rttMs: 19,
+      batteryPct: 74,
+      lastPressMs: 4800,
+    },
+    {
+      role: { kind: "timekeeper" },
+      label: "iPad mini (Секундометрист)",
+      online: true,
+      lastSeenMs: 280,
+      rttMs: 11,
+      batteryPct: 92,
+      lastPressMs: 900,
+    },
+  ],
+  callSheetViewers: 2,
+};
+
+const EQUIPMENT_STATUS = {
+  link: { Connected: { port: "COM4" } },
+  driverMissing: false,
+  sound: true,
+  monitors: [
+    { name: "DISPLAY1", size: "1920×1080", primary: true },
+    { name: "DISPLAY2 (HDMI ТВ)", size: "1920×1080", primary: false },
+  ],
+  boardOn: "DISPLAY2 (HDMI ТВ)",
+  boardMonitor: "DISPLAY2 (HDMI ТВ)",
+  previewOn: false,
+  portOverride: null,
+  ports: ["COM4"],
+  activeJudges: [1, 3, 4],
+  testPicture: false,
+  simulationAllowed: true,
+  winnerDisplay: { seconds: 10, showScore: true },
+  device: "Hardware",
+  animations: true,
+};
+
+const SECRETARY_WORKSPACE = {
+  path: "C:\\Турниры\\Кубок-Содружества-2026.champ",
+  input: {
+    name: "Кубок Содружества 2026",
+    date: { year: 2026, month: 11, day: 14 },
+    signups:
+      "Соколов Дмитрий Андреевич;2011;М;58.4;СК «Олимп»;Москва;Иванов А.П.;1 дан\n" +
+      "Морозов Илья Викторович;2011;М;59.1;СК «Титан»;Московская обл.;Петров С.В.;1 дан\n" +
+      "Волков Алексей Николаевич;2012;М;57.8;СК «Витязь»;Тульская обл.;Смирнов К.А.;1 гып\n" +
+      "Лебедев Кирилл Павлович;2011;М;59.5;СК «Авангард»;Калужская обл.;Кузнецов В.И.;1 дан\n" +
+      "Ковалёва Анна Сергеевна;2011;Ж;51.2;СК «Витязь»;Тульская обл.;Смирнов К.А.;2 дан\n" +
+      "Орлова Елена Петровна;2012;Ж;50.4;СК «Авангард»;Калужская обл.;Кузнецов В.И.;2 дан",
+    discipline: "both",
+    drawMode: "Spread",
+    separation: "Hierarchy",
+    ageRule: "ByYear",
+    tiedThird: "ShareTwoBronzes",
+    matByDivision: { "1": 1, "2": 1, "3": 2 },
+    categoryCodes: { "1": "С-14-60", "2": "Т-14-2Д", "3": "С-18-71" },
+  },
+  preview: {
+    athleteCount: 48,
+    clubCount: 8,
+    divisionCount: 6,
+    boutCount: 42,
+    athletes: [
+      { id: 1, name: "Соколов Дмитрий Андреевич", club: "СК «Олимп»", region: "Москва", coach: "Иванов А.П.", weightGrams: 58400, admitted: true, qualification: "1 дан" },
+      { id: 2, name: "Морозов Илья Викторович", club: "СК «Титан»", region: "Московская обл.", coach: "Петров С.В.", weightGrams: 59100, admitted: true, qualification: "1 дан" },
+      { id: 3, name: "Волков Алексей Николаевич", club: "СК «Витязь»", region: "Тульская обл.", coach: "Смирнов К.А.", weightGrams: 57800, admitted: true, qualification: "1 гып" },
+      { id: 4, name: "Лебедев Кирилл Павлович", club: "СК «Авангард»", region: "Калужская обл.", coach: "Кузнецов В.И.", weightGrams: 59500, admitted: true, qualification: "1 дан" },
+      { id: 5, name: "Ковалёва Анна Сергеевна", club: "СК «Витязь»", region: "Тульская обл.", coach: "Смирнов К.А.", weightGrams: 51200, admitted: true, qualification: "2 дан" },
+      { id: 6, name: "Орлова Елена Петровна", club: "СК «Авангард»", region: "Калужская обл.", coach: "Кузнецов В.И.", weightGrams: 50400, admitted: true, qualification: "2 дан" },
+    ],
+    divisions: [
+      { id: "1", name: "Юниоры 14–15 лет, до 60 кг", code: "С-14-60", athleteCount: 8, boutCount: 7, mat: 1, discipline: "sparring", hasBracket: true },
+      { id: "2", name: "Юниорки 14–15 лет, туль II дан", code: "Т-14-2Д", athleteCount: 6, boutCount: 5, mat: 1, discipline: "tul", hasBracket: true },
+      { id: "3", name: "Мужчины 18+, до 71 кг", code: "С-18-71", athleteCount: 10, boutCount: 9, mat: 2, discipline: "sparring", hasBracket: true },
+      { id: "4", name: "Юноши 11–13 лет, до 45 кг", code: "С-11-45", athleteCount: 12, boutCount: 11, mat: 2, discipline: "sparring", hasBracket: true },
+      { id: "5", name: "Женщины 18+, до 62 кг", code: "С-18-62", athleteCount: 6, boutCount: 5, mat: 3, discipline: "sparring", hasBracket: true },
+      { id: "6", name: "Юниоры 14–15 лет, туль I дан", code: "Т-14-1Д", athleteCount: 6, boutCount: 5, mat: 3, discipline: "tul", hasBracket: true },
+    ],
+  },
+  lanHost: { address: "192.168.1.42:47831", code: "7391" },
+  reportOfficials: { chiefReferee: "Соколов В. Н.", chiefSecretary: "Белова Е. А." },
+};
+
+function buildMockTauriScript(scene) {
+  const isBoardTul = scene === "board-tul";
+  const isStart = scene === "start-light" || scene === "start-dark";
+  const isPhonesModal = scene === "operator-phones";
+  const opView = isPhonesModal
+    ? { ...OPERATOR_VIEW, device: { kind: "Hardware", link: { Connected: { port: "COM4" } } } }
+    : OPERATOR_VIEW;
+  const boardView = isBoardTul ? TUL_BOARD : SPARRING_BOARD;
+
+  return `
+(function () {
+  const SCENE = ${JSON.stringify(scene)};
+  const THEME = SCENE === "start-dark" ? "dark" : "light";
+  try { localStorage.setItem("champtkd.theme", THEME); } catch {}
+  document.documentElement.dataset.theme = THEME;
+
+  const callbacks = new Map();
+  let nextCbId = 1;
+  const listeners = new Map();
+
+  function emit(eventName, payload) {
+    const set = listeners.get(eventName);
+    if (!set) return;
+    for (const cbId of set) {
+      const fn = callbacks.get(cbId);
+      if (fn) fn({ event: eventName, payload });
+    }
+  }
+
+  const STATUS = {
+    open: ${JSON.stringify(!isStart)},
+    notice: null,
+    trainingExists: true,
+  };
+  const SETTINGS = {
+    schema: 2,
+    language: "ru",
+    board_monitor: "DISPLAY2 (HDMI ТВ)",
+    animations: true,
+    device: ${JSON.stringify(isPhonesModal ? "Hardware" : "Emulator")},
+    last_tournament: "C:\\\\Турниры\\\\Кубок-Содружества-2026.champ",
+  };
+  const OP_VIEW = ${JSON.stringify(opView)};
+  const BOARD_VIEW = ${JSON.stringify(boardView)};
+  const PHONE_STATUS = ${JSON.stringify(PHONE_SERVER_STATUS)};
+  const EQUIP_STATUS = ${JSON.stringify(EQUIPMENT_STATUS)};
+  const SEC_DOC = ${JSON.stringify(SECRETARY_WORKSPACE)};
+
+  window.__TAURI_EVENT_PLUGIN_INTERNALS__ = {
+    unregisterListener(event, eventId) {
+      const set = listeners.get(event);
+      if (set) set.delete(eventId);
+    },
+  };
+
+  window.__TAURI_INTERNALS__ = {
+    metadata: {
+      currentWindow: { label: SCENE.startsWith("board") ? "board" : "main" },
+      currentWebview: { label: SCENE.startsWith("board") ? "board" : "main" },
+    },
+    transformCallback(cb) {
+      const id = nextCbId++;
+      callbacks.set(id, cb);
+      return id;
+    },
+    unregisterCallback(id) {
+      callbacks.delete(id);
+    },
+    async invoke(cmd, args) {
+      if (cmd === "plugin:event|listen") {
+        const ev = args.event;
+        if (!listeners.has(ev)) listeners.set(ev, new Set());
+        listeners.get(ev).add(args.handler);
+        return args.handler;
+      }
+      if (cmd === "plugin:event|unlisten") {
+        const set = listeners.get(args.event);
+        if (set) set.delete(args.eventId);
+        return null;
+      }
+      switch (cmd) {
+        case "app_version": return "1.0.0";
+        case "get_settings": return SETTINGS;
+        case "get_board_settings": return { language: "ru", animations: true };
+        case "tournament_open": return STATUS;
+        case "secretary_has_prepared": return true;
+        case "lan_rebind_available": return false;
+        case "get_operator_view": return OP_VIEW;
+        case "get_board_view": return BOARD_VIEW;
+        case "phone_server_status": return PHONE_STATUS;
+        case "start_phone_server": return PHONE_STATUS;
+        case "equipment_status": return EQUIP_STATUS;
+        case "secretary_load": return SEC_DOC;
+        case "secretary_live_mat_context": return { sameWorkspace: true, mat: 1 };
+        case "host_category_overview": return null;
+        case "log_ui_error": return null;
+        default: return null;
+      }
+    },
+  };
+
+  if (SCENE === "operator-phones") {
+    window.addEventListener("load", () => {
+      setTimeout(() => {
+        const btns = Array.from(document.querySelectorAll("button"));
+        const target = btns.find((b) => /Телефоны|Phones/i.test(b.textContent || ""));
+        if (target) target.click();
+      }, 350);
+    });
+  }
+})();
+`;
+}
+
+function buildPhoneState(scene) {
+  if (scene === "phone-tul") {
+    return {
+      role: { kind: "judge", judge: 5 },
+      allowTimekeeper: true,
+      state: {
+        mat: 1,
+        tournament: "Кубок Содружества 2026",
+        deviceKind: "Hardware",
+        hybridJudges: ["default", "default", "default", "default", "phone"],
+        board: TUL_BOARD,
+        boutOnBoard: true,
+        callSheet: CALL_SHEET,
+      },
+    };
+  }
+  if (scene === "phone-callsheet") {
+    return {
+      role: { kind: "callSheet" },
+      allowTimekeeper: true,
+      state: {
+        mat: 1,
+        tournament: "Кубок Содружества 2026",
+        deviceKind: "Hardware",
+        hybridJudges: ["default", "phone", "default", "default", "phone"],
+        board: SPARRING_BOARD,
+        boutOnBoard: true,
+        callSheet: CALL_SHEET,
+      },
+    };
+  }
+  return {
+    role: { kind: "judge", judge: 2 },
+    allowTimekeeper: true,
+    state: {
+      mat: 1,
+      tournament: "Кубок Содружества 2026",
+      deviceKind: "Hardware",
+      hybridJudges: ["default", "phone", "default", "default", "phone"],
+      board: SPARRING_BOARD,
+      boutOnBoard: true,
+      callSheet: CALL_SHEET,
+    },
+  };
+}
+
+let activePhoneScene = "phone-sparring";
+
+function createServer() {
+  return http.createServer((req, res) => {
+    const url = new URL(req.url || "/", "http://127.0.0.1");
+    const pathname = url.pathname;
+    const scene = url.searchParams.get("scene") || "start-light";
+
+    if (pathname === "/__mock_tauri.js") {
+      res.writeHead(200, { "Content-Type": "application/javascript; charset=utf-8" });
+      res.end(buildMockTauriScript(scene));
+      return;
+    }
+
+    if (pathname === "/api/info") {
+      res.writeHead(200, { "Content-Type": "application/json; charset=utf-8" });
+      res.end(
+        JSON.stringify({
+          mat: 1,
+          tournament: "Кубок Содружества 2026",
+          locked: false,
+          allowTimekeeper: true,
+          deviceKind: "Hardware",
+          occupiedJudges: [2, 5],
+          timekeeperOccupied: true,
+          hybridJudges: ["default", "phone", "default", "default", "phone"],
+        }),
+      );
+      return;
+    }
+
+    if (pathname === "/api/state") {
+      res.writeHead(200, { "Content-Type": "application/json; charset=utf-8" });
+      res.end(JSON.stringify(buildPhoneState(activePhoneScene)));
+      return;
+    }
+
+    if (pathname === "/api/events") {
+      res.writeHead(200, {
+        "Content-Type": "text/event-stream",
+        "Cache-Control": "no-cache",
+        Connection: "keep-alive",
+      });
+      res.write(`event: state\ndata: ${JSON.stringify(buildPhoneState(activePhoneScene))}\n\n`);
+      const timer = setInterval(() => res.write(": keepalive\n\n"), 10000);
+      req.on("close", () => clearInterval(timer));
+      return;
+    }
+
+    if (pathname === "/api/join" || pathname === "/api/press" || pathname === "/api/heartbeat" || pathname === "/api/leave") {
+      const st = buildPhoneState(activePhoneScene);
+      res.writeHead(200, { "Content-Type": "application/json; charset=utf-8" });
+      res.end(JSON.stringify({ ok: true, token: "demo-token", role: st.role, state: st.state }));
+      return;
+    }
+
+    // HTML entry points with injected preload
+    if (pathname === "/" || pathname === "/index.html") {
+      let html = fs.readFileSync(path.join(DIST_DIR, "index.html"), "utf8");
+      html = html.replace("<head>", `<head><script src="/__mock_tauri.js?scene=${encodeURIComponent(scene)}"></script>`);
+      res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+      res.end(html);
+      return;
+    }
+
+    if (pathname === "/judge.html" || pathname === "/judge") {
+      if (url.searchParams.get("scene")) {
+        activePhoneScene = url.searchParams.get("scene");
+      }
+      const st = buildPhoneState(activePhoneScene);
+      const preload = activePhoneScene === "phone-join"
+        ? `<script>try { sessionStorage.clear(); localStorage.setItem("champtkd.phone.lang", "ru"); } catch {}</script>`
+        : `<script>
+        try {
+          sessionStorage.setItem("champtkd.phone.token", "demo-token");
+          sessionStorage.setItem("champtkd.phone.role", ${JSON.stringify(JSON.stringify(st.role))});
+          sessionStorage.setItem("champtkd.phone.pin", "4829");
+          localStorage.setItem("champtkd.phone.lang", "ru");
+        } catch {}
+      </script>`;
+      let html = fs.readFileSync(path.join(DIST_DIR, "judge.html"), "utf8");
+      html = html.replace("<head>", `<head>${preload}`);
+      res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+      res.end(html);
+      return;
+    }
+
+    // Static asset from dist
+    const safeRel = path.normalize(pathname).replace(/^(\.\.(\/|\\|$))+/, "");
+    const filePath = path.join(DIST_DIR, safeRel);
+    if (filePath.startsWith(DIST_DIR) && fs.existsSync(filePath) && fs.statSync(filePath).isFile()) {
+      const ext = path.extname(filePath).toLowerCase();
+      res.writeHead(200, { "Content-Type": MIME[ext] || "application/octet-stream" });
+      fs.createReadStream(filePath).pipe(res);
+      return;
+    }
+
+    res.writeHead(404);
+    res.end("Not found");
+  });
+}
+
+export const SCENES = [
+  { file: "01-start-light.png", url: "/?scene=start-light", width: 1280, height: 820 },
+  { file: "02-start-dark.png", url: "/?scene=start-dark", width: 1280, height: 820 },
+  { file: "03-secretary.png", url: "/?scene=secretary#/secretary", width: 1360, height: 860 },
+  { file: "04-operator-mat.png", url: "/?scene=operator", width: 1360, height: 860 },
+  { file: "05-phones-qr-hybrid.png", url: "/?scene=operator-phones", width: 1360, height: 860 },
+  { file: "06-board-sparring.png", url: "/?scene=board-sparring#/board", width: 1280, height: 720 },
+  { file: "07-board-tul.png", url: "/?scene=board-tul#/board", width: 1280, height: 720 },
+  { file: "08-phone-judge-sparring.png", url: "/judge.html?scene=phone-sparring", width: 390, height: 844 },
+  { file: "09-phone-judge-tul.png", url: "/judge.html?scene=phone-tul", width: 390, height: 844 },
+  { file: "10-phone-callsheet.png", url: "/judge.html?scene=phone-callsheet", width: 390, height: 844 },
+  { file: "11-equipment.png", url: "/?scene=equipment#/equipment", width: 1280, height: 860 },
+];
+
+function findBrowser() {
+  const candidates = [
+    process.env.CHROME_PATH,
+    "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe",
+    "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe",
+    "C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe",
+    "/usr/bin/google-chrome",
+    "/usr/bin/chromium",
+    "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+  ].filter(Boolean);
+  return candidates.find((p) => fs.existsSync(p));
+}
+
+async function main() {
+  const args = process.argv.slice(2);
+  const serveOnly = args.includes("--serve");
+  const portIdx = args.indexOf("--port");
+  const port = portIdx >= 0 ? Number(args[portIdx + 1]) : 4173;
+
+  const server = createServer();
+  await new Promise((resolve) => server.listen(port, "127.0.0.1", resolve));
+  const base = `http://127.0.0.1:${port}`;
+  console.log(`ChampTKD guide screenshot server running on ${base}`);
+
+  if (serveOnly) {
+    for (const s of SCENES) {
+      console.log(`  ${s.file} -> ${base}${s.url} (${s.width}x${s.height})`);
+    }
+    return;
+  }
+
+  const browser = findBrowser();
+  if (!browser) {
+    console.error("No Chrome/Edge browser found. Set CHROME_PATH or run with --serve.");
+    server.close();
+    process.exit(1);
+  }
+  fs.mkdirSync(OUT_DIR, { recursive: true });
+  const profileDir = path.join(REPO_ROOT, "target", "tmp", "guide-browser-profile");
+  fs.mkdirSync(profileDir, { recursive: true });
+
+  for (const s of SCENES) {
+    const outPath = path.join(OUT_DIR, s.file);
+    execFileSync(
+      browser,
+      [
+        "--headless=new",
+        "--no-sandbox",
+        "--disable-gpu",
+        "--hide-scrollbars",
+        "--force-device-scale-factor=2",
+        `--window-size=${s.width},${s.height}`,
+        `--user-data-dir=${profileDir}`,
+        "--virtual-time-budget=2500",
+        `--screenshot=${outPath}`,
+        `${base}${s.url}`,
+      ],
+      { stdio: "inherit" },
+    );
+    console.log(`Captured ${path.relative(REPO_ROOT, outPath)}`);
+  }
+  server.close();
+}
+
+main().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});
