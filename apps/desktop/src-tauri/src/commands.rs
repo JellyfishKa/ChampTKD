@@ -137,6 +137,7 @@ pub struct AppState {
     /// Which mat connection the sending thread belongs to; a new one stops the older thread.
     lan_epoch: Arc<AtomicU64>,
     vk_power_epoch: Arc<AtomicU64>,
+    shutting_down: Arc<AtomicBool>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -176,7 +177,17 @@ impl AppState {
             lan_client: Mutex::new(None),
             lan_epoch: Arc::new(AtomicU64::new(0)),
             vk_power_epoch: Arc::new(AtomicU64::new(0)),
+            shutting_down: Arc::new(AtomicBool::new(false)),
         }
+    }
+
+    /// Stops background network servers and loops before the application exits.
+    pub fn shutdown(&self) {
+        self.shutting_down.store(true, Ordering::Release);
+        self.lan_epoch.fetch_add(1, Ordering::AcqRel);
+        self.vk_power_epoch.fetch_add(1, Ordering::AcqRel);
+        let _ = lock(&self.lan_host).take();
+        let _ = lock(&self.lan_client).take();
     }
 
     /// The startup's work: the last tournament when it can be opened, then the sound player,
@@ -218,13 +229,17 @@ impl AppState {
         let Some(path) = self.saved_lan_host_path() else {
             return;
         };
+        let shutting_down = self.shutting_down.clone();
         std::thread::spawn(move || {
             let mut last_error = None;
-            loop {
+            while !shutting_down.load(Ordering::Acquire) {
                 let address = lan::available_host_address();
                 let state = app.state::<AppState>();
                 {
                     let _actions = lock(&state.mat_actions);
+                    if shutting_down.load(Ordering::Acquire) {
+                        return;
+                    }
                     let mut active = lock(&state.lan_host);
                     if active.is_some() || state.saved_lan_host_path().as_ref() != Some(&path) {
                         return;
@@ -320,13 +335,15 @@ impl AppState {
     fn start_lan_sending(&self, client: lan::Client, app: AppHandle) {
         let epoch = self.lan_epoch.fetch_add(1, Ordering::AcqRel) + 1;
         let shared = self.lan_epoch.clone();
+        let shutting_down = self.shutting_down.clone();
         let actions = self.mat_actions.clone();
         let _ = app.emit_to(MAIN_LABEL, lan::BRACKET_STATUS_EVENT, None::<&str>);
         std::thread::spawn(move || {
             let mut status = None;
             let mut failures = 0u8;
             loop {
-                if shared.load(Ordering::Acquire) != epoch {
+                if shutting_down.load(Ordering::Acquire) || shared.load(Ordering::Acquire) != epoch
+                {
                     return;
                 }
                 let result = client.synchronize(&actions, || {
@@ -358,7 +375,9 @@ impl AppState {
             return Ok(());
         }
         if let Ok(handle) = self.mat_handle() {
-            handle.command(MatCommand::Refresh).map_err(|error| error.to_string())?;
+            handle
+                .command(MatCommand::Refresh)
+                .map_err(|error| error.to_string())?;
         }
         Ok(())
     }
@@ -932,9 +951,9 @@ fn check_secretary_replacement(path: &Path, hosting: Option<&Path>) -> Result<()
     let canonical = path.canonicalize();
     let running_here = hosting.is_some_and(|host| {
         host == path
-            || canonical.as_ref().is_ok_and(|path| {
-                host.canonicalize().as_ref().is_ok_and(|host| host == path)
-            })
+            || canonical
+                .as_ref()
+                .is_ok_and(|path| host.canonicalize().as_ref().is_ok_and(|host| host == path))
     });
     if running_here || lan::has_paired_mats(path) {
         return Err("secretary.errors.sharedRoster".into());
@@ -984,36 +1003,59 @@ fn current_lan_client(state: &AppState) -> Option<lan::Client> {
 fn owns_category_assignments(state: &AppState) -> bool {
     let settings = state.current();
     crate::category_assignment::owns_open_tournament(
-        settings.secretary_tournament.as_deref(), settings.last_tournament.as_deref(),
-        settings.last_mat_practice.unwrap_or(true), current_lan_client(state).is_some()
-            || settings.last_tournament.as_ref().is_some_and(|path| path.with_extension("mat").is_file()),
+        settings.secretary_tournament.as_deref(),
+        settings.last_tournament.as_deref(),
+        settings.last_mat_practice.unwrap_or(true),
+        current_lan_client(state).is_some()
+            || settings
+                .last_tournament
+                .as_ref()
+                .is_some_and(|path| path.with_extension("mat").is_file()),
     )
 }
 
 #[tauri::command(async)]
-pub fn host_category_overview(state: tauri::State<AppState>) -> Result<Option<crate::category_assignment::Overview>, String> {
+pub fn host_category_overview(
+    state: tauri::State<AppState>,
+) -> Result<Option<crate::category_assignment::Overview>, String> {
     let _actions = lock(&state.mat_actions);
-    if !owns_category_assignments(&state) { return Ok(None); }
+    if !owns_category_assignments(&state) {
+        return Ok(None);
+    }
     let mut result = crate::category_assignment::overview(&state.secretary_path()?)?;
     result.current_mat = state.current().last_mat;
     Ok(Some(result))
 }
 
 #[tauri::command(async)]
-pub fn host_cancel_category_assignment(state: tauri::State<AppState>, division: i64) -> Result<(), String> {
+pub fn host_cancel_category_assignment(
+    state: tauri::State<AppState>,
+    division: i64,
+) -> Result<(), String> {
     let _actions = lock(&state.mat_actions);
-    if !owns_category_assignments(&state) { return Err("operator.assignment.hostOnly".into()); }
+    if !owns_category_assignments(&state) {
+        return Err("operator.assignment.hostOnly".into());
+    }
     lan::cancel_assignment(&state.secretary_path()?, DivisionId(division))
 }
 
 #[tauri::command(async)]
-pub fn host_assign_category(state: tauri::State<AppState>, division: i64, mat: Option<u16>, confirmed: bool) -> Result<crate::category_assignment::Overview, String> {
+pub fn host_assign_category(
+    state: tauri::State<AppState>,
+    division: i64,
+    mat: Option<u16>,
+    confirmed: bool,
+) -> Result<crate::category_assignment::Overview, String> {
     state.wait_started();
     let _actions = lock(&state.mat_actions);
-    if !owns_category_assignments(&state) { return Err("operator.assignment.hostOnly".into()); }
+    if !owns_category_assignments(&state) {
+        return Err("operator.assignment.hostOnly".into());
+    }
     let path = state.secretary_path()?;
     crate::category_assignment::validate_assignment(&path, DivisionId(division), mat, confirmed)?;
-    let mut result = lan::change_assignment(&path, DivisionId(division), mat, || crate::category_assignment::assign(&path, DivisionId(division), mat, confirmed))?;
+    let mut result = lan::change_assignment(&path, DivisionId(division), mat, || {
+        crate::category_assignment::assign(&path, DivisionId(division), mat, confirmed)
+    })?;
     result.current_mat = state.current().last_mat;
     state.refresh_received_bracket_checked(&path)?;
     Ok(result)
@@ -1096,9 +1138,13 @@ pub fn secretary_save_plan(
         return Ok(document);
     }
     if lan::has_saved_host(&path)
-        && plan.changes_shared_assignment(&secretary::load(&path)?, |mat| lan::was_shared(&path, mat))
+        && plan
+            .changes_shared_assignment(&secretary::load(&path)?, |mat| lan::was_shared(&path, mat))
     {
-        return Err("Для переноса с участием сетевого ковра откройте меню категории на головном ноутбуке.".into());
+        return Err(
+            "Для переноса с участием сетевого ковра откройте меню категории на головном ноутбуке."
+                .into(),
+        );
     }
     let document = secretary::save_plan(&path, plan)?;
     state.refresh_received_bracket(&path);
@@ -1124,16 +1170,16 @@ pub fn secretary_edit_bracket(
     state.wait_started();
     let _actions = lock(&state.mat_actions);
     let path = state.secretary_path()?;
-        if !is_bracket_swap(&edit) {
-            let document = secretary::load(&path)?;
-            let category = document
-                .preview
-                .divisions
-                .iter()
-                .find(|item| item.id == edit.group())
-                .ok_or("secretary.errors.groupEdit")?;
-            state.check_bracket_shared(&path, category.mat)?;
-        }
+    if !is_bracket_swap(&edit) {
+        let document = secretary::load(&path)?;
+        let category = document
+            .preview
+            .divisions
+            .iter()
+            .find(|item| item.id == edit.group())
+            .ok_or("secretary.errors.groupEdit")?;
+        state.check_bracket_shared(&path, category.mat)?;
+    }
     let document = secretary::edit_bracket(&path, edit, confirmed)?;
     state.refresh_received_bracket(&path);
     Ok(document)
@@ -1201,14 +1247,14 @@ pub fn secretary_register_late_entry(
     state.wait_started();
     let _actions = lock(&state.mat_actions);
     let path = state.secretary_path()?;
-        let document = secretary::load(&path)?;
-        let category = document
-            .preview
-            .divisions
-            .iter()
-            .find(|item| item.id == group)
-            .ok_or("secretary.errors.groupEdit")?;
-        state.check_bracket_shared(&path, category.mat)?;
+    let document = secretary::load(&path)?;
+    let category = document
+        .preview
+        .divisions
+        .iter()
+        .find(|item| item.id == group)
+        .ok_or("secretary.errors.groupEdit")?;
+    state.check_bracket_shared(&path, category.mat)?;
     let document = secretary::register_late_entry(&path, group, row, confirmed)?;
     state.refresh_received_bracket(&path);
     Ok(document)
@@ -1354,13 +1400,17 @@ fn require_report_officials(source: &Path) -> Result<champ_store::ReportOfficial
 
 fn mat_report_source(state: &AppState) -> Result<PathBuf, String> {
     let current = state.current();
-    current.practice_source.filter(|path| path.is_file())
+    current
+        .practice_source
+        .filter(|path| path.is_file())
         .or(current.last_tournament)
         .ok_or_else(|| "the mat is not open yet".to_owned())
 }
 
 #[tauri::command(async)]
-pub fn mat_report_officials(state: tauri::State<AppState>) -> Result<champ_store::ReportOfficials, String> {
+pub fn mat_report_officials(
+    state: tauri::State<AppState>,
+) -> Result<champ_store::ReportOfficials, String> {
     let _actions = lock(&state.mat_actions);
     require_report_officials(&mat_report_source(&state)?)
 }
@@ -1496,16 +1546,16 @@ fn protest_language(state: &AppState) -> Lang {
 fn protest_result_scope(state: &AppState, path: &Path) -> ResultChangeScope {
     let canonical = path.canonicalize().ok();
     let mut files = std::iter::once(path).chain(canonical.as_deref());
-    if files.clone().any(|file| file.with_extension("mat").exists())
+    if files
+        .clone()
+        .any(|file| file.with_extension("mat").exists())
         || lock(&state.lan_client).as_ref().is_some_and(|client| {
             client.path == path
                 || same_tournament_file(Some(&client.path), Some(path)) == Some(true)
         })
     {
         ResultChangeScope::MatCopy
-    } else if state.check_bracket_shared(path, 0).is_err()
-        || files.any(lan::has_paired_mats)
-    {
+    } else if state.check_bracket_shared(path, 0).is_err() || files.any(lan::has_paired_mats) {
         ResultChangeScope::UnassignedOnly
     } else {
         ResultChangeScope::Local
@@ -1552,7 +1602,11 @@ pub fn secretary_decide_protest(
     crate::secretary_protests::decide_reviewed(&path, input, SystemClock.now().0, scope)?;
     if changed {
         if let Some(open) = state.current().last_tournament.filter(|open| {
-            open == &path || path.canonicalize().ok().is_some_and(|file| open.canonicalize().ok().as_ref() == Some(&file))
+            open == &path
+                || path
+                    .canonicalize()
+                    .ok()
+                    .is_some_and(|file| open.canonicalize().ok().as_ref() == Some(&file))
         }) {
             state.refresh_received_bracket(&open);
         }
@@ -1648,7 +1702,9 @@ pub fn secretary_call_sheet(
     };
     let report = champ_mat::MatSession::tournament_call_sheet(&store, lang, mat, limit)
         .map_err(|error| error.to_string())?;
-    let officials = store.load_report_officials().map_err(|error| error.to_string())?;
+    let officials = store
+        .load_report_officials()
+        .map_err(|error| error.to_string())?;
     Ok(SignedReport { report, officials })
 }
 
@@ -1718,7 +1774,10 @@ pub fn secretary_import_journals(
 
 /// Publish the database only after its available journals have been copied. Existing targets are
 /// never overwritten; cleanup is limited to the journal directory this call created exclusively.
-fn copy_tournament_with_journals(source: &Path, target: &Path) -> Result<SecretaryBackupReport, String> {
+fn copy_tournament_with_journals(
+    source: &Path,
+    target: &Path,
+) -> Result<SecretaryBackupReport, String> {
     let journals = mat::journals_dir(source);
     let destination = mat::journals_dir(target);
     if target.try_exists().map_err(|e| e.to_string())?
@@ -1773,7 +1832,9 @@ fn missing_backup_journals(snapshot: &Path, journals: &Path) -> Result<usize, St
         .prepare("SELECT DISTINCT division_id, journal FROM mat_outbox WHERE journal <> ''")
         .map_err(|error| error.to_string())?;
     let files = query
-        .query_map([], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?)))
+        .query_map([], |row| {
+            Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
+        })
         .map_err(|error| error.to_string())?;
     let mut missing = 0;
     for file in files {
@@ -1857,6 +1918,15 @@ pub fn mat_command(
     cmd: serde_json::Value,
 ) -> Result<(), CommandError> {
     let cmd = mat::parse_command(cmd)?;
+    if matches!(cmd, MatCommand::Press(_)) {
+        // High-frequency scoring/timekeeper presses must never stall behind secretary exports
+        // or LAN synchronization.
+        let handle = state
+            .mat_handle()
+            .map_err(|e| CommandError::new("NotOpen", &e))?;
+        handle.command(cmd)?;
+        return Ok(());
+    }
     let _action = lock(&state.mat_actions);
     let handle = state
         .mat_handle()
@@ -1908,7 +1978,9 @@ fn same_tournament_file(mat: Option<&Path>, secretary: Option<&Path>) -> Option<
 }
 
 #[tauri::command(async)]
-pub fn secretary_live_mat_context(state: tauri::State<AppState>) -> Option<SecretaryLiveMatContext> {
+pub fn secretary_live_mat_context(
+    state: tauri::State<AppState>,
+) -> Option<SecretaryLiveMatContext> {
     let _actions = lock(&state.mat_actions);
     let view = state.mat_handle().ok()?.operator_view()?;
     let settings = state.current();
@@ -2177,7 +2249,10 @@ mod tests {
         std::fs::write(&mat, b"same name").unwrap();
         std::fs::write(&secretary, b"same name").unwrap();
         assert_eq!(same_tournament_file(Some(&mat), Some(&mat)), Some(true));
-        assert_eq!(same_tournament_file(Some(&mat), Some(&secretary)), Some(false));
+        assert_eq!(
+            same_tournament_file(Some(&mat), Some(&secretary)),
+            Some(false)
+        );
         assert_eq!(same_tournament_file(Some(&mat), None), None);
     }
 
@@ -2273,13 +2348,18 @@ mod tests {
         let journals = mat::journals_dir(&source);
         std::fs::create_dir_all(journals.join("17")).unwrap();
         std::fs::write(journals.join("17/bout-00001-123.jnl"), b"local journal").unwrap();
-        std::fs::write(journals.join("bout-00002-123.jnl"), b"not a valid reference").unwrap();
+        std::fs::write(
+            journals.join("bout-00002-123.jnl"),
+            b"not a valid reference",
+        )
+        .unwrap();
 
         let report = copy_tournament_with_journals(&source, &target).unwrap();
         assert_eq!(report.missing_journals, 2);
         let copy = rusqlite::Connection::open(&target).unwrap();
         assert_eq!(
-            copy.query_row("SELECT COUNT(*) FROM mat_outbox", [], |row| row.get::<_, i64>(0))
+            copy.query_row("SELECT COUNT(*) FROM mat_outbox", [], |row| row
+                .get::<_, i64>(0))
                 .unwrap(),
             6
         );

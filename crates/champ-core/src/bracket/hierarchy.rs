@@ -195,7 +195,9 @@ pub(crate) fn improve_draw(
         place_spread_layout(entrants, depth, &layout, capacity, seed)?;
     bracket.festival = festival;
     report.actual_conflicts = indexes
-        .chunks_exact(2)
+        .as_chunks::<2>()
+        .0
+        .iter()
         .filter(|pair| {
             pair[0]
                 .zip(pair[1])

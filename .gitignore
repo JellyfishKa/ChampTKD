@@ -13,6 +13,8 @@ legacy/original/
 judge/
 # Служебное состояние инструментов разработки
 .omc/
+.claude/
+.superpowers/
 # мусор Windows
 Thumbs.db
 ~$*

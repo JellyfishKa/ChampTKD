@@ -56,7 +56,6 @@ pub struct AssignmentMetadata {
     pub seq: u32,
 }
 
-
 pub struct ResultsDivision {
     pub division: Division,
     pub mat: Option<u16>,
@@ -184,6 +183,8 @@ pub struct Store {
     fail_reads: std::cell::Cell<bool>,
 }
 
+const BUSY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+
 impl Store {
     /// Creates the file if needed, sets WAL, foreign keys and full sync, migrates. A file from a
     /// newer version is refused before anything in it changes.
@@ -194,6 +195,7 @@ impl Store {
     /// Opens an existing tournament without creating or migrating the file.
     pub fn open_read_only(path: &Path) -> Result<Store, StoreError> {
         let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        conn.busy_timeout(BUSY_TIMEOUT)?;
         migrations::check_supported(&conn)?;
         Ok(Store {
             conn,
@@ -207,6 +209,7 @@ impl Store {
     }
 
     fn prepare(mut conn: Connection, expected_mode: &'static str) -> Result<Store, StoreError> {
+        conn.busy_timeout(BUSY_TIMEOUT)?;
         migrations::check_supported(&conn)?;
         let mode: String =
             conn.pragma_update_and_check(None, "journal_mode", "WAL", |row| row.get(0))?;
@@ -289,7 +292,10 @@ impl Store {
                  VALUES (1, ?1, ?2)
                  ON CONFLICT(id) DO UPDATE SET chief_judge = excluded.chief_judge,
                      chief_secretary = excluded.chief_secretary",
-                (officials.chief_judge.trim(), officials.chief_secretary.trim()),
+                (
+                    officials.chief_judge.trim(),
+                    officials.chief_secretary.trim(),
+                ),
             )?;
             Ok(())
         })
@@ -498,7 +504,8 @@ impl Store {
     /// Includes unassigned categories, in their planned order within each mat.
     pub fn list_divisions_in_queue_order(&self) -> Result<Vec<DivisionId>, StoreError> {
         self.read(|connection| {
-            let mut query = connection.prepare("SELECT id FROM division ORDER BY mat_id, seq, id")?;
+            let mut query =
+                connection.prepare("SELECT id FROM division ORDER BY mat_id, seq, id")?;
             let ids = query.query_map([], |row| row.get(0).map(DivisionId))?;
             Ok(ids.collect::<Result<_, _>>()?)
         })
@@ -506,9 +513,8 @@ impl Store {
 
     pub fn assignment_metadata(&self, mat: u16) -> Result<Vec<AssignmentMetadata>, StoreError> {
         self.read(|c| {
-            let mut statement = c.prepare(
-                "SELECT id, code, seq FROM division WHERE mat_id = ?1 ORDER BY seq, id",
-            )?;
+            let mut statement =
+                c.prepare("SELECT id, code, seq FROM division WHERE mat_id = ?1 ORDER BY seq, id")?;
             let rows = statement.query_map([mat], |row| {
                 Ok(AssignmentMetadata {
                     id: DivisionId(row.get(0)?),
@@ -521,22 +527,31 @@ impl Store {
     }
 
     /// Non-owned categories can still have a historical copy on this mat after a release.
-    pub fn cached_assignment_codes(&self, mat: u16) -> Result<Vec<(DivisionId, String)>, StoreError> {
+    pub fn cached_assignment_codes(
+        &self,
+        mat: u16,
+    ) -> Result<Vec<(DivisionId, String)>, StoreError> {
         self.read(|connection| {
             let mut statement = connection.prepare(
                 "SELECT id, code FROM division WHERE mat_id IS NOT ?1 AND code IS NOT NULL",
             )?;
-            let rows = statement.query_map([mat], |row| {
-                Ok((DivisionId(row.get(0)?), row.get(1)?))
-            })?;
+            let rows =
+                statement.query_map([mat], |row| Ok((DivisionId(row.get(0)?), row.get(1)?)))?;
             Ok(rows.collect::<Result<Vec<_>, _>>()?)
         })
     }
 
-    pub fn division_code(&self, division: DivisionId) -> Result<Option<Option<String>>, StoreError> {
+    pub fn division_code(
+        &self,
+        division: DivisionId,
+    ) -> Result<Option<Option<String>>, StoreError> {
         self.read(|connection| {
             Ok(connection
-                .query_row("SELECT code FROM division WHERE id = ?1", [division.0], |row| row.get(0))
+                .query_row(
+                    "SELECT code FROM division WHERE id = ?1",
+                    [division.0],
+                    |row| row.get(0),
+                )
                 .optional()?)
         })
     }
@@ -643,6 +658,7 @@ impl Store {
     }
 
     /// Which owned categories have received the secretary's complete history for this revision.
+    #[allow(clippy::type_complexity)]
     pub fn received_assignment_history(
         &self,
         mat: u16,

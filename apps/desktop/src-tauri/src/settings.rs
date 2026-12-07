@@ -149,18 +149,31 @@ fn keep_as_bad(dir: &Path) {
 }
 
 /// Atomically writes settings: temp file in the same directory, then rename.
+/// Retries brief `PermissionDenied` errors caused by Windows antivirus/indexers.
 pub fn save(dir: &Path, s: &Settings) -> io::Result<()> {
     use io::Write;
     let json = serde_json::to_vec_pretty(s).map_err(io::Error::other)?;
     let tmp = dir.join(TMP_NAME);
+    let dest = dir.join(FILE_NAME);
     {
         let mut f = fs::File::create(&tmp)?;
         f.write_all(&json)?;
         f.sync_all()?;
     }
-    fs::rename(&tmp, dir.join(FILE_NAME)).inspect_err(|_| {
-        let _ = fs::remove_file(&tmp);
-    })
+    let mut attempt = 0u8;
+    loop {
+        match fs::rename(&tmp, &dest) {
+            Ok(()) => return Ok(()),
+            Err(err) if err.kind() == io::ErrorKind::PermissionDenied && attempt < 4 => {
+                attempt += 1;
+                std::thread::sleep(std::time::Duration::from_millis(20 * u64::from(attempt)));
+            }
+            Err(err) => {
+                let _ = fs::remove_file(&tmp);
+                return Err(err);
+            }
+        }
+    }
 }
 
 #[cfg(test)]

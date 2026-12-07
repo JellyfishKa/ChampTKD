@@ -453,3 +453,37 @@ fn mat_state_round_trip() {
     store.save_mat_state(None).unwrap();
     assert_eq!(store.load_mat_state().unwrap(), None);
 }
+
+#[test]
+fn concurrent_writers_wait_for_busy_timeout_instead_of_failing_immediately() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("busy.champ");
+    let mut first = Store::open(&path).unwrap();
+    let _ = final_of_two(&mut first);
+    drop(first);
+
+    // Hold a brief write lock on a raw connection while Store writes on another thread.
+    let holder = Connection::open(&path).unwrap();
+    holder.execute_batch("BEGIN IMMEDIATE;").unwrap();
+
+    let writer_path = path.clone();
+    let writer = std::thread::spawn(move || {
+        let mut store = Store::open(&writer_path).unwrap();
+        let state = MatState {
+            division: DivisionId(1),
+            bout: FINAL,
+            journal_path: PathBuf::from("bout.jnl"),
+            on_board: false,
+        };
+        store.save_mat_state(Some(&state))
+    });
+
+    std::thread::sleep(std::time::Duration::from_millis(120));
+    holder.execute_batch("COMMIT;").unwrap();
+    drop(holder);
+
+    writer
+        .join()
+        .unwrap()
+        .expect("busy_timeout should let the second writer succeed");
+}

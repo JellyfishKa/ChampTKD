@@ -2,13 +2,14 @@
 //! by its owner. A result is replayed against that owner's bracket, never copied over it.
 use std::{
     collections::{BTreeMap, BTreeSet},
+    fmt::Write as _,
     fs,
     io::{self, Read, Write},
-    net::{IpAddr, SocketAddr, TcpListener, TcpStream},
+    net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, TcpStream},
     path::{Path, PathBuf},
     sync::{
-        atomic::{AtomicBool, Ordering},
-        Arc, Mutex,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+        Arc, Mutex, MutexGuard, PoisonError,
     },
     thread,
     time::Duration,
@@ -27,6 +28,7 @@ use sha2::{Digest, Sha256};
 const PORT: u16 = 47831;
 const MAX_PACKET: usize = 64 * 1024 * 1024;
 const MAX_REQUEST: usize = 1024 * 1024;
+const MAX_ACTIVE_CONNECTIONS: usize = 64;
 const TIMEOUT: Duration = Duration::from_secs(5);
 const MAGIC: &[u8; 8] = b"CTKD0001";
 pub(crate) const BRACKET_CONFLICT: &str = "lan.bracketConflict";
@@ -166,15 +168,9 @@ enum Request {
         canonical_history: bool,
     },
     /// Prove knowledge of the existing pairing without receiving either credential.
-    AddressProof {
-        mat: u16,
-        challenge: [u8; 32],
-    },
+    AddressProof { mat: u16, challenge: [u8; 32] },
     /// The same mat, already holding its own copy: a new session, no tournament sent.
-    Resume {
-        code: String,
-        mat: u16,
-    },
+    Resume { code: String, mat: u16 },
     Results {
         token: String,
         mat: u16,
@@ -187,10 +183,7 @@ enum Request {
         rows: Vec<WireRow>,
     },
     /// Version negotiation works even when there are no results to send.
-    ReceiptEpoch {
-        token: String,
-        mat: u16,
-    },
+    ReceiptEpoch { token: String, mat: u16 },
     ReceiptMissing {
         token: String,
         mat: u16,
@@ -268,9 +261,9 @@ fn host_outbox_prefix(path: &Path, mat: u16, division: DivisionId) -> Result<Out
 
 fn bracket_has_protest_history(bracket: &Bracket) -> bool {
     bracket.bouts.values().any(|bout| {
-        bout.reverted.iter().any(|result| {
-            matches!(result.cause, champ_core::RevertCause::Protest(_))
-        })
+        bout.reverted
+            .iter()
+            .any(|result| matches!(result.cause, champ_core::RevertCause::Protest(_)))
     })
 }
 
@@ -451,18 +444,11 @@ fn message(error: impl std::fmt::Display) -> String {
 }
 
 fn token() -> Result<String, String> {
-    let mut value = String::new();
-    for _ in 0..3 {
-        let file = tempfile::Builder::new()
-            .prefix("")
-            .tempfile()
-            .map_err(message)?;
-        value.push_str(
-            file.path()
-                .file_name()
-                .and_then(|s| s.to_str())
-                .ok_or("Cannot make pairing code")?,
-        );
+    let mut bytes = [0u8; 24];
+    getrandom::fill(&mut bytes).map_err(message)?;
+    let mut value = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        let _ = write!(&mut value, "{byte:02x}");
     }
     Ok(value)
 }
@@ -479,8 +465,23 @@ fn pairing_code() -> Result<String, String> {
     }
 }
 
+fn udp_local_ip() -> Option<IpAddr> {
+    let addr = std::net::UdpSocket::bind("0.0.0.0:0")
+        .and_then(|sock| {
+            sock.connect("192.0.2.1:80")?;
+            sock.local_addr()
+        })
+        .ok()?
+        .ip();
+    let is_apipa = matches!(addr, IpAddr::V4(v4) if v4.is_link_local());
+    (!addr.is_loopback() && !is_apipa && lan_ip(addr)).then_some(addr)
+}
+
 #[cfg(windows)]
 fn local_ip() -> IpAddr {
+    if let Some(ip) = udp_local_ip() {
+        return ip;
+    }
     use std::{os::windows::process::CommandExt, process::Command};
 
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -510,18 +511,40 @@ fn local_ip() -> IpAddr {
         .ok()
         .filter(|output| output.status.success())
         .and_then(|output| String::from_utf8_lossy(&output.stdout).trim().parse().ok());
-    address.unwrap_or(IpAddr::V4(std::net::Ipv4Addr::LOCALHOST))
+    address.unwrap_or(IpAddr::V4(Ipv4Addr::LOCALHOST))
 }
 
 #[cfg(not(windows))]
 fn local_ip() -> IpAddr {
-    let primary = std::net::UdpSocket::bind("0.0.0.0:0").and_then(|sock| {
-        sock.connect("192.0.2.1:80")?;
-        sock.local_addr()
-    });
-    primary
-        .map(|addr| addr.ip())
-        .unwrap_or_else(|_| IpAddr::V4(std::net::Ipv4Addr::LOCALHOST))
+    udp_local_ip().unwrap_or(IpAddr::V4(Ipv4Addr::LOCALHOST))
+}
+
+fn bind_host_listener(address: IpAddr) -> io::Result<TcpListener> {
+    if address.is_loopback() {
+        TcpListener::bind((address, PORT))
+    } else {
+        TcpListener::bind((Ipv4Addr::UNSPECIFIED, PORT))
+            .or_else(|_| TcpListener::bind((address, PORT)))
+    }
+}
+
+fn pairing_lock(pairing: &Mutex<HostPairing>) -> MutexGuard<'_, HostPairing> {
+    pairing.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn check_mat_token(pairing: &Mutex<HostPairing>, mat: u16, token: &str) -> Result<(), String> {
+    if pairing_lock(pairing).mats.get(&mat).map(String::as_str) != Some(token) {
+        return Err("Mat pairing is no longer valid".into());
+    }
+    Ok(())
+}
+
+struct ActiveConnectionGuard(Arc<AtomicUsize>);
+
+impl Drop for ActiveConnectionGuard {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
 }
 
 fn lan_ip(ip: IpAddr) -> bool {
@@ -539,7 +562,7 @@ pub(crate) fn available_host_address() -> Option<IpAddr> {
 impl Host {
     pub(crate) fn start(path: PathBuf, actions: Arc<Mutex<()>>) -> Result<Self, String> {
         let address = local_ip();
-        let listener = TcpListener::bind((address, PORT)).map_err(message)?;
+        let listener = bind_host_listener(address).map_err(message)?;
         let pairing = read_host_pairing(&path).unwrap_or_default();
         Self::serve_with_actions(path, listener, address, actions, pairing)
     }
@@ -549,11 +572,21 @@ impl Host {
         address: IpAddr,
         actions: Arc<Mutex<()>>,
     ) -> Result<Option<Self>, String> {
-        Self::restore_with(path, actions, || TcpListener::bind((address, PORT)))
+        Self::restore_advertised(path, Some(address), actions, || bind_host_listener(address))
     }
 
+    #[cfg(test)]
     fn restore_with(
         path: PathBuf,
+        actions: Arc<Mutex<()>>,
+        listen: impl FnOnce() -> io::Result<TcpListener>,
+    ) -> Result<Option<Self>, String> {
+        Self::restore_advertised(path, None, actions, listen)
+    }
+
+    fn restore_advertised(
+        path: PathBuf,
+        advertised: Option<IpAddr>,
         actions: Arc<Mutex<()>>,
         listen: impl FnOnce() -> io::Result<TcpListener>,
     ) -> Result<Option<Self>, String> {
@@ -561,7 +594,12 @@ impl Host {
             return Ok(None);
         };
         let listener = listen().map_err(message)?;
-        let address = listener.local_addr().map_err(message)?.ip();
+        let bound_ip = listener.local_addr().map_err(message)?.ip();
+        let address = if bound_ip.is_unspecified() {
+            advertised.unwrap_or_else(local_ip)
+        } else {
+            bound_ip
+        };
         Self::serve_with_actions(path, listener, address, actions, pairing).map(Some)
     }
 
@@ -588,24 +626,60 @@ impl Host {
         listener.set_nonblocking(true).map_err(message)?;
         let stopping = Arc::new(AtomicBool::new(false));
         let server_stopping = stopping.clone();
-        let server_path = path.clone();
-        let receipt_epoch = token()?;
+        let server_path = Arc::new(path.clone());
+        let shared_pairing = Arc::new(Mutex::new(pairing));
+        let receipt_epoch = Arc::new(token()?);
+        let active_connections = Arc::new(AtomicUsize::new(0));
         let worker = thread::Builder::new()
             .name("secretary-lan".into())
             .spawn(move || {
-                let mut pairing = pairing;
                 while !server_stopping.load(Ordering::Acquire) {
                     match listener.accept() {
                         Ok((mut stream, peer)) if lan_ip(peer.ip()) => {
                             tracing::info!(%peer, "Secretary LAN accepted TCP connection");
-                            if let Err(error) = configure(&stream)
-                                .map_err(message)
-                                .and_then(|()| handle(&mut stream, &server_path, &mut pairing, &actions, &receipt_epoch))
+                            if active_connections.fetch_add(1, Ordering::AcqRel)
+                                >= MAX_ACTIVE_CONNECTIONS
                             {
-                                tracing::warn!(%peer, %error, "Secretary LAN request failed");
-                                if let Err(reply_error) = write_response(&mut stream, false, error.as_bytes()) {
-                                    tracing::warn!(%peer, %reply_error, "Secretary LAN error reply failed");
-                                }
+                                active_connections.fetch_sub(1, Ordering::AcqRel);
+                                let _ = configure(&stream);
+                                let _ = write_response(
+                                    &mut stream,
+                                    false,
+                                    b"Secretary is busy; retry",
+                                );
+                                continue;
+                            }
+                            let conn_guard = ActiveConnectionGuard(active_connections.clone());
+                            let conn_path = server_path.clone();
+                            let conn_pairing = shared_pairing.clone();
+                            let conn_actions = actions.clone();
+                            let conn_epoch = receipt_epoch.clone();
+                            let spawned = thread::Builder::new()
+                                .name("secretary-lan-conn".into())
+                                .spawn(move || {
+                                    let _guard = conn_guard;
+                                    if let Err(error) = configure(&stream)
+                                        .map_err(message)
+                                        .and_then(|()| {
+                                            handle(
+                                                &mut stream,
+                                                &conn_path,
+                                                &conn_pairing,
+                                                &conn_actions,
+                                                &conn_epoch,
+                                            )
+                                        })
+                                    {
+                                        tracing::warn!(%peer, %error, "Secretary LAN request failed");
+                                        if let Err(reply_error) =
+                                            write_response(&mut stream, false, error.as_bytes())
+                                        {
+                                            tracing::warn!(%peer, %reply_error, "Secretary LAN error reply failed");
+                                        }
+                                    }
+                                });
+                            if let Err(error) = spawned {
+                                tracing::warn!(%peer, %error, "Secretary LAN could not spawn worker");
                             }
                         }
                         Ok(_) => {}
@@ -779,7 +853,7 @@ fn snapshot_bytes(path: &Path) -> Result<Vec<u8>, String> {
 fn handle(
     stream: &mut TcpStream,
     path: &Path,
-    pairing: &mut HostPairing,
+    pairing: &Mutex<HostPairing>,
     actions: &Mutex<()>,
     receipt_epoch: &str,
 ) -> Result<(), String> {
@@ -798,9 +872,7 @@ fn handle(
             cached_codes,
             history_proofs,
         } => {
-            if pairing.mats.get(&mat) != Some(&token) {
-                return Err("Mat pairing is no longer valid".into());
-            }
+            check_mat_token(pairing, mat, &token)?;
             let _actions = actions
                 .try_lock()
                 .map_err(|_| "Secretary is busy; retry assignments")?;
@@ -844,14 +916,18 @@ fn handle(
                             canonical_outbox = Some(store.load_outbox().map_err(message)?);
                         }
                         let prefix = outbox_prefix(
-                            canonical_outbox.iter().flatten().filter(|row| row.division == id)
+                            canonical_outbox
+                                .iter()
+                                .flatten()
+                                .filter(|row| row.division == id),
                         )?;
                         proof.prefix == prefix
                     } else {
                         false
                     };
                     if !history_matches {
-                        let (division, bracket, scored) = store.load_division(id).map_err(message)?;
+                        let (division, bracket, scored) =
+                            store.load_division(id).map_err(message)?;
                         assigned.push((division, bracket, scored, revision));
                         canonical_history.push(id);
                         continue;
@@ -882,10 +958,10 @@ fn handle(
                     Some(rows) => rows,
                     None => store.load_outbox().map_err(message)?,
                 }
-                    .into_iter()
-                    .filter(|r| incoming_ids.contains(&r.division))
-                    .map(WireRow::from)
-                    .collect();
+                .into_iter()
+                .filter(|r| incoming_ids.contains(&r.division))
+                .map(WireRow::from)
+                .collect();
                 let mut athletes = BTreeSet::new();
                 let mut team_ids = BTreeSet::new();
                 for (division, _, _, _) in &assigned {
@@ -949,7 +1025,10 @@ fn handle(
                 delegations,
                 entries,
                 teams,
-                report_officials: metadata.then(|| store.load_report_officials()).transpose().map_err(message)?,
+                report_officials: metadata
+                    .then(|| store.load_report_officials())
+                    .transpose()
+                    .map_err(message)?,
                 receipts,
                 canonical_history,
                 metadata: plan,
@@ -966,9 +1045,7 @@ fn handle(
             mat,
             divisions,
         } => {
-            if pairing.mats.get(&mat) != Some(&token) {
-                return Err("Mat pairing is no longer valid".into());
-            }
+            check_mat_token(pairing, mat, &token)?;
             let _actions = actions
                 .try_lock()
                 .map_err(|_| "Secretary is busy; retry release")?;
@@ -986,7 +1063,7 @@ fn handle(
             canonical_history,
         } => {
             tracing::info!(peer = ?stream.peer_addr(), mat, "Secretary LAN received pairing request");
-            if submitted != pairing.code {
+            if submitted != pairing_lock(pairing).code {
                 thread::sleep(Duration::from_secs(1));
                 return Err("Invalid pairing code".into());
             }
@@ -1022,16 +1099,19 @@ fn handle(
             let session = token()?;
             write_response(stream, true, session.as_bytes()).map_err(message)?;
             write_packet(stream, &bytes).map_err(message)?;
-            pairing.mats.insert(mat, session);
-            write_json(&host_file(path), pairing)?;
+            let mut guard = pairing_lock(pairing);
+            guard.mats.insert(mat, session);
+            write_json(&host_file(path), &*guard)?;
+            drop(guard);
             tracing::info!(peer = ?stream.peer_addr(), mat, bytes = bytes.len(), "Secretary LAN sent tournament snapshot");
         }
         Request::AddressProof { mat, challenge } => {
-            let token = pairing
+            let token = pairing_lock(pairing)
                 .mats
                 .get(&mat)
+                .cloned()
                 .ok_or("Mat pairing is no longer valid")?;
-            let proof = address_proof(token, mat, &challenge)
+            let proof = address_proof(&token, mat, &challenge)
                 .finalize()
                 .into_bytes();
             write_response(stream, true, &proof).map_err(message)?;
@@ -1040,22 +1120,23 @@ fn handle(
             code: submitted,
             mat,
         } => {
-            if submitted != pairing.code {
+            if submitted != pairing_lock(pairing).code {
                 thread::sleep(Duration::from_secs(1));
                 return Err("Invalid pairing code".into());
             }
-            if !pairing.mats.contains_key(&mat) {
-                return Err("This mat has not paired with the secretary".into());
-            }
             let session = token()?;
-            pairing.mats.insert(mat, session.clone());
-            write_json(&host_file(path), pairing)?;
+            {
+                let mut guard = pairing_lock(pairing);
+                if !guard.mats.contains_key(&mat) {
+                    return Err("This mat has not paired with the secretary".into());
+                }
+                guard.mats.insert(mat, session.clone());
+                write_json(&host_file(path), &*guard)?;
+            }
             write_response(stream, true, session.as_bytes()).map_err(message)?;
         }
         Request::Results { token, mat, rows } | Request::RevisionedResults { token, mat, rows } => {
-            if pairing.mats.get(&mat) != Some(&token) {
-                return Err("Mat pairing is no longer valid".into());
-            }
+            check_mat_token(pairing, mat, &token)?;
             // A structural edit and a result replay must see each other's committed state.
             // Do not wait here: replacing the server can join this thread under the same lock.
             let _actions = actions
@@ -1066,9 +1147,7 @@ fn handle(
             write_response(stream, true, &count.to_be_bytes()).map_err(message)?;
         }
         Request::ReceiptEpoch { token, mat } => {
-            if pairing.mats.get(&mat) != Some(&token) {
-                return Err("Mat pairing is no longer valid".into());
-            }
+            check_mat_token(pairing, mat, &token)?;
             write_response(stream, true, receipt_epoch.as_bytes()).map_err(message)?;
         }
         Request::ReceiptMissing {
@@ -1077,9 +1156,7 @@ fn handle(
             division,
             ids,
         } => {
-            if pairing.mats.get(&mat) != Some(&token) {
-                return Err("Mat pairing is no longer valid".into());
-            }
+            check_mat_token(pairing, mat, &token)?;
             let _actions = actions
                 .try_lock()
                 .map_err(|_| "Secretary is busy; retry recovery")?;
@@ -1107,9 +1184,7 @@ fn handle(
             mat,
             division,
         } => {
-            if pairing.mats.get(&mat) != Some(&token) {
-                return Err("Mat pairing is no longer valid".into());
-            }
+            check_mat_token(pairing, mat, &token)?;
             let _actions = actions
                 .try_lock()
                 .map_err(|_| "Secretary is busy; retry recovery")?;
@@ -1124,9 +1199,7 @@ fn handle(
             prefix,
             rows,
         } => {
-            if pairing.mats.get(&mat) != Some(&token) {
-                return Err("Mat pairing is no longer valid".into());
-            }
+            check_mat_token(pairing, mat, &token)?;
             let _actions = actions
                 .try_lock()
                 .map_err(|_| "Secretary is busy; retry recovery")?;
@@ -1143,9 +1216,7 @@ fn handle(
             mat,
             revisions,
         } => {
-            if pairing.mats.get(&mat) != Some(&token) {
-                return Err("Mat pairing is no longer valid".into());
-            }
+            check_mat_token(pairing, mat, &token)?;
             let _actions = actions
                 .try_lock()
                 .map_err(|_| "Secretary is busy; retry refresh")?;
@@ -1639,7 +1710,9 @@ impl Client {
             .map(|item| (item.id, item))
             .collect();
         let cached_codes = local.cached_assignment_codes(self.mat).map_err(message)?;
-        let history_revisions = local.received_assignment_history(self.mat).map_err(message)?;
+        let history_revisions = local
+            .received_assignment_history(self.mat)
+            .map_err(message)?;
         let history_proofs = if history_revisions.is_empty() {
             Vec::new()
         } else {
@@ -1648,7 +1721,9 @@ impl Client {
                 .into_iter()
                 .map(|(id, revision)| {
                     let prefix = outbox_prefix(
-                        outbox.iter().filter(|row| row.division.0 == id && sent.contains(&row.id))
+                        outbox
+                            .iter()
+                            .filter(|row| row.division.0 == id && sent.contains(&row.id)),
                     )?;
                     Ok((id, AssignmentHistoryProof { revision, prefix }))
                 })
@@ -1701,9 +1776,10 @@ impl Client {
         // made before the tournament was shared, even without the new declaration.
         for (division, bracket, _, _) in &snapshot.assigned {
             if bracket.as_ref().is_some_and(bracket_has_protest_history)
-                || snapshot.receipts.iter().any(|row| {
-                    row.division == division.id.0 && row.id.starts_with("protest-")
-                })
+                || snapshot
+                    .receipts
+                    .iter()
+                    .any(|row| row.division == division.id.0 && row.id.starts_with("protest-"))
             {
                 history_ids.insert(division.id);
             }
@@ -1716,10 +1792,15 @@ impl Client {
         let incoming: Vec<_> = snapshot
             .assigned
             .into_iter()
-            .filter(|(d, _, _, _)| history_ids.contains(&d.id) || !local_metadata.contains_key(&d.id))
+            .filter(|(d, _, _, _)| {
+                history_ids.contains(&d.id) || !local_metadata.contains_key(&d.id)
+            })
             .collect();
         if !history_ids.iter().all(|id| {
-            desired.contains(id) && incoming.iter().any(|(division, _, _, _)| division.id == *id)
+            desired.contains(id)
+                && incoming
+                    .iter()
+                    .any(|(division, _, _, _)| division.id == *id)
         }) {
             return Err(BRACKET_CONFLICT.into());
         }
@@ -1782,9 +1863,9 @@ impl Client {
                 .map(|r| r.division)
                 .collect();
             if removed.iter().any(|id| pending.contains(id))
-                || incoming.iter().any(|(d, _, _, _)| {
-                    !history_ids.contains(&d.id) && pending.contains(&d.id)
-                })
+                || incoming
+                    .iter()
+                    .any(|(d, _, _, _)| !history_ids.contains(&d.id) && pending.contains(&d.id))
             {
                 return Err(BRACKET_CONFLICT.into());
             }
@@ -1899,7 +1980,10 @@ impl Client {
         if changed.is_empty() {
             return Ok(());
         }
-        if changed.iter().any(|(_, bracket, _)| bracket_has_protest_history(bracket)) {
+        if changed
+            .iter()
+            .any(|(_, bracket, _)| bracket_has_protest_history(bracket))
+        {
             return Err(HISTORY_HEAD_UPGRADE_REQUIRED.into());
         }
         let _actions = actions.try_lock().map_err(|_| BRACKET_WAITING.to_owned())?;
@@ -3761,7 +3845,10 @@ pub(super) mod tests {
             .is_none());
         assert_eq!(store.load_outbox().unwrap(), results);
         assert_eq!(store.bracket_revision(division).unwrap(), revision);
-        assert_eq!(store.load_division(division).unwrap().1, Some(before.clone()));
+        assert_eq!(
+            store.load_division(division).unwrap().1,
+            Some(before.clone())
+        );
 
         secretary_protests::decide(&head, decision("rejected"), NOW + 2, shared).unwrap();
         assert_eq!(
@@ -3774,7 +3861,10 @@ pub(super) mod tests {
         assert_eq!(mat.synchronize(&actions, || Ok(())).unwrap(), 0);
         assert_eq!(store.load_outbox().unwrap(), results);
         assert_eq!(store.bracket_revision(division).unwrap(), revision);
-        assert_eq!(store.load_division(division).unwrap().1, Some(before.clone()));
+        assert_eq!(
+            store.load_division(division).unwrap().1,
+            Some(before.clone())
+        );
         let local = Store::open_read_only(&mat.path).unwrap();
         assert_eq!(local.load_division(division).unwrap().1, Some(before));
         let rulings = store.load_secretary_protests().unwrap();
@@ -3833,16 +3923,20 @@ pub(super) mod tests {
             .unwrap();
             let store = Store::open(&head).unwrap();
             let id = store.load_protests().unwrap()[0].id;
-            let preview = || serde_json::from_value(json!({
-                "workspace": workspace, "id": id, "decision": decision
-            })).unwrap();
+            let preview = || {
+                serde_json::from_value(json!({
+                    "workspace": workspace, "id": id, "decision": decision
+                }))
+                .unwrap()
+            };
             let scope = ResultChangeScope::UnassignedOnly;
             assert_eq!(
                 secretary_protests::preview(&head, preview(), scope).unwrap_err(),
                 "secretary.protestShared"
             );
             assert_eq!(
-                change_assignment(&head, division, None, || assign_sql(&head, division, None)).unwrap_err(),
+                change_assignment(&head, division, None, || assign_sql(&head, division, None))
+                    .unwrap_err(),
                 ASSIGNMENT_WAITING
             );
             assert_eq!(client.synchronize(&actions, || Ok(())).unwrap(), 0);
@@ -3860,21 +3954,48 @@ pub(super) mod tests {
                 scope,
             )
             .unwrap();
-            change_assignment(&head, division, Some(destination), || assign_sql(&head, division, Some(destination))).unwrap();
+            change_assignment(&head, division, Some(destination), || {
+                assign_sql(&head, division, Some(destination))
+            })
+            .unwrap();
             let server = server_addr(&host.info.address).unwrap();
             let token = destination_client.token.lock().unwrap().clone();
-            let old_join = Request::Join { code: host.info.code.clone(), mat: destination, canonical_history: false };
-            assert_eq!(request(server, &old_join).unwrap_err(), HISTORY_UPGRADE_REQUIRED);
+            let old_join = Request::Join {
+                code: host.info.code.clone(),
+                mat: destination,
+                canonical_history: false,
+            };
+            assert_eq!(
+                request(server, &old_join).unwrap_err(),
+                HISTORY_UPGRADE_REQUIRED
+            );
             let old_poll = Request::AssignmentRefresh {
-                token: token.clone(), mat: destination, known: vec![], metadata: true, cached_codes: vec![], history_proofs: None,
+                token: token.clone(),
+                mat: destination,
+                known: vec![],
+                metadata: true,
+                cached_codes: vec![],
+                history_proofs: None,
             };
-            assert_eq!(request(server, &old_poll).unwrap_err(), HISTORY_UPGRADE_REQUIRED);
+            assert_eq!(
+                request(server, &old_poll).unwrap_err(),
+                HISTORY_UPGRADE_REQUIRED
+            );
             let bare_bracket = Request::BracketRefresh {
-                token, mat: destination, revisions: vec![(division.0, BracketRevision::default())],
+                token,
+                mat: destination,
+                revisions: vec![(division.0, BracketRevision::default())],
             };
-            assert_eq!(request(server, &bare_bracket).unwrap_err(), HISTORY_UPGRADE_REQUIRED);
+            assert_eq!(
+                request(server, &bare_bracket).unwrap_err(),
+                HISTORY_UPGRADE_REQUIRED
+            );
 
-            let destination_path = if restore_stale_copy { stale } else { destination_client.path.clone() };
+            let destination_path = if restore_stale_copy {
+                stale
+            } else {
+                destination_client.path.clone()
+            };
             let mat = Client::restored(destination_path.clone()).unwrap();
             let history = store.load_outbox().unwrap();
             assert_eq!(history.len(), if award { 3 } else { 2 });
@@ -3882,11 +4003,26 @@ pub(super) mod tests {
             let local = Store::open(&destination_path).unwrap();
             let (category, bracket, _) = local.load_division(division).unwrap();
             let mut bracket = bracket.unwrap();
-            assert_eq!(bracket.bout(bout).unwrap().winner, award.then_some(Side::Blue));
+            assert_eq!(
+                bracket.bout(bout).unwrap().winner,
+                award.then_some(Side::Blue)
+            );
             assert_eq!(local.load_outbox().unwrap(), history);
-            assert_eq!(saved_result_receipts(&destination_path).len(), history.len());
-            assert!(saved_local_receipts(&destination_path).unwrap().iter().all(|id| !id.starts_with("protest-")));
-            assert_eq!(local.received_assignment_history(destination).unwrap().len(), 1);
+            assert_eq!(
+                saved_result_receipts(&destination_path).len(),
+                history.len()
+            );
+            assert!(saved_local_receipts(&destination_path)
+                .unwrap()
+                .iter()
+                .all(|id| !id.starts_with("protest-")));
+            assert_eq!(
+                local
+                    .received_assignment_history(destination)
+                    .unwrap()
+                    .len(),
+                1
+            );
             let restarted = Client::restored(destination_path.clone()).unwrap();
             assert_eq!(restarted.synchronize(&actions, || Ok(())).unwrap(), 0);
             if !award {
@@ -3894,7 +4030,9 @@ pub(super) mod tests {
                 crate::commands::copy_tournament(&destination_path, &old_result_copy).unwrap();
                 fs::copy(mat_file(&destination_path), mat_file(&old_result_copy)).unwrap();
                 let revision = store.bracket_revision(division).unwrap();
-                bracket.decide(bout, Side::Blue, WinMethod::ManualEntry).unwrap();
+                bracket
+                    .decide(bout, Side::Blue, WinMethod::ManualEntry)
+                    .unwrap();
                 let mut local = local;
                 local.save_bout_result(&category, &bracket, &[OutboxItem {
                     id: "new-confirmation-after-protest".into(),
@@ -3909,7 +4047,17 @@ pub(super) mod tests {
                 assert_eq!(restarted.synchronize(&actions, || Ok(())).unwrap(), 0);
                 assert_eq!(store.bracket_revision(division).unwrap(), revision);
                 assert_eq!(store.load_outbox().unwrap().len(), history.len() + 1);
-                assert_eq!(store.load_division(division).unwrap().1.unwrap().bout(bout).unwrap().winner, Some(Side::Blue));
+                assert_eq!(
+                    store
+                        .load_division(division)
+                        .unwrap()
+                        .1
+                        .unwrap()
+                        .bout(bout)
+                        .unwrap()
+                        .winner,
+                    Some(Side::Blue)
+                );
                 let restored = Client::restored(old_result_copy.clone()).unwrap();
                 let old_local = Store::open(&old_result_copy).unwrap();
                 assert_eq!(old_local.bracket_revision(division).unwrap(), revision);
@@ -3917,8 +4065,14 @@ pub(super) mod tests {
                 // The draw version and ownership already match. The missing result must
                 // still be restored when comparing the acknowledged history.
                 assert_eq!(restored.synchronize(&actions, || Ok(())).unwrap(), 0);
-                assert_eq!(old_local.load_outbox().unwrap(), store.load_outbox().unwrap());
-                assert_eq!(old_local.load_division(division).unwrap().1, store.load_division(division).unwrap().1);
+                assert_eq!(
+                    old_local.load_outbox().unwrap(),
+                    store.load_outbox().unwrap()
+                );
+                assert_eq!(
+                    old_local.load_division(division).unwrap().1,
+                    store.load_division(division).unwrap().1
+                );
                 assert_eq!(restored.synchronize(&actions, || Ok(())).unwrap(), 0);
             } else {
                 assert_eq!(store.load_outbox().unwrap(), history);

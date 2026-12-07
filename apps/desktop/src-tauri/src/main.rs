@@ -239,9 +239,11 @@ fn main() {
     app.run(move |app, event| {
         if let RunEvent::Exit = event {
             tracing::info!("exiting");
+            let state = app.state::<AppState>();
+            state.shutdown();
             // The mat goes first: its worker holds the box's port. It is closed off the main
             // thread, and the program does not wait for it longer than `mat::EXIT_WAIT`.
-            if let Some(open) = app.state::<AppState>().take_mat() {
+            if let Some(open) = state.take_mat() {
                 if !mat::drop_within(open, mat::EXIT_WAIT) {
                     tracing::warn!("the mat did not close in time, the program exits anyway");
                 }
