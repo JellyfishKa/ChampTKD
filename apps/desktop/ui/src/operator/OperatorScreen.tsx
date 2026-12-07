@@ -2,7 +2,7 @@ import { useCallback, useRef, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import {
   editMatBracket, isCommandError, loadMatBracketEditor, logUiError, needsConfirmation,
-  sendCommand, type SecretaryBracketEdit, type SecretaryDivision,
+  sendCommand, setDeviceMode, type DeviceChoice, type SecretaryBracketEdit, type SecretaryDivision,
 } from "../api";
 import { useOperatorView } from "../lib/useView";
 import { CallSheetButton } from "../print/CallSheet";
@@ -74,7 +74,15 @@ export default function OperatorScreen({ notices, footer }: ScreenFrame) {
       </div>
     );
   }
-  return <OperatorPanels view={view} send={sendCommand} notices={notices} footer={footer} />;
+  return (
+    <OperatorPanels
+      view={view}
+      send={sendCommand}
+      onSwitchDevice={(choice) => setDeviceMode(choice)}
+      notices={notices}
+      footer={footer}
+    />
+  );
 }
 
 /**
@@ -83,7 +91,17 @@ export default function OperatorScreen({ notices, footer }: ScreenFrame) {
  * then sent again with the confirmation. One command at a time: clicks while one is on its way
  * do nothing.
  */
-export function OperatorPanels({ view, send, notices, footer }: { view: OperatorView; send: Send } & ScreenFrame) {
+export function OperatorPanels({
+  view,
+  send,
+  onSwitchDevice,
+  notices,
+  footer,
+}: {
+  view: OperatorView;
+  send: Send;
+  onSwitchDevice?: (choice: DeviceChoice) => Promise<void>;
+} & ScreenFrame) {
   const { t } = useTranslation();
   const stageText = useStageText();
   const [asking, setAsking] = useState<MatCommand | null>(null);
@@ -175,7 +193,39 @@ export function OperatorPanels({ view, send, notices, footer }: { view: Operator
       (error: unknown) => setEditor((current) => current === request ? { ...request, error } : current),
     );
   };
-  useHotkeys({ F4: () => openBracket() });
+  const switchDevice = useCallback(
+    (choice: "Hardware" | "Manual") => {
+      if (!onSwitchDevice || inFlight.current || !ready()) return;
+      inFlight.current = true;
+      setBusy(true);
+      setNotice(null);
+      void onSwitchDevice(choice)
+        .catch((e: unknown) => {
+          console.error("Failed to switch judging device", e);
+          logUiError(`Failed to switch judging device to ${choice}: ${isCommandError(e) ? `${e.kind}: ${e.message}` : String(e)}`);
+          const kind = isCommandError(e) && TOLD.includes(e.kind) ? e.kind : null;
+          setNotice({ where: "bout", tone: "error", text: kind ? t(`operator.bout.notice.${kind}`) : t("operator.failed") });
+        })
+        .finally(() => {
+          inFlight.current = false;
+          setBusy(false);
+        });
+    },
+    [onSwitchDevice, ready, t],
+  );
+
+  useHotkeys({
+    F4: () => openBracket(),
+    Space: handsets && handsetBoard && !scored
+      ? () => {
+          if (!ready()) return;
+          const isRunning =
+            ("paused" in handsetBoard && !handsetBoard.paused && !handsetBoard.inBreak && inProgress) ||
+            (handsetBoard.screen === "traditional" && handsetBoard.stage === "running");
+          void commands.run({ Press: { Timekeeper: isRunning ? "Pause" : "Start" } });
+        }
+      : undefined,
+  });
 
   const closeEditor = () => {
     if (inFlight.current) return;
@@ -370,7 +420,13 @@ export function OperatorPanels({ view, send, notices, footer }: { view: Operator
         </section>
 
         <aside ref={boutTools} tabIndex={-1} className={`op-panel op-right${handsets && !scored ? " op-right-with-handsets" : ""}`}>
-          {!scored?.powerMeter && <DeviceLine device={view.device} />}
+          {!scored?.powerMeter && (
+            <DeviceLine
+              device={view.device}
+              onSwitchDevice={onSwitchDevice ? switchDevice : undefined}
+              switchDisabled={busy || inProgress}
+            />
+          )}
           {handsets && (
             <div className="op-handset-mode" role="status" data-device={view.device.kind}>
               {t(`operator.handsets.mode.${view.device.kind}`)}

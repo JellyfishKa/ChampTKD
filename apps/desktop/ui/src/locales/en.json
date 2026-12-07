@@ -861,6 +861,13 @@
     "simulateJudge": "Simulate judge {{judge}} pressing a button",
     "pictureTitle": "BOARD TEST",
     "winnerShowScore": "Show the score with the winner’s name",
+    "boardAnimations": "Smooth animations on the hall board",
+    "deviceMode": "Judging mode (with / without Rachok)",
+    "modes": {
+      "Auto": "Automatic (use Rachok when connected)",
+      "Hardware": "Rachok hardware only (USB)",
+      "Manual": "Without Rachok (software console / phones)"
+    },
     "live": {
       "red": "Red",
       "blue": "Blue"
@@ -1013,6 +1020,7 @@
       },
       "showBout": "Show the bout on the board to enable the on-screen handsets.",
       "timekeeper": "Timekeeper's console",
+      "moreKeys": "Service keys (F1–F4, reset)",
       "penalties": "Remarks and warnings",
       "judge": "Judge {{judge}} handset",
       "side": {
@@ -1346,7 +1354,9 @@
       "DriverMissing": "No driver: the device is not seen. Install the driver from the program's folder",
       "Searching": "The device is not connected: check the cable",
       "Manual": "Manual mode: you run the bout",
-      "Emulator": "Training handsets on the screen"
+      "Emulator": "Training handsets on the screen",
+      "useWithoutRachok": "Run without Rachok",
+      "useRachok": "Switch to Rachok"
     },
     "assignment": {
       "sidebar": "Tournament categories",

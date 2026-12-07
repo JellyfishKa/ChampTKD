@@ -62,7 +62,101 @@
 .op-manual form {
   display: flex;
   flex-wrap: wrap;
-  gap: 4px;
+  gap: 5px;
+}
+
+.op-handset-primary {
+  display: grid;
+  grid-template-columns: 1.3fr 1fr 1fr;
+  gap: 6px;
+  margin-bottom: 6px;
+}
+
+.op-handset-pauses {
+  margin-bottom: 6px;
+}
+
+.op-handset-more {
+  margin-top: 4px;
+}
+
+.op-handset-more > summary {
+  cursor: pointer;
+  font-size: 13px;
+  color: var(--op-muted);
+  margin-bottom: 5px;
+}
+
+.op-handset button.op-tk-start {
+  background: #1b6b35;
+  border-color: #15572b;
+  color: #fff;
+  font-weight: 700;
+  min-height: 38px;
+}
+.op-handset button.op-tk-start:not(:disabled):hover { background: #145429; }
+
+.op-handset button.op-tk-pause {
+  background: #fff1d6;
+  border-color: #d9a13b;
+  color: #6b4300;
+  font-weight: 700;
+  min-height: 38px;
+}
+.op-handset button.op-tk-pause:not(:disabled):hover { background: #ffe5b3; }
+
+.op-handset button.op-tk-stop {
+  background: #fbe3e1;
+  border-color: #d47b75;
+  color: #8c1d18;
+  font-weight: 700;
+  min-height: 38px;
+}
+.op-handset button.op-tk-stop:not(:disabled):hover { background: #f7cbc7; }
+
+.op-handset button.op-key-red {
+  background: #fdf0ef;
+  border-color: #e4a19c;
+  color: #9e1b14;
+  font-weight: 700;
+}
+.op-handset button.op-key-red:not(:disabled):hover { background: #f8d7d4; }
+
+.op-handset button.op-key-blue {
+  background: #eef4fc;
+  border-color: #9bbce8;
+  color: #12408a;
+  font-weight: 700;
+}
+.op-handset button.op-key-blue:not(:disabled):hover { background: #dce9fa; }
+
+.op-handset button.op-key-cancel {
+  color: var(--op-muted);
+  font-size: 13px;
+}
+
+.op-device-label {
+  flex: 1;
+  min-width: 0;
+}
+
+.op-device-switch {
+  flex: 0 0 auto;
+  padding: 4px 10px;
+  border: 1px solid currentColor;
+  border-radius: 5px;
+  background: rgba(255, 255, 255, 0.85);
+  color: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.op-device-switch:not(:disabled):hover {
+  background: #fff;
+}
+.op-device-switch:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
 }
 
 .op-manual form {

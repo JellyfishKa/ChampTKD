@@ -63,8 +63,18 @@ function ManualFields({
     if (commands.ready()) void commands.run({ ManualEdit: edit });
   };
   const saveNumber = () => {
-    const value = Number(numberText);
-    if (!numberText.trim() || !Number.isInteger(value) || value < 0 || value > 255) {
+    const raw = numberText.trim().replace(",", ".");
+    const isTulJudgeCell =
+      (board.screen === "tul" || board.screen === "traditional") &&
+      target.id !== "remarks" &&
+      target.id !== "warnings";
+    let value: number;
+    if (isTulJudgeCell && /^\d{1,2}\.\d$/.test(raw)) {
+      value = Math.round(Number(raw) * 10);
+    } else {
+      value = Number(raw);
+    }
+    if (!raw || !Number.isInteger(value) || value < 0 || value > 255) {
       setBadNumber(true);
       return;
     }

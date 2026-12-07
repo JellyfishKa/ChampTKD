@@ -32,6 +32,8 @@ pub struct EquipmentStatus {
     pub test_picture: bool,
     pub simulation_allowed: bool,
     pub winner_display: crate::settings::WinnerDisplay,
+    pub device: crate::settings::DeviceChoice,
+    pub animations: bool,
 }
 
 #[derive(Debug, Clone, Copy, Serialize)]

@@ -98,6 +98,8 @@ pub const COMMANDS: &[&str] = &[
     "list_monitors",
     "choose_board_monitor",
     "set_winner_display",
+    "set_animations",
+    "set_device_mode",
     "show_board_preview",
     "equipment_status",
     "set_equipment_picture",
@@ -780,6 +782,45 @@ pub fn set_winner_display(
     if let Err(error) = app.emit_to(BOARD_LABEL, BOARD_SETTINGS_EVENT, BoardSettings::of(&saved)) {
         tracing::warn!("the board was not told the winner display settings: {error}");
     }
+    Ok(())
+}
+
+#[tauri::command(async)]
+pub fn set_animations(
+    app: AppHandle,
+    state: tauri::State<AppState>,
+    animations: bool,
+) -> Result<(), String> {
+    let saved = clean(state.update(|settings| settings.animations = animations))?;
+    if let Err(error) = app.emit_to(BOARD_LABEL, BOARD_SETTINGS_EVENT, BoardSettings::of(&saved)) {
+        tracing::warn!("the board was not told the animation settings: {error}");
+    }
+    Ok(())
+}
+
+/// Switches the active mat's judging device (when idle) and persists the preference so real
+/// tournaments can run without a physical Rachok box across restarts.
+#[tauri::command(async)]
+pub fn set_device_mode(
+    state: tauri::State<AppState>,
+    device: settings::DeviceChoice,
+) -> Result<(), CommandError> {
+    let _action = lock(&state.mat_actions);
+    if matches!(
+        device,
+        settings::DeviceChoice::Auto | settings::DeviceChoice::Hardware
+    ) {
+        equipment::lock(&state.equipment).stop_probe();
+    }
+    if let Ok(handle) = state.mat_handle() {
+        handle.command(MatCommand::SwitchDevice(device))?;
+    }
+    state
+        .update(|settings| settings.device = device)
+        .map_err(|e| {
+            tracing::warn!("cannot save the judging device mode: {e}");
+            CommandError::new("SettingsNotSaved", &e)
+        })?;
     Ok(())
 }
 
@@ -2123,6 +2164,8 @@ pub fn equipment_status(app: AppHandle, state: tauri::State<AppState>) -> Equipm
         test_picture,
         simulation_allowed,
         winner_display: settings.winner_display,
+        device: settings.device,
+        animations: settings.animations,
     }
 }
 

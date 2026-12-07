@@ -6,9 +6,9 @@ import "./handsets.css";
 export type HandsetBoard = Extract<BoardView, { red: BoardSide }>;
 export type HandsetCommands = Pick<Commands, "run" | "ready" | "busy">;
 
-const TIMEKEEPER: TkButton[] = [
-  "Start", "Stop", "Pause", "RoundAbort", "TechPause", "Equipment", "Doctor", "FirstTechnical", "F1", "F2", "F3", "F4",
-];
+const PRIMARY_TIMEKEEPER: TkButton[] = ["Start", "Pause", "Stop"];
+const PAUSE_TIMEKEEPER: TkButton[] = ["Doctor", "Equipment", "TechPause", "FirstTechnical"];
+const SERVICE_TIMEKEEPER: TkButton[] = ["RoundAbort", "F1", "F2", "F3", "F4"];
 const JUDGE_KEYS: TulButton[] = ["B1", "B2", "B3"];
 const PENALTIES = ["Remark", "Warning"] as const;
 
@@ -38,13 +38,36 @@ export function EmulatorPanel({ board, commands }: { board: HandsetBoard | null;
     <section className="op-handsets" aria-label={t("operator.handsets.title")}>
       <fieldset className="op-handset" disabled={commands.busy}>
         <legend>{t("operator.handsets.timekeeper")}</legend>
-        <div className="op-handset-keys">
-          {TIMEKEEPER.map((key) => (
+        <div className="op-handset-keys op-handset-primary">
+          {PRIMARY_TIMEKEEPER.map((key) => (
+            <button
+              key={key}
+              type="button"
+              className={`op-tk-${key.toLowerCase()}`}
+              aria-keyshortcuts={key === "Start" || key === "Pause" ? "Space" : undefined}
+              onClick={() => press({ Timekeeper: key })}
+            >
+              {t(`operator.handsets.keys.${key}`)}
+            </button>
+          ))}
+        </div>
+        <div className="op-handset-keys op-handset-pauses">
+          {PAUSE_TIMEKEEPER.map((key) => (
             <button key={key} type="button" onClick={() => press({ Timekeeper: key })}>
               {t(`operator.handsets.keys.${key}`)}
             </button>
           ))}
         </div>
+        <details className="op-handset-more">
+          <summary>{t("operator.handsets.moreKeys")}</summary>
+          <div className="op-handset-keys">
+            {SERVICE_TIMEKEEPER.map((key) => (
+              <button key={key} type="button" onClick={() => press({ Timekeeper: key })}>
+                {t(`operator.handsets.keys.${key}`)}
+              </button>
+            ))}
+          </div>
+        </details>
       </fieldset>
       <fieldset className="op-handset" disabled={commands.busy}>
         <legend>{t("operator.handsets.penalties")}</legend>
@@ -58,6 +81,7 @@ export function EmulatorPanel({ board, commands }: { board: HandsetBoard | null;
                     <button
                       key={`${kind}-${cancel}`}
                       type="button"
+                      className={cancel ? "op-key-cancel" : `op-key-${side.toLowerCase()}`}
                       aria-label={t(`operator.handsets.penalty.${kind}.${cancel ? "cancelLabel" : "addLabel"}`, {
                         side: t(`operator.handsets.side.${side}`),
                       })}
@@ -89,6 +113,7 @@ export function EmulatorPanel({ board, commands }: { board: HandsetBoard | null;
                         <button
                           key={`${key}-${cancel}`}
                           type="button"
+                          className={cancel ? "op-key-cancel" : `op-key-${side.toLowerCase()}`}
                           aria-label={t(`operator.handsets.${label}`, {
                             side: t(`operator.handsets.side.${side}`),
                             value,

@@ -770,7 +770,13 @@ impl MatSession {
             }
             MatCommand::Press(input) => {
                 let at = self.ticks(now);
-                self.slot.press(input, at)??;
+                let manual = self.slot.kind() == DeviceKind::Manual;
+                self.slot.press(input.clone(), at)??;
+                if manual {
+                    if let Some(board) = &mut self.board {
+                        board.record_operator(now, OperatorAction::Manual(ManualAction::Press(input)));
+                    }
+                }
                 Ok(())
             }
             MatCommand::ManualEdit(edit) => self.edit(edit, now),

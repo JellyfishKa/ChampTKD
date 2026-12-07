@@ -65,6 +65,8 @@
     "allow-list-monitors",
     "allow-choose-board-monitor",
     "allow-set-winner-display",
+    "allow-set-animations",
+    "allow-set-device-mode",
     "allow-show-board-preview",
     "allow-equipment-status",
     "allow-set-equipment-picture",

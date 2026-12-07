@@ -69,3 +69,27 @@ test("tul_buttons_only_in_tul_modes", () => {
   expect(screen.getAllByRole("group", { name: /^Пульт судьи/ })).toHaveLength(5);
   expect(screen.getAllByRole("button", { name: /Туль, красный, кнопка 1/ })).toHaveLength(5);
 });
+
+test("device_line_switches_to_no_rachok_mode_and_back", async () => {
+  const onSwitch = vi.fn().mockResolvedValue(undefined);
+  const { rerender } = render(
+    <OperatorPanels view={{ ...(runningJson as OperatorView), bout: null, device: { kind: "Hardware", link: "Searching" } }} send={sendCommand()} onSwitchDevice={onSwitch} />,
+  );
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Без «Рачка»" })); });
+  expect(onSwitch).toHaveBeenCalledWith("Manual");
+
+  rerender(
+    <OperatorPanels view={{ ...(runningJson as OperatorView), bout: null, device: { kind: "Manual", link: null } }} send={sendCommand()} onSwitchDevice={onSwitch} />,
+  );
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Вернуть «Рачок»" })); });
+  expect(onSwitch).toHaveBeenLastCalledWith("Hardware");
+});
+
+test("manual_tul_accepts_decimal_points", async () => {
+  const send = sendCommand();
+  render(<OperatorPanels view={viewOf("Manual", tulJson)} send={send} />);
+  const valueInput = screen.getByLabelText("Значение");
+  fireEvent.change(valueInput, { target: { value: "9.5" } });
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Записать" })); });
+  expect(send).toHaveBeenCalledWith({ ManualEdit: { Points: { side: "Red", judge: 1, value: 95 } } });
+});

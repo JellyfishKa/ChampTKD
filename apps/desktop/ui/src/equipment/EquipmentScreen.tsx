@@ -6,12 +6,15 @@ import {
   getEquipmentStatus,
   isCommandError,
   logUiError,
+  setAnimations,
+  setDeviceMode,
   setEquipmentPicture,
   setPortOverride,
   setWinnerDisplay,
   showBoardPreview,
   simulateHandset,
   testSound,
+  type DeviceChoice,
   type WinnerDisplay,
 } from "../api";
 import LanguageSwitch from "../components/LanguageSwitch";
@@ -27,6 +30,8 @@ interface EquipmentActions {
   onPress: (judge: JudgeId) => void;
   onPort: (port: string | null) => void;
   onWinnerDisplay?: (display: WinnerDisplay) => void;
+  onDeviceMode?: (device: DeviceChoice) => void;
+  onAnimations?: (animations: boolean) => void;
 }
 
 export function EquipmentPanel({
@@ -39,6 +44,8 @@ export function EquipmentPanel({
   onPress,
   onPort,
   onWinnerDisplay,
+  onDeviceMode,
+  onAnimations,
 }: EquipmentActions & { status: EquipmentStatus; busy?: boolean }) {
   const { t } = useTranslation();
   const { link } = status;
@@ -61,6 +68,20 @@ export function EquipmentPanel({
     <div className="equipment-panels">
       <section className="equipment-card">
         <h2>{t("equipment.device")}</h2>
+        {onDeviceMode && (
+          <label className="equipment-field">
+            {t("equipment.deviceMode")}
+            <select
+              value={status.device ?? "Auto"}
+              disabled={busy || !status.simulationAllowed}
+              onChange={(event) => onDeviceMode(event.target.value as DeviceChoice)}
+            >
+              <option value="Auto">{t("equipment.modes.Auto")}</option>
+              <option value="Hardware">{t("equipment.modes.Hardware")}</option>
+              <option value="Manual">{t("equipment.modes.Manual")}</option>
+            </select>
+          </label>
+        )}
         <p className="equipment-connection" role="status">
           <span>{linkText}</span>
           {port && ` (${port})`}
@@ -122,6 +143,13 @@ export function EquipmentPanel({
             <input type="checkbox" checked={winner.showScore} disabled={busy}
               onChange={(event) => onWinnerDisplay({ ...winner, showScore: event.target.checked })} />
             <span>{t("equipment.winnerShowScore")}</span>
+          </label>
+        )}
+        {status.animations !== undefined && onAnimations && (
+          <label className="equipment-field equipment-checkbox">
+            <input type="checkbox" checked={status.animations} disabled={busy}
+              onChange={(event) => onAnimations(event.target.checked)} />
+            <span>{t("equipment.boardAnimations")}</span>
           </label>
         )}
         <div className="equipment-controls">
@@ -278,6 +306,8 @@ export default function EquipmentScreen() {
           onPress={(judge) => run(() => simulateHandset(judge))}
           onPort={(port) => run(() => setPortOverride(port))}
           onWinnerDisplay={(display) => run(() => setWinnerDisplay(display))}
+          onDeviceMode={(device) => run(() => setDeviceMode(device))}
+          onAnimations={(animations) => run(() => setAnimations(animations))}
         />
       ) : !unavailable && <p role="status">{t("equipment.loading")}</p>}
     </main>

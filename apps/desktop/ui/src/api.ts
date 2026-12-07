@@ -44,6 +44,14 @@ export function setWinnerDisplay(display: WinnerDisplay): Promise<void> {
   return invoke("set_winner_display", { display });
 }
 
+export function setAnimations(animations: boolean): Promise<void> {
+  return invoke("set_animations", { animations });
+}
+
+export function setDeviceMode(device: DeviceChoice): Promise<void> {
+  return invoke("set_device_mode", { device });
+}
+
 export function getBoardSettings(): Promise<BoardSettings> {
   return invoke<BoardSettings>("get_board_settings");
 }

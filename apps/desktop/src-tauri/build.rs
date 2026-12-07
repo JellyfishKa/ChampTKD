@@ -62,6 +62,8 @@ const COMMANDS: &[&str] = &[
     "list_monitors",
     "choose_board_monitor",
     "set_winner_display",
+    "set_animations",
+    "set_device_mode",
     "show_board_preview",
     "equipment_status",
     "set_equipment_picture",

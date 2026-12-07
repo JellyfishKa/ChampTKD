@@ -77,7 +77,15 @@ export function Banner({
 }
 
 /** The device's line above the small board: found, silent, no driver, not connected, or by hand. */
-export function DeviceLine({ device }: { device: DeviceData }) {
+export function DeviceLine({
+  device,
+  onSwitchDevice,
+  switchDisabled = false,
+}: {
+  device: DeviceData;
+  onSwitchDevice?: (device: "Hardware" | "Manual") => void;
+  switchDisabled?: boolean;
+}) {
   const { t } = useTranslation();
   let key: string;
   let tone: "ok" | "warn" | "alert";
@@ -100,10 +108,32 @@ export function DeviceLine({ device }: { device: DeviceData }) {
     key = "Connected";
     tone = "ok";
   }
+  const offerWithoutRachok = onSwitchDevice && device.kind === "Hardware" && key !== "Connected";
+  const offerRachok = onSwitchDevice && device.kind === "Manual";
   return (
     <div className={`op-device op-device-${tone}`} data-testid="device-line">
       <span className="op-device-dot" aria-hidden="true" />
-      <span>{t(`operator.device.${key}`)}</span>
+      <span className="op-device-label">{t(`operator.device.${key}`)}</span>
+      {offerWithoutRachok && (
+        <button
+          type="button"
+          className="op-device-switch"
+          disabled={switchDisabled}
+          onClick={() => onSwitchDevice("Manual")}
+        >
+          {t("operator.device.useWithoutRachok")}
+        </button>
+      )}
+      {offerRachok && (
+        <button
+          type="button"
+          className="op-device-switch"
+          disabled={switchDisabled}
+          onClick={() => onSwitchDevice("Hardware")}
+        >
+          {t("operator.device.useRachok")}
+        </button>
+      )}
     </div>
   );
 }
