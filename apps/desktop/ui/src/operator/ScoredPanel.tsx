@@ -290,7 +290,7 @@ export function ScoredPanel({
       )}
       {person && (
         <Dialog title={person.name} onClose={close} actions={cancel}>
-          <EntrantCard side="Red" person={person} winner={null} full />
+          <EntrantCard side={null} person={person} winner={null} full />
         </Dialog>
       )}
     </section>

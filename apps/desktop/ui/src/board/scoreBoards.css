@@ -16,6 +16,8 @@
   font-family: "Segoe UI", Arial, sans-serif;
   font-weight: 700;
   overflow: hidden;
+  user-select: none;
+  cursor: none;
 }
 
 .sb-frame {

@@ -621,7 +621,7 @@ export default function SecretaryScreen({ onOpened, matOpen = false }: { onOpene
         </>}
         {saved && <p className="secretary-notice">{t("secretary.savedEntryHint")}</p>}
         </>}
-        {!saved && ((input.signupRows?.length ?? 0) > 0 || ldjFiles.length > 0) && <ApplicantEditor input={input} busy={busy} onChange={reviewRosterEdit} />}
+        {!saved && tab === "entries" && ((input.signupRows?.length ?? 0) > 0 || ldjFiles.length > 0) && <ApplicantEditor input={input} busy={busy} onChange={reviewRosterEdit} />}
         {saved && tab === "entries" && <SavedEntryEditor key={JSON.stringify(input.correctionLog)} busy={busy} onDirtyChange={setEditorDirty} onSave={(payload) => run(async () => {
           startWorkspace(await correctSecretaryEntry(payload), true);
           setTab("mandate");
@@ -849,20 +849,20 @@ export default function SecretaryScreen({ onOpened, matOpen = false }: { onOpene
       })} />}
       {confirmRosterImport && <Dialog title={t("secretary.workbooks.applyImport")} onClose={() => setConfirmRosterImport(null)} actions={[
         { label: t("secretary.mapping.cancel"), onClick: () => setConfirmRosterImport(null) },
-        { label: t("secretary.mapping.apply"), onClick: () => { editDraft(confirmRosterImport); setConfirmRosterImport(null); } },
+        { label: t("secretary.mapping.apply"), tone: "main", onClick: () => { editDraft(confirmRosterImport); setConfirmRosterImport(null); } },
       ]}><p>{t(confirmRosterImport.teams !== input.teams && hasRosterAdjustments(input) ? "secretary.workbooks.resetPlanHint" : "secretary.workbooks.replaceHint")}</p></Dialog>}
       {confirmCategoryChange && <Dialog title={t("secretaryUx.resetSettings")} onClose={() => setConfirmCategoryChange(null)} actions={[
         { label: t("secretary.privateExport.cancel"), onClick: () => setConfirmCategoryChange(null) },
-        { label: t("secretaryUx.apply"), onClick: () => { editDraft(confirmCategoryChange); setConfirmCategoryChange(null); } },
+        { label: t("secretaryUx.apply"), tone: "danger", onClick: () => { editDraft(confirmCategoryChange); setConfirmCategoryChange(null); } },
       ]}><p>{t("secretaryUx.resetHint")}</p></Dialog>}
       {confirmNew && <Dialog title={t("secretary.new")} onClose={() => setConfirmNew(false)} actions={[
         { label: t("secretary.privateExport.cancel"), onClick: () => setConfirmNew(false) },
-        { label: t("secretary.new"), onClick: () => {
+        { label: t("secretary.new"), tone: "danger", onClick: () => {
           setConfirmNew(false); clearDraft();
         } },
       ]}><p>{t("secretary.newDraftHint")}</p></Dialog>}
       {pendingTransition && <Dialog title={t("secretary.unsaved.title")} onClose={() => setPendingTransition(null)} actions={[
-        { label: t("secretary.unsaved.stay"), onClick: () => setPendingTransition(null) },
+        { label: t("secretary.unsaved.stay"), tone: "main", onClick: () => setPendingTransition(null) },
         { label: t("secretary.unsaved.discard"), tone: "danger", onClick: () => {
           const action = pendingTransition;
           setPendingTransition(null);
@@ -871,7 +871,7 @@ export default function SecretaryScreen({ onOpened, matOpen = false }: { onOpene
       ]}><p>{t("secretary.unsaved.body")}</p></Dialog>}
       {privateExport && <Dialog title={t("secretary.privateExport.title")} onClose={() => setPrivateExport(null)} actions={[
         { label: t("secretary.privateExport.cancel"), onClick: () => setPrivateExport(null) },
-        { label: t("secretary.privateExport.confirm"), onClick: () => {
+        { label: t("secretary.privateExport.confirm"), tone: "main", onClick: () => {
           const target = privateExport;
           setPrivateExport(null);
           void run(async () => {

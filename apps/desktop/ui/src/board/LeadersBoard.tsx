@@ -69,10 +69,12 @@ function stateKey(row: LeaderRow): string | null {
 export function LeadersBoard({
   view,
   animations = true,
+  perspective = "hall",
   measure,
 }: {
   view: LeadersView;
   animations?: boolean;
+  perspective?: "hall" | "operator";
   /** Text widths in design pixels at a size; the board's font on a canvas by default. */
   measure?: { bold: Measure; regular: Measure };
 }) {
@@ -92,8 +94,8 @@ export function LeadersBoard({
   const page = tick % pages;
   const rows = view.rows.slice(page * ROWS_PER_PAGE, (page + 1) * ROWS_PER_PAGE);
   return (
-    <ScoreFrame screen="leaders">
-      <HeaderLine header={view.header} />
+    <ScoreFrame screen="leaders" perspective={perspective}>
+      {perspective === "hall" && <HeaderLine header={view.header} />}
       <div className="sb-leaders">
         <div className="sb-leaders-row sb-leaders-captions" style={columns}>
           <div>{t("board.leaders.place")}</div>

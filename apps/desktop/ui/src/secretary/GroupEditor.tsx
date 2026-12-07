@@ -74,7 +74,7 @@ export function GroupEditor({ summary, saved, busy, onGroup, onBracket, onRegist
     </details>
     {pending && <Dialog title={t("secretary.groupEditor.confirmTitle")} onClose={() => setPending(null)} actions={[
       { label: t("secretary.privateExport.cancel"), onClick: () => setPending(null) },
-      { label: t("secretary.groupEditor.apply"), onClick: () => { onBracket(pending, true); setPending(null); } },
+      { label: t("secretary.groupEditor.apply"), tone: "main", onClick: () => { onBracket(pending, true); setPending(null); } },
     ]}><p>{t("secretary.groupEditor.confirmBody")}</p></Dialog>}
   </section>;
 }

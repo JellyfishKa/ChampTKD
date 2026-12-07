@@ -159,6 +159,7 @@
 
 .equipment-screen { box-sizing: border-box; min-height: 100vh; background: #eef2f7; max-width: none; padding: 24px max(24px, calc((100vw - 1152px) / 2)); }
 .equipment-screen > header { padding-bottom: 18px; border-bottom: 1px solid #cdd8e6; }
+.equipment-header-actions { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
 .equipment-screen h1 { font-size: 1.7rem; color: #173658; }
 .equipment-card h2 { font-size: 1.2rem; color: #173658; }
 .equipment-screen header a, .equipment-card button {
@@ -182,6 +183,8 @@
 .equipment-card { min-width: 0; }
 .equipment-card select { border: 1px solid #aab9cc; border-radius: 6px; color: #173658; background: #fff; min-width: 0; max-width: 100%; }
 .equipment-field { align-items: flex-start; flex-direction: column; }
+.equipment-checkbox { flex-direction: row; align-items: center; gap: 10px; cursor: pointer; }
+.equipment-checkbox input { width: 18px; height: 18px; margin: 0; flex-shrink: 0; }
 .equipment-field select { width: 100%; }
 .equipment-lamps li { padding: 7px 9px; border: 1px solid #d7e0eb; border-radius: 5px; background: #f3f6fa; gap: 8px; }
 .equipment-lamps li[data-active="true"] { background: #e4f3e8; border-color: #87bc96; }

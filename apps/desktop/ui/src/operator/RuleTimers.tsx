@@ -74,7 +74,7 @@ export function RuleTimers({
         </div>
       ))}
       {active && (
-        <button type="button" className="op-button" disabled={disabled} onClick={onStop}>
+        <button type="button" className="op-button op-timer-stop" disabled={disabled} onClick={onStop}>
           {t("operator.bout.timers.stop")}
         </button>
       )}

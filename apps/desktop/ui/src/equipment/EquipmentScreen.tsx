@@ -14,6 +14,7 @@ import {
   testSound,
   type WinnerDisplay,
 } from "../api";
+import LanguageSwitch from "../components/LanguageSwitch";
 import type { JudgeId } from "../lib/view";
 import { EQUIPMENT_JUDGES, type EquipmentStatus } from "./equipment";
 import "./equipment.css";
@@ -117,10 +118,10 @@ export function EquipmentPanel({
           </select>
         </label>
         {winner && onWinnerDisplay && (
-          <label className="equipment-field">
+          <label className="equipment-field equipment-checkbox">
             <input type="checkbox" checked={winner.showScore} disabled={busy}
               onChange={(event) => onWinnerDisplay({ ...winner, showScore: event.target.checked })} />
-            {t("equipment.winnerShowScore")}
+            <span>{t("equipment.winnerShowScore")}</span>
           </label>
         )}
         <div className="equipment-controls">
@@ -259,7 +260,10 @@ export default function EquipmentScreen() {
     <main className="equipment-screen" data-route="equipment">
       <header>
         <h1>{t("route.equipment")}</h1>
-        <a href="#/">{t("equipment.back")}</a>
+        <div className="equipment-header-actions">
+          <LanguageSwitch />
+          <a href="#/">{t("equipment.back")}</a>
+        </div>
       </header>
       {unavailable && <p role="alert">{t("equipment.statusUnavailable")}</p>}
       {actionError && <p role="alert">{t(actionError)}</p>}

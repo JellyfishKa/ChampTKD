@@ -79,16 +79,17 @@ export function EntrantCard({
   winner,
   full = false,
 }: {
-  side: Side;
+  side: Side | null;
   person: EntrantLine;
   winner: Side | null;
   full?: boolean;
 }) {
   const { t } = useTranslation();
   const name = full ? person.name : bracketName(person.name, person.team);
-  const state = winner === null ? "" : winner === side ? " op-won" : " op-lost";
+  const state = winner === null || side === null ? "" : winner === side ? " op-won" : " op-lost";
+  const sideClass = side ? `op-entrant-${side}` : "op-entrant-neutral";
   return (
-    <span className={`op-entrant op-entrant-${side}${state}`} data-side={side}>
+    <span className={`op-entrant ${sideClass}${state}`} data-side={side ?? undefined}>
       <span className="op-entrant-number" data-testid="draw-number">
         {person.number ?? ""}
       </span>

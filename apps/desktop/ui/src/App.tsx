@@ -163,7 +163,15 @@ export default function App() {
   if (route === "lan") return (
     <main className="app-home" data-route="lan">
       <div className="home-workspace">
-        <a className="shell-nav-button" href="#/home">{t("route.home")}</a>
+        <header className="home-header">
+          <div className="home-brand">
+            <h1>{t("lan.matRole")}</h1>
+          </div>
+          <div className="home-training-buttons">
+            <LanguageSwitch />
+            <a className="shell-nav-button" href="#/home">{t("route.home")}</a>
+          </div>
+        </header>
         <LanRebind />
         <LanJoin onStarted={() => { opened(); window.location.hash = "#/"; }} />
       </div>

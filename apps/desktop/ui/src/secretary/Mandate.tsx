@@ -118,13 +118,14 @@ export function Mandate({ athletes, corrections = [], busy, onApply, onExport, o
 }
 
 function CorrectionHistory({ corrections }: { corrections: SecretaryCorrection[] }) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
+  const locale = i18n.language === "en" ? "en-GB" : "ru-RU";
   return corrections.length > 0 && <section>
         <h3>{t("secretary.mandate.journal")}</h3>
         <div className="secretary-table-wrap"><table className="secretary-table"><thead><tr>{["athlete", "changedAt", "source", "paid", "before", "after"].map((field) => <th key={field}>{t(`secretary.mandate.${field}`)}</th>)}</tr></thead>
           <tbody>{corrections.map((record, index) => <tr key={index}>
             <th scope="row">{record.name}{record.checkCategory && <p>{t("secretary.mandate.checkCategory")}</p>}</th>
-            <td>{new Date(record.at * 1000).toLocaleString()}</td>
+            <td>{new Date(record.at * 1000).toLocaleString(locale)}</td>
             <td>{t(record.source === "email" ? "secretary.mandate.sourceEmail" : "secretary.mandate.sourceMandate")}</td>
             <td>{t(record.paid ? "secretary.mandate.yes" : "secretary.mandate.no")}</td>
             {[record.before, record.after].map((values, i) => <td key={i}>{values.map((value, index) => <div key={index}>{t(record.fields?.length ? `secretary.correctionFields.${record.fields[index]}` : `secretary.mandate.${["weight", "admitted", "qualification", "note"][index]}`)}: {!record.fields?.length && index === 1 ? t(value === "yes" ? "secretary.mandate.yes" : "secretary.mandate.no") : value || "—"}</div>)}</td>)}
