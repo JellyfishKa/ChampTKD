@@ -392,7 +392,13 @@ export function OperatorPanels({
                   </div>
                 )}
                 {bracket && (
-                  <button type="button" className="op-button op-open-bracket" onClick={() => openBracket()}>
+                  <button
+                    type="button"
+                    className="op-button op-open-bracket"
+                    disabled={inProgress}
+                    title={inProgress ? t("operator.openBracketLocked") : undefined}
+                    onClick={() => openBracket()}
+                  >
                     {t("operator.openBracket")}
                     <span className="op-key">F4</span>
                   </button>
@@ -511,6 +517,8 @@ export function OperatorPanels({
               void run({ SetJudgeSource: { judge, source } }, undefined, "bout")
             }
             onClearHybrid={() => void run("ClearHybridOverrides", undefined, "bout")}
+            onSwitchToSoftware={() => void run({ SwitchDevice: "Manual" }, undefined, "bout")}
+            switchDisabled={inProgress || busy}
           />
         </Dialog>
       )}

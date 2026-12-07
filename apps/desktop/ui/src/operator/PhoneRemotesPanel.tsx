@@ -20,11 +20,15 @@ export function PhoneRemotesPanel({
   hybridJudges,
   onSetJudgeSource,
   onClearHybrid,
+  onSwitchToSoftware,
+  switchDisabled,
 }: {
   deviceKind?: DeviceKind;
   hybridJudges?: JudgeSource[];
   onSetJudgeSource?: (judge: JudgeId, source: JudgeSource) => void;
   onClearHybrid?: () => void;
+  onSwitchToSoftware?: () => void;
+  switchDisabled?: boolean;
 }) {
   const { t } = useTranslation();
   const [status, setStatus] = useState<PhoneServerStatus | null>(null);
@@ -90,6 +94,16 @@ export function PhoneRemotesPanel({
             onClick={() => void runAction(startPhoneServer)}
           >
             {t("phones.start")}
+          </button>
+        )}
+        {isHardware && onSwitchToSoftware && (
+          <button
+            type="button"
+            className="ph-btn"
+            disabled={busy || switchDisabled}
+            onClick={onSwitchToSoftware}
+          >
+            {t("operator.device.useWithoutRachok")}
           </button>
         )}
         {isHardware && hasAnyHybrid && onClearHybrid && (

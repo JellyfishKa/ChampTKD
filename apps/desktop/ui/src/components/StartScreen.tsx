@@ -24,6 +24,8 @@ export default function StartScreen({
   const { t, i18n } = useTranslation();
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState<string | null>(null);
+  const [openingTournament, setOpeningTournament] = useState(false);
+  const [openError, setOpenError] = useState(false);
   const [joining, setJoining] = useState(false);
   const [showGuide, setShowGuide] = useState(() => {
     try {
@@ -76,7 +78,7 @@ export default function StartScreen({
         </button>
       )}
       <div className="home-actions">
-        <section className="home-secretary" aria-labelledby="secretary-heading">
+        <section className="home-secretary" aria-labelledby="secretary-heading" aria-busy={openingTournament}>
           <svg className="home-section-icon" viewBox="0 0 48 48" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true"><rect x="10" y="6" width="28" height="36" rx="3"/><path d="M17 16h14M17 24h14M17 32h8"/></svg>
           <h3 id="secretary-heading">{t("route.secretary")}</h3>
           <p>{t("home.secretaryDescription")}</p>
@@ -85,37 +87,46 @@ export default function StartScreen({
             <button
               type="button"
               className="home-button"
-              disabled={busy || joining}
+              disabled={busy || openingTournament || joining}
               onClick={() => {
-                setBusy(true);
+                setOpeningTournament(true);
+                setOpenError(false);
                 void openSecretaryTournament()
                   .then((workspace) => {
                     if (workspace) window.location.hash = "#/secretary";
                   })
-                  .catch((e) => logUiError(`Failed to open tournament from home: ${String(e)}`))
-                  .finally(() => setBusy(false));
+                  .catch((e) => {
+                    logUiError(`Failed to open tournament from home: ${String(e)}`);
+                    setOpenError(true);
+                  })
+                  .finally(() => setOpeningTournament(false));
               }}
             >
               {t("home.openTournament")}
             </button>
           </div>
-          <span className="home-action-note">{t("home.secretaryNote")}</span>
+          {openingTournament ? (
+            <p className="home-action-note" role="status">{t("home.openingTournament")}</p>
+          ) : (
+            <span className="home-action-note">{t("home.secretaryNote")}</span>
+          )}
+          {openError && <p className="home-error" role="alert">{t("home.openTournamentError")}</p>}
         </section>
         <section className="home-training" aria-labelledby="training-heading" aria-busy={busy}>
           <svg className="home-section-icon" viewBox="0 0 48 48" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true"><rect x="5" y="8" width="38" height="26" rx="3"/><path d="M16 41h16M24 34v7M21 16l9 5-9 5z"/></svg>
           <h3 id="training-heading">{t("home.trainingTitle")}</h3>
           <p>{t("home.trainingDescription")}</p>
           <div className="home-training-buttons">
-            <button className="home-button" type="button" disabled={busy || joining} onClick={() => void start(false)}>
+            <button className="home-button" type="button" disabled={busy || openingTournament || joining} onClick={() => void start(false)}>
               {t(trainingExists ? "home.continueTraining" : "start.training")}
             </button>
-            {trainingExists && <button className="home-button home-button-subtle" type="button" disabled={busy || joining} onClick={() => void start(true)}>{t("start.again")}</button>}
+            {trainingExists && <button className="home-button home-button-subtle" type="button" disabled={busy || openingTournament || joining} onClick={() => void start(true)}>{t("start.again")}</button>}
           </div>
           {busy && <p className="home-action-note" role="status">{t("home.starting")}</p>}
           {failed !== null && <p className="home-error" role="alert">{t(failed)}</p>}
         </section>
       </div>
-      <LanJoin onStarted={onStarted} disabled={busy} onJoiningChange={setJoining} />
+      <LanJoin onStarted={onStarted} disabled={busy || openingTournament} onJoiningChange={setJoining} />
       <section className="home-equipment" aria-labelledby="equipment-heading">
         <div><h3 id="equipment-heading">{t("route.equipment")}</h3><p>{t("home.equipmentDescription")}</p></div>
         <a className="home-button" href="#/equipment">{t("home.checkEquipment")}</a>

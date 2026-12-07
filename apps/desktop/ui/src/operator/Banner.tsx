@@ -108,7 +108,7 @@ export function DeviceLine({
     key = "Connected";
     tone = "ok";
   }
-  const offerWithoutRachok = onSwitchDevice && device.kind === "Hardware" && key !== "Connected";
+  const offerWithoutRachok = onSwitchDevice && device.kind === "Hardware";
   const offerRachok = onSwitchDevice && device.kind === "Manual";
   return (
     <div className={`op-device op-device-${tone}`} data-testid="device-line">

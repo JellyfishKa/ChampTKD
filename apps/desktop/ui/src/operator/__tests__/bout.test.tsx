@@ -534,7 +534,7 @@ test("F4 opens the selected category's bracket and saves a color swap in the win
     matches: [{ number: 2, round: 1, red: "Петров", blue: "Иванов", redId: 7, blueId: 4, canSwap: true }],
   });
   const { send } = renderPanels(selected);
-  expect(screen.getByRole("button", { name: /Открыть сетку/ })).toHaveTextContent("F4");
+  expect(screen.getByRole("button", { name: /Правка сетки/ })).toHaveTextContent("F4");
   fireEvent.keyDown(window, { key: "F4" });
   const dialog = within(screen.getByRole("dialog"));
   const colors = await dialog.findByRole("button", { name: /Сменить цвета/ });

@@ -299,9 +299,9 @@ test("a_tul_tie_break_is_printed_with_one_numbering", async () => {
   };
   renderJournal(tul);
   const lines = await screen.findAllByTestId("protocol-line");
-  expect(lines[0]).toHaveTextContent("тулы встречи, 2-й тул");
-  expect(lines[1]).toHaveTextContent("доп. тул 1");
-  expect(lines[2]).toHaveTextContent("доп. тул 2");
+  expect(lines[0]).toHaveTextContent("тули встречи, 2-й туль");
+  expect(lines[1]).toHaveTextContent("доп. туль 1");
+  expect(lines[2]).toHaveTextContent("доп. туль 2");
   // Tenths of a point.
   expect(lines[0]).toHaveTextContent("очки 10.0 → 9.8 (\u22120.2)");
 });

@@ -64,7 +64,7 @@ test("audit: cancelling a draft transition and then cancelling the file picker p
   await user.click(screen.getByRole("button", { name: "Discard and continue" }));
   await waitFor(() => expect(calls("secretary_open_tournament")).toHaveLength(1));
   expect(screen.getByLabelText("Tournament name")).toHaveValue("City Cup training tournament");
-  await user.click(screen.getByRole("button", { name: "Back to the mat" }));
+  await user.click(screen.getByRole("button", { name: "Home" }));
   expect(screen.getByRole("dialog")).toHaveTextContent("Unsaved changes");
   expect(window.location.hash).toBe("#/secretary");
 });
@@ -78,11 +78,11 @@ test("audit: failed draw save retains group edits and dirty guard for a retry", 
   await user.click(screen.getByRole("button", { name: "Draw brackets and save" }));
   await screen.findByRole("alert");
   expect(calls("secretary_prepare")[0][1]).toEqual(expect.objectContaining({ input: expect.objectContaining({ groupEdits: [{ kind: "merge", source: "one", target: "two" }] }) }));
-  await user.click(screen.getByRole("button", { name: "Back to the mat" }));
+  await user.click(screen.getByRole("button", { name: "Home" }));
   await user.click(screen.getByRole("button", { name: "Keep editing" }));
   prepareFails = false;
   await user.click(screen.getByRole("button", { name: "Draw brackets and save" }));
-  await screen.findByRole("button", { name: "Open the training mat" });
+  await screen.findByRole("button", { name: "Open the mat" });
   expect(calls("secretary_prepare")[1][1]).toEqual(calls("secretary_prepare")[0][1]);
 });
 
@@ -116,11 +116,11 @@ test("audit: failed plan save retains the draft and leaving still needs confirma
   await user.clear(screen.getByLabelText("Opening, min")); await user.type(screen.getByLabelText("Opening, min"), "25");
   await user.click(screen.getByRole("button", { name: "Save day plan" }));
   await screen.findByRole("alert"); expect(screen.getByLabelText("Opening, min")).toHaveValue(25);
-  await user.click(screen.getByRole("button", { name: "Back to the mat" }));
+  await user.click(screen.getByRole("button", { name: "Home" }));
   expect(screen.getByRole("dialog")).toHaveTextContent("Unsaved changes");
   await user.click(screen.getByRole("button", { name: "Keep editing" }));
   planFails = false; await user.click(screen.getByRole("button", { name: "Save day plan" }));
-  await screen.findByRole("button", { name: "Open the training mat" });
+  await screen.findByRole("button", { name: "Open the mat" });
   expect(calls("secretary_save_plan")[1][1]).toEqual(calls("secretary_save_plan")[0][1]);
 });
 

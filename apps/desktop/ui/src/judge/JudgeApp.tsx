@@ -70,6 +70,8 @@ export default function JudgeApp() {
   const [selectedRole, setSelectedRole] = useState<PhoneRole>({ kind: "judge", judge: 1 });
   const [joining, setJoining] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [pollError, setPollError] = useState(false);
+  const [confirmLeave, setConfirmLeave] = useState(false);
 
   const [session, setSession] = useState<{
     token: string;
@@ -105,9 +107,23 @@ export default function JudgeApp() {
     const load = () => {
       void fetchPublicInfo()
         .then((data) => {
-          if (active) setInfo(data);
+          if (!active) return;
+          setInfo(data);
+          setPollError(false);
+          setSelectedRole((cur) => {
+            const occupied =
+              (cur.kind === "judge" && data.occupiedJudges.includes(cur.judge)) ||
+              (cur.kind === "timekeeper" && (!data.allowTimekeeper || data.timekeeperOccupied));
+            if (!occupied) return cur;
+            const freeJudge = ALL_JUDGES.find((j) => !data.occupiedJudges.includes(j));
+            if (freeJudge !== undefined) return { kind: "judge", judge: freeJudge };
+            if (data.allowTimekeeper && !data.timekeeperOccupied) return { kind: "timekeeper" };
+            return { kind: "callSheet" };
+          });
         })
-        .catch(() => {});
+        .catch(() => {
+          if (active) setPollError(true);
+        });
     };
     load();
     const timer = setInterval(load, 2500);
@@ -268,7 +284,18 @@ export default function JudgeApp() {
     }
   };
 
+  useEffect(() => {
+    if (!confirmLeave) return;
+    const t = setTimeout(() => setConfirmLeave(false), 3000);
+    return () => clearTimeout(t);
+  }, [confirmLeave]);
+
   const handleLeave = async () => {
+    if (!confirmLeave) {
+      setConfirmLeave(true);
+      return;
+    }
+    setConfirmLeave(false);
     const token = session?.token;
     setSession(null);
     try {
@@ -281,7 +308,7 @@ export default function JudgeApp() {
 
   const sendInput = useCallback(
     (input: Input, keyId: string) => {
-      if (!session) return;
+      if (!session || !online) return;
       vibrate(22);
       setFlashKey(keyId);
       setTimeout(() => setFlashKey((cur) => (cur === keyId ? null : cur)), 140);
@@ -300,12 +327,16 @@ export default function JudgeApp() {
         }
       });
     },
-    [session, copy.kicked],
+    [session, online, copy.kicked],
   );
 
   // ---- Join Screen ----
   if (!session) {
     const matLabel = info?.mat ? formatText(copy.mat, { mat: info.mat }) : copy.matUnknown;
+    const selectedOccupied = info
+      ? (selectedRole.kind === "judge" && info.occupiedJudges.includes(selectedRole.judge)) ||
+        (selectedRole.kind === "timekeeper" && (!info.allowTimekeeper || info.timekeeperOccupied))
+      : false;
     return (
       <div className="jg-app">
         <header className="jg-topbar">
@@ -324,6 +355,11 @@ export default function JudgeApp() {
               {info?.tournament && <p className="jg-join-sub">{info.tournament}</p>}
             </div>
             {info?.locked && <div className="jg-info-banner">{copy.locked}</div>}
+            {!info && pollError && !error && (
+              <div className="jg-alert" role="alert">
+                {copy.errors.network}
+              </div>
+            )}
             {error && (
               <div className="jg-alert" role="alert">
                 {error}
@@ -391,7 +427,11 @@ export default function JudgeApp() {
                 onChange={(e) => setLabel(e.target.value)}
               />
             </label>
-            <button type="submit" className="jg-primary-btn" disabled={joining || !pin.trim()}>
+            <button
+              type="submit"
+              className="jg-primary-btn"
+              disabled={joining || !pin.trim() || selectedOccupied}
+            >
               {joining ? copy.connecting : copy.connect}
             </button>
           </form>
@@ -425,13 +465,21 @@ export default function JudgeApp() {
           <button type="button" className="jg-small-btn" onClick={toggleLang}>
             {lang === "ru" ? "EN" : "RU"}
           </button>
-          <button type="button" className="jg-small-btn" onClick={() => void handleLeave()}>
-            {copy.leave}
+          <button
+            type="button"
+            className={`jg-small-btn${confirmLeave ? " jg-small-btn-danger" : ""}`}
+            onClick={() => void handleLeave()}
+          >
+            {confirmLeave ? copy.leaveConfirm : copy.leave}
           </button>
         </div>
       </header>
 
-      {!online && <div className="jg-info-banner">{copy.reconnecting}</div>}
+      {!online && (
+        <div className="jg-alert" role="alert">
+          {copy.reconnecting}
+        </div>
+      )}
 
       {role.kind === "callSheet" ? (
         <CallSheetView entries={state.callSheet} copy={copy} />
@@ -439,6 +487,7 @@ export default function JudgeApp() {
         <TimekeeperView
           board={duel}
           deviceKind={state.deviceKind}
+          online={online}
           copy={copy}
           onInput={sendInput}
         />
@@ -446,6 +495,7 @@ export default function JudgeApp() {
         <JudgeScoringView
           judge={role.judge}
           board={duel}
+          online={online}
           copy={copy}
           flashKey={flashKey}
           onInput={sendInput}
@@ -501,12 +551,14 @@ function BoutStatusBar({ board, copy }: { board: Extract<BoardView, { red: Board
 function JudgeScoringView({
   judge,
   board,
+  online,
   copy,
   flashKey,
   onInput,
 }: {
   judge: JudgeId;
   board: Extract<BoardView, { red: BoardSide }> | null;
+  online: boolean;
   copy: Copy;
   flashKey: string | null;
   onInput: (input: Input, keyId: string) => void;
@@ -527,9 +579,15 @@ function JudgeScoringView({
     );
   }
 
-  const blocked =
-    isSparring &&
-    ("paused" in board && (board.paused || board.inBreak));
+  const sparringPaused =
+    isSparring && "paused" in board && (board.paused || board.inBreak);
+  const tulWaiting =
+    board.screen === "tul"
+      ? board.stage.stage === "ready" || board.stage.stage === "result"
+      : board.screen === "traditional"
+        ? board.stage !== "running"
+        : false;
+  const blocked = !online || sparringPaused || tulWaiting;
 
   const sides: { side: Side; data: BoardSide; cls: string; tag: string }[] = [
     { side: "Red", data: board.red, cls: "red", tag: copy.red },
@@ -549,6 +607,8 @@ function JudgeScoringView({
   return (
     <>
       <BoutStatusBar board={board} copy={copy} />
+      {online && sparringPaused && <div className="jg-info-banner">{copy.pauseLocked}</div>}
+      {online && tulWaiting && <div className="jg-info-banner">{copy.tulLocked}</div>}
       <div className="jg-split">
         {sides.map(({ side, data, cls, tag }) => {
           const score = data.cells[judge - 1];
@@ -570,6 +630,7 @@ function JudgeScoringView({
                           key={key}
                           type="button"
                           className={`jg-btn jg-btn-${cls} jg-btn-tul`}
+                          disabled={blocked}
                           data-flash={flashKey === id}
                           onClick={() =>
                             onInput(
@@ -589,6 +650,7 @@ function JudgeScoringView({
                         key={key}
                         type="button"
                         className="jg-btn-undo"
+                        disabled={blocked}
                         aria-label={`${copy.undo} ${label}`}
                         onClick={() =>
                           onInput(
@@ -652,16 +714,33 @@ function JudgeScoringView({
 function TimekeeperView({
   board,
   deviceKind,
+  online,
   copy,
   onInput,
 }: {
   board: Extract<BoardView, { red: BoardSide }> | null;
   deviceKind: PhoneSnapshot["deviceKind"];
+  online: boolean;
   copy: Copy;
   onInput: (input: Input, keyId: string) => void;
 }) {
-  const blocked = deviceKind === "Hardware";
+  const [confirmStop, setConfirmStop] = useState(false);
+  useEffect(() => {
+    if (!confirmStop) return;
+    const t = setTimeout(() => setConfirmStop(false), 3000);
+    return () => clearTimeout(t);
+  }, [confirmStop]);
+
+  const blocked = deviceKind === "Hardware" || !online;
   const pressTk = (btn: TkButton) => onInput({ Timekeeper: btn }, `tk-${btn}`);
+  const handleStop = () => {
+    if (!confirmStop) {
+      setConfirmStop(true);
+      return;
+    }
+    setConfirmStop(false);
+    pressTk("Stop");
+  };
   const pressPen = (side: Side, kind: "Remark" | "Warning", cancel: boolean) =>
     onInput({ Penalty: { side, kind, cancel } }, `pen-${side}-${kind}-${String(cancel)}`);
 
@@ -669,14 +748,17 @@ function TimekeeperView({
     <>
       {board && <BoutStatusBar board={board} copy={copy} />}
       <div className="jg-tk-body">
-        {blocked && <div className="jg-info-banner">{copy.rachokControlsTimer}</div>}
+        {deviceKind === "Hardware" && <div className="jg-info-banner">{copy.rachokControlsTimer}</div>}
         {!board && <div className="jg-info-banner">{copy.waitingBout}</div>}
         <div className="jg-tk-main">
           <button
             type="button"
             className="jg-tk-btn jg-tk-start"
             disabled={blocked || !board}
-            onClick={() => pressTk("Start")}
+            onClick={() => {
+              setConfirmStop(false);
+              pressTk("Start");
+            }}
           >
             {copy.start}
           </button>
@@ -684,7 +766,10 @@ function TimekeeperView({
             type="button"
             className="jg-tk-btn jg-tk-pause"
             disabled={blocked || !board}
-            onClick={() => pressTk("Pause")}
+            onClick={() => {
+              setConfirmStop(false);
+              pressTk("Pause");
+            }}
           >
             {copy.pause}
           </button>
@@ -692,9 +777,9 @@ function TimekeeperView({
             type="button"
             className="jg-tk-btn jg-tk-stop"
             disabled={blocked || !board}
-            onClick={() => pressTk("Stop")}
+            onClick={handleStop}
           >
-            {copy.stop}
+            {confirmStop ? copy.stopConfirm : copy.stop}
           </button>
         </div>
         <div className="jg-tk-pauses">

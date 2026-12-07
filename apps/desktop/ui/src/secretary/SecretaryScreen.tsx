@@ -139,7 +139,7 @@ export default function SecretaryScreen({ onOpened, matOpen = false }: { onOpene
   const [matDrafts, setMatDrafts] = useState<Record<string, string>>({});
   const [pendingTransition, setPendingTransition] = useState<(() => void) | null>(null);
   const [mat, setMat] = useState(1);
-  const [practice, setPractice] = useState(true);
+  const [practice, setPractice] = useState(false);
   const [sortBy, setSortBy] = useState<"tul" | "sparring" | "blackBelt" | "reporting">("tul");
   const [privateExport, setPrivateExport] = useState<"tournament" | "generalProtocol" | "finalProtocol" | SecretaryWorkbook | null>(null);
   const [workbookMapping, setWorkbookMapping] = useState<{ workbook: SecretaryWorkbookPreview; kind: "signup" | "ldj"; replaceSource?: string; revision: number } | null>(null);
@@ -443,9 +443,10 @@ export default function SecretaryScreen({ onOpened, matOpen = false }: { onOpene
         <ThemeSwitch />
         <LanguageSwitch />
         <button type="button" className="secretary-button" disabled={busy} onClick={() => back("#/home")}>{t("route.home")}</button>
-        <button type="button" className="secretary-button" disabled={busy} onClick={() => back()}>{t("secretary.back")}</button>
+        {matOpen && <button type="button" className="secretary-button" disabled={busy} onClick={() => back()}>{t("secretary.back")}</button>}
       </header>
       {matOpen && <LiveMatStatus saved={saved} workspaceRevision={workspaceRevision} />}
+      {saved && unsaved && <p className="secretary-panel" role="status">{t("secretary.unsavedBanner")}</p>}
       <nav className="secretary-tabs" aria-label={t("route.secretary")}>
         {tabs.filter((step) => !["results", "statistics", "protests"].includes(step) || saved).map((step) => <button type="button" key={step} className="secretary-button" disabled={busy}
           aria-current={tab === step ? "step" : undefined} onClick={() => changeTab(step)}>{t(step === "results" || step === "statistics" ? `${step}.title` : step === "protests" ? "secretary.protests.title" : `secretary.tabs.${step}`)}</button>)}
@@ -799,6 +800,12 @@ export default function SecretaryScreen({ onOpened, matOpen = false }: { onOpene
                   })}>{t("secretary.prepare")}</button>
                 )}
               </div>
+              {!saved && Boolean(summary.unassigned?.length) && (
+                <p role="status" className="secretary-muted">{t("secretary.prepareBlockedUnassigned")}</p>
+              )}
+              {!saved && !summary.divisionCount && !summary.unassigned?.length && (
+                <p role="status" className="secretary-muted">{t("secretary.prepareBlockedEmpty")}</p>
+              )}
               {invalidMats.length > 0 && <p role="alert" className="secretary-error">{t("secretary.errors.invalidMat")}</p>}
               {tab === "groups" && codeErrors.length > 0 && <div role="alert" className="secretary-error">
                 <p>{t("categoryCodes.fixErrors")}</p>

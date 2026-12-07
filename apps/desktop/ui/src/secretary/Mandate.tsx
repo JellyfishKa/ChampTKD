@@ -21,8 +21,16 @@ export function Mandate({ athletes, corrections = [], busy, onApply, onExport, o
   const [value, setValue] = useState("");
   const [query, setQuery] = useState("");
   const [printing, setPrinting] = useState(false);
-  const dirty = Object.keys(edits).length > 0;
+  const dirtyCount = Object.keys(edits).length;
+  const dirty = dirtyCount > 0;
   useEffect(() => { onDirtyChange?.(dirty); }, [dirty, onDirtyChange]);
+  const submitEdits = () => {
+    if (!dirtyCount) return;
+    const rows = Object.entries(edits).map(([id, edit]) => [id, edit.weight, edit.admitted ? "yes" : "no", edit.qualification,
+      edit.note.replace(/[\t\r\n]/g, " "), source, paid ? "yes" : "no",
+    ].join("\t")).join("\n");
+    void onApply(rows).then((applied) => { if (applied) setEdits({}); });
+  };
   const values = [...new Set(athletes.map((athlete) => athlete[filter] ?? "").filter(Boolean))].sort();
   const normalizedQuery = query.trim().toLowerCase();
   const visible = athletes.filter((athlete) => {
@@ -51,6 +59,11 @@ export function Mandate({ athletes, corrections = [], busy, onApply, onExport, o
           {values.map((name) => <option key={name}>{name}</option>)}
         </select></label>
         <label>{t("secretary.mandate.search")}{" "}<input type="search" value={query} disabled={busy} placeholder={t("secretary.mandate.searchPlaceholder")} onChange={(e) => setQuery(e.target.value)} /></label>
+        {dirty && (
+          <button className="secretary-button secretary-primary" type="button" disabled={busy} onClick={submitEdits}>
+            {t("secretary.mandate.applyCount", { count: dirtyCount })}
+          </button>
+        )}
         <button className="secretary-button" type="button" onClick={() => onExport(visible)} disabled={!visible.length || busy || dirty}>
           {t("secretary.mandate.export")}
         </button>
@@ -64,10 +77,7 @@ export function Mandate({ athletes, corrections = [], busy, onApply, onExport, o
       {athletes.length > 0 ? (
         <form className="secretary-form" onSubmit={(event) => {
           event.preventDefault();
-          const rows = Object.entries(edits).map(([id, edit]) => [id, edit.weight, edit.admitted ? "yes" : "no", edit.qualification,
-            edit.note.replace(/[\t\r\n]/g, " "), source, paid ? "yes" : "no",
-          ].join("\t")).join("\n");
-          void onApply(rows).then((applied) => { if (applied) setEdits({}); });
+          submitEdits();
         }}>
           <label>{t("secretary.mandate.source")} <select value={source} disabled={busy} onChange={(e) => { setSource(e.target.value); setPaid(e.target.value === "mandate"); }}>
             <option value="mandate">{t("secretary.mandate.sourceMandate")}</option><option value="email">{t("secretary.mandate.sourceEmail")}</option>
