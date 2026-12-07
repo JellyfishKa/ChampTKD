@@ -170,19 +170,19 @@ fn parser_and_tracker_survive_arbitrary_chaos_bytes_and_frames() {
         let step = ((rng.next() % 17) as usize + 1).min(noise.len() - offset);
         parser.feed(&noise[offset..offset + step], &mut frames);
         offset += step;
-        if rng.next() % 100 == 0 {
+        if rng.next().is_multiple_of(100) {
             parser.line_quiet(&mut frames);
         }
         for f in frames.drain(..) {
             // Deliberately test non-monotonic timestamps as well.
-            t_ms = if rng.next() % 20 == 0 {
+            t_ms = if rng.next().is_multiple_of(20) {
                 t_ms.saturating_sub(500)
             } else {
                 t_ms.saturating_add(15)
             };
             tracker.on_frame(&f, t_ms, &mut events);
         }
-        if rng.next() % 50 == 0 {
+        if rng.next().is_multiple_of(50) {
             tracker.tick(t_ms, &mut events);
         }
         events.clear();
