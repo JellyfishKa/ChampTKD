@@ -9,6 +9,9 @@ use champ_bout::{tul_stage, BoutState, ClockTime, DeviceEvent, DeviceRaw, LinkEv
 use crate::link::{LineClock, SystemLineClock};
 
 pub const QUEUE_CAPACITY: usize = 4096;
+/// Hard ceiling even for non-droppable `Sound`/`Link` floods from a faulty serial line,
+/// guaranteeing bounded memory under pathological noise.
+pub const HARD_OVERFLOW_CAP: usize = 16_384;
 /// The latency histogram has one bin per millisecond up to this; slower ones count in the last.
 const LATENCY_BINS: usize = 5_000;
 
@@ -80,6 +83,9 @@ struct Inner {
     events: VecDeque<Entry>,
     /// Dropped and not yet said so in the queue.
     dropped: u32,
+    /// True after a full scan found zero droppable entries; avoids O(N) rescans on every push
+    /// during pathological floods of non-droppable events.
+    saturated: bool,
     latency: Latency,
 }
 
@@ -104,6 +110,7 @@ impl EventQueue {
             inner: Mutex::new(Inner {
                 events: VecDeque::new(),
                 dropped: 0,
+                saturated: false,
                 latency: Latency::new(),
             }),
         }
@@ -127,7 +134,29 @@ impl EventQueue {
             event,
             DeviceEvent::Link(_) | DeviceEvent::Sound(_) | DeviceEvent::State(_)
         );
-        if inner.make_room(self.capacity) || keeps_its_place {
+        let hard_cap = self
+            .capacity
+            .saturating_mul(4)
+            .clamp(256, HARD_OVERFLOW_CAP);
+        if inner.make_room(self.capacity) {
+            if makes_older_droppable(&event) {
+                inner.saturated = false;
+            }
+            inner.events.push_back((Some(read_at_ms), event));
+        } else if keeps_its_place {
+            if inner.events.len() >= hard_cap {
+                // Emergency bound: evict oldest entry (preferring non-Link) so memory stays bounded.
+                let victim = inner
+                    .events
+                    .iter()
+                    .position(|(_, e)| !matches!(e, DeviceEvent::Link(_)))
+                    .unwrap_or(0);
+                inner.events.remove(victim);
+                inner.dropped = inner.dropped.saturating_add(1);
+            }
+            if makes_older_droppable(&event) {
+                inner.saturated = false;
+            }
             inner.events.push_back((Some(read_at_ms), event));
         } else {
             inner.dropped = inner.dropped.saturating_add(1);
@@ -138,6 +167,7 @@ impl EventQueue {
         let now_ms = self.clock.now_ms();
         let mut inner = self.lock();
         if let Some((read_at, event)) = inner.events.pop_front() {
+            inner.saturated = false;
             if let Some(read_at) = read_at {
                 inner
                     .latency
@@ -164,10 +194,14 @@ impl Inner {
         if self.events.len() < capacity {
             return true;
         }
-        let oldest = (0..self.events.len())
-            .find(|at| self.is_droppable_state(*at))
+        if self.saturated {
+            return false;
+        }
+        let oldest = self
+            .oldest_droppable_state()
             .or_else(|| self.events.iter().position(|(_, e)| is_droppable_raw(e)));
         let Some(at) = oldest else {
+            self.saturated = true;
             return false;
         };
         self.events.remove(at);
@@ -175,37 +209,47 @@ impl Inner {
         true
     }
 
-    /// A `State`, unless no later state holds what it says:
+    /// Single-pass O(N) scan for the oldest droppable `State`, avoiding O(N^2) stalls under
+    /// floods of non-droppable events. A `State` is kept when no later state holds what it says:
     /// - the last board before a `Restarted`, which the journal's `state_before_restart` takes
     ///   over from;
     /// - the last board of a tul stage, whose cards `rules::staged_attempts` reads;
     /// - the traditional all-zero board at 0:00, through which `rules::ends_a_run` reads a stop
     ///   (05-trad 250.602).
-    fn is_droppable_state(&self, at: usize) -> bool {
-        let DeviceEvent::State(state) = &self.events[at].1 else {
-            return false;
-        };
-        if state.mode == Mode::TraditionalSparring
-            && state.timer == ClockTime::ZERO
-            && state.red.points == [0; 5]
-            && state.blue.points == [0; 5]
-        {
-            return false;
-        }
-        let next = self.events.iter().skip(at + 1).map(|(_, e)| e).find(|e| {
-            matches!(
-                e,
-                DeviceEvent::State(_) | DeviceEvent::Link(LinkEvent::Restarted)
-            )
-        });
-        match next {
-            Some(DeviceEvent::Link(LinkEvent::Restarted)) => false,
-            Some(DeviceEvent::State(next)) if matches!(state.mode, Mode::Tul | Mode::TeamTul) => {
-                let stage = |s: &BoutState| (s.mode, s.round, tul_stage(s.timer));
-                stage(state) == stage(next)
+    fn oldest_droppable_state(&self) -> Option<usize> {
+        let mut next_sig: Option<&DeviceEvent> = None;
+        let mut candidate: Option<usize> = None;
+        for (at, (_, event)) in self.events.iter().enumerate().rev() {
+            match event {
+                DeviceEvent::State(state) => {
+                    let is_trad_zero = state.mode == Mode::TraditionalSparring
+                        && state.timer == ClockTime::ZERO
+                        && state.red.points == [0; 5]
+                        && state.blue.points == [0; 5];
+                    if !is_trad_zero {
+                        let droppable = match next_sig {
+                            Some(DeviceEvent::Link(LinkEvent::Restarted)) => false,
+                            Some(DeviceEvent::State(next))
+                                if matches!(state.mode, Mode::Tul | Mode::TeamTul) =>
+                            {
+                                let stage = |s: &BoutState| (s.mode, s.round, tul_stage(s.timer));
+                                stage(state) == stage(next)
+                            }
+                            _ => true,
+                        };
+                        if droppable {
+                            candidate = Some(at);
+                        }
+                    }
+                    next_sig = Some(event);
+                }
+                DeviceEvent::Link(LinkEvent::Restarted) => {
+                    next_sig = Some(event);
+                }
+                _ => {}
             }
-            _ => true,
         }
+        candidate
     }
 
     /// Adds to a notice still in the queue, so that notices never crowd out events or each other.
@@ -229,6 +273,20 @@ impl Inner {
 
 fn is_droppable_raw(event: &DeviceEvent) -> bool {
     matches!(event, DeviceEvent::Raw(raw) if !matches!(raw, DeviceRaw::EventsDropped { .. }))
+}
+
+/// Whether pushing `event` could turn an older queued entry droppable (or itself be droppable).
+fn makes_older_droppable(event: &DeviceEvent) -> bool {
+    match event {
+        DeviceEvent::Raw(_) => is_droppable_raw(event),
+        DeviceEvent::State(s) => {
+            !(s.mode == Mode::TraditionalSparring
+                && s.timer == ClockTime::ZERO
+                && s.red.points == [0; 5]
+                && s.blue.points == [0; 5])
+        }
+        DeviceEvent::Link(_) | DeviceEvent::Sound(_) => false,
+    }
 }
 
 #[cfg(test)]

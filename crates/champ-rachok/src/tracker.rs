@@ -625,14 +625,14 @@ impl Tracker {
     /// Past the cap a broken line cannot fill the disk with one journal sync per run: the runs are
     /// counted and one `EventsDropped` says so.
     fn send_unknown(&mut self, bytes: Vec<u8>, out: &mut Vec<DeviceEvent>) {
-        if self.unknown_sent + bytes.len() > UNKNOWN_CAP_BYTES {
-            self.unknown_dropped += 1;
+        if self.unknown_sent.saturating_add(bytes.len()) > UNKNOWN_CAP_BYTES {
+            self.unknown_dropped = self.unknown_dropped.saturating_add(1);
             if self.unknown_dropped == 1 {
                 out.push(DeviceEvent::Raw(DeviceRaw::EventsDropped { count: 1 }));
             }
             return;
         }
-        self.unknown_sent += bytes.len();
+        self.unknown_sent = self.unknown_sent.saturating_add(bytes.len());
         out.push(DeviceEvent::Raw(DeviceRaw::Unknown { hex: hex(&bytes) }));
     }
 
