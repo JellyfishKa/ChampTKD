@@ -308,19 +308,36 @@ fn should_reset_cards(prev: &BoutState, next: &BoutState, config: &HybridConfig)
         return true;
     }
     if next.round_kind == RoundKind::Regular
-        && next.round == 1
         && !next.flags.main_timer_running
+        && !next.flags.in_break
+        && !next.flags.extra_timer_running
         && next.red.remarks == 0
         && next.blue.remarks == 0
         && next.red.warnings == 0
         && next.blue.warnings == 0
-        && (prev.round > 1 || prev.red.remarks > 0 || prev.blue.remarks > 0)
     {
+        let judges_to_check = |j: JudgeId| {
+            !config.is_overridden(j)
+                && !(next.mode == champ_bout::Mode::TeamSparring && j == JudgeId::ALL[4])
+        };
         let non_overridden_zero = JudgeId::ALL.into_iter().all(|j| {
-            config.is_overridden(j)
+            !judges_to_check(j)
                 || (next.red.points[j.index()] == 0 && next.blue.points[j.index()] == 0)
         });
-        if non_overridden_zero {
+        let prev_had_activity = prev.flags.main_timer_running
+            || prev.flags.in_break
+            || prev.flags.extra_timer_running
+            || prev.round != next.round
+            || prev.red.remarks > 0
+            || prev.blue.remarks > 0
+            || prev.red.warnings > 0
+            || prev.blue.warnings > 0
+            || prev.timer != next.timer
+            || JudgeId::ALL.into_iter().any(|j| {
+                judges_to_check(j)
+                    && (prev.red.points[j.index()] > 0 || prev.blue.points[j.index()] > 0)
+            });
+        if non_overridden_zero && prev_had_activity {
             return true;
         }
     }

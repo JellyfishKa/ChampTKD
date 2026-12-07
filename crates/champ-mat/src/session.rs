@@ -1217,8 +1217,20 @@ impl MatSession {
 
     /// The first division by its order that has a bout to play; nothing when all are finished.
     fn select_next(&mut self) -> Result<(), MatError> {
+        let ids = self.division_ids()?;
+        // Stay in the currently selected division while it still has ready bouts, so an operator
+        // running a later division (e.g. while an earlier one waits for an athlete) is never yanked
+        // back to an earlier division after every single bout.
+        if let Some(current) = self.selected.as_ref().map(|s| s.division) {
+            if ids.contains(&current) {
+                if let Some(key) = self.next_bout_of(current)? {
+                    self.set_selected(current, Some(key));
+                    return Ok(());
+                }
+            }
+        }
         let mut divisions = Vec::new();
-        for id in self.division_ids()? {
+        for id in ids {
             let (d, _, _) = self.store.load_division(id)?;
             divisions.push((d.seq, id));
         }
@@ -1905,6 +1917,8 @@ impl MatSession {
         let setup = self.current_setup();
         self.restarted = None;
         self.link_lost = false;
+        self.frame = None;
+        self.hybrid.reset_bout();
         self.hints.retain(|h| !matches!(h, Hint::SetTheTime { .. }));
         match choice {
             DeviceChoice::Auto | DeviceChoice::Hardware => self.open_hardware(&setup)?,
