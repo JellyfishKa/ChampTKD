@@ -615,6 +615,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "champ-phone"
+version = "0.1.0"
+dependencies = [
+ "champ-bout",
+ "champ-mat",
+ "getrandom 0.4.3",
+ "serde",
+ "serde_json",
+ "tracing",
+]
+
+[[package]]
 name = "champ-rachok"
 version = "0.1.0"
 dependencies = [
