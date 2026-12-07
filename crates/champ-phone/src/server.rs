@@ -1,6 +1,7 @@
 //! Lightweight multi-threaded HTTP/1.1 + Server-Sent Events (SSE) server for mobile judge
 //! controllers over local Wi-Fi, with zero external web-server dependencies.
 
+use std::collections::HashMap;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -17,7 +18,13 @@ use crate::state::{JoinError, PhoneRole, PhoneServerStatus, PhoneSnapshot, Press
 
 pub const DEFAULT_PORT: u16 = 47832;
 const MAX_BODY: usize = 64 * 1024;
+const MAX_HEADER_LINE: usize = 4 * 1024;
+const MAX_HEADERS: usize = 64;
+const MAX_HEADER_BYTES: usize = 16 * 1024;
 const MAX_ACTIVE_CONNS: usize = 96;
+const MAX_CONNS_PER_IP: usize = 16;
+const PIN_MAX_FAILURES: u32 = 5;
+const PIN_LOCKOUT: Duration = Duration::from_secs(30);
 const READ_TIMEOUT: Duration = Duration::from_secs(5);
 const SSE_KEEPALIVE: Duration = Duration::from_secs(5);
 
@@ -27,6 +34,11 @@ pub type AssetLoader = Arc<dyn Fn(&str) -> Option<(Vec<u8>, &'static str)> + Sen
 /// Dispatches authorized `MatCommand`s (`Press`, `SetJudgeSource`) straight into the mat session.
 pub type CommandSink = Arc<dyn Fn(MatCommand) -> Result<(), String> + Send + Sync>;
 
+struct PinAttemptState {
+    failures: u32,
+    locked_until: Option<Instant>,
+}
+
 struct Shared {
     registry: Mutex<Registry>,
     changed: Condvar,
@@ -34,6 +46,8 @@ struct Shared {
     commands: CommandSink,
     stopping: AtomicBool,
     active_conns: AtomicUsize,
+    conns_by_ip: Mutex<HashMap<IpAddr, usize>>,
+    pin_failures: Mutex<HashMap<IpAddr, PinAttemptState>>,
 }
 
 impl Shared {
@@ -43,6 +57,74 @@ impl Shared {
 
     fn notify_all(&self) {
         self.changed.notify_all();
+    }
+
+    fn try_acquire_ip(&self, ip: IpAddr) -> bool {
+        let mut map = self
+            .conns_by_ip
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let count = map.entry(ip).or_insert(0);
+        if *count >= MAX_CONNS_PER_IP {
+            return false;
+        }
+        *count += 1;
+        true
+    }
+
+    fn release_ip(&self, ip: IpAddr) {
+        let mut map = self
+            .conns_by_ip
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if let Some(count) = map.get_mut(&ip) {
+            *count = count.saturating_sub(1);
+            if *count == 0 {
+                map.remove(&ip);
+            }
+        }
+    }
+
+    fn is_pin_locked(&self, ip: IpAddr, now: Instant) -> bool {
+        let mut map = self
+            .pin_failures
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if let Some(st) = map.get_mut(&ip) {
+            if let Some(until) = st.locked_until {
+                if now < until {
+                    return true;
+                }
+                st.locked_until = None;
+                st.failures = 0;
+            }
+        }
+        false
+    }
+
+    fn record_pin_failure(&self, ip: IpAddr, now: Instant) {
+        let mut map = self
+            .pin_failures
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if map.len() > 256 {
+            map.retain(|_, v| v.locked_until.is_some_and(|u| u > now));
+        }
+        let st = map.entry(ip).or_insert(PinAttemptState {
+            failures: 0,
+            locked_until: None,
+        });
+        st.failures = st.failures.saturating_add(1);
+        if st.failures >= PIN_MAX_FAILURES {
+            st.locked_until = Some(now + PIN_LOCKOUT);
+        }
+    }
+
+    fn clear_pin_failures(&self, ip: IpAddr) {
+        self.pin_failures
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&ip);
     }
 }
 
@@ -84,6 +166,8 @@ impl PhoneServer {
             commands,
             stopping: AtomicBool::new(false),
             active_conns: AtomicUsize::new(0),
+            conns_by_ip: Mutex::new(HashMap::new()),
+            pin_failures: Mutex::new(HashMap::new()),
         });
         let accept_shared = shared.clone();
         let accept_thread = thread::Builder::new()
@@ -198,10 +282,14 @@ impl Drop for PhoneServer {
     }
 }
 
-struct ConnGuard(Arc<Shared>);
+struct ConnGuard {
+    shared: Arc<Shared>,
+    ip: IpAddr,
+}
 impl Drop for ConnGuard {
     fn drop(&mut self) {
-        self.0.active_conns.fetch_sub(1, Ordering::AcqRel);
+        self.shared.release_ip(self.ip);
+        self.shared.active_conns.fetch_sub(1, Ordering::AcqRel);
     }
 }
 
@@ -213,13 +301,21 @@ fn accept_loop(listener: TcpListener, shared: Arc<Shared>) {
                     shared.active_conns.fetch_sub(1, Ordering::AcqRel);
                     continue;
                 }
-                let guard = ConnGuard(shared.clone());
+                if !shared.try_acquire_ip(peer.ip()) {
+                    shared.active_conns.fetch_sub(1, Ordering::AcqRel);
+                    continue;
+                }
+                let guard = ConnGuard {
+                    shared: shared.clone(),
+                    ip: peer.ip(),
+                };
                 let conn_shared = shared.clone();
+                let peer_ip = peer.ip();
                 let _ = thread::Builder::new()
                     .name("champ-phone-conn".into())
                     .spawn(move || {
                         let _guard = guard;
-                        handle_connection(stream, conn_shared);
+                        handle_connection(stream, conn_shared, peer_ip);
                     });
             }
             Ok(_) => {}
@@ -248,12 +344,45 @@ struct HttpRequest {
     body: Vec<u8>,
 }
 
-fn read_http_request(stream: &TcpStream) -> io::Result<Option<HttpRequest>> {
-    let mut reader = BufReader::new(stream);
-    let mut request_line = String::new();
-    if reader.read_line(&mut request_line)? == 0 {
+fn read_bounded_line<R: BufRead>(reader: &mut R, max_len: usize) -> io::Result<Option<String>> {
+    let mut buf = Vec::with_capacity(128);
+    let n = reader
+        .by_ref()
+        .take((max_len + 1) as u64)
+        .read_until(b'\n', &mut buf)?;
+    if n == 0 {
         return Ok(None);
     }
+    if buf.len() > max_len {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "header line too large",
+        ));
+    }
+    String::from_utf8(buf)
+        .map(Some)
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "invalid utf8 header"))
+}
+
+enum ReadError {
+    Io,
+    HeadersTooLarge,
+    BodyTooLarge,
+}
+
+fn read_http_request(stream: &TcpStream) -> Result<Option<HttpRequest>, ReadError> {
+    let mut reader = BufReader::new(stream);
+    let Some(request_line) = read_bounded_line(&mut reader, MAX_HEADER_LINE).map_err(|e| {
+        if e.kind() == io::ErrorKind::InvalidData {
+            ReadError::HeadersTooLarge
+        } else {
+            ReadError::Io
+        }
+    })?
+    else {
+        return Ok(None);
+    };
+    let mut total_header_bytes = request_line.len();
     let mut parts = request_line.split_whitespace();
     let method = parts.next().unwrap_or_default().to_string();
     let target = parts.next().unwrap_or("/");
@@ -263,10 +392,18 @@ fn read_http_request(stream: &TcpStream) -> io::Result<Option<HttpRequest>> {
     };
 
     let mut content_length = 0usize;
-    loop {
-        let mut line = String::new();
-        if reader.read_line(&mut line)? == 0 {
-            break;
+    let mut header_count = 0usize;
+    while let Some(line) = read_bounded_line(&mut reader, MAX_HEADER_LINE).map_err(|e| {
+        if e.kind() == io::ErrorKind::InvalidData {
+            ReadError::HeadersTooLarge
+        } else {
+            ReadError::Io
+        }
+    })? {
+        total_header_bytes = total_header_bytes.saturating_add(line.len());
+        header_count += 1;
+        if header_count > MAX_HEADERS || total_header_bytes > MAX_HEADER_BYTES {
+            return Err(ReadError::HeadersTooLarge);
         }
         let trimmed = line.trim();
         if trimmed.is_empty() {
@@ -274,16 +411,16 @@ fn read_http_request(stream: &TcpStream) -> io::Result<Option<HttpRequest>> {
         }
         if let Some((name, value)) = trimmed.split_once(':') {
             if name.eq_ignore_ascii_case("content-length") {
-                content_length = value.trim().parse().unwrap_or(0);
+                content_length = value.trim().parse().map_err(|_| ReadError::BodyTooLarge)?;
             }
         }
     }
     if content_length > MAX_BODY {
-        return Err(io::Error::new(io::ErrorKind::InvalidData, "body too large"));
+        return Err(ReadError::BodyTooLarge);
     }
     let mut body = vec![0u8; content_length];
     if content_length > 0 {
-        reader.read_exact(&mut body)?;
+        reader.read_exact(&mut body).map_err(|_| ReadError::Io)?;
     }
     Ok(Some(HttpRequest {
         method,
@@ -385,13 +522,34 @@ struct ErrorReply<'a> {
     error: &'a str,
 }
 
-fn handle_connection(mut stream: TcpStream, shared: Arc<Shared>) {
+fn handle_connection(mut stream: TcpStream, shared: Arc<Shared>, peer_ip: IpAddr) {
     let _ = stream.set_nonblocking(false);
     let _ = stream.set_read_timeout(Some(READ_TIMEOUT));
     let _ = stream.set_write_timeout(Some(READ_TIMEOUT));
 
-    let Ok(Some(req)) = read_http_request(&stream) else {
-        return;
+    let req = match read_http_request(&stream) {
+        Ok(Some(req)) => req,
+        Ok(None) | Err(ReadError::Io) => return,
+        Err(ReadError::HeadersTooLarge) => {
+            write_json(
+                &mut stream,
+                "431 Request Header Fields Too Large",
+                &ErrorReply {
+                    error: "headers_too_large",
+                },
+            );
+            return;
+        }
+        Err(ReadError::BodyTooLarge) => {
+            write_json(
+                &mut stream,
+                "413 Payload Too Large",
+                &ErrorReply {
+                    error: "body_too_large",
+                },
+            );
+            return;
+        }
     };
 
     match (req.method.as_str(), req.path.as_str()) {
@@ -400,6 +558,17 @@ fn handle_connection(mut stream: TcpStream, shared: Arc<Shared>) {
             write_json(&mut stream, "200 OK", &info);
         }
         ("POST", "/api/join") => {
+            let now = Instant::now();
+            if shared.is_pin_locked(peer_ip, now) {
+                write_json(
+                    &mut stream,
+                    "429 Too Many Requests",
+                    &ErrorReply {
+                        error: "too_many_attempts",
+                    },
+                );
+                return;
+            }
             let Ok(body) = serde_json::from_slice::<JoinBody>(&req.body) else {
                 write_json(
                     &mut stream,
@@ -415,10 +584,11 @@ fn handle_connection(mut stream: TcpStream, shared: Arc<Shared>) {
                 body.role,
                 body.label,
                 body.existing_token.as_deref(),
-                Instant::now(),
+                now,
             );
             match result {
                 Ok((token, enable_hybrid)) => {
+                    shared.clear_pin_failures(peer_ip);
                     if enable_hybrid {
                         if let PhoneRole::Judge { judge } = body.role {
                             let _ = (shared.commands)(MatCommand::SetJudgeSource {
@@ -440,6 +610,7 @@ fn handle_connection(mut stream: TcpStream, shared: Arc<Shared>) {
                     );
                 }
                 Err(JoinError::BadPin) => {
+                    shared.record_pin_failure(peer_ip, now);
                     thread::sleep(Duration::from_millis(350));
                     write_json(
                         &mut stream,
@@ -633,6 +804,16 @@ fn handle_connection(mut stream: TcpStream, shared: Arc<Shared>) {
                 );
                 return;
             };
+            if shared.lock_registry().role_of(&token).is_none() {
+                write_json(
+                    &mut stream,
+                    "401 Unauthorized",
+                    &ErrorReply {
+                        error: "unauthorized",
+                    },
+                );
+                return;
+            }
             stream_sse(stream, shared, token);
         }
         ("GET", path) => serve_asset(&mut stream, &shared.assets, path),
@@ -711,7 +892,15 @@ fn serve_asset(stream: &mut TcpStream, assets: &AssetLoader, raw_path: &str) {
         "/" | "/judge" | "/judge/" | "/judge.html" => "judge.html",
         other => other.trim_start_matches('/'),
     };
-    if normalized.contains("..") || normalized.contains('\\') {
+    let lower = normalized.to_ascii_lowercase();
+    if normalized.len() > 256
+        || normalized.contains("..")
+        || normalized.contains('\\')
+        || normalized.contains('\0')
+        || lower.contains("%2e")
+        || lower.contains("%2f")
+        || lower.contains("%5c")
+    {
         write_json(stream, "400 Bad Request", &ErrorReply { error: "bad_path" });
         return;
     }

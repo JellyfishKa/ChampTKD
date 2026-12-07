@@ -10,8 +10,22 @@ use champ_mat::{BoardView, JudgeSource};
 use serde::{Deserialize, Serialize};
 
 const MAX_RECENT_SEQS: usize = 64;
+const MAX_CALL_VIEWERS: usize = 64;
 const SEAT_STALE_AFTER: Duration = Duration::from_secs(12);
 const SEAT_EXPIRE_AFTER: Duration = Duration::from_secs(120);
+
+/// Constant-time byte slice equality to prevent timing leaks on PINs and session tokens.
+pub fn ct_eq(a: &str, b: &str) -> bool {
+    let (ab, bb) = (a.as_bytes(), b.as_bytes());
+    if ab.len() != bb.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (&x, &y) in ab.iter().zip(bb.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
 
 /// Which role a connected phone plays on this mat.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -217,24 +231,24 @@ impl Registry {
         now: Instant,
     ) -> Result<(String, bool), JoinError> {
         self.prune_expired(now);
-        if pin.trim() != self.pin {
+        if !ct_eq(pin.trim(), &self.pin) {
             return Err(JoinError::BadPin);
         }
         if role == PhoneRole::Timekeeper && !self.allow_timekeeper {
             return Err(JoinError::TimekeeperDisabled);
         }
         if role == PhoneRole::CallSheet {
+            if let Some(tok) = existing_token.filter(|t| self.call_viewers.contains_key(*t)) {
+                self.call_viewers.insert(tok.to_string(), now);
+                return Ok((tok.to_string(), false));
+            }
             if self.locked {
-                if let Some(tok) = existing_token.filter(|t| self.call_viewers.contains_key(*t)) {
-                    self.call_viewers.insert(tok.to_string(), now);
-                    return Ok((tok.to_string(), false));
-                }
                 return Err(JoinError::Locked);
             }
-            let tok = existing_token
-                .filter(|t| !t.is_empty())
-                .map(ToOwned::to_owned)
-                .unwrap_or_else(|| generate_token().unwrap_or_else(|_| "viewer".into()));
+            if self.call_viewers.len() >= MAX_CALL_VIEWERS {
+                return Err(JoinError::SeatOccupied);
+            }
+            let tok = generate_token().unwrap_or_else(|_| format!("viewer-{}", self.version));
             self.call_viewers.insert(tok.clone(), now);
             self.version += 1;
             return Ok((tok, false));
@@ -242,7 +256,7 @@ impl Registry {
 
         // Reconnect with existing token even when locked.
         if let Some(existing) = self.seats.get_mut(&role) {
-            if existing_token.is_some_and(|t| t == existing.token) {
+            if existing_token.is_some_and(|t| ct_eq(t, &existing.token)) {
                 existing.last_seen = now;
                 self.version += 1;
                 return Ok((existing.token.clone(), false));
@@ -277,7 +291,7 @@ impl Registry {
         let role = self
             .seats
             .iter()
-            .find(|(_, seat)| seat.token == token)
+            .find(|(_, seat)| ct_eq(&seat.token, token))
             .map(|(role, _)| *role)?;
         self.seats.remove(&role);
         self.version += 1;
@@ -309,7 +323,7 @@ impl Registry {
             *seen = now;
             return true;
         }
-        if let Some(seat) = self.seats.values_mut().find(|s| s.token == token) {
+        if let Some(seat) = self.seats.values_mut().find(|s| ct_eq(&s.token, token)) {
             seat.last_seen = now;
             if rtt_ms.is_some() {
                 seat.rtt_ms = rtt_ms;
@@ -328,7 +342,7 @@ impl Registry {
         }
         self.seats
             .iter()
-            .find(|(_, seat)| seat.token == token)
+            .find(|(_, seat)| ct_eq(&seat.token, token))
             .map(|(role, _)| *role)
     }
 
@@ -341,7 +355,8 @@ impl Registry {
     ) -> PressCheck {
         let allow_tk = self.allow_timekeeper;
         let device_kind = self.snapshot.device_kind;
-        let Some((&role, seat)) = self.seats.iter_mut().find(|(_, s)| s.token == token) else {
+        let Some((&role, seat)) = self.seats.iter_mut().find(|(_, s)| ct_eq(&s.token, token))
+        else {
             return PressCheck::Unauthorized;
         };
         seat.last_seen = now;
