@@ -67,6 +67,10 @@
   color: #32c864;
 }
 
+.sb-names-centre > .sb-stage.sb-stage-pause {
+  color: #ffc24a;
+}
+
 .sb-tul-name {
   margin-top: calc(6 * var(--sb-u));
   line-height: 1.15;

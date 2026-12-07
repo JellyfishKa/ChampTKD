@@ -18,6 +18,7 @@ import {
   type WinnerDisplay,
 } from "../api";
 import LanguageSwitch from "../components/LanguageSwitch";
+import ThemeSwitch from "../components/ThemeSwitch";
 import { PhoneRemotesPanel } from "../operator/PhoneRemotesPanel";
 import type { JudgeId } from "../lib/view";
 import { EQUIPMENT_JUDGES, type EquipmentStatus } from "./equipment";
@@ -294,6 +295,7 @@ export default function EquipmentScreen() {
       <header>
         <h1>{t("route.equipment")}</h1>
         <div className="equipment-header-actions">
+          <ThemeSwitch />
           <LanguageSwitch />
           <a href="#/">{t("equipment.back")}</a>
         </div>

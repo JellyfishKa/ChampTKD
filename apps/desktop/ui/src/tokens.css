@@ -1,0 +1,358 @@
+/* ChampTKD Unified Design System — Light (hall-readable default) & Dark themes.
+   Hall scoreboards (.board, .sb-root) and @media print intentionally ignore UI themes. */
+
+:root,
+[data-theme="light"] {
+  --font-sans: system-ui, -apple-system, "Segoe UI", Roboto, Arial, sans-serif;
+  --font-mono: ui-monospace, "Cascadia Code", Consolas, monospace;
+
+  --surface-canvas: #eef1f6;
+  --surface-panel: #ffffff;
+  --surface-subtle: #f5f7fb;
+  --surface-hover: #eaf0fa;
+  --surface-active: #dce7fa;
+
+  --ink-primary: #142033;
+  --ink-secondary: #334257;
+  --ink-muted: #54647a;
+  --ink-faint: #8492a6;
+
+  --border-subtle: #d8e0eb;
+  --border-default: #c3cfdf;
+  --border-strong: #9fb1c9;
+
+  --accent-primary: #1f5fbf;
+  --accent-primary-hover: #184e9e;
+  --accent-soft: #e3edfc;
+
+  --status-live: #167942;
+  --status-live-bg: #e2f5ea;
+  --status-warn: #7d4e00;
+  --status-warn-bg: #fff3d6;
+  --status-warn-border: #dfba6a;
+  --status-danger: #b8242a;
+  --status-danger-hover: #971c21;
+  --status-danger-bg: #fce4e4;
+
+  --radius-sm: 6px;
+  --radius-md: 10px;
+  --radius-lg: 14px;
+
+  --shadow-card: 0 1px 2px rgba(16, 28, 48, 0.05), 0 4px 12px rgba(16, 28, 48, 0.04);
+  --shadow-dialog: 0 16px 40px rgba(15, 23, 42, 0.22), 0 2px 8px rgba(15, 23, 42, 0.12);
+  --t-fast: 120ms ease;
+
+  color-scheme: light;
+}
+
+[data-theme="dark"] {
+  --surface-canvas: #0f1622;
+  --surface-panel: #172131;
+  --surface-subtle: #1d293c;
+  --surface-hover: #24344d;
+  --surface-active: #273e62;
+
+  --ink-primary: #edf2fa;
+  --ink-secondary: #cbd6e6;
+  --ink-muted: #98abc4;
+  --ink-faint: #6c7f99;
+
+  --border-subtle: #253348;
+  --border-default: #31445f;
+  --border-strong: #465e80;
+
+  --accent-primary: #3b82f6;
+  --accent-primary-hover: #2563eb;
+  --accent-soft: #1d3254;
+
+  --status-live: #34d399;
+  --status-live-bg: #123326;
+  --status-warn: #fbbf24;
+  --status-warn-bg: #36290e;
+  --status-warn-border: #785917;
+  --status-danger: #f87171;
+  --status-danger-hover: #ef4444;
+  --status-danger-bg: #3f181c;
+
+  --shadow-card: 0 2px 6px rgba(0, 0, 0, 0.28), 0 8px 20px rgba(0, 0, 0, 0.18);
+  --shadow-dialog: 0 20px 50px rgba(0, 0, 0, 0.55);
+
+  color-scheme: dark;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root,
+  [data-theme="light"],
+  [data-theme="dark"] {
+    --t-fast: 0ms;
+  }
+}
+
+/* ---- Unified surface, typography, and dark-mode bridge across all desktop screens ---- */
+
+body {
+  font-family: var(--font-sans);
+  background: var(--surface-canvas);
+  color: var(--ink-primary);
+}
+
+.app-home,
+.secretary,
+.equipment-screen {
+  background: var(--surface-canvas) !important;
+  color: var(--ink-primary) !important;
+  font-family: var(--font-sans) !important;
+}
+
+.home-actions,
+.home-equipment,
+.secretary-panel,
+.equipment-card {
+  background: var(--surface-panel) !important;
+  border-color: var(--border-subtle) !important;
+  box-shadow: var(--shadow-card);
+  border-radius: var(--radius-md);
+}
+
+.home-header,
+.equipment-screen > header {
+  border-bottom-color: var(--border-default) !important;
+}
+
+.home-brand p,
+.home-intro p,
+.home-actions section > p,
+.home-action-note,
+.home-equipment p,
+.home-footer,
+.secretary-identity p,
+.secretary-muted,
+.secretary-table thead {
+  color: var(--ink-muted) !important;
+}
+
+.home-training {
+  border-left-color: var(--border-subtle) !important;
+}
+
+.equipment-screen h1,
+.equipment-card h2,
+.secretary h1,
+.secretary h2,
+.secretary h3 {
+  color: var(--ink-primary) !important;
+}
+
+.home-button,
+.shell-nav-button,
+.secretary-button,
+.equipment-screen header a,
+.equipment-card button {
+  border-radius: var(--radius-sm);
+  transition: background var(--t-fast), border-color var(--t-fast), color var(--t-fast), transform var(--t-fast);
+}
+
+[data-theme="dark"] .home-button:not(.home-button-primary),
+[data-theme="dark"] .shell-nav-button,
+[data-theme="dark"] .secretary-button:not(.secretary-primary):not([aria-current]),
+[data-theme="dark"] .equipment-screen header a,
+[data-theme="dark"] .equipment-card button,
+[data-theme="dark"] .op-equipment-link {
+  background: var(--surface-subtle) !important;
+  border-color: var(--border-default) !important;
+  color: var(--ink-primary) !important;
+}
+
+[data-theme="dark"] .home-button:not(.home-button-primary):hover,
+[data-theme="dark"] .shell-nav-button:hover,
+[data-theme="dark"] .secretary-button:not(.secretary-primary):hover,
+[data-theme="dark"] .equipment-screen header a:hover,
+[data-theme="dark"] .equipment-card button:not(:disabled):hover,
+[data-theme="dark"] .op-equipment-link[href]:hover {
+  background: var(--surface-hover) !important;
+  border-color: var(--accent-primary) !important;
+}
+
+[data-theme="dark"] .home-button-primary,
+[data-theme="dark"] .secretary-primary,
+[data-theme="dark"] .secretary-tabs .secretary-button[aria-current] {
+  background: var(--accent-primary) !important;
+  border-color: var(--accent-primary) !important;
+  color: #ffffff !important;
+}
+
+[data-theme="dark"] .secretary :is(input:not([type="file"]), textarea, select),
+[data-theme="dark"] .lan-join input,
+[data-theme="dark"] .equipment-card select,
+[data-theme="dark"] .op-manual input,
+[data-theme="dark"] .op-manual select {
+  background: var(--surface-canvas) !important;
+  border-color: var(--border-default) !important;
+  color: var(--ink-primary) !important;
+}
+
+[data-theme="dark"] .secretary-counts > div,
+[data-theme="dark"] .equipment-lamps li {
+  background: var(--surface-subtle) !important;
+  border-color: var(--border-subtle) !important;
+  color: var(--ink-primary) !important;
+}
+
+[data-theme="dark"] .equipment-lamps li[data-active="true"] {
+  background: var(--status-live-bg) !important;
+  border-color: var(--status-live) !important;
+}
+
+[data-theme="dark"] .secretary-counts dt {
+  color: var(--ink-muted) !important;
+}
+
+[data-theme="dark"] .secretary-table :is(th, td) {
+  border-bottom-color: var(--border-subtle) !important;
+}
+
+[data-theme="dark"] .secretary-notice {
+  background: var(--status-live-bg) !important;
+  color: var(--status-live) !important;
+}
+
+[data-theme="dark"] .home-notice,
+[data-theme="dark"] .ph-firewall-note {
+  background: var(--status-warn-bg) !important;
+  border-color: var(--status-warn-border) !important;
+  color: var(--status-warn) !important;
+}
+
+[data-theme="dark"] .ph-hero,
+[data-theme="dark"] .ph-seat,
+[data-theme="dark"] .ph-url {
+  background: var(--surface-subtle) !important;
+  border-color: var(--border-default) !important;
+  color: var(--ink-primary) !important;
+}
+
+[data-theme="dark"] .ph-btn:not(.ph-btn-primary) {
+  background: var(--surface-panel) !important;
+  border-color: var(--border-default) !important;
+  color: var(--ink-primary) !important;
+}
+
+[data-theme="dark"] .ph-badge {
+  background: var(--surface-hover);
+  color: var(--ink-secondary);
+}
+
+[data-theme="dark"] .ph-badge-phone {
+  background: var(--accent-soft);
+  color: #93c5fd;
+}
+
+[data-theme="dark"] .lang-switch {
+  background: var(--surface-subtle);
+  border-color: var(--border-default);
+}
+
+[data-theme="dark"] .lang-switch button {
+  color: var(--ink-secondary);
+}
+
+[data-theme="dark"] .lang-switch button[aria-pressed="true"] {
+  background: var(--accent-primary);
+  color: #fff;
+}
+
+/* Operator screen dark-mode token mapping */
+[data-theme="dark"] .op-screen {
+  --op-ground: #0f1622;
+  --op-panel: #172131;
+  --op-ink: #edf2fa;
+  --op-ink-soft: #cbd6e6;
+  --op-muted: #98abc4;
+  --op-faint: #6c7f99;
+  --op-line: #2d3e57;
+  --op-cell: #1d293c;
+  --op-hover: #253650;
+  --op-blue-ui: #3b82f6;
+  --op-blue-ui-dark: #2563eb;
+  --op-chosen: #1f3559;
+  --op-chosen-pair: #1c2d4a;
+  --op-live: #34d399;
+  --op-live-bg: #123326;
+  --op-danger: #dc2626;
+  --op-danger-dark: #b91c1c;
+  --op-alert-bg: #3f181c;
+  --op-alert-ink: #fca5a5;
+  --op-warn-bg: #36290e;
+  --op-warn-ink: #fcd34d;
+  --op-warn-line: #785917;
+}
+
+[data-theme="dark"] .op-handset button.op-tk-pause {
+  background: #42300e;
+  border-color: #9a6d15;
+  color: #fde68a;
+}
+
+[data-theme="dark"] .op-handset button.op-tk-stop {
+  background: #451a1f;
+  border-color: #99353c;
+  color: #fecaca;
+}
+
+[data-theme="dark"] .op-handset button.op-key-red {
+  background: #3d181c;
+  border-color: #8f3238;
+  color: #fca5a5;
+}
+
+[data-theme="dark"] .op-handset button.op-key-blue {
+  background: #172c4d;
+  border-color: #2f5aa0;
+  color: #93c5fd;
+}
+
+[data-theme="dark"] .op-device-switch {
+  background: rgba(15, 22, 34, 0.7);
+}
+
+/* Polished unified inputs on StartScreen / LanJoin */
+.lan-join input {
+  min-height: 44px;
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-sm);
+  background: var(--surface-panel);
+  color: var(--ink-primary);
+  font: 500 15px/1.3 var(--font-sans);
+  padding: 8px 12px;
+}
+
+.lan-join input:focus-visible {
+  outline: 2px solid var(--accent-primary);
+  outline-offset: 2px;
+}
+
+.home-header-controls {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.home-credits {
+  font-size: 13px;
+  color: var(--ink-muted);
+}
+
+/* Keep prints strictly crisp black-on-white regardless of active UI theme */
+@media print {
+  :root,
+  [data-theme="dark"] {
+    --surface-canvas: #ffffff;
+    --surface-panel: #ffffff;
+    --ink-primary: #000000;
+    --ink-muted: #444444;
+    --border-subtle: #cccccc;
+    --border-default: #999999;
+    color-scheme: light;
+  }
+}

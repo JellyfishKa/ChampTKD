@@ -184,7 +184,9 @@
     "matRole": "Mat on the local network",
     "joinHint": "Enter the connection details shown by the secretary.",
     "address": "Secretary address",
+    "addressPlaceholder": "192.168.1.10",
     "code": "Connection code",
+    "codePlaceholder": "123456",
     "matNumber": "Mat number",
     "join": "Connect mat",
     "joining": "Downloading mat bouts…",
@@ -218,6 +220,8 @@
     "intro": "Prepare a tournament or try running a practice mat.",
     "secretaryDescription": "Athlete entries, draws, accreditation and mat assignments.",
     "openSecretary": "Open secretariat",
+    "openTournament": "Open tournament file",
+    "developedBy": "Powered by / Developed by Sergej \"JellyfishKa\" Maklakov · Apache-2.0",
     "secretaryNote": "Create a tournament or open a saved file",
     "trainingTitle": "Practice mat",
     "trainingDescription": "Try the operator controls and scoreboard with a sample tournament.",
@@ -603,6 +607,8 @@
       "after": "After",
       "checkCategory": "Check category and admission: draws and results are preserved; no automatic transfer.",
       "title": "Accreditation and weigh-in",
+      "search": "Search athlete",
+      "searchPlaceholder": "Surname or club…",
       "print": "Print list",
       "export": "Export Excel list",
       "athlete": "Athlete",
@@ -874,6 +880,12 @@
     },
     "pictureIdle": "Waiting for a simulated handset press",
     "picturePress": "Signal from judge {{judge}}"
+  },
+  "theme": {
+    "light": "Light",
+    "dark": "Dark",
+    "switchToLight": "Switch to light theme",
+    "switchToDark": "Switch to dark theme"
   },
   "phones": {
     "title": "Phone Remotes (Wi-Fi)",

@@ -19,11 +19,20 @@ export function Mandate({ athletes, corrections = [], busy, onApply, onExport, o
   const [edits, setEdits] = useState<Record<number, Correction>>({});
   const [filter, setFilter] = useState<"club" | "region" | "coach" | "applicant">("club");
   const [value, setValue] = useState("");
+  const [query, setQuery] = useState("");
   const [printing, setPrinting] = useState(false);
   const dirty = Object.keys(edits).length > 0;
   useEffect(() => { onDirtyChange?.(dirty); }, [dirty, onDirtyChange]);
   const values = [...new Set(athletes.map((athlete) => athlete[filter] ?? "").filter(Boolean))].sort();
-  const visible = value ? athletes.filter((athlete) => athlete[filter] === value) : athletes;
+  const normalizedQuery = query.trim().toLowerCase();
+  const visible = athletes.filter((athlete) => {
+    if (value && athlete[filter] !== value) return false;
+    if (!normalizedQuery) return true;
+    return (
+      athlete.name.toLowerCase().includes(normalizedQuery) ||
+      athlete.club.toLowerCase().includes(normalizedQuery)
+    );
+  });
 
   return (
     <section className="secretary-panel" aria-labelledby="mandate-title">
@@ -41,6 +50,7 @@ export function Mandate({ athletes, corrections = [], busy, onApply, onExport, o
           <option value="">{t("secretary.mandate.all")}</option>
           {values.map((name) => <option key={name}>{name}</option>)}
         </select></label>
+        <label>{t("secretary.mandate.search")}{" "}<input type="search" value={query} disabled={busy} placeholder={t("secretary.mandate.searchPlaceholder")} onChange={(e) => setQuery(e.target.value)} /></label>
         <button className="secretary-button" type="button" onClick={() => onExport(visible)} disabled={!visible.length || busy || dirty}>
           {t("secretary.mandate.export")}
         </button>

@@ -38,6 +38,7 @@ import {
 import { useOperatorView } from "../lib/useView";
 import { JournalBackup } from "./JournalBackup";
 import LanguageSwitch from "../components/LanguageSwitch";
+import ThemeSwitch from "../components/ThemeSwitch";
 import { Dialog } from "../operator/Dialog";
 import { CallSheetButton } from "../print/CallSheet";
 import { DayEstimate, defaultDayPlan } from "./DayEstimate";
@@ -439,6 +440,7 @@ export default function SecretaryScreen({ onOpened, matOpen = false }: { onOpene
     <main className="secretary" data-route="secretary" aria-busy={busy}>
       <header className="secretary-header">
         <div className="secretary-identity"><h1>{t("route.secretary")}</h1>{input.name && <p>{input.name}</p>}</div>
+        <ThemeSwitch />
         <LanguageSwitch />
         <button type="button" className="secretary-button" disabled={busy} onClick={() => back("#/home")}>{t("route.home")}</button>
         <button type="button" className="secretary-button" disabled={busy} onClick={() => back()}>{t("secretary.back")}</button>

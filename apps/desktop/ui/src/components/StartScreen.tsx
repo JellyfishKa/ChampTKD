@@ -1,8 +1,9 @@
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
-import { isCommandError, joinLanMat, logUiError, startTrainingTournament, type StartupNotice } from "../api";
+import { isCommandError, joinLanMat, logUiError, openSecretaryTournament, startTrainingTournament, type StartupNotice } from "../api";
 
 const GUIDE_SEEN = "champtkd.quickStartSeen";
+const LAST_LAN_ADDRESS = "champtkd.lastLanAddress";
 
 /**
  * No tournament is open. Stage 3 has the training tournament here: it goes on from its file, or
@@ -79,7 +80,25 @@ export default function StartScreen({
           <svg className="home-section-icon" viewBox="0 0 48 48" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true"><rect x="10" y="6" width="28" height="36" rx="3"/><path d="M17 16h14M17 24h14M17 32h8"/></svg>
           <h3 id="secretary-heading">{t("route.secretary")}</h3>
           <p>{t("home.secretaryDescription")}</p>
-          <a className="home-button home-button-primary" href="#/secretary">{t("home.openSecretary")}</a>
+          <div className="home-training-buttons">
+            <a className="home-button home-button-primary" href="#/secretary">{t("home.openSecretary")}</a>
+            <button
+              type="button"
+              className="home-button"
+              disabled={busy || joining}
+              onClick={() => {
+                setBusy(true);
+                void openSecretaryTournament()
+                  .then((workspace) => {
+                    if (workspace) window.location.hash = "#/secretary";
+                  })
+                  .catch((e) => logUiError(`Failed to open tournament from home: ${String(e)}`))
+                  .finally(() => setBusy(false));
+              }}
+            >
+              {t("home.openTournament")}
+            </button>
+          </div>
           <span className="home-action-note">{t("home.secretaryNote")}</span>
         </section>
         <section className="home-training" aria-labelledby="training-heading" aria-busy={busy}>
@@ -109,7 +128,13 @@ export function LanJoin({ onStarted, disabled = false, onJoiningChange }: {
   onStarted: () => void; disabled?: boolean; onJoiningChange?: (joining: boolean) => void;
 }) {
   const { t } = useTranslation();
-  const [address, setAddress] = useState("");
+  const [address, setAddress] = useState(() => {
+    try {
+      return localStorage.getItem(LAST_LAN_ADDRESS) ?? "";
+    } catch {
+      return "";
+    }
+  });
   const [code, setCode] = useState("");
   const [mat, setMat] = useState("1");
   const [joining, setJoining] = useState(false);
@@ -120,7 +145,9 @@ export function LanJoin({ onStarted, disabled = false, onJoiningChange }: {
     onJoiningChange?.(true);
     setJoinError(null);
     try {
-      await joinLanMat(address.trim(), code.trim(), Number(mat));
+      const trimmed = address.trim();
+      await joinLanMat(trimmed, code.trim(), Number(mat));
+      try { localStorage.setItem(LAST_LAN_ADDRESS, trimmed); } catch { /* ignore */ }
       onStarted();
     } catch (error) {
       setJoinError(error === "A bout is still on the board" ? "activeBout"
@@ -135,8 +162,8 @@ export function LanJoin({ onStarted, disabled = false, onJoiningChange }: {
       <section className="home-equipment" aria-labelledby="lan-mat-heading">
         <div><h3 id="lan-mat-heading">{t("lan.matRole")}</h3><p>{t("lan.joinHint")}</p></div>
         <form className="lan-join" onSubmit={(event) => { event.preventDefault(); void join(); }} aria-busy={joining}>
-          <label>{t("lan.address")}<input value={address} onChange={(event) => setAddress(event.target.value)} required autoComplete="off" spellCheck={false} /></label>
-          <label>{t("lan.code")}<input value={code} onChange={(event) => setCode(event.target.value)} required autoComplete="off" spellCheck={false} /></label>
+          <label>{t("lan.address")}<input value={address} placeholder={t("lan.addressPlaceholder")} onChange={(event) => setAddress(event.target.value)} required autoComplete="off" spellCheck={false} /></label>
+          <label>{t("lan.code")}<input value={code} placeholder={t("lan.codePlaceholder")} onChange={(event) => setCode(event.target.value)} required autoComplete="off" spellCheck={false} /></label>
           <label>{t("lan.matNumber")}<input type="number" min={1} max={50} value={mat} onChange={(event) => setMat(event.target.value)} required /></label>
           <button className="home-button" type="submit" disabled={disabled || joining}>{t("lan.join")}</button>
           {joining && <p role="status">{t("lan.joining")}</p>}

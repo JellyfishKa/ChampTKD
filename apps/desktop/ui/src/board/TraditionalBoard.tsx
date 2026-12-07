@@ -29,7 +29,7 @@ export function TraditionalBoard({
         <SideName side={left} perspective={perspective} />
         <div className="sb-names-centre">
           {view.stage !== "running" && (
-            <div className="sb-stage" data-stage>
+            <div className="sb-stage sb-stage-pause" data-stage>
               {t(`board.traditional.${view.stage}`)}
             </div>
           )}

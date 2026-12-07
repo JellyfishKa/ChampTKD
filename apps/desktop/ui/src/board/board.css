@@ -167,6 +167,10 @@
   font-size: calc(52 * var(--u));
 }
 
+.board-cells .board-cell + .board-cell {
+  box-shadow: inset 0 calc(2 * var(--u)) 0 rgba(255, 255, 255, 0.16);
+}
+
 .board-cell > span {
   display: inline-block;
 }

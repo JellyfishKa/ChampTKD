@@ -1186,52 +1186,13 @@ button.op-pair {
   100% { transform: scale(1); }
 }
 
-/* ---- dialogs ---- */
-
-.op-dialog-shade {
-  position: fixed;
-  z-index: 10;
-  inset: 0;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  background: rgba(22, 24, 29, 0.45);
-}
-
-.op-dialog {
-  width: min(600px, calc(100vw - 48px));
-  box-sizing: border-box;
-  padding: 22px;
-  border-radius: 12px;
-  background: var(--op-panel);
-  display: flex;
-  flex-direction: column;
-  gap: 14px;
-}
-
-.op-dialog-title {
-  font-size: 21px;
-  font-weight: 600;
-  line-height: 1.25;
-}
-
-.op-dialog-body {
-  font-size: 16px;
-  line-height: 1.45;
-}
+/* Dialog layout lives canonically in dialog.css. */
 
 .op-assignment-content { max-height: 65vh; overflow: auto; display: grid; gap: 12px; }
 .op-assignment-content table { width: 100%; border-collapse: collapse; }
-.op-assignment-content :is(th,td) { padding: 6px; text-align: start; border-bottom: 1px solid #697180; }
+.op-assignment-content :is(th,td) { padding: 6px; text-align: start; border-bottom: 1px solid var(--op-line); }
 .op-assignment-content input[type="number"] { width: 5em; margin-inline-start: 10px; font: inherit; }
 .op-category-format { display: grid; gap: 10px; }
-
-.op-dialog-actions {
-  display: flex;
-  justify-content: flex-end;
-  gap: 10px;
-  margin-top: 4px;
-}
 
 .op-button {
   min-height: 48px;

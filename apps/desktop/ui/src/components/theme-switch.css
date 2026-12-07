@@ -1,0 +1,30 @@
+.theme-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 38px;
+  padding: 6px 12px;
+  border: 1px solid var(--border-default, #b5c3d6);
+  border-radius: 6px;
+  background: var(--surface-panel, #fff);
+  color: var(--ink-primary, #16181d);
+  font: 600 14px/1.2 var(--font-sans, "Segoe UI", Arial, sans-serif);
+  cursor: pointer;
+  transition: background var(--t-fast, 120ms ease), border-color var(--t-fast, 120ms ease);
+}
+
+.theme-switch:hover {
+  background: var(--surface-hover, #eaf0fa);
+  border-color: var(--accent-primary, #1f5fbf);
+}
+
+.theme-switch:focus-visible {
+  outline: 2px solid var(--accent-primary, #1f5fbf);
+  outline-offset: 2px;
+}
+
+.theme-switch svg {
+  width: 16px;
+  height: 16px;
+  flex: none;
+}

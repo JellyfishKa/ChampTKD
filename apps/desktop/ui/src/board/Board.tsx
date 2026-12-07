@@ -67,7 +67,7 @@ export function BoardWindow({ animations = true, winnerDisplay }: { animations?:
           <Board view={view} animations={animations} />
         </WinnerDisplayContext.Provider>
       ) : (
-        <div className="board board-no-view">{error ? t("board.noView") : ""}</div>
+        <div className="board board-no-view">{error ? t("board.noView") : t("board.noView")}</div>
       )}
     </main>
   );

@@ -14,6 +14,7 @@ import {
 } from "./api";
 import i18n, { initI18n } from "./i18n";
 import LanguageSwitch from "./components/LanguageSwitch";
+import ThemeSwitch from "./components/ThemeSwitch";
 import MatNotices, { useMatNotices } from "./components/MatNotices";
 import StartScreen, { LanJoin } from "./components/StartScreen";
 import { LanRebind } from "./components/LanRebind";
@@ -168,6 +169,7 @@ export default function App() {
             <h1>{t("lan.matRole")}</h1>
           </div>
           <div className="home-training-buttons">
+            <ThemeSwitch />
             <LanguageSwitch />
             <a className="shell-nav-button" href="#/home">{t("route.home")}</a>
           </div>
@@ -194,6 +196,7 @@ export default function App() {
           notices={matNotices}
           footer={
             <>
+              <ThemeSwitch />
               <LanguageSwitch />
               <a className="shell-nav-button" href="#/home">{t("route.home")}</a>
               <a className="shell-nav-button" href="#/secretary">{t("route.secretary")}</a>
@@ -213,14 +216,21 @@ export default function App() {
             <img src="/champtkd-mark.svg" width="56" height="56" alt="" />
             <div><h1>{t("app.title")}</h1><p>{t("home.subtitle")}</p></div>
           </div>
-          <LanguageSwitch />
+          <div className="home-header-controls">
+            <ThemeSwitch />
+            <LanguageSwitch />
+          </div>
         </header>
         {matNotices}
         {status ? (
           <StartScreen notice={status.notice} trainingExists={status.trainingExists} matOpen={status.open}
             onStarted={() => { opened(); window.location.hash = "#/"; }} />
         ) : <LoadingScreen />}
-        <footer className="home-footer"><span>{t("home.offline")}</span>{versionLine}</footer>
+        <footer className="home-footer">
+          <span>{t("home.offline")}</span>
+          <span className="home-credits">{t("home.developedBy")}</span>
+          {versionLine}
+        </footer>
       </div>
     </main>
   );
