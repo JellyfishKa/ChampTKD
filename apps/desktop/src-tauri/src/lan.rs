@@ -29,6 +29,9 @@ const PORT: u16 = 47831;
 const MAX_PACKET: usize = 64 * 1024 * 1024;
 const MAX_REQUEST: usize = 1024 * 1024;
 const MAX_ACTIVE_CONNECTIONS: usize = 64;
+const MAX_CONNS_PER_IP: usize = 8;
+const MAX_CODE_FAILURES: u32 = 5;
+const CODE_LOCKOUT: Duration = Duration::from_secs(30);
 const TIMEOUT: Duration = Duration::from_secs(5);
 const MAGIC: &[u8; 8] = b"CTKD0001";
 pub(crate) const BRACKET_CONFLICT: &str = "lan.bracketConflict";
@@ -93,6 +96,10 @@ struct HostPairing {
     code: String,
     #[serde(default)]
     mats: BTreeMap<u16, String>,
+    #[serde(skip)]
+    failed_code_attempts: u32,
+    #[serde(skip)]
+    code_locked_until: Option<std::time::Instant>,
 }
 
 fn mat_file(path: &Path) -> PathBuf {
@@ -555,11 +562,49 @@ fn check_mat_token(pairing: &Mutex<HostPairing>, mat: u16, token: &str) -> Resul
     Ok(())
 }
 
-struct ActiveConnectionGuard(Arc<AtomicUsize>);
+fn verify_pairing_code(pairing: &Mutex<HostPairing>, submitted: &str) -> Result<(), String> {
+    let now = std::time::Instant::now();
+    {
+        let mut guard = pairing_lock(pairing);
+        if let Some(until) = guard.code_locked_until {
+            if now < until {
+                return Err("Too many invalid pairing attempts; wait 30 seconds".into());
+            }
+            guard.code_locked_until = None;
+            guard.failed_code_attempts = 0;
+        }
+        if ct_eq(submitted, &guard.code) {
+            guard.failed_code_attempts = 0;
+            guard.code_locked_until = None;
+            return Ok(());
+        }
+        guard.failed_code_attempts = guard.failed_code_attempts.saturating_add(1);
+        if guard.failed_code_attempts >= MAX_CODE_FAILURES {
+            guard.code_locked_until = Some(now + CODE_LOCKOUT);
+        }
+    }
+    thread::sleep(Duration::from_secs(1));
+    Err("Invalid pairing code".into())
+}
+
+struct ActiveConnectionGuard {
+    total: Arc<AtomicUsize>,
+    by_ip: Arc<Mutex<BTreeMap<IpAddr, usize>>>,
+    ip: IpAddr,
+}
 
 impl Drop for ActiveConnectionGuard {
     fn drop(&mut self) {
-        self.0.fetch_sub(1, Ordering::AcqRel);
+        if !self.ip.is_loopback() {
+            let mut map = self.by_ip.lock().unwrap_or_else(PoisonError::into_inner);
+            if let Some(count) = map.get_mut(&self.ip) {
+                *count = count.saturating_sub(1);
+                if *count == 0 {
+                    map.remove(&self.ip);
+                }
+            }
+        }
+        self.total.fetch_sub(1, Ordering::AcqRel);
     }
 }
 
@@ -646,6 +691,7 @@ impl Host {
         let shared_pairing = Arc::new(Mutex::new(pairing));
         let receipt_epoch = Arc::new(token()?);
         let active_connections = Arc::new(AtomicUsize::new(0));
+        let connections_by_ip = Arc::new(Mutex::new(BTreeMap::<IpAddr, usize>::new()));
         let worker = thread::Builder::new()
             .name("secretary-lan".into())
             .spawn(move || {
@@ -665,7 +711,29 @@ impl Host {
                                 );
                                 continue;
                             }
-                            let conn_guard = ActiveConnectionGuard(active_connections.clone());
+                            if !peer.ip().is_loopback() {
+                                let mut map = connections_by_ip
+                                    .lock()
+                                    .unwrap_or_else(PoisonError::into_inner);
+                                let count = map.entry(peer.ip()).or_insert(0);
+                                if *count >= MAX_CONNS_PER_IP {
+                                    drop(map);
+                                    active_connections.fetch_sub(1, Ordering::AcqRel);
+                                    let _ = configure(&stream);
+                                    let _ = write_response(
+                                        &mut stream,
+                                        false,
+                                        b"Secretary is busy; retry",
+                                    );
+                                    continue;
+                                }
+                                *count += 1;
+                            }
+                            let conn_guard = ActiveConnectionGuard {
+                                total: active_connections.clone(),
+                                by_ip: connections_by_ip.clone(),
+                                ip: peer.ip(),
+                            };
                             let conn_path = server_path.clone();
                             let conn_pairing = shared_pairing.clone();
                             let conn_actions = actions.clone();
@@ -1079,10 +1147,7 @@ fn handle(
             canonical_history,
         } => {
             tracing::info!(peer = ?stream.peer_addr(), mat, "Secretary LAN received pairing request");
-            if !ct_eq(&submitted, &pairing_lock(pairing).code) {
-                thread::sleep(Duration::from_secs(1));
-                return Err("Invalid pairing code".into());
-            }
+            verify_pairing_code(pairing, &submitted)?;
             let _actions = actions
                 .try_lock()
                 .map_err(|_| "Secretary is busy; retry pairing")?;
@@ -1137,10 +1202,7 @@ fn handle(
             code: submitted,
             mat,
         } => {
-            if !ct_eq(&submitted, &pairing_lock(pairing).code) {
-                thread::sleep(Duration::from_secs(1));
-                return Err("Invalid pairing code".into());
-            }
+            verify_pairing_code(pairing, &submitted)?;
             let session = token()?;
             {
                 let mut guard = pairing_lock(pairing);

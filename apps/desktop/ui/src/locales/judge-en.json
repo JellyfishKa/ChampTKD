@@ -30,6 +30,8 @@
   "rachokControlsTimer": "Rachok hardware currently controls the timer. This console activates in software mode.",
   "deduct02": "−0.2",
   "deduct05": "−0.5",
+  "tulMark": "Mark (0)",
+  "tulMarkShort": "mark",
   "gross": "Gross (0)",
   "undo": "Undo",
   "tulStage": {

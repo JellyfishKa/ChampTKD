@@ -535,9 +535,14 @@ function JudgeScoringView({
     { side: "Red", data: board.red, cls: "red", tag: copy.red },
     { side: "Blue", data: board.blue, cls: "blue", tag: copy.blue },
   ];
+  const isIndividualTul = board.screen === "tul" && !board.team;
   const tulKeys: { key: TulButton; label: string; undoShort: string }[] = [
     { key: "B1", label: copy.deduct02, undoShort: "0.2" },
-    { key: "B2", label: copy.deduct05, undoShort: "0.5" },
+    {
+      key: "B2",
+      label: isIndividualTul ? copy.tulMark : copy.deduct05,
+      undoShort: isIndividualTul ? copy.tulMarkShort : "0.5",
+    },
     { key: "B3", label: copy.gross, undoShort: "0" },
   ];
 
