@@ -18,6 +18,7 @@ import {
   type WinnerDisplay,
 } from "../api";
 import LanguageSwitch from "../components/LanguageSwitch";
+import { PhoneRemotesPanel } from "../operator/PhoneRemotesPanel";
 import type { JudgeId } from "../lib/view";
 import { EQUIPMENT_JUDGES, type EquipmentStatus } from "./equipment";
 import "./equipment.css";
@@ -189,6 +190,10 @@ export function EquipmentPanel({
             </button>
           ))}
         </div>
+      </section>
+      <section className="equipment-card equipment-card-wide">
+        <h2>{t("phones.title")}</h2>
+        <PhoneRemotesPanel />
       </section>
     </div>
   );

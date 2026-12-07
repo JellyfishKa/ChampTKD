@@ -29,6 +29,7 @@ use tauri::{AppHandle, Emitter};
 use crate::board_window::{BOARD_LABEL, MAIN_LABEL};
 use crate::commands::sanitize_ui_message;
 use crate::equipment::{self, SharedEquipment};
+use crate::phone_remotes::PhoneRemotes;
 use crate::sound::SoundSlot;
 
 pub const OPERATOR_EVENT: &str = "mat-operator";
@@ -309,6 +310,7 @@ pub struct ShellSink {
     sound: SoundSlot,
     fault: LastFault,
     equipment: SharedEquipment,
+    phone_remotes: Arc<PhoneRemotes>,
     /// The last reason the mat could not be opened, so the log gets it once and not every try.
     last_unavailable: Mutex<Option<String>>,
 }
@@ -319,6 +321,7 @@ impl ViewSink for ShellSink {
             .last_unavailable
             .lock()
             .unwrap_or_else(PoisonError::into_inner) = None;
+        self.phone_remotes.observe_operator(v);
         {
             let mut equipment = equipment::lock(&self.equipment);
             if v.device.kind != DeviceKind::Hardware {
@@ -333,6 +336,7 @@ impl ViewSink for ShellSink {
         }
     }
     fn board(&self, v: &BoardView) {
+        self.phone_remotes.observe_board(v);
         let mut equipment = equipment::lock(&self.equipment);
         equipment.set_live_board(v);
         if !equipment.has_picture() {
@@ -441,6 +445,7 @@ impl OpenMat {
         place: MatPlace,
         ports: SelectedPorts,
         equipment: SharedEquipment,
+        phone_remotes: Arc<PhoneRemotes>,
     ) -> OpenMat {
         tracing::info!("opening the mat on {}", place.db.display());
         let fault = LastFault::default();
@@ -449,6 +454,7 @@ impl OpenMat {
             sound,
             fault: fault.clone(),
             equipment: equipment.clone(),
+            phone_remotes,
             last_unavailable: Mutex::new(None),
         };
         let handle = Arc::new(MatHandle::spawn(

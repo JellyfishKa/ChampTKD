@@ -71,6 +71,12 @@ const COMMANDS: &[&str] = &[
     "set_port_override",
     "finish_equipment_check",
     "test_sound",
+    "phone_server_status",
+    "start_phone_server",
+    "stop_phone_server",
+    "set_phone_server_options",
+    "kick_phone_role",
+    "regenerate_phone_pin",
 ];
 
 fn main() {

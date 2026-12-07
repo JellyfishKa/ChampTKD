@@ -1,3 +1,4 @@
+import { resolve } from "node:path";
 import { defineConfig } from "vitest/config";
 import react from "@vitejs/plugin-react";
 
@@ -6,7 +7,15 @@ export default defineConfig({
   plugins: [react()],
   clearScreen: false,
   server: { port: 1420, strictPort: true },
-  build: { target: "chrome105" },
+  build: {
+    target: "chrome105",
+    rollupOptions: {
+      input: {
+        main: resolve(import.meta.dirname, "index.html"),
+        judge: resolve(import.meta.dirname, "judge.html"),
+      },
+    },
+  },
   test: {
     environment: "jsdom",
     globals: true,

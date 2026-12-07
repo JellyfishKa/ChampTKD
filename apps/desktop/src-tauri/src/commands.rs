@@ -107,6 +107,12 @@ pub const COMMANDS: &[&str] = &[
     "set_port_override",
     "finish_equipment_check",
     "test_sound",
+    "phone_server_status",
+    "start_phone_server",
+    "stop_phone_server",
+    "set_phone_server_options",
+    "kick_phone_role",
+    "regenerate_phone_pin",
 ];
 
 /// Commands for the hall's board only: the operator's window has their wider forms.
@@ -140,6 +146,7 @@ pub struct AppState {
     lan_epoch: Arc<AtomicU64>,
     vk_power_epoch: Arc<AtomicU64>,
     shutting_down: Arc<AtomicBool>,
+    phone_remotes: Arc<crate::phone_remotes::PhoneRemotes>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -180,6 +187,7 @@ impl AppState {
             lan_epoch: Arc::new(AtomicU64::new(0)),
             vk_power_epoch: Arc::new(AtomicU64::new(0)),
             shutting_down: Arc::new(AtomicBool::new(false)),
+            phone_remotes: Arc::default(),
         }
     }
 
@@ -188,6 +196,7 @@ impl AppState {
         self.shutting_down.store(true, Ordering::Release);
         self.lan_epoch.fetch_add(1, Ordering::AcqRel);
         self.vk_power_epoch.fetch_add(1, Ordering::AcqRel);
+        self.phone_remotes.stop();
         let _ = lock(&self.lan_host).take();
         let _ = lock(&self.lan_client).take();
     }
@@ -459,6 +468,7 @@ impl AppState {
             place,
             self.ports.clone(),
             self.equipment.clone(),
+            self.phone_remotes.clone(),
         ));
         if let Some((path, mat)) = live_power {
             crate::vk_power::start(&self.dir, path, mat, self.vk_power_epoch.clone(), epoch);
@@ -1959,9 +1969,14 @@ pub fn mat_command(
     cmd: serde_json::Value,
 ) -> Result<(), CommandError> {
     let cmd = mat::parse_command(cmd)?;
-    if matches!(cmd, MatCommand::Press(_)) {
-        // High-frequency scoring/timekeeper presses must never stall behind secretary exports
-        // or LAN synchronization.
+    if matches!(
+        cmd,
+        MatCommand::Press(_)
+            | MatCommand::SetJudgeSource { .. }
+            | MatCommand::ClearHybridOverrides
+    ) {
+        // High-frequency scoring/timekeeper presses and hybrid seat switches must never stall
+        // behind secretary exports or LAN synchronization.
         let handle = state
             .mat_handle()
             .map_err(|e| CommandError::new("NotOpen", &e))?;
@@ -2117,6 +2132,66 @@ pub fn show_board_preview(app: AppHandle, state: tauri::State<AppState>, on: boo
         return;
     }
     board.preview(on);
+}
+
+#[tauri::command(async)]
+pub fn phone_server_status(
+    state: tauri::State<AppState>,
+) -> Option<champ_phone::PhoneServerStatus> {
+    state.phone_remotes.status()
+}
+
+#[tauri::command(async)]
+pub fn start_phone_server(
+    app: AppHandle,
+    state: tauri::State<AppState>,
+) -> Result<champ_phone::PhoneServerStatus, String> {
+    let app_for_cmd = app.clone();
+    let sink: champ_phone::CommandSink = Arc::new(move |cmd| {
+        let handle = app_for_cmd.state::<AppState>().mat_handle()?;
+        handle.command(cmd).map_err(|e| e.to_string())
+    });
+    if let Ok(handle) = state.mat_handle() {
+        if let Some(view) = handle.operator_view() {
+            state.phone_remotes.observe_operator(&view);
+        }
+        if let Some(board) = handle.board_view() {
+            state.phone_remotes.observe_board(&board);
+        }
+    }
+    state.phone_remotes.start(app, sink)
+}
+
+#[tauri::command(async)]
+pub fn stop_phone_server(state: tauri::State<AppState>) {
+    state.phone_remotes.stop();
+}
+
+#[tauri::command(async)]
+pub fn set_phone_server_options(
+    state: tauri::State<AppState>,
+    locked: Option<bool>,
+    allow_timekeeper: Option<bool>,
+    auto_hybrid: Option<bool>,
+) -> Result<champ_phone::PhoneServerStatus, String> {
+    state
+        .phone_remotes
+        .set_options(locked, allow_timekeeper, auto_hybrid)
+}
+
+#[tauri::command(async)]
+pub fn kick_phone_role(
+    state: tauri::State<AppState>,
+    role: champ_phone::PhoneRole,
+) -> Result<champ_phone::PhoneServerStatus, String> {
+    state.phone_remotes.kick_role(role)
+}
+
+#[tauri::command(async)]
+pub fn regenerate_phone_pin(
+    state: tauri::State<AppState>,
+) -> Result<champ_phone::PhoneServerStatus, String> {
+    state.phone_remotes.regenerate_pin()
 }
 
 #[tauri::command(async)]

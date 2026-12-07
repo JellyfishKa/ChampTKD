@@ -875,6 +875,33 @@
     "pictureIdle": "Waiting for a simulated handset press",
     "picturePress": "Signal from judge {{judge}}"
   },
+  "phones": {
+    "title": "Phone Remotes (Wi-Fi)",
+    "openButton": "Phones (QR)",
+    "openButtonCount": "Phones ({{count}})",
+    "start": "Enable phone connections",
+    "stop": "Stop phone server",
+    "intro": "Connect any iPhone or Android over local Wi-Fi with no internet: as spare handsets combined with Rachok (hybrid), as a full kit without Rachok, as timekeeper, or as a live call sheet for marshalling officials.",
+    "qrAlt": "QR code for connecting a judge phone",
+    "scanHint": "Point a phone camera at the QR code or open this address in the browser:",
+    "pinLabel": "PIN code",
+    "newPin": "New PIN",
+    "callSheetCount": "Call-sheet viewers (marshalling): {{count}}",
+    "autoHybrid": "Auto-hybrid: automatically replace a Rachok handset when a phone joins that judge number",
+    "allowTimekeeper": "Allow timekeeper / referee console from phone (in no-Rachok mode)",
+    "lockNew": "Lock new connections (already connected phones stay active)",
+    "seatOnline": "Online · {{rtt}} ms · battery {{battery}}",
+    "seatStale": "Weak signal · {{rtt}} ms · battery {{battery}}",
+    "seatEmpty": "No phone connected",
+    "sourceRachok": "Rachok",
+    "sourcePhone": "Phone",
+    "usePhone": "Use phone",
+    "useRachok": "Return to Rachok",
+    "clearHybrid": "Return all judges to Rachok",
+    "kick": "Disconnect",
+    "timekeeperRole": "Timekeeper / Head Judge",
+    "firewallHint": "If a phone cannot open the page: verify laptop and phones are on the same Wi-Fi network and Windows Firewall allows ChampTKD inbound traffic (port {{port}})."
+  },
   "board": {
     "mat": "Do Jang {{mat}}",
     "stage": {

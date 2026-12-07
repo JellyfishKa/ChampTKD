@@ -73,6 +73,12 @@
     "allow-simulate-handset",
     "allow-set-port-override",
     "allow-finish-equipment-check",
-    "allow-test-sound"
+    "allow-test-sound",
+    "allow-phone-server-status",
+    "allow-start-phone-server",
+    "allow-stop-phone-server",
+    "allow-set-phone-server-options",
+    "allow-kick-phone-role",
+    "allow-regenerate-phone-pin"
   ]
 }

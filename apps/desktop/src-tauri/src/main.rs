@@ -226,7 +226,13 @@ fn main() {
             commands::simulate_handset,
             commands::set_port_override,
             commands::finish_equipment_check,
-            commands::test_sound
+            commands::test_sound,
+            commands::phone_server_status,
+            commands::start_phone_server,
+            commands::stop_phone_server,
+            commands::set_phone_server_options,
+            commands::kick_phone_role,
+            commands::regenerate_phone_pin
         ])
         .build(context);
     let app = match app {

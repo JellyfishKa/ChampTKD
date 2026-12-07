@@ -8,6 +8,7 @@ mod lan;
 pub mod logging;
 pub mod mat;
 pub mod paths;
+pub mod phone_remotes;
 mod saransk_signup;
 pub mod secretary;
 pub mod secretary_bracket_png;

@@ -19,6 +19,7 @@ import { HostCategoryAssignments } from "./HostCategoryAssignments";
 import { EmulatorPanel } from "./EmulatorPanel";
 import { EDIT_REFUSALS, ManualPanel } from "./ManualPanel";
 import { MiniBoard } from "./MiniBoard";
+import { PhoneRemotesPanel } from "./PhoneRemotesPanel";
 import { ScoredPanel } from "./ScoredPanel";
 import { TeamMatchPanel } from "./TeamMatchPanel";
 import { TulPicker } from "./TulPicker";
@@ -110,6 +111,7 @@ export function OperatorPanels({
   const [confirmReopen, setConfirmReopen] = useState(false);
   /** The played bout whose protocol is open over its details. */
   const [journalKey, setJournalKey] = useState<BoutKey | null>(null);
+  const [phonesOpen, setPhonesOpen] = useState(false);
   const [notice, setNotice] = useState<(Notice & { where: Where }) | null>(null);
   const [busy, setBusy] = useState(false);
   const [editor, setEditor] = useState<{
@@ -356,6 +358,17 @@ export function OperatorPanels({
           <div className="pr-tools">
             <CallSheetButton />
             {division && bracket && <PrintBracketButton label={division.label} bracket={bracket} />}
+            <button
+              type="button"
+              className="op-equipment-link"
+              onClick={() => setPhonesOpen(true)}
+            >
+              {view.hybridJudges?.some((s) => s === "Phone")
+                ? t("phones.openButtonCount", {
+                    count: view.hybridJudges.filter((s) => s === "Phone").length,
+                  })
+                : t("phones.openButton")}
+            </button>
             {/* The check takes the box and the board: not while a bout runs. */}
             {inProgress ? (
               <a className="op-equipment-link" aria-disabled="true" title={t("operator.equipmentBetweenBouts")}>
@@ -473,6 +486,34 @@ export function OperatorPanels({
         </aside>
       </div>
       <div className="op-footer">{footer}</div>
+
+      {phonesOpen && (
+        <Dialog
+          title={t("phones.title")}
+          onClose={() => {
+            dialogClosedAt.current = performance.now();
+            setPhonesOpen(false);
+          }}
+          actions={[
+            {
+              label: t("operator.details.close"),
+              onClick: () => {
+                dialogClosedAt.current = performance.now();
+                setPhonesOpen(false);
+              },
+            },
+          ]}
+        >
+          <PhoneRemotesPanel
+            deviceKind={view.device.kind}
+            hybridJudges={view.hybridJudges}
+            onSetJudgeSource={(judge, source) =>
+              void run({ SetJudgeSource: { judge, source } }, undefined, "bout")
+            }
+            onClearHybrid={() => void run("ClearHybridOverrides", undefined, "bout")}
+          />
+        </Dialog>
+      )}
 
       {context && contextCell && !editor && !details && !asking && (
         <ContextActions target={context.target} label={contextLabel} actions={contextActions}

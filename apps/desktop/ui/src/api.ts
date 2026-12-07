@@ -52,6 +52,63 @@ export function setDeviceMode(device: DeviceChoice): Promise<void> {
   return invoke("set_device_mode", { device });
 }
 
+export type PhoneRole =
+  | { kind: "judge"; judge: JudgeId }
+  | { kind: "timekeeper" }
+  | { kind: "callSheet" };
+
+export interface PhoneSeatInfo {
+  role: PhoneRole;
+  label: string;
+  online: boolean;
+  lastSeenMs: number;
+  rttMs: number | null;
+  batteryPct: number | null;
+  lastPressMs: number | null;
+}
+
+export interface PhoneServerStatus {
+  running: boolean;
+  port: number;
+  url: string;
+  addresses: string[];
+  qrSvg: string;
+  pin: string;
+  locked: boolean;
+  allowTimekeeper: boolean;
+  autoHybrid: boolean;
+  seats: PhoneSeatInfo[];
+  callSheetViewers: number;
+}
+
+export function getPhoneServerStatus(): Promise<PhoneServerStatus | null> {
+  return invoke<PhoneServerStatus | null>("phone_server_status");
+}
+
+export function startPhoneServer(): Promise<PhoneServerStatus> {
+  return invoke<PhoneServerStatus>("start_phone_server");
+}
+
+export function stopPhoneServer(): Promise<void> {
+  return invoke("stop_phone_server");
+}
+
+export function setPhoneServerOptions(options: {
+  locked?: boolean;
+  allowTimekeeper?: boolean;
+  autoHybrid?: boolean;
+}): Promise<PhoneServerStatus> {
+  return invoke<PhoneServerStatus>("set_phone_server_options", options);
+}
+
+export function kickPhoneRole(role: PhoneRole): Promise<PhoneServerStatus> {
+  return invoke<PhoneServerStatus>("kick_phone_role", { role });
+}
+
+export function regeneratePhonePin(): Promise<PhoneServerStatus> {
+  return invoke<PhoneServerStatus>("regenerate_phone_pin");
+}
+
 export function getBoardSettings(): Promise<BoardSettings> {
   return invoke<BoardSettings>("get_board_settings");
 }

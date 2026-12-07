@@ -181,6 +181,7 @@
 .equipment-card button:disabled { opacity: .55; cursor: not-allowed; }
 .equipment-screen :is(a, button, select, summary):focus-visible { outline: 3px solid #1f5fbf; outline-offset: 3px; }
 .equipment-card { min-width: 0; }
+.equipment-card-wide { grid-column: 1 / -1; }
 .equipment-card select { border: 1px solid #aab9cc; border-radius: 6px; color: #173658; background: #fff; min-width: 0; max-width: 100%; }
 .equipment-field { align-items: flex-start; flex-direction: column; }
 .equipment-checkbox { flex-direction: row; align-items: center; gap: 10px; cursor: pointer; }

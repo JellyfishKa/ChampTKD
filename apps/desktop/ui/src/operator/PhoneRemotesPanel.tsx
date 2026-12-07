@@ -1,0 +1,279 @@
+import { useEffect, useState } from "react";
+import { useTranslation } from "react-i18next";
+import {
+  getPhoneServerStatus,
+  kickPhoneRole,
+  regeneratePhonePin,
+  setPhoneServerOptions,
+  startPhoneServer,
+  stopPhoneServer,
+  type PhoneRole,
+  type PhoneServerStatus,
+} from "../api";
+import type { DeviceKind, JudgeId, JudgeSource } from "../lib/view";
+import "./phone-remotes.css";
+
+const JUDGES: JudgeId[] = [1, 2, 3, 4, 5];
+
+export function PhoneRemotesPanel({
+  deviceKind,
+  hybridJudges,
+  onSetJudgeSource,
+  onClearHybrid,
+}: {
+  deviceKind?: DeviceKind;
+  hybridJudges?: JudgeSource[];
+  onSetJudgeSource?: (judge: JudgeId, source: JudgeSource) => void;
+  onClearHybrid?: () => void;
+}) {
+  const { t } = useTranslation();
+  const [status, setStatus] = useState<PhoneServerStatus | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    const poll = () => {
+      void getPhoneServerStatus()
+        .then((next) => {
+          if (active) setStatus(next);
+        })
+        .catch(() => {});
+    };
+    poll();
+    const timer = setInterval(poll, 1500);
+    return () => {
+      active = false;
+      clearInterval(timer);
+    };
+  }, []);
+
+  const runAction = async (work: () => Promise<PhoneServerStatus | null>) => {
+    setBusy(true);
+    setError(null);
+    try {
+      const next = await work();
+      setStatus(next);
+    } catch (err) {
+      setError(String(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const isHardware = deviceKind === "Hardware";
+  const hasAnyHybrid = hybridJudges?.some((s) => s === "Phone") ?? false;
+  const seatFor = (role: PhoneRole) =>
+    status?.seats.find((s) =>
+      role.kind === "judge"
+        ? s.role.kind === "judge" && s.role.judge === role.judge
+        : s.role.kind === role.kind,
+    );
+
+  return (
+    <div className="ph-panel">
+      <div className="ph-pin-row">
+        {status?.running ? (
+          <button
+            type="button"
+            className="ph-btn ph-btn-danger"
+            disabled={busy}
+            onClick={() => void runAction(async () => { await stopPhoneServer(); return null; })}
+          >
+            {t("phones.stop")}
+          </button>
+        ) : (
+          <button
+            type="button"
+            className="ph-btn ph-btn-primary"
+            disabled={busy}
+            onClick={() => void runAction(startPhoneServer)}
+          >
+            {t("phones.start")}
+          </button>
+        )}
+        {isHardware && hasAnyHybrid && onClearHybrid && (
+          <button type="button" className="ph-btn" disabled={busy} onClick={onClearHybrid}>
+            {t("phones.clearHybrid")}
+          </button>
+        )}
+      </div>
+
+      {error && (
+        <p className="op-failed" role="alert">
+          {error}
+        </p>
+      )}
+
+      {!status?.running ? (
+        <p className="ph-seat-meta">{t("phones.intro")}</p>
+      ) : (
+        <>
+          <div className="ph-hero">
+            {status.qrSvg && (
+              <img
+                className="ph-qr"
+                src={`data:image/svg+xml;utf8,${encodeURIComponent(status.qrSvg)}`}
+                alt={t("phones.qrAlt")}
+              />
+            )}
+            <div className="ph-connect-meta">
+              <div className="ph-seat-title">{t("phones.scanHint")}</div>
+              <div className="ph-url">{status.url}</div>
+              <div className="ph-pin-row">
+                <span className="ph-seat-meta">{t("phones.pinLabel")}:</span>
+                <span className="ph-pin">{status.pin}</span>
+                <button
+                  type="button"
+                  className="ph-btn"
+                  disabled={busy}
+                  onClick={() => void runAction(regeneratePhonePin)}
+                >
+                  {t("phones.newPin")}
+                </button>
+              </div>
+              <div className="ph-seat-meta">
+                {t("phones.callSheetCount", { count: status.callSheetViewers })}
+              </div>
+            </div>
+          </div>
+
+          <div className="ph-toggles">
+            <label className="ph-toggle">
+              <input
+                type="checkbox"
+                checked={status.autoHybrid}
+                disabled={busy}
+                onChange={(e) =>
+                  void runAction(() => setPhoneServerOptions({ autoHybrid: e.target.checked }))
+                }
+              />
+              <span>{t("phones.autoHybrid")}</span>
+            </label>
+            <label className="ph-toggle">
+              <input
+                type="checkbox"
+                checked={status.allowTimekeeper}
+                disabled={busy}
+                onChange={(e) =>
+                  void runAction(() => setPhoneServerOptions({ allowTimekeeper: e.target.checked }))
+                }
+              />
+              <span>{t("phones.allowTimekeeper")}</span>
+            </label>
+            <label className="ph-toggle">
+              <input
+                type="checkbox"
+                checked={status.locked}
+                disabled={busy}
+                onChange={(e) =>
+                  void runAction(() => setPhoneServerOptions({ locked: e.target.checked }))
+                }
+              />
+              <span>{t("phones.lockNew")}</span>
+            </label>
+          </div>
+
+          <div className="ph-seats">
+            {JUDGES.map((judge) => {
+              const role: PhoneRole = { kind: "judge", judge };
+              const seat = seatFor(role);
+              const source = hybridJudges?.[judge - 1] ?? "Default";
+              return (
+                <div key={judge} className="ph-seat">
+                  <div className="ph-seat-left">
+                    <span
+                      className={`ph-dot${seat ? (seat.online ? " ph-dot-online" : " ph-dot-stale") : ""}`}
+                    />
+                    <div>
+                      <div className="ph-seat-title">
+                        {t("equipment.judge", { judge })}
+                        {seat?.label ? ` · ${seat.label}` : ""}
+                      </div>
+                      <div className="ph-seat-meta">
+                        {seat
+                          ? t(seat.online ? "phones.seatOnline" : "phones.seatStale", {
+                              rtt: seat.rttMs ?? "—",
+                              battery: seat.batteryPct !== null ? `${seat.batteryPct}%` : "—",
+                            })
+                          : t("phones.seatEmpty")}
+                      </div>
+                    </div>
+                  </div>
+                  <div className="ph-seat-actions">
+                    {isHardware && (
+                      <span className={`ph-badge${source === "Phone" ? " ph-badge-phone" : ""}`}>
+                        {t(source === "Phone" ? "phones.sourcePhone" : "phones.sourceRachok")}
+                      </span>
+                    )}
+                    {isHardware && onSetJudgeSource && (
+                      <button
+                        type="button"
+                        className="ph-btn"
+                        disabled={busy}
+                        onClick={() => onSetJudgeSource(judge, source === "Phone" ? "Default" : "Phone")}
+                      >
+                        {t(source === "Phone" ? "phones.useRachok" : "phones.usePhone")}
+                      </button>
+                    )}
+                    {seat && (
+                      <button
+                        type="button"
+                        className="ph-btn ph-btn-danger"
+                        disabled={busy}
+                        onClick={() => void runAction(() => kickPhoneRole(role))}
+                      >
+                        {t("phones.kick")}
+                      </button>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+
+            {(() => {
+              const tk = seatFor({ kind: "timekeeper" });
+              return (
+                <div className="ph-seat">
+                  <div className="ph-seat-left">
+                    <span
+                      className={`ph-dot${tk ? (tk.online ? " ph-dot-online" : " ph-dot-stale") : ""}`}
+                    />
+                    <div>
+                      <div className="ph-seat-title">
+                        {t("phones.timekeeperRole")}
+                        {tk?.label ? ` · ${tk.label}` : ""}
+                      </div>
+                      <div className="ph-seat-meta">
+                        {tk
+                          ? t(tk.online ? "phones.seatOnline" : "phones.seatStale", {
+                              rtt: tk.rttMs ?? "—",
+                              battery: tk.batteryPct !== null ? `${tk.batteryPct}%` : "—",
+                            })
+                          : t("phones.seatEmpty")}
+                      </div>
+                    </div>
+                  </div>
+                  <div className="ph-seat-actions">
+                    {tk && (
+                      <button
+                        type="button"
+                        className="ph-btn ph-btn-danger"
+                        disabled={busy}
+                        onClick={() => void runAction(() => kickPhoneRole({ kind: "timekeeper" }))}
+                      >
+                        {t("phones.kick")}
+                      </button>
+                    )}
+                  </div>
+                </div>
+              );
+            })()}
+          </div>
+
+          <p className="ph-firewall-note">{t("phones.firewallHint", { port: status.port })}</p>
+        </>
+      )}
+    </div>
+  );
+}

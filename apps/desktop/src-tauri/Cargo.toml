@@ -23,6 +23,7 @@ getrandom = "0.4"
 champ-bout = { path = "../../../crates/champ-bout" }
 champ-core = { path = "../../../crates/champ-core" }
 champ-mat = { path = "../../../crates/champ-mat" }
+champ-phone = { path = "../../../crates/champ-phone" }
 champ-rachok = { path = "../../../crates/champ-rachok" }
 champ-store = { path = "../../../crates/champ-store" }
 rusqlite = "0.41"
