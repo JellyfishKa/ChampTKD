@@ -1181,7 +1181,7 @@ pub fn secretary_open_tournament(
             .unwrap_or("restored-tournament");
         let mut candidate = parent.join(format!("{stem}.champ"));
         let mut suffix = 1u32;
-        while candidate.exists() {
+        while candidate.exists() || mat::journals_dir(&candidate).exists() {
             candidate = parent.join(format!("{stem}-restored-{suffix}.champ"));
             suffix += 1;
         }
@@ -1831,6 +1831,19 @@ pub fn secretary_export_tournament(
             .is_some_and(|ext| ext.eq_ignore_ascii_case("zip"))
         {
             let journals = mat::journals_dir(source);
+            if journals.is_dir() {
+                if let (Ok(source_dir), Ok(target_dir)) = (
+                    journals.canonicalize(),
+                    target
+                        .parent()
+                        .unwrap_or_else(|| Path::new("."))
+                        .canonicalize(),
+                ) {
+                    if target_dir.starts_with(source_dir) {
+                        return Err("secretary.errors.backupInsideJournals".into());
+                    }
+                }
+            }
             let missing_journals = missing_backup_journals(source, &journals)?;
             champ_store::backup::pack_archive(
                 source,

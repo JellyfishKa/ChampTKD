@@ -233,25 +233,36 @@ pub fn preview(path: &Path) -> Result<WorkbookPreview, String> {
     }
     let mut sheets = Vec::new();
     let mut total_bytes = 0usize;
+    let mut visited_cells = 0usize;
+    const MAX_VISITED_CELLS: usize = 500_000;
     for name in names {
         let mut reader = workbook.worksheet_cells_reader(&name).map_err(|_| ERROR)?;
         let mut rows = BTreeMap::<u32, SheetRow>::new();
         let mut team_sheet = false;
         while let Some(item) = reader.next_cell().map_err(|_| ERROR)? {
+            visited_cells += 1;
+            if visited_cells > MAX_VISITED_CELLS {
+                return Err("secretary.errors.tooLong".into());
+            }
             let (row, col) = item.get_position();
             if item.get_value().is_empty() {
                 continue;
             }
             let value = match item.get_value() {
                 DataRef::DateTime(date) if team_sheet => {
-                    if date.as_f64().fract() == 0.0 {
+                    let raw = date.as_f64();
+                    if raw.fract() == 0.0 && (0.0..2_958_466.0).contains(&raw) {
                         let (year, month, day, _, _, _, _) = date.to_ymd_hms_milli();
                         format!("{day:02}.{month:02}.{year:04}")
                     } else {
-                        date.as_f64().to_string()
+                        raw.to_string()
                     }
                 }
                 DataRef::DateTime(date) => {
+                    let raw = date.as_f64();
+                    if !(0.0..2_958_466.0).contains(&raw) {
+                        return Err(ERROR.into());
+                    }
                     let iso = date.as_datetime().ok_or(ERROR)?.date().to_string();
                     iso_date_as_text(&iso)
                 }

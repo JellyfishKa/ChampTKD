@@ -532,8 +532,24 @@ fn pairing_lock(pairing: &Mutex<HostPairing>) -> MutexGuard<'_, HostPairing> {
     pairing.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+fn ct_eq(a: &str, b: &str) -> bool {
+    let (ab, bb) = (a.as_bytes(), b.as_bytes());
+    if ab.len() != bb.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (&x, &y) in ab.iter().zip(bb.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
 fn check_mat_token(pairing: &Mutex<HostPairing>, mat: u16, token: &str) -> Result<(), String> {
-    if pairing_lock(pairing).mats.get(&mat).map(String::as_str) != Some(token) {
+    if !pairing_lock(pairing)
+        .mats
+        .get(&mat)
+        .is_some_and(|saved| ct_eq(saved, token))
+    {
         return Err("Mat pairing is no longer valid".into());
     }
     Ok(())
@@ -1063,7 +1079,7 @@ fn handle(
             canonical_history,
         } => {
             tracing::info!(peer = ?stream.peer_addr(), mat, "Secretary LAN received pairing request");
-            if submitted != pairing_lock(pairing).code {
+            if !ct_eq(&submitted, &pairing_lock(pairing).code) {
                 thread::sleep(Duration::from_secs(1));
                 return Err("Invalid pairing code".into());
             }
@@ -1097,12 +1113,13 @@ fn handle(
             drop(store);
             let bytes = snapshot_bytes(path)?;
             let session = token()?;
+            {
+                let mut guard = pairing_lock(pairing);
+                guard.mats.insert(mat, session.clone());
+                write_json(&host_file(path), &*guard)?;
+            }
             write_response(stream, true, session.as_bytes()).map_err(message)?;
             write_packet(stream, &bytes).map_err(message)?;
-            let mut guard = pairing_lock(pairing);
-            guard.mats.insert(mat, session);
-            write_json(&host_file(path), &*guard)?;
-            drop(guard);
             tracing::info!(peer = ?stream.peer_addr(), mat, bytes = bytes.len(), "Secretary LAN sent tournament snapshot");
         }
         Request::AddressProof { mat, challenge } => {
@@ -1120,7 +1137,7 @@ fn handle(
             code: submitted,
             mat,
         } => {
-            if submitted != pairing_lock(pairing).code {
+            if !ct_eq(&submitted, &pairing_lock(pairing).code) {
                 thread::sleep(Duration::from_secs(1));
                 return Err("Invalid pairing code".into());
             }
@@ -1161,6 +1178,13 @@ fn handle(
                 .try_lock()
                 .map_err(|_| "Secretary is busy; retry recovery")?;
             let store = Store::open_read_only(path).map_err(message)?;
+            if !store
+                .list_divisions_on_mat(mat)
+                .map_err(message)?
+                .contains(&division)
+            {
+                return Err("Division is not assigned to this mat".into());
+            }
             let rows = store.load_outbox().map_err(message)?;
             let existing: BTreeMap<_, _> = rows
                 .iter()
@@ -2268,6 +2292,7 @@ fn apply_results(path: &Path, mat: u16, rows: Vec<WireRow>) -> Result<u32, Strin
     let mut brackets = BTreeMap::<DivisionId, (Division, Bracket)>::new();
     let mut changed = BTreeMap::<DivisionId, Vec<OutboxItem>>::new();
     let mut fresh = Vec::with_capacity(rows.len());
+    let mut batch_ids = BTreeSet::<String>::new();
     for row in rows {
         let revision = row.bracket_revision.clone();
         let row = OutboxItem::from(row);
@@ -2287,12 +2312,23 @@ fn apply_results(path: &Path, mat: u16, rows: Vec<WireRow>) -> Result<u32, Strin
         if store.bracket_revision(row.division).map_err(message)? != revision {
             return Err(BRACKET_CONFLICT.into());
         }
-        if row.id.is_empty() || row.id.chars().count() > 200 || row.id.contains(['/', '\\']) {
+        if row.id.is_empty()
+            || row.id.chars().count() > 200
+            || row.id.contains(['/', '\\'])
+            || row.id.starts_with("protest-")
+            || !batch_ids.insert(row.id.clone())
+        {
             return Err("Invalid result id".into());
         }
         // A scored event's row names no journal; a bout's row names the mat's own.
         if !row.journal.is_empty()
-            && (row.journal.contains(['/', '\\']) || !row.journal.ends_with(".jnl"))
+            && (!row.journal.ends_with(".jnl")
+                || row.journal.contains("..")
+                || row.journal.len() > 128
+                || !row
+                    .journal
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.')))
         {
             return Err("Invalid result journal name".into());
         }

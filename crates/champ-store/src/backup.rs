@@ -1,9 +1,11 @@
 //! Portable single-file `.zip` backup archives combining a SQLite `.champ` database, all bout
 //! journals, and a verification manifest.
 
-use std::fs::{self, File};
+use std::collections::HashSet;
+use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde::{Deserialize, Serialize};
 use zip::write::SimpleFileOptions;
@@ -14,6 +16,20 @@ use crate::{Store, StoreError};
 const MANIFEST_ENTRY: &str = "manifest.json";
 const DB_ENTRY: &str = "tournament.champ";
 const JOURNALS_PREFIX: &str = "journals/";
+
+const MAX_ENTRIES: usize = 10_000;
+const MAX_MANIFEST_BYTES: u64 = 64 * 1024;
+const MAX_DB_BYTES: u64 = 512 * 1024 * 1024;
+const MAX_JOURNAL_BYTES: u64 = 64 * 1024 * 1024;
+const MAX_TOTAL_BYTES: u64 = 1024 * 1024 * 1024;
+const MAX_DIR_DEPTH: usize = 8;
+
+static TEMP_SEQ: AtomicU64 = AtomicU64::new(1);
+
+fn unique_suffix() -> String {
+    let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    format!("{}-{seq}", std::process::id())
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -37,10 +53,9 @@ pub fn pack_archive(
         .unwrap_or_else(|| Path::new("."));
     fs::create_dir_all(parent).map_err(|e| StoreError::Corrupt(e.to_string()))?;
 
-    let tmp_db = parent.join(format!(".champtkd-snap-{}.champ", std::process::id()));
-    let tmp_zip = parent.join(format!(".champtkd-bak-{}.zip.tmp", std::process::id()));
-    let _ = fs::remove_file(&tmp_db);
-    let _ = fs::remove_file(&tmp_zip);
+    let suffix = unique_suffix();
+    let tmp_db = parent.join(format!(".champtkd-snap-{suffix}.champ"));
+    let tmp_zip = parent.join(format!(".champtkd-bak-{suffix}.zip.tmp"));
 
     let store = Store::open(db_path)?;
     let schema_version = store.schema_version()?;
@@ -52,7 +67,11 @@ pub fn pack_archive(
             .map_err(|e| StoreError::Corrupt(e.to_string()))?
             .len();
 
-        let file = File::create(&tmp_zip).map_err(|e| StoreError::Corrupt(e.to_string()))?;
+        let file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp_zip)
+            .map_err(|e| StoreError::Corrupt(e.to_string()))?;
         let mut writer = ZipWriter::new(file);
         let options = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
 
@@ -64,7 +83,7 @@ pub fn pack_archive(
         let mut journal_files = 0usize;
         if let Some(dir) = journals_dir.filter(|d| d.is_dir()) {
             let mut entries = Vec::new();
-            collect_files(dir, dir, &mut entries)?;
+            collect_files(dir, dir, 0, &mut entries)?;
             entries.sort();
             for (rel, full) in entries {
                 let archive_name = format!("{JOURNALS_PREFIX}{rel}");
@@ -109,76 +128,199 @@ pub fn pack_archive(
 }
 
 /// Extracts and validates a ChampTKD ZIP archive into `dest_db` and `dest_journals`.
-/// Rejects path traversal (`..` / absolute paths) and verifies the extracted SQLite opens cleanly.
+/// Uses a staging directory so any failure leaves no partial files behind, enforces strict
+/// decompression bounds (zip-bomb defense) and Windows-safe paths, and verifies SQLite readability.
 pub fn unpack_archive(
     zip_path: &Path,
     dest_db: &Path,
     dest_journals: &Path,
 ) -> Result<BackupManifest, StoreError> {
-    let file = File::open(zip_path).map_err(|e| StoreError::Corrupt(e.to_string()))?;
-    let mut archive = ZipArchive::new(file).map_err(|e| StoreError::Corrupt(e.to_string()))?;
+    unpack_archive_with_limits(
+        zip_path,
+        dest_db,
+        dest_journals,
+        MAX_DB_BYTES,
+        MAX_JOURNAL_BYTES,
+        MAX_TOTAL_BYTES,
+    )
+}
 
-    let mut manifest: Option<BackupManifest> = None;
-    let mut extracted_db = false;
-    let mut journal_files = 0usize;
-
-    for i in 0..archive.len() {
-        let mut entry = archive
-            .by_index(i)
-            .map_err(|e| StoreError::Corrupt(e.to_string()))?;
-        let name = entry
-            .name()
-            .map_err(|e| StoreError::Corrupt(e.to_string()))?
-            .to_string();
-        if entry.is_dir() {
-            continue;
-        }
-        if name == MANIFEST_ENTRY {
-            let mut raw = Vec::new();
-            entry
-                .read_to_end(&mut raw)
-                .map_err(|e| StoreError::Corrupt(e.to_string()))?;
-            manifest =
-                Some(serde_json::from_slice(&raw).map_err(|e| StoreError::Corrupt(e.to_string()))?);
-        } else if name == DB_ENTRY {
-            if let Some(parent) = dest_db.parent().filter(|p| !p.as_os_str().is_empty()) {
-                fs::create_dir_all(parent).map_err(|e| StoreError::Corrupt(e.to_string()))?;
-            }
-            let mut out = File::create(dest_db).map_err(|e| StoreError::Corrupt(e.to_string()))?;
-            io::copy(&mut entry, &mut out).map_err(|e| StoreError::Corrupt(e.to_string()))?;
-            out.sync_all()
-                .map_err(|e| StoreError::Corrupt(e.to_string()))?;
-            extracted_db = true;
-        } else if let Some(rel) = name.strip_prefix(JOURNALS_PREFIX) {
-            let safe = safe_relative_path(rel)?;
-            let target = dest_journals.join(safe);
-            if let Some(parent) = target.parent() {
-                fs::create_dir_all(parent).map_err(|e| StoreError::Corrupt(e.to_string()))?;
-            }
-            let mut out = File::create(&target).map_err(|e| StoreError::Corrupt(e.to_string()))?;
-            io::copy(&mut entry, &mut out).map_err(|e| StoreError::Corrupt(e.to_string()))?;
-            journal_files += 1;
-        }
-    }
-
-    if !extracted_db {
+fn unpack_archive_with_limits(
+    zip_path: &Path,
+    dest_db: &Path,
+    dest_journals: &Path,
+    max_db_bytes: u64,
+    max_journal_bytes: u64,
+    max_total_bytes: u64,
+) -> Result<BackupManifest, StoreError> {
+    if dest_db.exists() || dest_journals.exists() {
         return Err(StoreError::Corrupt(
-            "backup archive does not contain tournament.champ".into(),
+            "backup destination already exists".into(),
         ));
     }
 
-    // Integrity check: ensure the extracted SQLite file is valid and readable.
-    let verified = Store::open_read_only(dest_db)?;
-    let schema_version = verified.schema_version()?;
-    let db_bytes = fs::metadata(dest_db)
-        .map_err(|e| StoreError::Corrupt(e.to_string()))?
-        .len();
-    Ok(manifest.unwrap_or(BackupManifest {
-        format: 1,
-        schema_version,
-        db_bytes,
-        journal_files,
-    }))
+    let file = File::open(zip_path).map_err(|e| StoreError::Corrupt(e.to_string()))?;
+    let mut archive = ZipArchive::new(file).map_err(|e| StoreError::Corrupt(e.to_string()))?;
+    if archive.len() > MAX_ENTRIES {
+        return Err(StoreError::Corrupt(format!(
+            "backup archive has too many entries ({})",
+            archive.len()
+        )));
+    }
+
+    let parent = dest_db
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    fs::create_dir_all(parent).map_err(|e| StoreError::Corrupt(e.to_string()))?;
+
+    let stage = parent.join(format!(".champtkd-unpack-{}", unique_suffix()));
+    fs::create_dir(&stage).map_err(|e| StoreError::Corrupt(e.to_string()))?;
+
+    let staged_db = stage.join(DB_ENTRY);
+    let staged_journals = stage.join("journals");
+
+    let result = (|| -> Result<BackupManifest, StoreError> {
+        let mut extracted_db = false;
+        let mut journal_files = 0usize;
+        let mut total_bytes = 0u64;
+        let mut seen_paths = HashSet::<String>::new();
+
+        for i in 0..archive.len() {
+            let mut entry = archive
+                .by_index(i)
+                .map_err(|e| StoreError::Corrupt(e.to_string()))?;
+            let name = entry
+                .name()
+                .map_err(|e| StoreError::Corrupt(e.to_string()))?
+                .to_string();
+            if entry.is_dir() {
+                continue;
+            }
+            if name == MANIFEST_ENTRY {
+                let mut raw = Vec::new();
+                copy_bounded(
+                    &mut entry,
+                    &mut raw,
+                    MAX_MANIFEST_BYTES,
+                    &mut total_bytes,
+                    max_total_bytes,
+                )?;
+                let parsed: BackupManifest =
+                    serde_json::from_slice(&raw).map_err(|e| StoreError::Corrupt(e.to_string()))?;
+                if parsed.format != 1 {
+                    return Err(StoreError::Corrupt(format!(
+                        "unsupported backup manifest format {}",
+                        parsed.format
+                    )));
+                }
+            } else if name == DB_ENTRY {
+                if extracted_db {
+                    return Err(StoreError::Corrupt(
+                        "duplicate tournament.champ entry in backup archive".into(),
+                    ));
+                }
+                let mut out = OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(&staged_db)
+                    .map_err(|e| StoreError::Corrupt(e.to_string()))?;
+                copy_bounded(
+                    &mut entry,
+                    &mut out,
+                    max_db_bytes,
+                    &mut total_bytes,
+                    max_total_bytes,
+                )?;
+                out.sync_all()
+                    .map_err(|e| StoreError::Corrupt(e.to_string()))?;
+                extracted_db = true;
+            } else if let Some(rel) = name.strip_prefix(JOURNALS_PREFIX) {
+                let safe = safe_relative_path(rel)?;
+                let key = safe.to_string_lossy().to_ascii_lowercase();
+                if !seen_paths.insert(key) {
+                    return Err(StoreError::Corrupt(format!(
+                        "duplicate journal path in backup archive: {rel}"
+                    )));
+                }
+                let target = staged_journals.join(safe);
+                if let Some(p) = target.parent() {
+                    fs::create_dir_all(p).map_err(|e| StoreError::Corrupt(e.to_string()))?;
+                }
+                let mut out = OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(&target)
+                    .map_err(|e| StoreError::Corrupt(e.to_string()))?;
+                copy_bounded(
+                    &mut entry,
+                    &mut out,
+                    max_journal_bytes,
+                    &mut total_bytes,
+                    max_total_bytes,
+                )?;
+                journal_files += 1;
+            }
+        }
+
+        if !extracted_db {
+            return Err(StoreError::Corrupt(
+                "backup archive does not contain tournament.champ".into(),
+            ));
+        }
+
+        // Integrity check BEFORE publishing to destination paths.
+        let verified = Store::open_read_only(&staged_db)?;
+        let schema_version = verified.schema_version()?;
+        drop(verified);
+        let db_bytes = fs::metadata(&staged_db)
+            .map_err(|e| StoreError::Corrupt(e.to_string()))?
+            .len();
+
+        if journal_files > 0 {
+            if let Some(jp) = dest_journals.parent().filter(|p| !p.as_os_str().is_empty()) {
+                fs::create_dir_all(jp).map_err(|e| StoreError::Corrupt(e.to_string()))?;
+            }
+            fs::rename(&staged_journals, dest_journals)
+                .map_err(|e| StoreError::Corrupt(e.to_string()))?;
+        }
+        if let Err(err) = fs::rename(&staged_db, dest_db) {
+            if journal_files > 0 {
+                let _ = fs::remove_dir_all(dest_journals);
+            }
+            return Err(StoreError::Corrupt(err.to_string()));
+        }
+
+        Ok(BackupManifest {
+            format: 1,
+            schema_version,
+            db_bytes,
+            journal_files,
+        })
+    })();
+
+    let _ = fs::remove_dir_all(&stage);
+    result
+}
+
+fn copy_bounded(
+    src: &mut impl Read,
+    dst: &mut impl Write,
+    entry_limit: u64,
+    total_written: &mut u64,
+    total_limit: u64,
+) -> Result<u64, StoreError> {
+    let remaining_total = total_limit.saturating_sub(*total_written);
+    let effective_limit = entry_limit.min(remaining_total);
+    let mut limited = src.take(effective_limit.saturating_add(1));
+    let n = io::copy(&mut limited, dst).map_err(|e| StoreError::Corrupt(e.to_string()))?;
+    if n > effective_limit {
+        return Err(StoreError::Corrupt(
+            "backup archive exceeds maximum decompressed size limit".into(),
+        ));
+    }
+    *total_written = total_written.saturating_add(n);
+    Ok(n)
 }
 
 fn copy_file_into(path: &Path, dst: &mut impl Write) -> Result<(), StoreError> {
@@ -190,17 +332,30 @@ fn copy_file_into(path: &Path, dst: &mut impl Write) -> Result<(), StoreError> {
 fn collect_files(
     root: &Path,
     dir: &Path,
+    depth: usize,
     out: &mut Vec<(String, PathBuf)>,
 ) -> Result<(), StoreError> {
+    if depth > MAX_DIR_DEPTH {
+        return Err(StoreError::Corrupt(
+            "journal directory nesting exceeds limit".into(),
+        ));
+    }
     for entry in fs::read_dir(dir).map_err(|e| StoreError::Corrupt(e.to_string()))? {
         let entry = entry.map_err(|e| StoreError::Corrupt(e.to_string()))?;
         let path = entry.path();
+        if entry
+            .file_name()
+            .to_str()
+            .is_some_and(|n| n.starts_with(".champtkd-"))
+        {
+            continue;
+        }
         let meta = fs::symlink_metadata(&path).map_err(|e| StoreError::Corrupt(e.to_string()))?;
         if meta.file_type().is_symlink() {
             continue;
         }
         if meta.is_dir() {
-            collect_files(root, &path, out)?;
+            collect_files(root, &path, depth + 1, out)?;
         } else if meta.is_file() {
             let rel = path
                 .strip_prefix(root)
@@ -212,11 +367,68 @@ fn collect_files(
     Ok(())
 }
 
+fn is_windows_reserved_name(segment: &str) -> bool {
+    let stem = segment.split('.').next().unwrap_or(segment);
+    let upper = stem.to_ascii_uppercase();
+    matches!(
+        upper.as_str(),
+        "CON"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
+    )
+}
+
 fn safe_relative_path(rel: &str) -> Result<PathBuf, StoreError> {
+    if rel.contains('\\') || rel.contains(':') || rel.contains('\0') {
+        return Err(StoreError::Corrupt(format!(
+            "unsafe path in backup archive: {rel}"
+        )));
+    }
     let mut clean = PathBuf::new();
+    let mut depth = 0usize;
     for component in Path::new(rel).components() {
         match component {
-            Component::Normal(part) => clean.push(part),
+            Component::Normal(part) => {
+                let s = part
+                    .to_str()
+                    .ok_or_else(|| StoreError::Corrupt("non-utf8 path in backup archive".into()))?;
+                if s.is_empty()
+                    || s.ends_with('.')
+                    || s.ends_with(' ')
+                    || s.chars().any(char::is_control)
+                    || is_windows_reserved_name(s)
+                {
+                    return Err(StoreError::Corrupt(format!(
+                        "unsafe path segment in backup archive: {rel}"
+                    )));
+                }
+                depth += 1;
+                if depth > 4 {
+                    return Err(StoreError::Corrupt(format!(
+                        "path nested too deeply in backup archive: {rel}"
+                    )));
+                }
+                clean.push(s);
+            }
             Component::CurDir => {}
             _ => {
                 return Err(StoreError::Corrupt(format!(
@@ -266,9 +478,77 @@ mod tests {
     }
 
     #[test]
-    fn rejects_path_traversal_entries() {
-        assert!(safe_relative_path("../escape.jnl").is_err());
-        assert!(safe_relative_path("/etc/passwd").is_err());
+    fn rejects_traversal_ads_and_windows_reserved_device_names() {
+        for bad in [
+            "../escape.jnl",
+            "/etc/passwd",
+            "1/bout.jnl:ads",
+            "1/CON.jnl",
+            "NUL",
+            "1/COM1.jnl",
+            "1/trailing.",
+            "1/trailing ",
+            "a\\b.jnl",
+            "1/2/3/4/too-deep.jnl",
+        ] {
+            assert!(safe_relative_path(bad).is_err(), "{bad} must be rejected");
+        }
         assert!(safe_relative_path("1/bout-00001.jnl").is_ok());
+    }
+
+    #[test]
+    fn rejects_zip_bomb_and_leaves_no_partial_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let zip_path = dir.path().join("bomb.zip");
+        {
+            let file = File::create(&zip_path).unwrap();
+            let mut w = ZipWriter::new(file);
+            let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
+            w.start_file(DB_ENTRY, opts).unwrap();
+            // 512 KB of zeros deflates to ~600 bytes, exceeding a 64 KB limit.
+            w.write_all(&vec![0u8; 512 * 1024]).unwrap();
+            w.finish().unwrap();
+        }
+        let dest_db = dir.path().join("out").join("cup.champ");
+        let dest_j = dir.path().join("out").join("cup.champ.journals");
+        let err = unpack_archive_with_limits(
+            &zip_path,
+            &dest_db,
+            &dest_j,
+            64 * 1024,
+            64 * 1024,
+            128 * 1024,
+        );
+        assert!(err.is_err());
+        assert!(!dest_db.exists(), "partial db must not be left behind");
+        assert!(!dest_j.exists(), "partial journals must not be left behind");
+    }
+
+    #[test]
+    fn rejects_corrupt_sqlite_inside_zip_and_cleans_up_staging() {
+        let dir = tempfile::tempdir().unwrap();
+        let zip_path = dir.path().join("corrupt.zip");
+        {
+            let file = File::create(&zip_path).unwrap();
+            let mut w = ZipWriter::new(file);
+            let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
+            w.start_file(DB_ENTRY, opts).unwrap();
+            w.write_all(b"not a valid sqlite database").unwrap();
+            w.start_file("journals/1/bout-00001.jnl", opts).unwrap();
+            w.write_all(b"journal").unwrap();
+            w.finish().unwrap();
+        }
+        let out_dir = dir.path().join("out");
+        let dest_db = out_dir.join("cup.champ");
+        let dest_j = out_dir.join("cup.champ.journals");
+        assert!(unpack_archive(&zip_path, &dest_db, &dest_j).is_err());
+        assert!(!dest_db.exists());
+        assert!(!dest_j.exists());
+        // No leftover `.champtkd-unpack-*` directory either!
+        let leftovers: Vec<_> = fs::read_dir(&out_dir).unwrap().collect();
+        assert!(
+            leftovers.is_empty(),
+            "leftover staging files: {leftovers:?}"
+        );
     }
 }
