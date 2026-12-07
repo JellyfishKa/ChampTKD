@@ -18,6 +18,7 @@ use champ_store::{Store, StoreError};
 use serde::Serialize;
 
 use crate::device_slot::LinkLine;
+use crate::hybrid::JudgeSource;
 use crate::recovery::Banner;
 use crate::results::ground_changed;
 use crate::session::{Hint, MatSession, PromptId};
@@ -503,6 +504,12 @@ pub struct OperatorView {
     pub tul_capture: Option<TulCaptureStatus>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub team_match: Option<TeamMatchView>,
+    #[serde(skip_serializing_if = "is_default_hybrid")]
+    pub hybrid_judges: [JudgeSource; 5],
+}
+
+fn is_default_hybrid(judges: &[JudgeSource; 5]) -> bool {
+    judges.iter().all(|s| *s == JudgeSource::Default)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -582,6 +589,7 @@ impl MatSession {
             tul_picker: self.tul_picker(),
             tul_capture: self.tul_capture_status(),
             team_match: self.team_match_view(data),
+            hybrid_judges: self.hybrid_config().judges,
         }
     }
 

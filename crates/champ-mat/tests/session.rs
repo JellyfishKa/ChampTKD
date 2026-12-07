@@ -20,8 +20,8 @@ use champ_core::{
 };
 use champ_mat::recovery::DamagedJournal;
 use champ_mat::{
-    Banner, BoardView, DeviceSlot, HardwareDevice, Hint, LinkLine, MatCommand, MatError,
-    MatSession, PrimaryAction,
+    Banner, BoardView, DeviceSlot, HardwareDevice, Hint, JudgeSource, LinkLine, MatCommand,
+    MatError, MatSession, PrimaryAction,
 };
 use champ_store::bout_journal;
 use champ_store::{MatState, Store};
@@ -3010,4 +3010,81 @@ fn a_cancellation_saved_before_its_journal_reaches_the_journal_on_open() {
         records(&path).last(),
         Some(RecordBody::Operator(OperatorAction::ResultCancelled))
     ));
+}
+
+#[test]
+fn hybrid_rachok_and_phone_judge_merges_scores_and_survives_hot_takeover() {
+    let (crash, mut session) = Crashable::new();
+    session.handle(MatCommand::ShowOnBoard, at(10)).unwrap();
+    crash.pump(&mut session, idle(), 20);
+
+    let j3 = JudgeId::new(3).unwrap();
+    let j1 = JudgeId::new(1).unwrap();
+    session
+        .handle(
+            MatCommand::SetJudgeSource {
+                judge: j3,
+                source: JudgeSource::Phone,
+            },
+            at(25),
+        )
+        .unwrap();
+
+    // Rachok reports J1=4:1 (Red), J2=1:3 (Blue), J3=0:0 (broken handset), J4=0:2 (Blue).
+    crash.pump(&mut session, board([4, 1, 0, 0], [1, 3, 0, 2], true), 30);
+
+    // Non-overridden hardware judge still rejects software presses.
+    assert!(session
+        .handle(
+            MatCommand::Press(Input::Judge {
+                judge: j1,
+                button: JudgeButton::Point {
+                    side: Side::Red,
+                    value: 1,
+                },
+            }),
+            at(35),
+        )
+        .is_err());
+
+    // Overridden Judge 3 scores +3 for Red from phone -> board updates live to 2:0:2!
+    session
+        .handle(
+            MatCommand::Press(Input::Judge {
+                judge: j3,
+                button: JudgeButton::Point {
+                    side: Side::Red,
+                    value: 3,
+                },
+            }),
+            at(40),
+        )
+        .unwrap();
+
+    match session.board_view() {
+        BoardView::Sparring { red, blue, votes, .. } => {
+            assert_eq!(red.cells[0], Some(4)); // from Rachok
+            assert_eq!(red.cells[2], Some(3)); // from Phone Judge 3!
+            assert_eq!(blue.cells[1], Some(3)); // from Rachok
+            assert_eq!(votes.unwrap().red, 2);
+            assert_eq!(votes.unwrap().blue, 2);
+        }
+        other => panic!("expected sparring board, got {other:?}"),
+    }
+
+    // Rachok loses power mid-bout -> operator performs hot takeover to Manual.
+    crash.fake.push_event(DeviceEvent::Link(LinkEvent::Restarted));
+    session.pump(at(50));
+    session.handle(MatCommand::TakeOverManually, at(60)).unwrap();
+
+    // Combined scores from BOTH Rachok and Phone survived hot takeover!
+    match session.board_view() {
+        BoardView::Sparring { red, blue, .. } => {
+            assert_eq!(red.cells[0], Some(4));
+            assert_eq!(red.cells[2], Some(3));
+            assert_eq!(blue.cells[1], Some(3));
+            assert_eq!(blue.cells[3], Some(2));
+        }
+        other => panic!("expected sparring board after takeover, got {other:?}"),
+    }
 }

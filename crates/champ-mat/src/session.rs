@@ -6,10 +6,10 @@ use std::path::{Path, PathBuf};
 
 use champ_bout::{
     BoutSetup, BoutState, ClockTime, DeviceCommand, DeviceError, DeviceEvent, DeviceKind, Edit,
-    EditError, Emulator, IgnoreReason, Input, Journal, JournalRecord, JudgingDevice, LinkEvent,
-    ManualAction, ManualDevice, Mode, OperatorAction, Outcome, Prompt, RecordBody, RemarkDeduction,
-    RoundKind, RuleClock, RuleTimerKind, SetupDifference, Side, SoundCue, Ticks, TulChoice,
-    UnixMillis, WinBy, ROUND_PRESETS, TUL_START_TENTHS,
+    EditError, Emulator, IgnoreReason, Input, Journal, JournalRecord, JudgeId, JudgingDevice,
+    LinkEvent, ManualAction, ManualDevice, Mode, OperatorAction, Outcome, Prompt, RecordBody,
+    RemarkDeduction, RoundKind, RuleClock, RuleTimerKind, SetupDifference, Side, SoundCue, Ticks,
+    TulChoice, UnixMillis, WinBy, ROUND_PRESETS, TUL_START_TENTHS,
 };
 use champ_core::{
     BoutKey, Bracket, BracketError, Discipline, Division, DivisionEntryId, DivisionId, EntryId,
@@ -22,6 +22,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::bridge::{self, BridgeError};
 use crate::device_slot::{DeviceChoice, DeviceSlot, HardwareFactory};
+use crate::hybrid::{HybridConfig, HybridOverlay, JudgeSource};
 use crate::recovery::{self, cancelled_ids, Banner, DamagedJournal, Found};
 use crate::results::{results, ChosenTul, Payload, Played};
 use crate::views::{BoardView, ViewData};
@@ -129,6 +130,13 @@ pub enum MatCommand {
         division: DivisionId,
     },
     SwitchDevice(DeviceChoice),
+    /// Overrides a single judge seat (1..=5) to accept phone/screen presses even while Rachok
+    /// hardware runs the rest of the mat, or returns it to the primary device.
+    SetJudgeSource {
+        judge: JudgeId,
+        source: JudgeSource,
+    },
+    ClearHybridOverrides,
     TakeOverManually,
     /// Manual entry only, as `ManualEdit`.
     SetTime(ClockTime),
@@ -352,6 +360,7 @@ pub struct MatSession {
     store: Store,
     journals: PathBuf,
     slot: DeviceSlot,
+    hybrid: HybridOverlay,
     hardware: HardwareFactory,
     lang: Lang,
     deduction: RemarkDeduction,
@@ -431,6 +440,7 @@ impl MatSession {
             store,
             journals,
             slot,
+            hybrid: HybridOverlay::default(),
             hardware,
             lang: Lang::Ru,
             deduction,
@@ -769,6 +779,22 @@ impl MatSession {
                 Ok(())
             }
             MatCommand::Press(input) => {
+                if self.slot.kind() == DeviceKind::Hardware {
+                    if let Input::Judge { judge, button } = &input {
+                        if self.hybrid.is_overridden(*judge) {
+                            if let Some(merged) = self.hybrid.press(*judge, button.clone()) {
+                                if let Some(board) = &mut self.board {
+                                    board.record_operator(
+                                        now,
+                                        OperatorAction::Manual(ManualAction::Press(input)),
+                                    );
+                                }
+                                self.apply_merged_frame(merged, now);
+                            }
+                            return Ok(());
+                        }
+                    }
+                }
                 let at = self.ticks(now);
                 let manual = self.slot.kind() == DeviceKind::Manual;
                 self.slot.press(input.clone(), at)??;
@@ -962,6 +988,22 @@ impl MatSession {
                 Ok(())
             }
             MatCommand::SwitchDevice(choice) => self.switch_device(choice, now),
+            MatCommand::SetJudgeSource { judge, source } => {
+                if let Some(merged) = self.hybrid.set_source(judge, source) {
+                    if self.slot.kind() == DeviceKind::Hardware {
+                        self.apply_merged_frame(merged, now);
+                    }
+                }
+                Ok(())
+            }
+            MatCommand::ClearHybridOverrides => {
+                if let Some(merged) = self.hybrid.clear_overrides() {
+                    if self.slot.kind() == DeviceKind::Hardware {
+                        self.apply_merged_frame(merged, now);
+                    }
+                }
+                Ok(())
+            }
             MatCommand::TakeOverManually => self.take_over(now),
             MatCommand::Refresh => {
                 self.refresh_views();
@@ -1315,6 +1357,7 @@ impl MatSession {
         self.rule_second_at = None;
         self.rule_paused_at = None;
         self.board = Some(board);
+        self.hybrid.reset_bout();
         self.finished_board = None;
         self.leaders_on_board = None;
         self.hints.clear();
@@ -1688,7 +1731,20 @@ impl MatSession {
         }
     }
 
+    pub fn hybrid_config(&self) -> HybridConfig {
+        self.hybrid.config()
+    }
+
     fn on_frame(&mut self, state: BoutState, now: UnixMillis) {
+        let state = if self.slot.kind() == DeviceKind::Hardware {
+            self.hybrid.apply_base(state)
+        } else {
+            state
+        };
+        self.apply_merged_frame(state, now);
+    }
+
+    fn apply_merged_frame(&mut self, state: BoutState, now: UnixMillis) {
         let verify_setup = self.must_verify_hardware_settings();
         if let Some(board) = &mut self.board {
             let starts = board_idle(&state)

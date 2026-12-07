@@ -418,7 +418,10 @@ export interface OperatorView {
   tulPicker?: TulPick[];
   tulCapture?: { captured: number; required: number; canCapture: boolean };
   teamMatch?: TeamMatchView;
+  hybridJudges?: JudgeSource[];
 }
+
+export type JudgeSource = "Default" | "Phone";
 
 // ---- commands (`MatCommand`: serde's external tagging, snake_case fields) ----
 
@@ -508,6 +511,8 @@ export type MatCommand =
       };
     }
   | { SwitchDevice: DeviceChoice }
+  | { SetJudgeSource: { judge: JudgeId; source: JudgeSource } }
+  | "ClearHybridOverrides"
   | { OpenReround: { division: DivisionId; contested_place: number; basis: ReroundBasis; target_boards: number | null } }
   | { SetScoredClosed: { division: DivisionId; closed: boolean } }
   | { ShowLeaders: { division: DivisionId } }

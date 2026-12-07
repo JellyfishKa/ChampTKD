@@ -4,6 +4,7 @@
 
 pub mod bridge;
 pub mod device_slot;
+pub mod hybrid;
 pub mod recovery;
 pub mod results;
 pub mod roster;
@@ -14,6 +15,7 @@ pub mod training;
 pub mod views;
 
 pub use device_slot::{DeviceChoice, DeviceSlot, HardwareDevice, HardwareFactory, LinkLine};
+pub use hybrid::{HybridConfig, HybridOverlay, JudgeSource};
 pub use recovery::Banner;
 pub use roster::Roster;
 pub use runtime::{
