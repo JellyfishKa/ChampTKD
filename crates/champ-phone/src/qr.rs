@@ -13,17 +13,53 @@ struct VersionSpec {
 
 const VERSIONS_M: &[VersionSpec] = &[
     // V1: 21x21, 16 data, 10 ec, 1 block
-    VersionSpec { size: 21, data_codewords: 16, ec_per_block: 10, blocks: 1, alignment: None },
+    VersionSpec {
+        size: 21,
+        data_codewords: 16,
+        ec_per_block: 10,
+        blocks: 1,
+        alignment: None,
+    },
     // V2: 25x25, 28 data, 16 ec, 1 block
-    VersionSpec { size: 25, data_codewords: 28, ec_per_block: 16, blocks: 1, alignment: Some(18) },
+    VersionSpec {
+        size: 25,
+        data_codewords: 28,
+        ec_per_block: 16,
+        blocks: 1,
+        alignment: Some(18),
+    },
     // V3: 29x29, 44 data, 26 ec, 1 block
-    VersionSpec { size: 29, data_codewords: 44, ec_per_block: 26, blocks: 1, alignment: Some(22) },
+    VersionSpec {
+        size: 29,
+        data_codewords: 44,
+        ec_per_block: 26,
+        blocks: 1,
+        alignment: Some(22),
+    },
     // V4: 33x33, 64 data, 18 ec, 2 blocks (32 data each)
-    VersionSpec { size: 33, data_codewords: 64, ec_per_block: 18, blocks: 2, alignment: Some(26) },
+    VersionSpec {
+        size: 33,
+        data_codewords: 64,
+        ec_per_block: 18,
+        blocks: 2,
+        alignment: Some(26),
+    },
     // V5: 37x37, 86 data, 24 ec, 2 blocks (43 data each)
-    VersionSpec { size: 37, data_codewords: 86, ec_per_block: 24, blocks: 2, alignment: Some(30) },
+    VersionSpec {
+        size: 37,
+        data_codewords: 86,
+        ec_per_block: 24,
+        blocks: 2,
+        alignment: Some(30),
+    },
     // V6: 41x41, 108 data, 16 ec, 4 blocks (27 data each)
-    VersionSpec { size: 41, data_codewords: 108, ec_per_block: 16, blocks: 4, alignment: Some(34) },
+    VersionSpec {
+        size: 41,
+        data_codewords: 108,
+        ec_per_block: 16,
+        blocks: 4,
+        alignment: Some(34),
+    },
 ];
 
 /// Format information 15-bit words for EC Level M (00) and mask 0..=7, already XORed with 0x5412.
@@ -343,8 +379,21 @@ fn write_format_bits(modules: &mut [Vec<bool>], size: usize, format: u16) {
     let bit = |i: usize| ((format >> i) & 1) != 0;
     // Top-left around finder
     let coords_a = [
-        (8, 0), (8, 1), (8, 2), (8, 3), (8, 4), (8, 5), (8, 7), (8, 8),
-        (7, 8), (5, 8), (4, 8), (3, 8), (2, 8), (1, 8), (0, 8),
+        (8, 0),
+        (8, 1),
+        (8, 2),
+        (8, 3),
+        (8, 4),
+        (8, 5),
+        (8, 7),
+        (8, 8),
+        (7, 8),
+        (5, 8),
+        (4, 8),
+        (3, 8),
+        (2, 8),
+        (1, 8),
+        (0, 8),
     ];
     for (i, &(x, y)) in coords_a.iter().enumerate() {
         modules[y][x] = bit(i);

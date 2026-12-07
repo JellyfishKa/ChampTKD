@@ -383,9 +383,10 @@ impl Registry {
                     last_seen_ms: u64::try_from(age.as_millis()).unwrap_or(u64::MAX),
                     rtt_ms: seat.rtt_ms,
                     battery_pct: seat.battery_pct,
-                    last_press_ms: seat
-                        .last_press
-                        .map(|t| u64::try_from(now.saturating_duration_since(t).as_millis()).unwrap_or(u64::MAX)),
+                    last_press_ms: seat.last_press.map(|t| {
+                        u64::try_from(now.saturating_duration_since(t).as_millis())
+                            .unwrap_or(u64::MAX)
+                    }),
                 }
             })
             .collect()

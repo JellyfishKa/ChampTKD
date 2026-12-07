@@ -38,8 +38,8 @@
     "targets": [
       "nsis"
     ],
-    "publisher": "The ChampTKD Authors",
-    "copyright": "Copyright 2026 The ChampTKD Authors",
+    "publisher": "Sergej \"JellyfishKa\" Maklakov",
+    "copyright": "Copyright 2026 Sergej \"JellyfishKa\" Maklakov",
     "resources": {
       "../../../LICENSE": "LICENSE",
       "../../../NOTICE": "NOTICE",

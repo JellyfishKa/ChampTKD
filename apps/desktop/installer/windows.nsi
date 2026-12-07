@@ -1,5 +1,8 @@
 Unicode true
-Name "ChampTKD"
+!ifndef APP_VERSION
+  !define APP_VERSION "1.0.0"
+!endif
+Name "ChampTKD ${APP_VERSION}"
 OutFile "${OUTPUT}"
 RequestExecutionLevel user
 SetCompressor zlib
@@ -75,6 +78,10 @@ Section Install
   ${EndIf}
   WriteRegStr HKCU "Software\ChampTKD" "InstallLocation" "$INSTDIR"
   WriteRegStr HKCU "${UNINSTALL_KEY}" "DisplayName" "ChampTKD"
+  WriteRegStr HKCU "${UNINSTALL_KEY}" "DisplayVersion" "${APP_VERSION}"
+  WriteRegStr HKCU "${UNINSTALL_KEY}" "Publisher" 'Sergej "JellyfishKa" Maklakov'
+  WriteRegStr HKCU "${UNINSTALL_KEY}" "URLInfoAbout" "https://github.com/JellyfishKa/ChampTKD"
+  WriteRegStr HKCU "${UNINSTALL_KEY}" "DisplayIcon" "$INSTDIR\champtkd.exe"
   WriteRegStr HKCU "${UNINSTALL_KEY}" "InstallLocation" "$INSTDIR"
   WriteRegStr HKCU "${UNINSTALL_KEY}" "UninstallString" '"$INSTDIR\uninstall.exe"'
   IfErrors Failed

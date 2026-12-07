@@ -149,10 +149,7 @@ impl HybridOverlay {
             }
         } else {
             // Sparring / TeamSparring: Judge 5 never votes; ignore presses during breaks or extra pauses.
-            if judge == JudgeId::ALL[4]
-                || base.flags.in_break
-                || base.flags.extra_timer_running
-            {
+            if judge == JudgeId::ALL[4] || base.flags.in_break || base.flags.extra_timer_running {
                 return None;
             }
             let changed = match button {
@@ -187,7 +184,10 @@ impl HybridOverlay {
         if base.mode.is_tul_like() {
             for side in [Side::Red, Side::Blue] {
                 let current = base.side(side).points[idx];
-                let deduction = if current == 0 && base.red.points == [0; JUDGE_COUNT] && base.blue.points == [0; JUDGE_COUNT] {
+                let deduction = if current == 0
+                    && base.red.points == [0; JUDGE_COUNT]
+                    && base.blue.points == [0; JUDGE_COUNT]
+                {
                     0
                 } else {
                     TUL_START_TENTHS.saturating_sub(current)
@@ -284,7 +284,9 @@ fn should_reset_cards(prev: &BoutState, next: &BoutState, config: &HybridConfig)
     }
     if next.mode.is_tul_like() {
         // Stage transition (e.g. 0:01 -> 0:02 or 0:03 -> 0:01) resets the board for the next tul.
-        if prev.timer != next.timer && next.timer.minutes == 0 && matches!(next.timer.seconds, 0..=2)
+        if prev.timer != next.timer
+            && next.timer.minutes == 0
+            && matches!(next.timer.seconds, 0..=2)
         {
             return true;
         }
@@ -413,7 +415,14 @@ mod tests {
         // Rachok reports Judges 1 & 2 for Red, Judge 4 for Blue, Judge 3 dead at 0:0.
         let base = sparring_frame([4, 3, 0, 1, 0], [1, 2, 0, 5, 0]);
         let merged = hybrid.apply_base(base);
-        assert_eq!(merged.votes, Votes { red: 2, draw: 1, blue: 1 });
+        assert_eq!(
+            merged.votes,
+            Votes {
+                red: 2,
+                draw: 1,
+                blue: 1
+            }
+        );
 
         // Phone Judge 3 awards +3 to Blue -> now 2:0:2 tie!
         let after_press = hybrid
@@ -426,14 +435,28 @@ mod tests {
             )
             .expect("phone press on overridden judge 3");
         assert_eq!(after_press.blue.points[2], 3);
-        assert_eq!(after_press.votes, Votes { red: 2, draw: 0, blue: 2 });
+        assert_eq!(
+            after_press.votes,
+            Votes {
+                red: 2,
+                draw: 0,
+                blue: 2
+            }
+        );
 
         // Subsequent Rachok frame keeps phone Judge 3's 3 points intact.
         let next_base = sparring_frame([4, 3, 0, 1, 0], [1, 2, 0, 6, 0]);
         let next_merged = hybrid.apply_base(next_base);
         assert_eq!(next_merged.blue.points[2], 3);
         assert_eq!(next_merged.blue.points[3], 6);
-        assert_eq!(next_merged.votes, Votes { red: 2, draw: 0, blue: 2 });
+        assert_eq!(
+            next_merged.votes,
+            Votes {
+                red: 2,
+                draw: 0,
+                blue: 2
+            }
+        );
     }
 
     #[test]
@@ -447,7 +470,14 @@ mod tests {
         let merged = hybrid.apply_base(base);
         assert_eq!(merged.red.points[4], 100);
         assert_eq!(merged.blue.points[4], 100);
-        assert_eq!(merged.votes, Votes { red: 2, draw: 1, blue: 2 });
+        assert_eq!(
+            merged.votes,
+            Votes {
+                red: 2,
+                draw: 1,
+                blue: 2
+            }
+        );
 
         // 5th judge on phone deducts 0.2 from Blue -> Red wins 3:0:2!
         let after = hybrid
@@ -460,12 +490,30 @@ mod tests {
             )
             .unwrap();
         assert_eq!(after.blue.points[4], 98);
-        assert_eq!(after.votes, Votes { red: 3, draw: 0, blue: 2 });
+        assert_eq!(
+            after.votes,
+            Votes {
+                red: 3,
+                draw: 0,
+                blue: 2
+            }
+        );
 
         // Advancing to 2nd tul (0:02) resets phone judge 5 back to 10.0.
-        let second_tul = hybrid.apply_base(tul_frame([100, 100, 100, 100, 0], [100, 100, 100, 100, 0], 2));
+        let second_tul = hybrid.apply_base(tul_frame(
+            [100, 100, 100, 100, 0],
+            [100, 100, 100, 100, 0],
+            2,
+        ));
         assert_eq!(second_tul.blue.points[4], 100);
-        assert_eq!(second_tul.votes, Votes { red: 0, draw: 5, blue: 0 });
+        assert_eq!(
+            second_tul.votes,
+            Votes {
+                red: 0,
+                draw: 5,
+                blue: 0
+            }
+        );
     }
 
     #[test]
@@ -525,7 +573,14 @@ mod tests {
         let mut base = sparring_frame([0, 0, 0, 0, 0], [0, 0, 0, 0, 0]);
         base.red.warnings = 1; // -1 effective to Red on every judge
         let merged = hybrid.apply_base(base);
-        assert_eq!(merged.votes, Votes { red: 0, draw: 0, blue: 4 });
+        assert_eq!(
+            merged.votes,
+            Votes {
+                red: 0,
+                draw: 0,
+                blue: 4
+            }
+        );
 
         // Phone Judge 1 gives Red +2 -> effective +1 vs Blue 0 -> Judge 1 flips to Red!
         let after = hybrid
@@ -537,13 +592,31 @@ mod tests {
                 },
             )
             .unwrap();
-        assert_eq!(after.votes, Votes { red: 1, draw: 0, blue: 3 });
+        assert_eq!(
+            after.votes,
+            Votes {
+                red: 1,
+                draw: 0,
+                blue: 3
+            }
+        );
 
         // 3 warnings -> disqualification votes preserved.
         let mut dq = sparring_frame([0, 0, 0, 0, 0], [0, 0, 0, 0, 0]);
         dq.red.warnings = 3;
-        dq.votes = Votes { red: 0, draw: 0, blue: 4 };
+        dq.votes = Votes {
+            red: 0,
+            draw: 0,
+            blue: 4,
+        };
         let dq_merged = hybrid.apply_base(dq);
-        assert_eq!(dq_merged.votes, Votes { red: 0, draw: 0, blue: 4 });
+        assert_eq!(
+            dq_merged.votes,
+            Votes {
+                red: 0,
+                draw: 0,
+                blue: 4
+            }
+        );
     }
 }

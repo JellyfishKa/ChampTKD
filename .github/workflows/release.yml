@@ -1,0 +1,141 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (e.g. v1.0.0)"
+        required: true
+        default: "v1.0.0"
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Determine release version
+        id: version
+        shell: pwsh
+        run: |
+          $tag = if ("${{ github.event_name }}" -eq "workflow_dispatch") { "${{ inputs.tag }}" } else { "${{ github.ref_name }}" }
+          $ver = $tag.TrimStart("v")
+          echo "tag=$tag" >> $env:GITHUB_OUTPUT
+          echo "version=$ver" >> $env:GITHUB_OUTPUT
+
+      - name: Rust toolchain
+        run: |
+          rustup toolchain install stable --profile minimal --component rustfmt --component clippy --target x86_64-pc-windows-msvc --target i686-pc-windows-msvc
+
+      - uses: Swatinem/rust-cache@v2
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: |
+            apps/desktop/package-lock.json
+            apps/desktop/ui/package-lock.json
+
+      - name: Install cargo-deny and cargo-about
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-deny@0.20.2,cargo-about@0.9.3
+
+      - name: Install UI dependencies & build desktop + phone PWA
+        working-directory: apps/desktop/ui
+        run: |
+          npm ci
+          npm run lint
+          npm run typecheck
+          npm test
+          npm run build
+
+      - name: Verify Rust formatting, clippy, tests, and licenses
+        run: |
+          cargo fmt --all --check
+          cargo clippy --workspace --all-targets -- -D warnings
+          cargo test --workspace
+          cargo deny check licenses
+          node --test "scripts/*.test.mjs"
+          node scripts/third-party-notices.mjs --check
+
+      - name: Build Windows x64 binary
+        run: cargo build --release --locked --target x86_64-pc-windows-msvc -p champtkd-desktop --features tauri/custom-protocol
+
+      - name: Build Windows x86 (32-bit) binary
+        run: cargo build --release --locked --target i686-pc-windows-msvc -p champtkd-desktop --features tauri/custom-protocol
+
+      - name: Package NSIS installers & portable archives
+        shell: pwsh
+        run: |
+          $ver = "${{ steps.version.outputs.version }}"
+          New-Item -ItemType Directory -Force release-assets | Out-Null
+          $root = (Get-Location).Path
+          $makensis = (Get-Command makensis.exe -ErrorAction SilentlyContinue).Source
+          if (-not $makensis) { $makensis = "C:\Program Files (x86)\NSIS\makensis.exe" }
+
+          & $makensis `
+            "/DAPP_VERSION=$ver" `
+            "/DREPO_ROOT=$root" `
+            "/DAPP_EXE=$root\target\x86_64-pc-windows-msvc\release\champtkd.exe" `
+            "/DOUTPUT=$root\release-assets\ChampTKD-$ver-setup-x64.exe" `
+            apps\desktop\installer\windows.nsi
+
+          & $makensis `
+            "/DAPP_VERSION=$ver" `
+            "/DREPO_ROOT=$root" `
+            "/DAPP_EXE=$root\target\i686-pc-windows-msvc\release\champtkd.exe" `
+            "/DOUTPUT=$root\release-assets\ChampTKD-$ver-setup-x86.exe" `
+            apps\desktop\installer\windows.nsi
+
+          foreach ($arch in @(
+            @{ name = "x64"; target = "x86_64-pc-windows-msvc" },
+            @{ name = "x86"; target = "i686-pc-windows-msvc" }
+          )) {
+            $stage = Join-Path $root "release-stage-$($arch.name)"
+            New-Item -ItemType Directory -Force $stage | Out-Null
+            Copy-Item "$root\target\$($arch.target)\release\champtkd.exe" "$stage\champtkd.exe"
+            Copy-Item "$root\LICENSE", "$root\NOTICE", "$root\THIRD-PARTY-NOTICES.txt" $stage
+            Compress-Archive -Path "$stage\*" -DestinationPath "$root\release-assets\ChampTKD-$ver-portable-$($arch.name).zip" -Force
+          }
+
+          Get-ChildItem release-assets | ForEach-Object {
+            $hash = (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+            "$hash  $($_.Name)"
+          } | Set-Content -Encoding ascii release-assets\SHA256SUMS.txt
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.version.outputs.tag }}
+          name: ChampTKD ${{ steps.version.outputs.tag }}
+          files: release-assets/*
+          body: |
+            ## ChampTKD ${{ steps.version.outputs.tag }}
+
+            Бесплатная открытая система проведения соревнований и судейства по таэквон-до ИТФ (лицензия **Apache-2.0**).
+            **Powered by / Developed by Sergej "JellyfishKa" Maklakov**
+
+            ### Что выбрать для скачивания (Windows 10 / 11)
+            - **`ChampTKD-${{ steps.version.outputs.version }}-setup-x64.exe`** — стандартный установщик для всех современных 64-битных ноутбуков (выбирайте его в 95% случаев).
+            - **`ChampTKD-${{ steps.version.outputs.version }}-setup-x86.exe`** — установщик для старых 32-битных ноутбуков.
+            - **`*-portable-*.zip`** — версия без установки (распаковал и запустил `champtkd.exe`).
+
+            ### Главные возможности
+            - Полный цикл турнира: заявки Excel/ЛДЖ → группы → жеребьёвка → ковры → мандатная → протесты → протоколы, статистика, общекомандный зачёт.
+            - Работа **с «Рачком»**, **полностью без «Рачка»** (программный пульт + телефоны) и **в гибридном режиме** («Рачок» + часть пультов на телефонах, в т.ч. 5-й судья на туль и горячий перехват боя).
+            - Подключение любых iPhone и Android по QR-коду через локальный Wi-Fi (без интернета и без установки приложений): судьи 1–5, секундометрист/рефери и живой лист вызова.
+            - Светлая и тёмная темы интерфейса, высококонтрастное табло на второй экран, единый переносимый ZIP-бэкап.
+
+            Подробные руководства со скриншотами: см. `docs/guide/` в репозитории.

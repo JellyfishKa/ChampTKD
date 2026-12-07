@@ -3,6 +3,10 @@ resolver = "2"
 members = ["crates/champ-core", "crates/champ-bout", "crates/champ-store", "crates/champ-rachok", "crates/champ-mat", "crates/champ-phone", "apps/desktop/src-tauri"]
 
 [workspace.package]
-version = "0.1.0"
+version = "1.0.0"
 edition = "2021"
 license = "Apache-2.0"
+authors = ["Sergej \"JellyfishKa\" Maklakov <segatkd@bk.ru>"]
+description = "Open-source ITF Taekwon-Do tournament & judging system with Rachok hardware and Wi-Fi phone remotes"
+repository = "https://github.com/JellyfishKa/ChampTKD"
+homepage = "https://github.com/JellyfishKa/ChampTKD"

@@ -199,7 +199,7 @@ fn build_asset_loader(app: AppHandle) -> AssetLoader {
     let dev_dist = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../ui/dist");
     Arc::new(move |rel_path: &str| {
         if let Some(asset) = app.asset_resolver().get(rel_path.to_string()) {
-            return Some((asset.bytes.into_owned(), mime_for_path(rel_path)));
+            return Some((asset.bytes, mime_for_path(rel_path)));
         }
         // Fallback for `tauri dev` when assets are read from ui/dist on disk.
         let disk = dev_dist.join(rel_path);

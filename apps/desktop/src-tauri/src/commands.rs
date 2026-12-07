@@ -1163,13 +1163,35 @@ pub fn secretary_open_tournament(
     app: AppHandle,
     state: tauri::State<AppState>,
 ) -> Result<Option<SecretaryDocument>, String> {
-    let Some(path) = file_dialog(&app)
-        .add_filter("ChampTKD", &["champ"])
+    let Some(picked) = file_dialog(&app)
+        .add_filter("ChampTKD", &["champ", "zip"])
         .pick_file()
     else {
         return Ok(None);
     };
     let _actions = lock(&state.mat_actions);
+    let path = if picked
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("zip"))
+    {
+        let parent = picked.parent().unwrap_or_else(|| Path::new("."));
+        let stem = picked
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("restored-tournament");
+        let mut candidate = parent.join(format!("{stem}.champ"));
+        let mut suffix = 1u32;
+        while candidate.exists() {
+            candidate = parent.join(format!("{stem}-restored-{suffix}.champ"));
+            suffix += 1;
+        }
+        let journals = mat::journals_dir(&candidate);
+        champ_store::backup::unpack_archive(&picked, &candidate, &journals)
+            .map_err(|e| e.to_string())?;
+        candidate
+    } else {
+        picked
+    };
     let document = secretary::load_live_brackets(&path)?;
     state.update(|s| s.secretary_tournament = Some(path))?;
     Ok(Some(document))
@@ -1782,14 +1804,15 @@ pub fn secretary_export_tournament(
         return Err("secretary.errors.confirmDocuments".into());
     }
     let Some(target) = file_dialog(&app)
-        .add_filter("ChampTKD", &["champ"])
-        .set_file_name("tournament-copy.champ")
+        .add_filter("ChampTKD Backup Archive", &["zip"])
+        .add_filter("ChampTKD Database", &["champ"])
+        .set_file_name("tournament-backup.zip")
         .save_file()
     else {
         return Ok(None);
     };
     let target = if target.extension().is_none() {
-        target.with_extension("champ")
+        target.with_extension("zip")
     } else {
         target
     };
@@ -1803,7 +1826,22 @@ pub fn secretary_export_tournament(
         {
             return Err("secretary.errors.activeBoutExport".into());
         }
-        copy_tournament_with_journals(source, &target).map(Some)
+        if target
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("zip"))
+        {
+            let journals = mat::journals_dir(source);
+            let missing_journals = missing_backup_journals(source, &journals)?;
+            champ_store::backup::pack_archive(
+                source,
+                journals.is_dir().then_some(journals.as_path()),
+                &target,
+            )
+            .map_err(|e| e.to_string())?;
+            Ok(Some(SecretaryBackupReport { missing_journals }))
+        } else {
+            copy_tournament_with_journals(source, &target).map(Some)
+        }
     })
 }
 
@@ -1971,9 +2009,7 @@ pub fn mat_command(
     let cmd = mat::parse_command(cmd)?;
     if matches!(
         cmd,
-        MatCommand::Press(_)
-            | MatCommand::SetJudgeSource { .. }
-            | MatCommand::ClearHybridOverrides
+        MatCommand::Press(_) | MatCommand::SetJudgeSource { .. } | MatCommand::ClearHybridOverrides
     ) {
         // High-frequency scoring/timekeeper presses and hybrid seat switches must never stall
         // behind secretary exports or LAN synchronization.

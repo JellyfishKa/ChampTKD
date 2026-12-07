@@ -233,6 +233,15 @@ impl Store {
         migrations::user_version(&self.conn)
     }
 
+    /// Writes a self-contained, consistent copy of this database to `target` using `VACUUM INTO`.
+    pub fn vacuum_into(&self, target: &Path) -> Result<(), StoreError> {
+        let dest = target
+            .to_str()
+            .ok_or_else(|| StoreError::Corrupt("non-UTF-8 backup destination path".into()))?;
+        self.conn.execute("VACUUM INTO ?1", [dest])?;
+        Ok(())
+    }
+
     /// One write transaction. Foreign keys are checked at its commit, so a list can be replaced
     /// whole; a row removed while others still point at it fails the commit and changes nothing.
     fn write<T>(

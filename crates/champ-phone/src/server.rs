@@ -13,9 +13,7 @@ use champ_mat::{JudgeSource, MatCommand};
 use serde::{Deserialize, Serialize};
 
 use crate::qr;
-use crate::state::{
-    JoinError, PhoneRole, PhoneServerStatus, PhoneSnapshot, PressCheck, Registry,
-};
+use crate::state::{JoinError, PhoneRole, PhoneServerStatus, PhoneSnapshot, PressCheck, Registry};
 
 pub const DEFAULT_PORT: u16 = 47832;
 const MAX_BODY: usize = 64 * 1024;
@@ -40,9 +38,7 @@ struct Shared {
 
 impl Shared {
     fn lock_registry(&self) -> MutexGuard<'_, Registry> {
-        self.registry
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
+        self.registry.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     fn notify_all(&self) {
@@ -69,20 +65,17 @@ impl PhoneServer {
         assets: AssetLoader,
         commands: CommandSink,
     ) -> Result<Self, String> {
-        let listener = TcpListener::bind(bind_addr).or_else(|err| {
-            if bind_addr.port() == DEFAULT_PORT {
-                TcpListener::bind(SocketAddr::new(bind_addr.ip(), 0))
-            } else {
-                Err(err)
-            }
-        }).map_err(|e| format!("cannot bind phone server: {e}"))?;
-        let port = listener
-            .local_addr()
-            .map_err(|e| e.to_string())?
-            .port();
-        listener
-            .set_nonblocking(true)
-            .map_err(|e| e.to_string())?;
+        let listener = TcpListener::bind(bind_addr)
+            .or_else(|err| {
+                if bind_addr.port() == DEFAULT_PORT {
+                    TcpListener::bind(SocketAddr::new(bind_addr.ip(), 0))
+                } else {
+                    Err(err)
+                }
+            })
+            .map_err(|e| format!("cannot bind phone server: {e}"))?;
+        let port = listener.local_addr().map_err(|e| e.to_string())?.port();
+        listener.set_nonblocking(true).map_err(|e| e.to_string())?;
 
         let shared = Arc::new(Shared {
             registry: Mutex::new(Registry::new()?),
@@ -169,7 +162,10 @@ impl PhoneServer {
     pub fn status(&self) -> PhoneServerStatus {
         let now = Instant::now();
         let reg = self.shared.lock_registry();
-        let url = format!("http://{}:{}/?pin={}", self.advertised_ip, self.port, reg.pin);
+        let url = format!(
+            "http://{}:{}/?pin={}",
+            self.advertised_ip, self.port, reg.pin
+        );
         let qr_svg = qr::render_svg(&url).unwrap_or_default();
         let addresses = if self.addresses.is_empty() {
             vec![self.advertised_ip.to_string()]
@@ -405,7 +401,13 @@ fn handle_connection(mut stream: TcpStream, shared: Arc<Shared>) {
         }
         ("POST", "/api/join") => {
             let Ok(body) = serde_json::from_slice::<JoinBody>(&req.body) else {
-                write_json(&mut stream, "400 Bad Request", &ErrorReply { error: "bad_request" });
+                write_json(
+                    &mut stream,
+                    "400 Bad Request",
+                    &ErrorReply {
+                        error: "bad_request",
+                    },
+                );
                 return;
             };
             let result = shared.lock_registry().join(
@@ -439,13 +441,27 @@ fn handle_connection(mut stream: TcpStream, shared: Arc<Shared>) {
                 }
                 Err(JoinError::BadPin) => {
                     thread::sleep(Duration::from_millis(350));
-                    write_json(&mut stream, "403 Forbidden", &ErrorReply { error: "bad_pin" });
+                    write_json(
+                        &mut stream,
+                        "403 Forbidden",
+                        &ErrorReply { error: "bad_pin" },
+                    );
                 }
                 Err(JoinError::Locked) => {
-                    write_json(&mut stream, "403 Forbidden", &ErrorReply { error: "locked" });
+                    write_json(
+                        &mut stream,
+                        "403 Forbidden",
+                        &ErrorReply { error: "locked" },
+                    );
                 }
                 Err(JoinError::SeatOccupied) => {
-                    write_json(&mut stream, "409 Conflict", &ErrorReply { error: "seat_occupied" });
+                    write_json(
+                        &mut stream,
+                        "409 Conflict",
+                        &ErrorReply {
+                            error: "seat_occupied",
+                        },
+                    );
                 }
                 Err(JoinError::TimekeeperDisabled) => {
                     write_json(
@@ -460,7 +476,13 @@ fn handle_connection(mut stream: TcpStream, shared: Arc<Shared>) {
         }
         ("POST", "/api/leave") => {
             let Ok(body) = serde_json::from_slice::<LeaveBody>(&req.body) else {
-                write_json(&mut stream, "400 Bad Request", &ErrorReply { error: "bad_request" });
+                write_json(
+                    &mut stream,
+                    "400 Bad Request",
+                    &ErrorReply {
+                        error: "bad_request",
+                    },
+                );
                 return;
             };
             if let Some(role) = shared.lock_registry().leave(&body.token) {
@@ -478,7 +500,13 @@ fn handle_connection(mut stream: TcpStream, shared: Arc<Shared>) {
         }
         ("POST", "/api/heartbeat") => {
             let Ok(body) = serde_json::from_slice::<HeartbeatBody>(&req.body) else {
-                write_json(&mut stream, "400 Bad Request", &ErrorReply { error: "bad_request" });
+                write_json(
+                    &mut stream,
+                    "400 Bad Request",
+                    &ErrorReply {
+                        error: "bad_request",
+                    },
+                );
                 return;
             };
             let ok = shared.lock_registry().heartbeat(
@@ -493,18 +521,29 @@ fn handle_connection(mut stream: TcpStream, shared: Arc<Shared>) {
                 write_json(
                     &mut stream,
                     "401 Unauthorized",
-                    &ErrorReply { error: "unauthorized" },
+                    &ErrorReply {
+                        error: "unauthorized",
+                    },
                 );
             }
         }
         ("POST", "/api/press") => {
             let Ok(body) = serde_json::from_slice::<PressBody>(&req.body) else {
-                write_json(&mut stream, "400 Bad Request", &ErrorReply { error: "bad_request" });
+                write_json(
+                    &mut stream,
+                    "400 Bad Request",
+                    &ErrorReply {
+                        error: "bad_request",
+                    },
+                );
                 return;
             };
-            let check = shared
-                .lock_registry()
-                .authorize_press(&body.token, body.seq, &body.input, Instant::now());
+            let check = shared.lock_registry().authorize_press(
+                &body.token,
+                body.seq,
+                &body.input,
+                Instant::now(),
+            );
             match check {
                 PressCheck::Accepted { .. } => {
                     if let Err(err) = (shared.commands)(MatCommand::Press(body.input)) {
@@ -512,7 +551,9 @@ fn handle_connection(mut stream: TcpStream, shared: Arc<Shared>) {
                         write_json(
                             &mut stream,
                             "409 Conflict",
-                            &ErrorReply { error: "mat_refused" },
+                            &ErrorReply {
+                                error: "mat_refused",
+                            },
                         );
                         return;
                     }
@@ -541,7 +582,9 @@ fn handle_connection(mut stream: TcpStream, shared: Arc<Shared>) {
                     write_json(
                         &mut stream,
                         "401 Unauthorized",
-                        &ErrorReply { error: "unauthorized" },
+                        &ErrorReply {
+                            error: "unauthorized",
+                        },
                     );
                 }
                 PressCheck::Forbidden(code) => {
@@ -554,7 +597,9 @@ fn handle_connection(mut stream: TcpStream, shared: Arc<Shared>) {
                 write_json(
                     &mut stream,
                     "401 Unauthorized",
-                    &ErrorReply { error: "unauthorized" },
+                    &ErrorReply {
+                        error: "unauthorized",
+                    },
                 );
                 return;
             };
@@ -563,7 +608,9 @@ fn handle_connection(mut stream: TcpStream, shared: Arc<Shared>) {
                 write_json(
                     &mut stream,
                     "401 Unauthorized",
-                    &ErrorReply { error: "unauthorized" },
+                    &ErrorReply {
+                        error: "unauthorized",
+                    },
                 );
                 return;
             };
@@ -580,7 +627,9 @@ fn handle_connection(mut stream: TcpStream, shared: Arc<Shared>) {
                 write_json(
                     &mut stream,
                     "401 Unauthorized",
-                    &ErrorReply { error: "unauthorized" },
+                    &ErrorReply {
+                        error: "unauthorized",
+                    },
                 );
                 return;
             };
@@ -663,11 +712,7 @@ fn serve_asset(stream: &mut TcpStream, assets: &AssetLoader, raw_path: &str) {
         other => other.trim_start_matches('/'),
     };
     if normalized.contains("..") || normalized.contains('\\') {
-        write_json(
-            stream,
-            "400 Bad Request",
-            &ErrorReply { error: "bad_path" },
-        );
+        write_json(stream, "400 Bad Request", &ErrorReply { error: "bad_path" });
         return;
     }
     if let Some((bytes, mime)) = assets(normalized) {

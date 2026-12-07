@@ -39,7 +39,12 @@ fn test_server() -> (PhoneServer, Arc<Mutex<Vec<MatCommand>>>) {
     let sent = Arc::new(Mutex::new(Vec::new()));
     let sink_sent = sent.clone();
     let assets = Arc::new(|path: &str| {
-        (path == "judge.html").then(|| (b"<html>ChampTKD Judge</html>".to_vec(), "text/html; charset=utf-8"))
+        (path == "judge.html").then(|| {
+            (
+                b"<html>ChampTKD Judge</html>".to_vec(),
+                "text/html; charset=utf-8",
+            )
+        })
     });
     let commands = Arc::new(move |cmd: MatCommand| {
         sink_sent.lock().unwrap().push(cmd);
@@ -92,7 +97,8 @@ fn join_idempotent_press_seat_isolation_and_hybrid_auto_override() {
     }
 
     // Valid join for Judge 3 in Hardware mode auto-enables Hybrid override for Judge 3!
-    let join_body = format!(r#"{{"pin":"{pin}","role":{{"kind":"judge","judge":3}},"label":"iPhone"}}"#);
+    let join_body =
+        format!(r#"{{"pin":"{pin}","role":{{"kind":"judge","judge":3}},"label":"iPhone"}}"#);
     let (code, reply) = http_call(server.port(), "POST", "/api/join", Some(&join_body));
     assert_eq!(code, 200);
     let parsed: serde_json::Value = serde_json::from_str(&reply).unwrap();
@@ -123,7 +129,12 @@ fn join_idempotent_press_seat_isolation_and_hybrid_auto_override() {
             button: JudgeButton::Point { side: Side::Red, value: 2 },
         }
     });
-    let (code, _) = http_call(server.port(), "POST", "/api/press", Some(&spoof.to_string()));
+    let (code, _) = http_call(
+        server.port(),
+        "POST",
+        "/api/press",
+        Some(&spoof.to_string()),
+    );
     assert_eq!(code, 403);
 
     // Judge 3 sends seq=1 -> accepted once; sending seq=1 again is idempotent duplicate!
@@ -135,13 +146,29 @@ fn join_idempotent_press_seat_isolation_and_hybrid_auto_override() {
             button: JudgeButton::Point { side: Side::Blue, value: 3 },
         }
     });
-    let (code, body1) = http_call(server.port(), "POST", "/api/press", Some(&valid.to_string()));
+    let (code, body1) = http_call(
+        server.port(),
+        "POST",
+        "/api/press",
+        Some(&valid.to_string()),
+    );
     assert_eq!(code, 200);
-    assert_eq!(serde_json::from_str::<serde_json::Value>(&body1).unwrap()["duplicate"], false);
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&body1).unwrap()["duplicate"],
+        false
+    );
 
-    let (code, body2) = http_call(server.port(), "POST", "/api/press", Some(&valid.to_string()));
+    let (code, body2) = http_call(
+        server.port(),
+        "POST",
+        "/api/press",
+        Some(&valid.to_string()),
+    );
     assert_eq!(code, 200);
-    assert_eq!(serde_json::from_str::<serde_json::Value>(&body2).unwrap()["duplicate"], true);
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&body2).unwrap()["duplicate"],
+        true
+    );
 
     // Only ONE Press command reached the mat!
     let press_count = sent
@@ -168,7 +195,9 @@ fn timekeeper_works_without_rachok_and_call_sheet_is_read_only() {
         server.port(),
         "POST",
         "/api/join",
-        Some(&format!(r#"{{"pin":"{pin}","role":{{"kind":"timekeeper"}}}}"#)),
+        Some(&format!(
+            r#"{{"pin":"{pin}","role":{{"kind":"timekeeper"}}}}"#
+        )),
     );
     assert_eq!(code, 200);
     let tk_token = serde_json::from_str::<serde_json::Value>(&tk_reply).unwrap()["token"]
@@ -181,7 +210,12 @@ fn timekeeper_works_without_rachok_and_call_sheet_is_read_only() {
         "seq": 1,
         "input": Input::Timekeeper(TkButton::Start),
     });
-    let (code, _) = http_call(server.port(), "POST", "/api/press", Some(&start_cmd.to_string()));
+    let (code, _) = http_call(
+        server.port(),
+        "POST",
+        "/api/press",
+        Some(&start_cmd.to_string()),
+    );
     assert_eq!(code, 200);
     assert!(matches!(
         sent.lock().unwrap().last(),
@@ -193,20 +227,32 @@ fn timekeeper_works_without_rachok_and_call_sheet_is_read_only() {
         server.port(),
         "POST",
         "/api/join",
-        Some(&format!(r#"{{"pin":"{pin}","role":{{"kind":"callSheet"}}}}"#)),
+        Some(&format!(
+            r#"{{"pin":"{pin}","role":{{"kind":"callSheet"}}}}"#
+        )),
     );
     assert_eq!(code, 200);
     let cs_token = serde_json::from_str::<serde_json::Value>(&cs_reply).unwrap()["token"]
         .as_str()
         .unwrap()
         .to_string();
-    let (code, _) = http_call(server.port(), "GET", &format!("/api/state?token={cs_token}"), None);
+    let (code, _) = http_call(
+        server.port(),
+        "GET",
+        &format!("/api/state?token={cs_token}"),
+        None,
+    );
     assert_eq!(code, 200);
     let bad_press = serde_json::json!({
         "token": cs_token,
         "seq": 1,
         "input": Input::Timekeeper(TkButton::Stop),
     });
-    let (code, _) = http_call(server.port(), "POST", "/api/press", Some(&bad_press.to_string()));
+    let (code, _) = http_call(
+        server.port(),
+        "POST",
+        "/api/press",
+        Some(&bad_press.to_string()),
+    );
     assert_eq!(code, 401); // CallSheet viewers are not in active control seats
 }

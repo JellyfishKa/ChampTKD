@@ -14,6 +14,7 @@ pub use store::{
     ResultsSnapshot, SecretaryProtestImpact, SecretaryProtestRecord, Store, StoreError,
 };
 
+pub mod backup;
 pub mod bout_journal;
 
 pub const CRATE_NAME: &str = env!("CARGO_PKG_NAME");
