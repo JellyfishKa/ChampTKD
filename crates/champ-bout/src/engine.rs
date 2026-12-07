@@ -294,11 +294,21 @@ impl Engine {
     }
 
     /// Processes ticks `now + 1..=until` one by one; `until <= now` does nothing.
+    /// Fast-forwards in O(1) when the engine is quiescent, and bounds active stepping to prevent
+    /// CPU freezes if the host wall clock jumps forward by hours or years.
     pub fn advance(&mut self, until: Ticks) -> Vec<Output> {
+        /// 10 minutes of ticks (at 100 Hz) — longer than any bout, break, or extra timer.
+        const MAX_STEP_TICKS: u64 = 60_000;
         let mut out = Vec::new();
+        let mut stepped = 0u64;
         while self.now < until {
+            if timer::is_quiescent(self) || stepped >= MAX_STEP_TICKS {
+                self.now = until;
+                break;
+            }
             let before = self.state.clone();
             timer::tick(self, &mut out);
+            stepped += 1;
             if self.state != before {
                 out.push(Output::StateChanged(self.state.clone()));
             }

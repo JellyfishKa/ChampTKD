@@ -8,6 +8,19 @@ use crate::team;
 use crate::traditional;
 use crate::types::{ClockTime, Mode, RoundKind, SoundCue, TICKS_PER_SECOND};
 
+/// True when `tick()` would only increment `e.now` without mutating any timer, state, or output.
+pub(crate) fn is_quiescent(e: &Engine) -> bool {
+    if e.phase == Phase::Break || is_counting(e) {
+        return false;
+    }
+    match e.phase {
+        Phase::Awaiting(Awaiting::ExtraRound) => e.extra_round_zero_ticks.is_none(),
+        Phase::Awaiting(Awaiting::FirstTechnical) if e.state.mode == Mode::Sparring => false,
+        Phase::Running | Phase::Ready if e.state.round_kind == RoundKind::FirstTechnical => false,
+        _ => true,
+    }
+}
+
 /// One firmware tick. Does nothing but move `now` unless a timer is running (ruling T3a).
 pub(crate) fn tick(e: &mut Engine, out: &mut Vec<Output>) {
     e.now.0 += 1;

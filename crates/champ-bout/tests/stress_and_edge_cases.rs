@@ -291,3 +291,27 @@ fn large_journal_replay_performance_and_corruption_rejection() {
         Err(ReplayError::DiffMismatch { seq: 3 })
     ));
 }
+
+/// 4. Huge forward wall-clock jump (+10 years!) must finish in milliseconds instead of hanging
+///    the mat worker thread in an unbounded tick loop.
+#[test]
+fn huge_wall_clock_jump_does_not_hang_engine_advance() {
+    let setup = BoutSetup::sparring(ROUND_PRESETS[0]);
+    let mut emu = Emulator::new(setup).unwrap();
+    emu.power_on(Ticks(0));
+
+    let started = Instant::now();
+    // 10 years in 100 Hz ticks = ~31.5 billion ticks!
+    let ten_years_ticks = Ticks(10 * 365 * 24 * 3600 * 100);
+    // Quiescent jump (Ready state)
+    emu.advance(ten_years_ticks);
+    // Active jump (Running round)
+    emu.press(Input::Timekeeper(TkButton::Start), ten_years_ticks);
+    emu.advance(Ticks(ten_years_ticks.0 + 10 * 365 * 24 * 3600 * 100));
+
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
+        "Engine::advance hung on huge wall-clock jump: {:?}",
+        started.elapsed()
+    );
+}
