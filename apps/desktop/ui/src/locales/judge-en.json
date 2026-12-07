@@ -32,6 +32,14 @@
   "deduct05": "−0.5",
   "gross": "Gross (0)",
   "undo": "Undo",
+  "tulStage": {
+    "ready": "Ready",
+    "firstTul": "1st Tul",
+    "secondTul": "2nd Tul",
+    "result": "Result",
+    "running": "In progress",
+    "ended": "Ended"
+  },
   "start": "START",
   "pause": "PAUSE",
   "stop": "STOP",
