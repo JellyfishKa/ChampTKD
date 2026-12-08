@@ -3,7 +3,7 @@ resolver = "2"
 members = ["crates/champ-core", "crates/champ-bout", "crates/champ-store", "crates/champ-rachok", "crates/champ-mat", "crates/champ-phone", "apps/desktop/src-tauri"]
 
 [workspace.package]
-version = "1.1.0"
+version = "1.1.1"
 edition = "2021"
 license = "Apache-2.0"
 authors = ["Sergej \"JellyfishKa\" Maklakov <segatkd@bk.ru>"]
