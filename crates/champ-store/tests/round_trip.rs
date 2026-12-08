@@ -605,9 +605,7 @@ fn settings_round_trip_with_every_rule_setting() {
 fn report_officials_survive_reopening_without_a_schema_upgrade() {
     let (_dir, path) = temp_db();
     let mut store = Store::open(&path).unwrap();
-    store
-        .save_settings(&TournamentSettings::default())
-        .unwrap();
+    store.save_settings(&TournamentSettings::default()).unwrap();
     let old = Store::open_read_only(&path).unwrap();
     assert_eq!(
         old.load_report_officials().unwrap(),
@@ -637,7 +635,10 @@ fn report_officials_survive_reopening_without_a_schema_upgrade() {
     };
     assert!(expected.is_complete());
     assert_eq!(reopened.load_report_officials().unwrap(), expected);
-    assert_eq!(reopened.load_results_snapshot().unwrap().officials, expected);
+    assert_eq!(
+        reopened.load_results_snapshot().unwrap().officials,
+        expected
+    );
 }
 
 #[test]

@@ -11,7 +11,7 @@ use champ_phone::{
     default_bind_addr, mime_for_path, AssetLoader, CommandSink, PhoneCallEntry, PhoneRole,
     PhoneServer, PhoneServerStatus, PhoneSnapshot,
 };
-use tauri::{AppHandle, Manager};
+use tauri::AppHandle;
 
 /// Shared handle held by `AppState` and `ShellSink`.
 #[derive(Default)]

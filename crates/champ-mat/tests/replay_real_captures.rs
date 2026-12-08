@@ -245,11 +245,17 @@ fn replay_all_real_sparring_captures_end_to_end() {
         let base = 1_762_300_000_000i64;
         let (div_id, key) = select_division_and_show_first_bout(
             &mut session,
-            |d| matches!(d.discipline, Discipline::Sparring(_)) && d.mode == champ_core::Mode::Individual,
+            |d| {
+                matches!(d.discipline, Discipline::Sparring(_))
+                    && d.mode == champ_core::Mode::Individual
+            },
             UnixMillis(base),
         );
         let events = decode_capture(name);
-        assert!(!events.is_empty(), "{name}: decoded events must not be empty");
+        assert!(
+            !events.is_empty(),
+            "{name}: decoded events must not be empty"
+        );
         let (states, _sounds) = replay_into_session(&mut session, &hw, &events, base, 25);
         assert!(states > 20, "{name}: expected >20 BoutStates, got {states}");
 
@@ -297,7 +303,8 @@ fn replay_real_tul_traditional_and_team_captures_end_to_end() {
     for (name, pred) in cases {
         let (_dir, mut session, hw) = open_hardware_session();
         let base = 1_762_310_000_000i64;
-        let (div_id, key) = select_division_and_show_first_bout(&mut session, pred, UnixMillis(base));
+        let (div_id, key) =
+            select_division_and_show_first_bout(&mut session, pred, UnixMillis(base));
         let events = decode_capture(name);
         let (states, _sounds) = replay_into_session(&mut session, &hw, &events, base, 50);
         assert!(states > 20, "{name}: expected >20 states, got {states}");
@@ -344,7 +351,10 @@ fn replay_real_captures_in_hybrid_mode_with_mid_bout_takeover() {
         let base = 1_762_320_000_000i64;
         let _ = select_division_and_show_first_bout(
             &mut session,
-            |d| matches!(d.discipline, Discipline::Sparring(_)) && d.mode == champ_core::Mode::Individual,
+            |d| {
+                matches!(d.discipline, Discipline::Sparring(_))
+                    && d.mode == champ_core::Mode::Individual
+            },
             UnixMillis(base),
         );
         session
@@ -395,12 +405,24 @@ fn replay_real_captures_in_hybrid_mode_with_mid_bout_takeover() {
         assert_eq!(session.operator_view().device.kind, DeviceKind::Manual);
         let after = session.board_view();
         if let (
-            BoardView::Sparring { red: r1, blue: b1, .. },
-            BoardView::Sparring { red: r2, blue: b2, .. },
+            BoardView::Sparring {
+                red: r1, blue: b1, ..
+            },
+            BoardView::Sparring {
+                red: r2, blue: b2, ..
+            },
         ) = (&before, &after)
         {
-            assert_eq!(r1.cells[..4], r2.cells[..4], "Red cells lost on TakeOverManually");
-            assert_eq!(b1.cells[..4], b2.cells[..4], "Blue cells lost on TakeOverManually");
+            assert_eq!(
+                r1.cells[..4],
+                r2.cells[..4],
+                "Red cells lost on TakeOverManually"
+            );
+            assert_eq!(
+                b1.cells[..4],
+                b2.cells[..4],
+                "Blue cells lost on TakeOverManually"
+            );
         }
     }
 
@@ -442,7 +464,10 @@ fn replay_real_captures_in_hybrid_mode_with_mid_bout_takeover() {
             .unwrap();
         // Switch back to Hardware after replay check; verify no panic on full remainder.
         replay_into_session(&mut session, &hw, &events[mid..], base, 100);
-        let _ = session.handle(MatCommand::SwitchDevice(DeviceChoice::Manual), UnixMillis(base + 999_999));
+        let _ = session.handle(
+            MatCommand::SwitchDevice(DeviceChoice::Manual),
+            UnixMillis(base + 999_999),
+        );
     }
 }
 
@@ -491,7 +516,17 @@ fn replay_bringup_field_captures_if_present() {
                     let mut evs = Vec::new();
                     tracker.on_frame(&f, u64::from(at_ms), &mut evs);
                     for ev in evs {
-                        if matches!(ev, DeviceEvent::State(BoutState { mode: Mode::Tul | Mode::Sparring | Mode::TeamSparring | Mode::TeamTul | Mode::TraditionalSparring, .. })) {
+                        if matches!(
+                            ev,
+                            DeviceEvent::State(BoutState {
+                                mode: Mode::Tul
+                                    | Mode::Sparring
+                                    | Mode::TeamSparring
+                                    | Mode::TeamTul
+                                    | Mode::TraditionalSparring,
+                                ..
+                            })
+                        ) {
                             states += 1;
                         }
                     }
@@ -506,5 +541,8 @@ fn replay_bringup_field_captures_if_present() {
         );
         files_checked += 1;
     }
-    assert!(files_checked > 0, "expected bringup .bin files to be checked");
+    assert!(
+        files_checked > 0,
+        "expected bringup .bin files to be checked"
+    );
 }

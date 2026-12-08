@@ -986,7 +986,8 @@ fn handle(
             history_proofs,
         } => {
             check_mat_token(pairing, mat, &token)?;
-            let _actions = acquire_actions(actions, stopping, "Secretary is busy; retry assignments")?;
+            let _actions =
+                acquire_actions(actions, stopping, "Secretary is busy; retry assignments")?;
             let c = assignment_connection(path)?;
             let release = c
                 .prepare(

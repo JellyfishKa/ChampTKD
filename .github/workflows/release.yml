@@ -83,7 +83,15 @@ jobs:
           New-Item -ItemType Directory -Force release-assets | Out-Null
           $root = (Get-Location).Path
           $makensis = (Get-Command makensis.exe -ErrorAction SilentlyContinue).Source
-          if (-not $makensis) { $makensis = "C:\Program Files (x86)\NSIS\makensis.exe" }
+          if (-not $makensis -and (Test-Path "C:\Program Files (x86)\NSIS\makensis.exe")) {
+            $makensis = "C:\Program Files (x86)\NSIS\makensis.exe"
+          }
+          if (-not $makensis) {
+            choco install nsis -y --no-progress
+            if ($LASTEXITCODE -ne 0) { throw "choco install nsis failed ($LASTEXITCODE)" }
+            $makensis = (Get-Command makensis.exe -ErrorAction SilentlyContinue).Source
+            if (-not $makensis) { $makensis = "C:\Program Files (x86)\NSIS\makensis.exe" }
+          }
 
           & $makensis `
             "/DAPP_VERSION=$ver" `
@@ -91,6 +99,7 @@ jobs:
             "/DAPP_EXE=$root\target\x86_64-pc-windows-msvc\release\champtkd.exe" `
             "/DOUTPUT=$root\release-assets\ChampTKD-$ver-setup-x64.exe" `
             apps\desktop\installer\windows.nsi
+          if ($LASTEXITCODE -ne 0) { throw "makensis x64 failed ($LASTEXITCODE)" }
 
           & $makensis `
             "/DAPP_VERSION=$ver" `
@@ -98,6 +107,7 @@ jobs:
             "/DAPP_EXE=$root\target\i686-pc-windows-msvc\release\champtkd.exe" `
             "/DOUTPUT=$root\release-assets\ChampTKD-$ver-setup-x86.exe" `
             apps\desktop\installer\windows.nsi
+          if ($LASTEXITCODE -ne 0) { throw "makensis x86 failed ($LASTEXITCODE)" }
 
           foreach ($arch in @(
             @{ name = "x64"; target = "x86_64-pc-windows-msvc" },

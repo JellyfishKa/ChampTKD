@@ -3062,7 +3062,9 @@ fn hybrid_rachok_and_phone_judge_merges_scores_and_survives_hot_takeover() {
         .unwrap();
 
     match session.board_view() {
-        BoardView::Sparring { red, blue, votes, .. } => {
+        BoardView::Sparring {
+            red, blue, votes, ..
+        } => {
             assert_eq!(red.cells[0], Some(4)); // from Rachok
             assert_eq!(red.cells[2], Some(3)); // from Phone Judge 3!
             assert_eq!(blue.cells[1], Some(3)); // from Rachok
@@ -3073,9 +3075,13 @@ fn hybrid_rachok_and_phone_judge_merges_scores_and_survives_hot_takeover() {
     }
 
     // Rachok loses power mid-bout -> operator performs hot takeover to Manual.
-    crash.fake.push_event(DeviceEvent::Link(LinkEvent::Restarted));
+    crash
+        .fake
+        .push_event(DeviceEvent::Link(LinkEvent::Restarted));
     session.pump(at(50));
-    session.handle(MatCommand::TakeOverManually, at(60)).unwrap();
+    session
+        .handle(MatCommand::TakeOverManually, at(60))
+        .unwrap();
 
     // Combined scores from BOTH Rachok and Phone survived hot takeover!
     match session.board_view() {

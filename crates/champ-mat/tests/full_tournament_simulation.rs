@@ -155,7 +155,10 @@ fn simulate_full_realistic_tournament_from_draw_to_podium_and_zip_backup() {
         .unwrap();
     session.handle(MatCommand::ShowOnBoard, tick(100)).unwrap();
     session
-        .handle(MatCommand::Press(Input::Timekeeper(TkButton::Start)), tick(100))
+        .handle(
+            MatCommand::Press(Input::Timekeeper(TkButton::Start)),
+            tick(100),
+        )
         .unwrap();
     for j in 0..4 {
         session
@@ -200,7 +203,10 @@ fn simulate_full_realistic_tournament_from_draw_to_podium_and_zip_backup() {
         .unwrap();
     session.handle(MatCommand::ShowOnBoard, tick(100)).unwrap();
     session
-        .handle(MatCommand::Press(Input::Timekeeper(TkButton::Start)), tick(100))
+        .handle(
+            MatCommand::Press(Input::Timekeeper(TkButton::Start)),
+            tick(100),
+        )
         .unwrap();
     for _ in 0..3 {
         session
@@ -249,7 +255,9 @@ fn simulate_full_realistic_tournament_from_draw_to_podium_and_zip_backup() {
         .unwrap();
     session.pump(tick(2_000));
     assert!(session.operator_view().rule_timers.active.is_some());
-    session.handle(MatCommand::StopRuleTimer, tick(100)).unwrap();
+    session
+        .handle(MatCommand::StopRuleTimer, tick(100))
+        .unwrap();
     // Accidentally award Red, then UndoResult, then award Blue!
     session
         .handle(
@@ -347,7 +355,9 @@ fn simulate_full_realistic_tournament_from_draw_to_podium_and_zip_backup() {
         session.operator_view().device
     );
     // Rachok cable fails mid-bout -> Hot TakeOverManually preserves scores!
-    session.handle(MatCommand::TakeOverManually, tick(100)).unwrap();
+    session
+        .handle(MatCommand::TakeOverManually, tick(100))
+        .unwrap();
     assert_eq!(session.operator_view().device.kind, DeviceKind::Manual);
     let after_takeover = session.board_view();
     assert!(
@@ -623,7 +633,12 @@ fn simulate_full_realistic_tournament_from_draw_to_podium_and_zip_backup() {
         )
         .unwrap();
     session
-        .handle(MatCommand::ShowLeaders { division: scored_div }, tick(100))
+        .handle(
+            MatCommand::ShowLeaders {
+                division: scored_div,
+            },
+            tick(100),
+        )
         .unwrap();
     assert!(matches!(session.board_view(), BoardView::Leaders { rows, .. } if !rows.is_empty()));
     session
@@ -648,7 +663,10 @@ fn simulate_full_realistic_tournament_from_draw_to_podium_and_zip_backup() {
 
     let zip_path = dir.path().join("cup2026-final-backup.zip");
     let manifest = pack_archive(&db, Some(&journals), &zip_path).unwrap();
-    assert!(manifest.journal_files >= 10, "expected >= 10 bout journals packed");
+    assert!(
+        manifest.journal_files >= 10,
+        "expected >= 10 bout journals packed"
+    );
     assert!(manifest.db_bytes > 0);
 
     let restored_db = dir.path().join("restored").join("cup2026.champ");

@@ -2537,7 +2537,10 @@ fn protocol_keeps_the_original_journal_in_the_archive_after_a_protest_ruling() {
     use champ_bout::UnixMillis;
     use champ_core::{Date, Protest, ProtestDecision, ProtestId, TimeOfDay, Timestamp};
 
-    for decision in [ProtestDecision::RepeatBout, ProtestDecision::AwardWinToLoser] {
+    for decision in [
+        ProtestDecision::RepeatBout,
+        ProtestDecision::AwardWinToLoser,
+    ] {
         let database = tempfile::tempdir().unwrap();
         let path = database.path().join("protest.champ");
         let store = two_divisions_in(Store::open(&path).unwrap());

@@ -615,7 +615,9 @@ fn emulate_four_laptops_concurrent_tournament_with_offline_recovery_and_isolatio
                         UnixMillis(t),
                     )
                     .unwrap();
-                session.handle(MatCommand::ShowOnBoard, UnixMillis(t + 10)).unwrap();
+                session
+                    .handle(MatCommand::ShowOnBoard, UnixMillis(t + 10))
+                    .unwrap();
                 session
                     .handle(
                         MatCommand::AwardVictory {
@@ -690,7 +692,9 @@ fn emulate_four_laptops_concurrent_tournament_with_offline_recovery_and_isolatio
                         UnixMillis(t),
                     )
                     .unwrap();
-                session.handle(MatCommand::ShowOnBoard, UnixMillis(t + 10)).unwrap();
+                session
+                    .handle(MatCommand::ShowOnBoard, UnixMillis(t + 10))
+                    .unwrap();
                 session
                     .handle(
                         MatCommand::AwardVictory {
@@ -720,7 +724,10 @@ fn emulate_four_laptops_concurrent_tournament_with_offline_recovery_and_isolatio
                         },
                     )
                     .unwrap();
-                    assert_eq!(u32::from_be_bytes(cnt_bytes.try_into().unwrap()) as usize, unsent.len());
+                    assert_eq!(
+                        u32::from_be_bytes(cnt_bytes.try_into().unwrap()) as usize,
+                        unsent.len()
+                    );
                     for r in unsent {
                         sent_ids.insert(r.id);
                     }
@@ -885,7 +892,9 @@ fn emulate_four_laptops_concurrent_tournament_with_offline_recovery_and_isolatio
                         UnixMillis(t),
                     )
                     .unwrap();
-                session.handle(MatCommand::ShowOnBoard, UnixMillis(t + 10)).unwrap();
+                session
+                    .handle(MatCommand::ShowOnBoard, UnixMillis(t + 10))
+                    .unwrap();
                 session
                     .handle(
                         MatCommand::AwardVictory {
@@ -957,8 +966,7 @@ fn emulate_four_laptops_concurrent_tournament_with_offline_recovery_and_isolatio
             assert!(
                 s.closed,
                 "scored division {:?} ({:?}) must be closed on Secretary Laptop 0",
-                div_id,
-                d.discipline
+                div_id, d.discipline
             );
         } else {
             panic!("division {div_id:?} has neither bracket nor scored list");
@@ -996,7 +1004,11 @@ fn parse_real_legacy_competition_csv_roster_without_loss() {
             cols.len(),
             line
         );
-        assert!(!cols[0].trim().is_empty(), "row {} missing athlete name", idx + 1);
+        assert!(
+            !cols[0].trim().is_empty(),
+            "row {} missing athlete name",
+            idx + 1
+        );
         assert!(
             matches!(cols[1].trim(), "м" | "ж"),
             "row {} unexpected sex '{}'",

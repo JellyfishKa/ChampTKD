@@ -322,7 +322,12 @@ fn append_details<'a>(
     Ok(extended)
 }
 
-fn draw_roster(canvas: &mut Canvas<'_>, snapshot: &ResultsSnapshot, data: &ResultsDivision, base: usize) {
+fn draw_roster(
+    canvas: &mut Canvas<'_>,
+    snapshot: &ResultsSnapshot,
+    data: &ResultsDivision,
+    base: usize,
+) {
     let width = canvas.width - PAD * 2;
     for (index, entrant) in data.division.entrants.iter().enumerate() {
         let (name, _) = person(snapshot, entrant.participant);

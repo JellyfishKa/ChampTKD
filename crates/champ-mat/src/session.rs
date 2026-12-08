@@ -517,7 +517,11 @@ impl MatSession {
         key: BoutKey,
         number: u32,
     ) -> Result<Option<FoundJournal<'_>>, MatError> {
-        if let Some(board) = self.board.as_ref().filter(|b| b.division == division && b.key == key) {
+        if let Some(board) = self
+            .board
+            .as_ref()
+            .filter(|b| b.division == division && b.key == key)
+        {
             return Ok(Some(FoundJournal::Held(&board.journal)));
         }
         let mut outbox = self.store.load_outbox()?;
@@ -525,11 +529,19 @@ impl MatSession {
         let standing = recovery::last_result(&outbox);
         // The former result remains in its archive, but a protest has no new device scorecard.
         if standing.is_some_and(|row| row.id.starts_with("protest-"))
-            || (standing.is_none() && outbox.last().is_some_and(|row| row.id.starts_with("protest-")))
+            || (standing.is_none()
+                && outbox
+                    .last()
+                    .is_some_and(|row| row.id.starts_with("protest-")))
         {
             return Ok(None);
         }
-        if let Some(held) = self.behind.iter().rev().find(|b| b.division == division && b.key == key) {
+        if let Some(held) = self
+            .behind
+            .iter()
+            .rev()
+            .find(|b| b.division == division && b.key == key)
+        {
             return Ok(Some(FoundJournal::Held(&held.journal)));
         }
         if let Some(row) = standing.filter(|row| !row.journal.is_empty()) {
@@ -800,7 +812,10 @@ impl MatSession {
                 self.slot.press(input.clone(), at)??;
                 if manual {
                     if let Some(board) = &mut self.board {
-                        board.record_operator(now, OperatorAction::Manual(ManualAction::Press(input)));
+                        board.record_operator(
+                            now,
+                            OperatorAction::Manual(ManualAction::Press(input)),
+                        );
                     }
                 }
                 Ok(())

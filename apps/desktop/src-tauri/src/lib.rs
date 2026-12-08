@@ -1,8 +1,8 @@
 #![forbid(unsafe_code)]
 
 pub mod board_window;
-pub mod commands;
 pub mod category_assignment;
+pub mod commands;
 pub mod equipment;
 mod lan;
 pub mod logging;
@@ -16,9 +16,9 @@ pub mod secretary_excel;
 pub mod secretary_groups;
 mod secretary_journals;
 mod secretary_protest_export;
+pub mod secretary_protests;
 pub mod secretary_protocol;
 pub mod secretary_reports;
-pub mod secretary_protests;
 pub mod secretary_statistics;
 pub mod settings;
 pub mod sound;

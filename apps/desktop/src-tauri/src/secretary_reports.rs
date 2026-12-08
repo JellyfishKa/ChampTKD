@@ -65,7 +65,10 @@ pub fn load(path: &Path, lang: Lang) -> Result<ResultsReport, String> {
 
 pub(crate) fn is_festival(data: &ResultsDivision) -> bool {
     (data.division.discipline == Discipline::Tul && data.division.tul_format == TulFormat::Festival)
-        || data.bracket.as_ref().is_some_and(|bracket| bracket.festival.is_some())
+        || data
+            .bracket
+            .as_ref()
+            .is_some_and(|bracket| bracket.festival.is_some())
 }
 
 pub(crate) fn division_state(data: &ResultsDivision) -> DivisionState {
@@ -88,7 +91,10 @@ pub(crate) fn division_state(data: &ResultsDivision) -> DivisionState {
             && list.required_rerounds().is_empty())
     {
         DivisionState::Finished
-    } else if board.iter().any(|row| row.strikes_done > 0 || row.withdrawn) {
+    } else if board
+        .iter()
+        .any(|row| row.strikes_done > 0 || row.withdrawn)
+    {
         DivisionState::Running
     } else {
         DivisionState::Drawn
@@ -363,7 +369,8 @@ mod tests {
     #[test]
     fn a_sparring_category_with_a_saved_festival_tul_format_is_not_festival() {
         let mut data = snapshot();
-        data.divisions[0].division.discipline = Discipline::Sparring(champ_core::SparringVariant::Standard);
+        data.divisions[0].division.discipline =
+            Discipline::Sparring(champ_core::SparringVariant::Standard);
         data.divisions[0].division.tul_format = TulFormat::Festival;
         assert!(!is_festival(&data.divisions[0]));
     }

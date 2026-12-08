@@ -1298,12 +1298,19 @@ impl<'a> Reading<'a> {
                 .filter(|result| {
                     result.verdict == Verdict::Undecided
                         && !flags.in_break
-                        && result.true_points.iter().flatten().any(|&points| points < 0)
+                        && result
+                            .true_points
+                            .iter()
+                            .flatten()
+                            .any(|&points| points < 0)
                 })
                 .map_or(state.votes, |result| result.votes);
             (winner, shown.then_some(live_votes))
         } else {
-            (visible_journal.and_then(|j| rules_winner(setup.mode, j)), None)
+            (
+                visible_journal.and_then(|j| rules_winner(setup.mode, j)),
+                None,
+            )
         };
         // A decided bout stands still for its result, not for a pause.
         let paused = countdown
@@ -2219,12 +2226,20 @@ impl MatSession {
         };
         let protocol = journal.as_ref().map(Journal::protocol);
         let protest_outcome = bracket.bout(key)?.attempts.last().and_then(|attempt| {
-            let champ_core::AttemptOutcome::Winner { side, method: champ_core::WinMethod::ProtestDecision } = attempt.outcome else {
+            let champ_core::AttemptOutcome::Winner {
+                side,
+                method: champ_core::WinMethod::ProtestDecision,
+            } = attempt.outcome
+            else {
                 return None;
             };
             let winner = bout_side(side);
             let who = side_line(winner, if winner == Side::Red { red } else { blue })?;
-            Some(ProtocolOutcome { winner, by: WinBy::ProtestDecision, name: who.name })
+            Some(ProtocolOutcome {
+                winner,
+                by: WinBy::ProtestDecision,
+                name: who.name,
+            })
         });
         Ok(ProtocolView {
             division,
@@ -2240,15 +2255,17 @@ impl MatSession {
                 .zip(protocol.as_ref())
                 .map(|(j, p)| protocol_lines(j, p))
                 .unwrap_or_default(),
-            outcome: protest_outcome.or_else(|| protocol
-                .as_ref()
-                .zip(setup)
-                .and_then(|(p, setup)| p.outcome.map(|o| (o, setup)))
-                .map(|((winner, by), setup)| ProtocolOutcome {
-                    winner,
-                    by,
-                    name: participant(setup, winner).name,
-                })),
+            outcome: protest_outcome.or_else(|| {
+                protocol
+                    .as_ref()
+                    .zip(setup)
+                    .and_then(|(p, setup)| p.outcome.map(|o| (o, setup)))
+                    .map(|((winner, by), setup)| ProtocolOutcome {
+                        winner,
+                        by,
+                        name: participant(setup, winner).name,
+                    })
+            }),
             rules_winner: journal
                 .as_ref()
                 .zip(setup)

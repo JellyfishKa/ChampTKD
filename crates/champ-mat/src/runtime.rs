@@ -952,11 +952,16 @@ mod tests {
         let mat = on_the_board();
         let mut state = idle();
         state.flags.main_timer_running = true;
-        state.votes = champ_bout::Votes { red: 0, draw: 4, blue: 0 };
+        state.votes = champ_bout::Votes {
+            red: 0,
+            draw: 4,
+            blue: 0,
+        };
         mat.fake.push(DeviceEvent::State(state.clone()));
-        wait_until("four neutral votes before a penalty", || {
-            matches!(mat.seen.last_board(), Some(BoardView::Sparring { votes: Some(v), paused: false, .. }) if v.draw == 4)
-        });
+        wait_until(
+            "four neutral votes before a penalty",
+            || matches!(mat.seen.last_board(), Some(BoardView::Sparring { votes: Some(v), paused: false, .. }) if v.draw == 4),
+        );
 
         for (remarks, warnings) in [(3, 0), (6, 0), (6, 1), (6, 2)] {
             state.red.remarks = remarks;
