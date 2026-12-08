@@ -1105,8 +1105,7 @@ mod tests {
         assert!(pixels[..image.buffer_size()]
             .as_chunks::<3>()
             .0
-            .iter()
-            .any(|p| *p == WHITE));
+            .contains(&WHITE));
         let width = image.width as usize;
         let font = system_font().unwrap();
         let mut expected = Canvas::new(&font, width, HEADER_HEIGHT).unwrap();

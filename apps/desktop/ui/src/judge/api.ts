@@ -105,8 +105,9 @@ export async function sendPressWithRetry(token: string, seq: number, input: Inpu
   throw lastErr ?? new Error("network");
 }
 
+let lastHeartbeatRttMs: number | undefined;
+
 export async function sendHeartbeat(token: string): Promise<boolean> {
-  const started = performance.now();
   let batteryPct: number | undefined;
   try {
     const nav = navigator as Navigator & { getBattery?: () => Promise<{ level: number }> };
@@ -117,15 +118,17 @@ export async function sendHeartbeat(token: string): Promise<boolean> {
   } catch {
     // Battery API is optional.
   }
+  const started = performance.now();
   const res = await fetch("/api/heartbeat", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
       token,
-      rttMs: Math.round(performance.now() - started),
+      rttMs: lastHeartbeatRttMs,
       batteryPct,
     }),
   });
+  lastHeartbeatRttMs = Math.max(1, Math.round(performance.now() - started));
   return res.ok;
 }
 

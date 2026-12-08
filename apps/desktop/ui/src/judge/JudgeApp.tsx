@@ -603,11 +603,13 @@ function JudgeScoringView({
 
   const sparringPaused =
     isSparring && "paused" in board && (board.paused || board.inBreak);
+  // In 717 Tul mode Rachok may stay on 0:00 ("ready") or 0:01 while live scoring happens,
+  // so only lock phone buttons once a winner is already decided on the result/ended screen.
   const tulWaiting =
     board.screen === "tul"
-      ? board.stage.stage === "ready" || board.stage.stage === "result"
+      ? board.stage.stage === "result" && board.winner !== null
       : board.screen === "traditional"
-        ? board.stage !== "running"
+        ? board.stage === "ended" && board.winner !== null
         : false;
   const blocked = !online || sparringPaused || tulWaiting;
 

@@ -843,6 +843,11 @@ impl MatSession {
                             r.tul_cells(meeting.as_ref()),
                         )
                     };
+                let live_votes = cells.map(|[red, blue]| tul_votes(&red, &blue)).or_else(|| {
+                    (s.red.points != [0; 5] || s.blue.points != [0; 5]).then(|| {
+                        tul_votes(&s.red.points.map(u16::from), &s.blue.points.map(u16::from))
+                    })
+                });
                 BoardView::Tul {
                     header,
                     team: setup.mode == Mode::TeamTul,
@@ -850,7 +855,7 @@ impl MatSession {
                     stage,
                     red: tul_side(setup, s, Side::Red, cells.map(|c| c[0])),
                     blue: tul_side(setup, s, Side::Blue, cells.map(|c| c[1])),
-                    votes: cells.map(|[red, blue]| tul_votes(&red, &blue)),
+                    votes: live_votes,
                     winner,
                 }
             }
@@ -1401,7 +1406,9 @@ impl<'a> Reading<'a> {
                 && (state.red.points != [0; 5] || state.blue.points != [0; 5])
                 && meeting.winner.is_none()
                 && (status.captured == 0
-                    || (state.timer == ClockTime::ZERO && self.zero_stage_tul_restarted()))
+                    || (state.timer.minutes == 0
+                        && matches!(state.timer.seconds, 0 | 1)
+                        && self.zero_stage_tul_restarted()))
         });
         let showing_next = status.can_capture || next_selected || live_uncaptured.is_some();
         let pass = if showing_next {

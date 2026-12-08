@@ -97,9 +97,7 @@ struct HostPairing {
     #[serde(default)]
     mats: BTreeMap<u16, String>,
     #[serde(skip)]
-    failed_code_attempts: u32,
-    #[serde(skip)]
-    code_locked_until: Option<std::time::Instant>,
+    failed_by_ip: BTreeMap<IpAddr, (u32, Option<std::time::Instant>)>,
 }
 
 fn mat_file(path: &Path) -> PathBuf {
@@ -562,25 +560,36 @@ fn check_mat_token(pairing: &Mutex<HostPairing>, mat: u16, token: &str) -> Resul
     Ok(())
 }
 
-fn verify_pairing_code(pairing: &Mutex<HostPairing>, submitted: &str) -> Result<(), String> {
+fn verify_pairing_code(
+    pairing: &Mutex<HostPairing>,
+    peer_ip: IpAddr,
+    submitted: &str,
+) -> Result<(), String> {
     let now = std::time::Instant::now();
     {
         let mut guard = pairing_lock(pairing);
-        if let Some(until) = guard.code_locked_until {
-            if now < until {
-                return Err("Too many invalid pairing attempts; wait 30 seconds".into());
+        if let Some((failures, until)) = guard.failed_by_ip.get_mut(&peer_ip) {
+            if let Some(lock_until) = *until {
+                if now < lock_until {
+                    return Err("Too many invalid pairing attempts; wait 30 seconds".into());
+                }
+                *until = None;
+                *failures = 0;
             }
-            guard.code_locked_until = None;
-            guard.failed_code_attempts = 0;
         }
         if ct_eq(submitted, &guard.code) {
-            guard.failed_code_attempts = 0;
-            guard.code_locked_until = None;
+            guard.failed_by_ip.remove(&peer_ip);
             return Ok(());
         }
-        guard.failed_code_attempts = guard.failed_code_attempts.saturating_add(1);
-        if guard.failed_code_attempts >= MAX_CODE_FAILURES {
-            guard.code_locked_until = Some(now + CODE_LOCKOUT);
+        if guard.failed_by_ip.len() >= 128 && !guard.failed_by_ip.contains_key(&peer_ip) {
+            guard
+                .failed_by_ip
+                .retain(|_, (_, until)| until.is_some_and(|t| now < t));
+        }
+        let entry = guard.failed_by_ip.entry(peer_ip).or_insert((0, None));
+        entry.0 = entry.0.saturating_add(1);
+        if entry.0 >= MAX_CODE_FAILURES {
+            entry.1 = Some(now + CODE_LOCKOUT);
         }
     }
     thread::sleep(Duration::from_secs(1));
@@ -703,12 +712,7 @@ impl Host {
                                 >= MAX_ACTIVE_CONNECTIONS
                             {
                                 active_connections.fetch_sub(1, Ordering::AcqRel);
-                                let _ = configure(&stream);
-                                let _ = write_response(
-                                    &mut stream,
-                                    false,
-                                    b"Secretary is busy; retry",
-                                );
+                                drop(stream);
                                 continue;
                             }
                             if !peer.ip().is_loopback() {
@@ -719,12 +723,7 @@ impl Host {
                                 if *count >= MAX_CONNS_PER_IP {
                                     drop(map);
                                     active_connections.fetch_sub(1, Ordering::AcqRel);
-                                    let _ = configure(&stream);
-                                    let _ = write_response(
-                                        &mut stream,
-                                        false,
-                                        b"Secretary is busy; retry",
-                                    );
+                                    drop(stream);
                                     continue;
                                 }
                                 *count += 1;
@@ -748,6 +747,7 @@ impl Host {
                                         .and_then(|()| {
                                             handle(
                                                 &mut stream,
+                                                peer.ip(),
                                                 &conn_path,
                                                 &conn_pairing,
                                                 &conn_actions,
@@ -964,6 +964,7 @@ fn acquire_actions<'a>(
 
 fn handle(
     stream: &mut TcpStream,
+    peer_ip: IpAddr,
     path: &Path,
     pairing: &Mutex<HostPairing>,
     actions: &Mutex<()>,
@@ -1175,7 +1176,7 @@ fn handle(
             canonical_history,
         } => {
             tracing::info!(peer = ?stream.peer_addr(), mat, "Secretary LAN received pairing request");
-            verify_pairing_code(pairing, &submitted)?;
+            verify_pairing_code(pairing, peer_ip, &submitted)?;
             let _actions = acquire_actions(actions, stopping, "Secretary is busy; retry pairing")?;
             let c = assignment_connection(path)?;
             if c.query_row(
@@ -1230,7 +1231,7 @@ fn handle(
             code: submitted,
             mat,
         } => {
-            verify_pairing_code(pairing, &submitted)?;
+            verify_pairing_code(pairing, peer_ip, &submitted)?;
             let session = token()?;
             {
                 let mut guard = pairing_lock(pairing);
