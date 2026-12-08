@@ -138,7 +138,7 @@ impl EventQueue {
             .capacity
             .saturating_mul(4)
             .clamp(256, HARD_OVERFLOW_CAP);
-        if inner.make_room(self.capacity) {
+        if inner.make_room(self.capacity, &event) {
             if makes_older_droppable(&event) {
                 inner.saturated = false;
             }
@@ -190,15 +190,15 @@ impl EventQueue {
 
 impl Inner {
     /// Whether there is a free place, after dropping what may be dropped.
-    fn make_room(&mut self, capacity: usize) -> bool {
+    fn make_room(&mut self, capacity: usize, incoming: &DeviceEvent) -> bool {
         if self.events.len() < capacity {
             return true;
         }
-        if self.saturated {
+        if self.saturated && !makes_older_droppable(incoming) {
             return false;
         }
         let oldest = self
-            .oldest_droppable_state()
+            .oldest_droppable_state(incoming)
             .or_else(|| self.events.iter().position(|(_, e)| is_droppable_raw(e)));
         let Some(at) = oldest else {
             self.saturated = true;
@@ -216,8 +216,9 @@ impl Inner {
     /// - the last board of a tul stage, whose cards `rules::staged_attempts` reads;
     /// - the traditional all-zero board at 0:00, through which `rules::ends_a_run` reads a stop
     ///   (05-trad 250.602).
-    fn oldest_droppable_state(&self) -> Option<usize> {
-        let mut next_sig: Option<&DeviceEvent> = None;
+    fn oldest_droppable_state(&self, incoming: &DeviceEvent) -> Option<usize> {
+        let mut next_sig: Option<&DeviceEvent> =
+            makes_older_droppable(incoming).then_some(incoming);
         let mut candidate: Option<usize> = None;
         for (at, (_, event)) in self.events.iter().enumerate().rev() {
             match event {
@@ -263,10 +264,13 @@ impl Inner {
         });
         if let Some(count) = waiting {
             *count = count.saturating_add(std::mem::take(&mut self.dropped));
-        } else if self.make_room(capacity) {
-            let count = std::mem::take(&mut self.dropped);
-            let notice = DeviceEvent::Raw(DeviceRaw::EventsDropped { count });
-            self.events.push_back((None, notice));
+        } else {
+            let dummy = DeviceEvent::Raw(DeviceRaw::EventsDropped { count: 0 });
+            if self.make_room(capacity, &dummy) {
+                let count = std::mem::take(&mut self.dropped);
+                let notice = DeviceEvent::Raw(DeviceRaw::EventsDropped { count });
+                self.events.push_back((None, notice));
+            }
         }
     }
 }
