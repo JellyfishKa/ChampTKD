@@ -1012,12 +1012,16 @@ mod tests {
                 let start = (y * width + PAD + column_start + 1) * 3;
                 start..(start + (column_width - 2) * 3)
             });
-            assert!(ranges
-                .clone()
-                .all(|span| before[span].chunks_exact(3).all(|p| p == WHITE)));
-            assert!(ranges
-                .into_iter()
-                .any(|span| after[span].chunks_exact(3).any(|p| p != WHITE)));
+            assert!(ranges.clone().all(|span| before[span]
+                .as_chunks::<3>()
+                .0
+                .iter()
+                .all(|p| *p == WHITE)));
+            assert!(ranges.into_iter().any(|span| after[span]
+                .as_chunks::<3>()
+                .0
+                .iter()
+                .any(|p| *p != WHITE)));
         }
     }
 
@@ -1099,8 +1103,10 @@ mod tests {
         assert_eq!(image.color_type, png::ColorType::Rgb);
         assert!(image.width >= 850 && image.height >= 325);
         assert!(pixels[..image.buffer_size()]
-            .chunks_exact(3)
-            .any(|p| p == WHITE));
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .any(|p| *p == WHITE));
         let width = image.width as usize;
         let font = system_font().unwrap();
         let mut expected = Canvas::new(&font, width, HEADER_HEIGHT).unwrap();
@@ -1143,16 +1149,22 @@ mod tests {
         let line_start = ((image.height as usize - PAD - SIGNATURE_HEIGHT + 72) * width + PAD) * 3;
         let signature_line = &pixels[line_start..line_start + (signature_width * 2 + PAD) * 3];
         assert!(signature_line[..signature_width * 3]
-            .chunks_exact(3)
-            .all(|pixel| pixel == INK));
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .all(|pixel| *pixel == INK));
         assert!(
             signature_line[signature_width * 3..(signature_width + PAD) * 3]
-                .chunks_exact(3)
-                .all(|pixel| pixel == PAGE)
+                .as_chunks::<3>()
+                .0
+                .iter()
+                .all(|pixel| *pixel == PAGE)
         );
         assert!(signature_line[(signature_width + PAD) * 3..]
-            .chunks_exact(3)
-            .all(|pixel| pixel == INK));
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .all(|pixel| *pixel == INK));
         assert!(export(&source, &output).is_err());
         assert_eq!(fs::read(path).unwrap(), bytes);
 

@@ -279,7 +279,7 @@ impl OnBoard {
     fn retry_writer(&mut self, now: UnixMillis) -> bool {
         let due = self
             .failed_at
-            .is_some_and(|failed| now.0 - failed.0 >= JOURNAL_RETRY_MILLIS);
+            .is_some_and(|failed| now.0.saturating_sub(failed.0) >= JOURNAL_RETRY_MILLIS);
         if self.writer.is_some() || !due {
             return false;
         }
@@ -842,8 +842,11 @@ impl MatSession {
                     if let (Some(paused_at), Some(started)) =
                         (self.rule_paused_at.take(), self.rule_second_at)
                     {
-                        self.rule_second_at =
-                            Some(UnixMillis(started.0 + (now.0 - paused_at.0).max(0)));
+                        self.rule_second_at = Some(UnixMillis(
+                            started
+                                .0
+                                .saturating_add(now.0.saturating_sub(paused_at.0).max(0)),
+                        ));
                     }
                 }
                 self.rule_clock.set_paused(paused);
@@ -924,6 +927,9 @@ impl MatSession {
             }
             MatCommand::ExtraBoutFighters { red, blue } => {
                 let board = self.board.as_mut().ok_or(MatError::NotOnBoard)?;
+                if board.setup.mode != Mode::TeamSparring {
+                    return Err(MatError::TeamSetupUnavailable);
+                }
                 board.record_operator(
                     now,
                     OperatorAction::ExtraBoutFighters {
@@ -1075,6 +1081,7 @@ impl MatSession {
         pumped.changed |= self.behind.len() != waiting;
         let at = self.ticks(now);
         self.slot.advance(at);
+        let mut rule_steps = 0u32;
         while let Some(started) = self.rule_second_at {
             if self.rule_clock.paused() {
                 break;
@@ -1083,12 +1090,18 @@ impl MatSession {
                 self.rule_second_at = None;
                 break;
             }
-            if now.0 - started.0 < MILLIS_PER_SECOND {
+            if now.0.saturating_sub(started.0) < MILLIS_PER_SECOND {
                 break;
             }
             self.rule_clock.on_second();
-            self.rule_second_at = Some(UnixMillis(started.0 + MILLIS_PER_SECOND));
+            self.rule_second_at = Some(UnixMillis(started.0.saturating_add(MILLIS_PER_SECOND)));
             pumped.changed = true;
+            rule_steps += 1;
+            // Guard against wall-clock jumps forward spinning forever.
+            if rule_steps >= 600 {
+                self.rule_second_at = Some(now);
+                break;
+            }
         }
         while let Some(event) = self.slot.device().poll() {
             pumped.changed = true;
@@ -1137,7 +1150,7 @@ impl MatSession {
     // ---- selection ----
 
     fn ticks(&self, now: UnixMillis) -> Ticks {
-        Ticks(u64::try_from((now.0 - self.epoch.0) / MILLIS_PER_TICK).unwrap_or(0))
+        Ticks(u64::try_from(now.0.saturating_sub(self.epoch.0) / MILLIS_PER_TICK).unwrap_or(0))
     }
 
     fn load_bracket(&self, division: DivisionId) -> Result<(Division, Bracket), MatError> {

@@ -196,15 +196,27 @@ fn extract_call_sheet(view: &OperatorView) -> Vec<PhoneCallEntry> {
 }
 
 fn build_asset_loader(app: AppHandle) -> AssetLoader {
-    let dev_dist = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../ui/dist");
+    #[cfg(debug_assertions)]
+    let dev_dist = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../ui/dist")
+        .canonicalize()
+        .ok();
     Arc::new(move |rel_path: &str| {
         if let Some(asset) = app.asset_resolver().get(rel_path.to_string()) {
             return Some((asset.bytes, mime_for_path(rel_path)));
         }
-        // Fallback for `tauri dev` when assets are read from ui/dist on disk.
-        let disk = dev_dist.join(rel_path);
-        std::fs::read(&disk)
-            .ok()
-            .map(|bytes| (bytes, mime_for_path(rel_path)))
+        #[cfg(debug_assertions)]
+        if let Some(root) = dev_dist.as_ref() {
+            // Fallback for `tauri dev` only, strictly confined inside ui/dist.
+            let candidate = root.join(rel_path);
+            if let Ok(canon) = candidate.canonicalize() {
+                if canon.starts_with(root) {
+                    return std::fs::read(&canon)
+                        .ok()
+                        .map(|bytes| (bytes, mime_for_path(rel_path)));
+                }
+            }
+        }
+        None
     })
 }

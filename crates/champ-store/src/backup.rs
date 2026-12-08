@@ -22,7 +22,7 @@ const MAX_MANIFEST_BYTES: u64 = 64 * 1024;
 const MAX_DB_BYTES: u64 = 512 * 1024 * 1024;
 const MAX_JOURNAL_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_TOTAL_BYTES: u64 = 1024 * 1024 * 1024;
-const MAX_DIR_DEPTH: usize = 8;
+const MAX_DIR_DEPTH: usize = 4;
 
 static TEMP_SEQ: AtomicU64 = AtomicU64::new(1);
 
@@ -270,12 +270,35 @@ fn unpack_archive_with_limits(
         }
 
         // Integrity check BEFORE publishing to destination paths.
-        let verified = Store::open_read_only(&staged_db)?;
-        let schema_version = verified.schema_version()?;
-        drop(verified);
         let db_bytes = fs::metadata(&staged_db)
             .map_err(|e| StoreError::Corrupt(e.to_string()))?
             .len();
+        if db_bytes == 0 {
+            return Err(StoreError::Corrupt(
+                "backup archive contains an empty tournament.champ".into(),
+            ));
+        }
+        let verified = Store::open_read_only(&staged_db)?;
+        let schema_version = verified.schema_version()?;
+        drop(verified);
+        if schema_version == 0 {
+            return Err(StoreError::Corrupt(
+                "backup archive tournament.champ has uninitialized schema".into(),
+            ));
+        }
+        let check_conn = rusqlite::Connection::open_with_flags(
+            &staged_db,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )?;
+        let quick_check: String = check_conn
+            .query_row("PRAGMA quick_check(1)", [], |row| row.get(0))
+            .map_err(|e| StoreError::Corrupt(format!("SQLite integrity check failed: {e}")))?;
+        drop(check_conn);
+        if quick_check != "ok" {
+            return Err(StoreError::Corrupt(format!(
+                "corrupted SQLite database in backup archive: {quick_check}"
+            )));
+        }
 
         if journal_files > 0 {
             if let Some(jp) = dest_journals.parent().filter(|p| !p.as_os_str().is_empty()) {
@@ -422,7 +445,7 @@ fn safe_relative_path(rel: &str) -> Result<PathBuf, StoreError> {
                     )));
                 }
                 depth += 1;
-                if depth > 4 {
+                if depth > MAX_DIR_DEPTH {
                     return Err(StoreError::Corrupt(format!(
                         "path nested too deeply in backup archive: {rel}"
                     )));

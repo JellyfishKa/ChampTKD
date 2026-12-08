@@ -188,6 +188,11 @@ export default function JudgeApp() {
     };
   }, [sessionToken]);
 
+  const copyKickedRef = useRef(copy.kicked);
+  useEffect(() => {
+    copyKickedRef.current = copy.kicked;
+  }, [copy.kicked]);
+
   // SSE live updates + heartbeat while connected.
   useEffect(() => {
     if (!sessionToken) return;
@@ -223,7 +228,7 @@ export default function JudgeApp() {
         // ignore
       }
       setSession(null);
-      setError(copy.kicked);
+      setError(copyKickedRef.current);
     });
     es.onerror = () => {
       if (active) setOnline(false);
@@ -234,8 +239,13 @@ export default function JudgeApp() {
         .then((ok) => {
           if (!active) return;
           if (!ok) {
+            try {
+              sessionStorage.removeItem(STORAGE_TOKEN);
+            } catch {
+              // ignore
+            }
             setSession(null);
-            setError(copy.kicked);
+            setError(copyKickedRef.current);
           } else {
             setOnline(true);
           }
@@ -250,7 +260,7 @@ export default function JudgeApp() {
       es.close();
       clearInterval(hb);
     };
-  }, [sessionToken, copy.kicked]);
+  }, [sessionToken]);
 
   const handleJoin = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -319,15 +329,27 @@ export default function JudgeApp() {
         // ignore
       }
       void sendPressWithRetry(session.token, seq, input).catch((err) => {
-        if (err instanceof Error && err.message === "unauthorized") {
+        const code = err instanceof Error ? err.message : "network";
+        if (code === "unauthorized") {
+          try {
+            sessionStorage.removeItem(STORAGE_TOKEN);
+          } catch {
+            // ignore
+          }
           setSession(null);
-          setError(copy.kicked);
-        } else {
+          setError(copyKickedRef.current);
+        } else if (
+          code !== "timekeeper_disabled" &&
+          code !== "rachok_controls_timer" &&
+          code !== "judge_seat_mismatch" &&
+          code !== "read_only_role" &&
+          code !== "mat_refused"
+        ) {
           setOnline(false);
         }
       });
     },
-    [session, online, copy.kicked],
+    [session, online],
   );
 
   // ---- Join Screen ----

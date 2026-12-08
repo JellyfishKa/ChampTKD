@@ -228,14 +228,14 @@ impl Inner {
                         && state.blue.points == [0; 5];
                     if !is_trad_zero {
                         let droppable = match next_sig {
-                            Some(DeviceEvent::Link(LinkEvent::Restarted)) => false,
+                            None | Some(DeviceEvent::Link(LinkEvent::Restarted)) => false,
                             Some(DeviceEvent::State(next))
                                 if matches!(state.mode, Mode::Tul | Mode::TeamTul) =>
                             {
                                 let stage = |s: &BoutState| (s.mode, s.round, tul_stage(s.timer));
                                 stage(state) == stage(next)
                             }
-                            _ => true,
+                            Some(_) => true,
                         };
                         if droppable {
                             candidate = Some(at);

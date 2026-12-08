@@ -518,7 +518,7 @@ mod tests {
         assert_eq!(rows[2][0].to_string(), "Я клуб");
         assert_eq!(
             rows.iter()
-                .filter(|row| row[7].to_string() == "Место не определено")
+                .filter(|row| row[7] == "Место не определено")
                 .count(),
             2
         );

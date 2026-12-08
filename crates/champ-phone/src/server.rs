@@ -230,8 +230,20 @@ impl PhoneServer {
     }
 
     pub fn kick_role(&self, role: PhoneRole) -> bool {
-        let removed = self.shared.lock_registry().kick(role);
+        let (removed, auto_hybrid) = {
+            let mut reg = self.shared.lock_registry();
+            let removed = reg.kick(role);
+            (removed, reg.auto_hybrid)
+        };
         if removed {
+            if auto_hybrid {
+                if let PhoneRole::Judge { judge } = role {
+                    let _ = (self.shared.commands)(MatCommand::SetJudgeSource {
+                        judge,
+                        source: JudgeSource::Default,
+                    });
+                }
+            }
             self.shared.notify_all();
         }
         removed
@@ -656,9 +668,13 @@ fn handle_connection(mut stream: TcpStream, shared: Arc<Shared>, peer_ip: IpAddr
                 );
                 return;
             };
-            if let Some(role) = shared.lock_registry().leave(&body.token) {
+            let (left_role, auto_hybrid) = {
+                let mut reg = shared.lock_registry();
+                (reg.leave(&body.token), reg.auto_hybrid)
+            };
+            if let Some(role) = left_role {
                 if let PhoneRole::Judge { judge } = role {
-                    if shared.lock_registry().auto_hybrid {
+                    if auto_hybrid {
                         let _ = (shared.commands)(MatCommand::SetJudgeSource {
                             judge,
                             source: JudgeSource::Default,
@@ -718,6 +734,9 @@ fn handle_connection(mut stream: TcpStream, shared: Arc<Shared>, peer_ip: IpAddr
             match check {
                 PressCheck::Accepted { .. } => {
                     if let Err(err) = (shared.commands)(MatCommand::Press(body.input)) {
+                        shared
+                            .lock_registry()
+                            .rollback_press_seq(&body.token, body.seq);
                         tracing::warn!("phone press refused by mat: {err}");
                         write_json(
                             &mut stream,
@@ -776,6 +795,7 @@ fn handle_connection(mut stream: TcpStream, shared: Arc<Shared>, peer_ip: IpAddr
             };
             let reg = shared.lock_registry();
             let Some(role) = reg.role_of(token) else {
+                drop(reg);
                 write_json(
                     &mut stream,
                     "401 Unauthorized",
@@ -854,6 +874,7 @@ fn stream_sse(mut stream: TcpStream, shared: Arc<Shared>, token: String) {
                 return;
             }
             let Some(role) = reg.role_of(&token) else {
+                drop(reg);
                 let _ = stream.write_all(b"event: kicked\ndata: {}\n\n");
                 let _ = stream.flush();
                 return;
@@ -893,13 +914,20 @@ fn serve_asset(stream: &mut TcpStream, assets: &AssetLoader, raw_path: &str) {
         other => other.trim_start_matches('/'),
     };
     let lower = normalized.to_ascii_lowercase();
-    if normalized.len() > 256
+    let safe_components = !normalized.is_empty()
+        && std::path::Path::new(normalized)
+            .components()
+            .all(|c| matches!(c, std::path::Component::Normal(_)));
+    if !safe_components
+        || normalized.len() > 256
         || normalized.contains("..")
         || normalized.contains('\\')
+        || normalized.contains(':')
         || normalized.contains('\0')
         || lower.contains("%2e")
         || lower.contains("%2f")
         || lower.contains("%5c")
+        || lower.contains("%3a")
     {
         write_json(stream, "400 Bad Request", &ErrorReply { error: "bad_path" });
         return;

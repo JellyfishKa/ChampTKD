@@ -59,8 +59,11 @@ pub struct HybridOverlay {
     last_base: Option<BoutState>,
     /// Overridden sparring points `[Red, Blue][judge_idx]`.
     sparring_points: [[u8; JUDGE_COUNT]; 2],
-    /// Overridden tul cards `[Red, Blue][judge_idx]`.
+    /// Overridden tul cards `[Red, Blue][judge_idx]` for the current tul pass.
     tul_cards: [[JudgeTulScore; JUDGE_COUNT]; 2],
+    /// Saved first-tul scores `[Red, Blue][judge_idx]` when a 2-tul meeting advances `0:01 -> 0:02`,
+    /// summed with `tul_cards` on the `0:03` Result stage.
+    tul_first_pass: Option<[[u8; JUDGE_COUNT]; 2]>,
 }
 
 impl HybridOverlay {
@@ -98,15 +101,35 @@ impl HybridOverlay {
         self.last_base = None;
         self.sparring_points = [[0; JUDGE_COUNT]; 2];
         self.tul_cards = [[JudgeTulScore::default(); JUDGE_COUNT]; 2];
+        self.tul_first_pass = None;
     }
 
     /// Applies an incoming frame from the underlying device, resetting phone cards if the device
     /// started a new phase/round/tul, and returns the merged state.
     pub fn apply_base(&mut self, base: BoutState) -> BoutState {
         if let Some(prev) = self.last_base.as_ref() {
+            let tul_advance_to_second =
+                matches!(base.mode, champ_bout::Mode::Tul | champ_bout::Mode::TeamTul)
+                    && prev.mode == base.mode
+                    && prev.timer.minutes == 0
+                    && prev.timer.seconds == 1
+                    && base.timer.minutes == 0
+                    && base.timer.seconds == 2;
+            if tul_advance_to_second {
+                let mut first = [[0u8; JUDGE_COUNT]; 2];
+                for j in JudgeId::ALL {
+                    let i = j.index();
+                    first[0][i] = self.tul_cards[0][i].value(base.mode);
+                    first[1][i] = self.tul_cards[1][i].value(base.mode);
+                }
+                self.tul_first_pass = Some(first);
+            }
             if should_reset_cards(prev, &base, &self.config) {
                 self.sparring_points = [[0; JUDGE_COUNT]; 2];
                 self.tul_cards = [[JudgeTulScore::default(); JUDGE_COUNT]; 2];
+                if !tul_advance_to_second {
+                    self.tul_first_pass = None;
+                }
             }
         }
         self.last_base = Some(base);
@@ -182,12 +205,10 @@ impl HybridOverlay {
         };
         let idx = judge.index();
         if base.mode.is_tul_like() {
+            let absent_handset = base.red.points[idx] == 0 && base.blue.points[idx] == 0;
             for side in [Side::Red, Side::Blue] {
                 let current = base.side(side).points[idx];
-                let deduction = if current == 0
-                    && base.red.points == [0; JUDGE_COUNT]
-                    && base.blue.points == [0; JUDGE_COUNT]
-                {
+                let deduction = if absent_handset {
                     0
                 } else {
                     TUL_START_TENTHS.saturating_sub(current)
@@ -215,6 +236,12 @@ impl HybridOverlay {
             && merged.timer.minutes == 0
             && merged.timer.seconds == 0;
 
+        let is_tul_result_stage = matches!(
+            merged.mode,
+            champ_bout::Mode::Tul | champ_bout::Mode::TeamTul
+        ) && merged.timer.minutes == 0
+            && merged.timer.seconds == 3;
+
         for judge in JudgeId::ALL {
             if !self.config.is_overridden(judge) {
                 continue;
@@ -222,8 +249,20 @@ impl HybridOverlay {
             let idx = judge.index();
             if merged.mode.is_tul_like() {
                 if !blank_tul || self.has_tul_press(idx) {
-                    merged.red.points[idx] = self.tul_cards[0][idx].value(merged.mode);
-                    merged.blue.points[idx] = self.tul_cards[1][idx].value(merged.mode);
+                    let cur_red = self.tul_cards[0][idx].value(merged.mode);
+                    let cur_blue = self.tul_cards[1][idx].value(merged.mode);
+                    if is_tul_result_stage {
+                        if let Some(first) = self.tul_first_pass {
+                            merged.red.points[idx] = first[0][idx].saturating_add(cur_red);
+                            merged.blue.points[idx] = first[1][idx].saturating_add(cur_blue);
+                        } else {
+                            merged.red.points[idx] = cur_red;
+                            merged.blue.points[idx] = cur_blue;
+                        }
+                    } else {
+                        merged.red.points[idx] = cur_red;
+                        merged.blue.points[idx] = cur_blue;
+                    }
                 }
             } else {
                 merged.red.points[idx] = self.sparring_points[0][idx];
@@ -231,7 +270,7 @@ impl HybridOverlay {
             }
         }
 
-        merged.votes = recompute_votes(&merged, base.votes);
+        merged.votes = recompute_votes(&merged, base, base.votes, &self.config);
         Some(merged)
     }
 
@@ -249,18 +288,54 @@ fn tul_button_index(button: TulButton) -> usize {
     }
 }
 
-fn recompute_votes(state: &BoutState, fallback: Votes) -> Votes {
+fn recompute_votes(
+    state: &BoutState,
+    base: &BoutState,
+    fallback: Votes,
+    config: &HybridConfig,
+) -> Votes {
     if state.mode.is_tul_like() {
         if state.red.points == [0; JUDGE_COUNT] && state.blue.points == [0; JUDGE_COUNT] {
             return fallback;
         }
+        let j5_blanked_on_result = matches!(
+            state.mode,
+            champ_bout::Mode::Tul | champ_bout::Mode::TeamTul
+        ) && base.timer.minutes == 0
+            && base.timer.seconds == 3
+            && !config.is_overridden(JudgeId::ALL[4])
+            && base.red.points[4] == 0
+            && base.blue.points[4] == 0;
         let mut votes = Votes {
+            red: 0,
+            draw: 0,
+            blue: 0,
+        };
+        let mut base_1_to_4 = Votes {
             red: 0,
             draw: 0,
             blue: 0,
         };
         for judge in JudgeId::ALL {
             let i = judge.index();
+            if j5_blanked_on_result && i == 4 {
+                // Infer Judge 5's real vote from `base.votes` minus Judges 1..4 on `base`.
+                if fallback.red > base_1_to_4.red {
+                    votes.red += 1;
+                } else if fallback.blue > base_1_to_4.blue {
+                    votes.blue += 1;
+                } else {
+                    votes.draw += 1;
+                }
+                continue;
+            }
+            if j5_blanked_on_result {
+                match base.red.points[i].cmp(&base.blue.points[i]) {
+                    std::cmp::Ordering::Greater => base_1_to_4.red += 1,
+                    std::cmp::Ordering::Equal => base_1_to_4.draw += 1,
+                    std::cmp::Ordering::Less => base_1_to_4.blue += 1,
+                }
+            }
             match state.red.points[i].cmp(&state.blue.points[i]) {
                 std::cmp::Ordering::Greater => votes.red += 1,
                 std::cmp::Ordering::Equal => votes.draw += 1,
@@ -270,8 +345,21 @@ fn recompute_votes(state: &BoutState, fallback: Votes) -> Votes {
         votes
     } else if state.red.warnings >= WARNINGS_TO_DISQUALIFY
         || state.blue.warnings >= WARNINGS_TO_DISQUALIFY
+        || ((fallback
+            == Votes {
+                red: 4,
+                draw: 0,
+                blue: 0,
+            }
+            || fallback
+                == Votes {
+                    red: 0,
+                    draw: 0,
+                    blue: 4,
+                })
+            && fallback != sparring_votes(base))
     {
-        // Preserve hardware disqualification votes (4-0-0 / 0-0-4).
+        // Preserve hardware disqualification votes (3 warnings, PenaltySum, or operator DQ).
         fallback
     } else {
         sparring_votes(state)
@@ -284,7 +372,9 @@ fn should_reset_cards(prev: &BoutState, next: &BoutState, config: &HybridConfig)
     }
     if next.mode.is_tul_like() {
         // Stage transition (e.g. 0:01 -> 0:02 or 0:03 -> 0:01) resets the board for the next tul.
-        if prev.timer != next.timer
+        // Do NOT apply to TraditionalSparring, whose timer is a live 0:00..0:75 stopwatch!
+        if matches!(next.mode, champ_bout::Mode::Tul | champ_bout::Mode::TeamTul)
+            && prev.timer != next.timer
             && next.timer.minutes == 0
             && matches!(next.timer.seconds, 0..=2)
         {
@@ -324,20 +414,24 @@ fn should_reset_cards(prev: &BoutState, next: &BoutState, config: &HybridConfig)
             !judges_to_check(j)
                 || (next.red.points[j.index()] == 0 && next.blue.points[j.index()] == 0)
         });
-        let prev_had_activity = prev.flags.main_timer_running
-            || prev.flags.in_break
+        let prev_timer_secs = u16::from(prev.timer.minutes) * 60 + u16::from(prev.timer.seconds);
+        let next_timer_secs = u16::from(next.timer.minutes) * 60 + u16::from(next.timer.seconds);
+        // Only treat as a full bout reset when the board actually cleared back to an idle start
+        // (timer jumped upward to round duration, round number changed, or non-zero penalties/scores
+        // cleared). Pausing a running clock or hitting 0:00 must NEVER wipe phone judges' scores!
+        let prev_was_cleared_from_active = prev.flags.in_break
             || prev.flags.extra_timer_running
             || prev.round != next.round
+            || next_timer_secs > prev_timer_secs
             || prev.red.remarks > 0
             || prev.blue.remarks > 0
             || prev.red.warnings > 0
             || prev.blue.warnings > 0
-            || prev.timer != next.timer
             || JudgeId::ALL.into_iter().any(|j| {
                 judges_to_check(j)
                     && (prev.red.points[j.index()] > 0 || prev.blue.points[j.index()] > 0)
             });
-        if non_overridden_zero && prev_had_activity {
+        if non_overridden_zero && prev_was_cleared_from_active {
             return true;
         }
     }

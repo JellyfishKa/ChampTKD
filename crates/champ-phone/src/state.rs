@@ -386,6 +386,14 @@ impl Registry {
         PressCheck::Accepted { role }
     }
 
+    /// Removes a previously recorded `seq` when the mat failed to execute the press, so a client
+    /// retry can be delivered instead of being silently treated as a duplicate.
+    pub fn rollback_press_seq(&mut self, token: &str, seq: u64) {
+        if let Some(seat) = self.seats.values_mut().find(|s| ct_eq(&s.token, token)) {
+            seat.recent_seqs.retain(|&seen| seen != seq);
+        }
+    }
+
     pub fn seats_info(&self, now: Instant) -> Vec<PhoneSeatInfo> {
         self.seats
             .iter()

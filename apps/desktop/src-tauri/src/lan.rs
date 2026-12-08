@@ -3146,7 +3146,7 @@ pub(super) mod tests {
             json!({"kind":"decided","side":Side::Red,"method":method}),
             0,
         );
-        bracket.decide(bout, Side::Red, method.clone()).unwrap();
+        bracket.decide(bout, Side::Red, method).unwrap();
         local
             .save_bout_result(&division, &bracket, &[first])
             .unwrap();
@@ -3330,7 +3330,7 @@ pub(super) mod tests {
         let (division, bracket, _) = local.load_division(id).unwrap();
         let mut bracket = bracket.unwrap();
         let method = WinMethod::OpponentNoShow;
-        bracket.decide(bout, Side::Blue, method.clone()).unwrap();
+        bracket.decide(bout, Side::Blue, method).unwrap();
         let rows = [
             test_result(
                 "first",
@@ -3408,7 +3408,7 @@ pub(super) mod tests {
             let mut bracket = bracket.unwrap();
             let bout = bracket.pending_bouts()[0];
             let method = WinMethod::OpponentNoShow;
-            bracket.decide(bout, Side::Red, method.clone()).unwrap();
+            bracket.decide(bout, Side::Red, method).unwrap();
             let mut rows = vec![test_result(
                 prefix,
                 id,
@@ -3889,7 +3889,7 @@ pub(super) mod tests {
         let (division, bracket, _) = store.load_division(id).unwrap();
         let mut bracket = bracket.unwrap();
         let method = WinMethod::OpponentNoShow;
-        bracket.decide(bout, Side::Red, method.clone()).unwrap();
+        bracket.decide(bout, Side::Red, method).unwrap();
         store
             .save_bout_result(
                 &division,
