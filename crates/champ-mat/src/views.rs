@@ -843,11 +843,6 @@ impl MatSession {
                             r.tul_cells(meeting.as_ref()),
                         )
                     };
-                let live_votes = cells.map(|[red, blue]| tul_votes(&red, &blue)).or_else(|| {
-                    (s.red.points != [0; 5] || s.blue.points != [0; 5]).then(|| {
-                        tul_votes(&s.red.points.map(u16::from), &s.blue.points.map(u16::from))
-                    })
-                });
                 BoardView::Tul {
                     header,
                     team: setup.mode == Mode::TeamTul,
@@ -855,7 +850,7 @@ impl MatSession {
                     stage,
                     red: tul_side(setup, s, Side::Red, cells.map(|c| c[0])),
                     blue: tul_side(setup, s, Side::Blue, cells.map(|c| c[1])),
-                    votes: live_votes,
+                    votes: cells.map(|[red, blue]| tul_votes(&red, &blue)),
                     winner,
                 }
             }
