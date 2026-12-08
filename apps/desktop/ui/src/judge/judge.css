@@ -550,3 +550,126 @@ body,
   font-size: 18px;
   font-weight: 600;
 }
+
+/* ---- Landscape Phone Layout (primary tournament orientation) ---- */
+
+@media (orientation: landscape) and (max-height: 560px) {
+  .jg-scroll {
+    padding: 8px 12px;
+  }
+
+  .jg-topbar {
+    padding: 5px 12px;
+  }
+
+  .jg-badge {
+    padding: 3px 8px;
+    font-size: 12px;
+  }
+
+  .jg-small-btn {
+    padding: 4px 10px;
+    font-size: 12px;
+  }
+
+  .jg-bout-bar {
+    padding: 4px 12px;
+  }
+
+  .jg-clock {
+    font-size: 22px;
+  }
+
+  .jg-stage {
+    font-size: 12px;
+  }
+
+  .jg-info-banner,
+  .jg-alert {
+    padding: 6px 10px;
+    font-size: 12px;
+  }
+
+  .jg-split {
+    gap: 8px;
+    padding: 6px 10px;
+  }
+
+  .jg-side {
+    gap: 6px;
+    padding: 8px;
+    border-radius: 12px;
+  }
+
+  .jg-side-head {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 8px;
+    text-align: left;
+  }
+
+  .jg-athlete {
+    margin-top: 0;
+    font-size: 13px;
+  }
+
+  .jg-score-box {
+    font-size: 30px;
+    padding: 3px 0;
+  }
+
+  .jg-pad {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 6px;
+  }
+
+  .jg-btn {
+    min-height: 54px;
+    font-size: 24px;
+    border-radius: 10px;
+  }
+
+  .jg-btn-tul {
+    font-size: 15px;
+    padding: 0 4px;
+  }
+
+  .jg-btn-undo {
+    flex: 0 0 36px;
+    min-height: 36px;
+    font-size: 14px;
+  }
+
+  .jg-tk-body {
+    padding: 6px 10px;
+    gap: 6px;
+  }
+
+  .jg-tk-btn {
+    min-height: 46px;
+    font-size: 15px;
+  }
+
+  .jg-tk-pauses {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 6px;
+  }
+
+  .jg-tk-sec {
+    min-height: 36px;
+    font-size: 13px;
+  }
+
+  .jg-pen-card {
+    padding: 6px 8px;
+    gap: 5px;
+  }
+
+  .jg-pen-btn {
+    min-height: 36px;
+    padding: 4px 8px;
+    font-size: 13px;
+  }
+}

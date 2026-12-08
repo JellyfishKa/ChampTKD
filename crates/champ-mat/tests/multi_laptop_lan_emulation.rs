@@ -228,6 +228,10 @@ impl EmulatedSecretaryHost {
             while !stop_flag.load(Ordering::Acquire) {
                 match listener.accept() {
                     Ok((mut stream, _)) => {
+                        // Windows: accepted sockets inherit the listener's non-blocking mode.
+                        let _ = stream.set_nonblocking(false);
+                        let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+                        let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
                         let db = db_path.clone();
                         let actions = actions.clone();
                         let tokens = tokens.clone();
