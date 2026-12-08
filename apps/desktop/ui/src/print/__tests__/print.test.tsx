@@ -136,7 +136,7 @@ test("the_print_button_prints_the_bracket_once_and_clears_the_sheet", async () =
   expect(screen.queryByTestId("print-sheet")).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "Напечатать сетку" }));
   const sheetEl = await screen.findByTestId("print-sheet");
-  expect(print).toHaveBeenCalledTimes(1);
+  await vi.waitFor(() => expect(print).toHaveBeenCalledTimes(1));
   expect(sheetEl).toHaveTextContent("Мужчины, до 64 кг");
   expect(sheetEl).toHaveTextContent(officials.chiefJudge);
   expect(within(sheetEl).getAllByTestId("print-pair")).toHaveLength(15);
