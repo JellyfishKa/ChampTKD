@@ -737,6 +737,7 @@ impl Host {
                             let conn_path = server_path.clone();
                             let conn_pairing = shared_pairing.clone();
                             let conn_actions = actions.clone();
+                            let conn_stopping = server_stopping.clone();
                             let conn_epoch = receipt_epoch.clone();
                             let spawned = thread::Builder::new()
                                 .name("secretary-lan-conn".into())
@@ -750,6 +751,7 @@ impl Host {
                                                 &conn_path,
                                                 &conn_pairing,
                                                 &conn_actions,
+                                                &conn_stopping,
                                                 &conn_epoch,
                                             )
                                         })
@@ -934,11 +936,38 @@ fn snapshot_bytes(path: &Path) -> Result<Vec<u8>, String> {
     fs::read(copy).map_err(message)
 }
 
+/// Brief bounded wait for the secretary action lock so concurrent mat laptops (e.g. 4–8 mats
+/// finishing bouts or pairing at the same moment) do not spuriously bounce with "busy", while still
+/// aborting immediately on server shutdown (`stopping`) so `Host::drop` can never deadlock.
+fn acquire_actions<'a>(
+    actions: &'a Mutex<()>,
+    stopping: &AtomicBool,
+    busy_msg: &'static str,
+) -> Result<MutexGuard<'a, ()>, String> {
+    let deadline = std::time::Instant::now() + Duration::from_millis(250);
+    loop {
+        if stopping.load(Ordering::Acquire) {
+            return Err(busy_msg.into());
+        }
+        match actions.try_lock() {
+            Ok(guard) => return Ok(guard),
+            Err(std::sync::TryLockError::Poisoned(poisoned)) => return Ok(poisoned.into_inner()),
+            Err(std::sync::TryLockError::WouldBlock) => {
+                if std::time::Instant::now() >= deadline {
+                    return Err(busy_msg.into());
+                }
+                thread::sleep(Duration::from_millis(5));
+            }
+        }
+    }
+}
+
 fn handle(
     stream: &mut TcpStream,
     path: &Path,
     pairing: &Mutex<HostPairing>,
     actions: &Mutex<()>,
+    stopping: &AtomicBool,
     receipt_epoch: &str,
 ) -> Result<(), String> {
     let mut magic = [0; 8];
@@ -957,9 +986,7 @@ fn handle(
             history_proofs,
         } => {
             check_mat_token(pairing, mat, &token)?;
-            let _actions = actions
-                .try_lock()
-                .map_err(|_| "Secretary is busy; retry assignments")?;
+            let _actions = acquire_actions(actions, stopping, "Secretary is busy; retry assignments")?;
             let c = assignment_connection(path)?;
             let release = c
                 .prepare(
@@ -1119,6 +1146,7 @@ fn handle(
                 stale_codes,
             })
             .map_err(message)?;
+            drop(_actions);
             if bytes.len() > MAX_PACKET {
                 return Err("Assignments are too large for direct transfer".into());
             }
@@ -1130,15 +1158,14 @@ fn handle(
             divisions,
         } => {
             check_mat_token(pairing, mat, &token)?;
-            let _actions = actions
-                .try_lock()
-                .map_err(|_| "Secretary is busy; retry release")?;
+            let _actions = acquire_actions(actions, stopping, "Secretary is busy; retry release")?;
             let mut c = assignment_connection(path)?;
             let tx = c.transaction().map_err(message)?;
             for (id, request_id) in divisions {
                 tx.execute("UPDATE lan_assignment_release SET released=1 WHERE division_id=?1 AND old_mat=?2 AND request_id=?3", (id,mat,request_id)).map_err(message)?;
             }
             tx.commit().map_err(message)?;
+            drop(_actions);
             write_response(stream, true, b"ok").map_err(message)?;
         }
         Request::Join {
@@ -1148,9 +1175,7 @@ fn handle(
         } => {
             tracing::info!(peer = ?stream.peer_addr(), mat, "Secretary LAN received pairing request");
             verify_pairing_code(pairing, &submitted)?;
-            let _actions = actions
-                .try_lock()
-                .map_err(|_| "Secretary is busy; retry pairing")?;
+            let _actions = acquire_actions(actions, stopping, "Secretary is busy; retry pairing")?;
             let c = assignment_connection(path)?;
             if c.query_row(
                 "SELECT EXISTS(SELECT 1 FROM lan_assignment_release WHERE old_mat=?1)",
@@ -1183,6 +1208,8 @@ fn handle(
                 guard.mats.insert(mat, session.clone());
                 write_json(&host_file(path), &*guard)?;
             }
+            // Release the secretary lock before streaming the multi-MB snapshot over hall Wi-Fi.
+            drop(_actions);
             write_response(stream, true, session.as_bytes()).map_err(message)?;
             write_packet(stream, &bytes).map_err(message)?;
             tracing::info!(peer = ?stream.peer_addr(), mat, bytes = bytes.len(), "Secretary LAN sent tournament snapshot");
@@ -1217,10 +1244,7 @@ fn handle(
         Request::Results { token, mat, rows } | Request::RevisionedResults { token, mat, rows } => {
             check_mat_token(pairing, mat, &token)?;
             // A structural edit and a result replay must see each other's committed state.
-            // Do not wait here: replacing the server can join this thread under the same lock.
-            let _actions = actions
-                .try_lock()
-                .map_err(|_| "Secretary is busy; retry results")?;
+            let _actions = acquire_actions(actions, stopping, "Secretary is busy; retry results")?;
             let count = apply_results(path, mat, rows)?;
             drop(_actions);
             write_response(stream, true, &count.to_be_bytes()).map_err(message)?;
@@ -1236,9 +1260,7 @@ fn handle(
             ids,
         } => {
             check_mat_token(pairing, mat, &token)?;
-            let _actions = actions
-                .try_lock()
-                .map_err(|_| "Secretary is busy; retry recovery")?;
+            let _actions = acquire_actions(actions, stopping, "Secretary is busy; retry recovery")?;
             let store = Store::open_read_only(path).map_err(message)?;
             if !store
                 .list_divisions_on_mat(mat)
@@ -1263,6 +1285,7 @@ fn handle(
                     None => missing = true,
                 }
             }
+            drop(_actions);
             write_response(stream, true, &[u8::from(missing)]).map_err(message)?;
         }
         Request::ReceiptPrefix {
@@ -1271,10 +1294,9 @@ fn handle(
             division,
         } => {
             check_mat_token(pairing, mat, &token)?;
-            let _actions = actions
-                .try_lock()
-                .map_err(|_| "Secretary is busy; retry recovery")?;
+            let _actions = acquire_actions(actions, stopping, "Secretary is busy; retry recovery")?;
             let prefix = host_outbox_prefix(path, mat, division)?;
+            drop(_actions);
             write_response(stream, true, &serde_json::to_vec(&prefix).map_err(message)?)
                 .map_err(message)?;
         }
@@ -1286,15 +1308,14 @@ fn handle(
             rows,
         } => {
             check_mat_token(pairing, mat, &token)?;
-            let _actions = actions
-                .try_lock()
-                .map_err(|_| "Secretary is busy; retry recovery")?;
+            let _actions = acquire_actions(actions, stopping, "Secretary is busy; retry recovery")?;
             if rows.iter().any(|row| row.division != division.0)
                 || host_outbox_prefix(path, mat, division)? != prefix
             {
                 return Err(BACKUP_RECOVERY_CONFLICT.into());
             }
             let count = apply_results(path, mat, rows)?;
+            drop(_actions);
             write_response(stream, true, &count.to_be_bytes()).map_err(message)?;
         }
         Request::BracketRefresh {
@@ -1303,9 +1324,7 @@ fn handle(
             revisions,
         } => {
             check_mat_token(pairing, mat, &token)?;
-            let _actions = actions
-                .try_lock()
-                .map_err(|_| "Secretary is busy; retry refresh")?;
+            let _actions = acquire_actions(actions, stopping, "Secretary is busy; retry refresh")?;
             let store = Store::open(path).map_err(message)?;
             let revisions = revisions.into_iter().collect::<BTreeMap<_, _>>();
             let corrected: BTreeSet<_> = store
