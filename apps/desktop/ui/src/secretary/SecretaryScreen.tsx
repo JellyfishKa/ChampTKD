@@ -38,6 +38,7 @@ import {
 import { useOperatorView } from "../lib/useView";
 import { JournalBackup } from "./JournalBackup";
 import LanguageSwitch from "../components/LanguageSwitch";
+import CompactSwitch from "../components/CompactSwitch";
 import ThemeSwitch from "../components/ThemeSwitch";
 import { Dialog } from "../operator/Dialog";
 import { CallSheetButton } from "../print/CallSheet";
@@ -440,6 +441,7 @@ export default function SecretaryScreen({ onOpened, matOpen = false }: { onOpene
     <main className="secretary" data-route="secretary" aria-busy={busy}>
       <header className="secretary-header">
         <div className="secretary-identity"><h1>{t("route.secretary")}</h1>{input.name && <p>{input.name}</p>}</div>
+        <CompactSwitch />
         <ThemeSwitch />
         <LanguageSwitch />
         <button type="button" className="secretary-button" disabled={busy} onClick={() => back("#/home")}>{t("route.home")}</button>
@@ -768,7 +770,7 @@ export default function SecretaryScreen({ onOpened, matOpen = false }: { onOpene
               )}
               {tab === "plan" && <CategoryCodes divisions={codeDivisions} codes={input.categoryCodes} persisted={persistedCodes} busy={busy}
                 onChange={(categoryCodes) => { setInput({ ...input, categoryCodes }); setPlanDirty(true); }} />}
-              {tab === "plan" && <DayEstimate divisions={summary.divisions} assignments={input.matByDivision} codes={input.categoryCodes} busy={busy}
+              {tab === "plan" && <DayEstimate tournamentName={input.name} divisions={summary.divisions} assignments={input.matByDivision} codes={input.categoryCodes} busy={busy}
                 plan={input.dayPlan ?? defaultDayPlan} onChange={(dayPlan) => {
                   setInput({ ...input, dayPlan });
                   setPlanDirty(true);

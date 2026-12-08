@@ -740,6 +740,32 @@
       "executionRange": "Range, sec",
       "invalid": "Check start, end, break length, and time per bout."
     },
+    "eta": {
+      "title": "Live category start forecast (ETA) & VK bot feed",
+      "hint": "Shows estimated start times for every category based on live bout progress and highlights mat load differences so you can rebalance categories to faster mats.",
+      "matHeader": "Mat {{mat}} · ~{{minutes}} min left · finish ~{{finish}}",
+      "matDayHeader": "Day {{day}}, Mat {{mat}} · ~{{minutes}} min left · finish ~{{finish}}",
+      "behind": "+{{minutes}} min behind fastest mat",
+      "fastest": "Fastest mat",
+      "category": "Category",
+      "progress": "Bouts",
+      "status": "Status",
+      "start": "Est. start",
+      "duration": "Remaining",
+      "statusFinished": "Finished",
+      "statusRunning": "In progress",
+      "statusUpcoming": "In ~{{minutes}} min",
+      "minutesShort": "{{minutes}} min",
+      "copyJson": "Copy VK JSON",
+      "copied": "ETA JSON copied to clipboard.",
+      "downloadJson": "Download eta.json",
+      "webhookLabel": "VK bot backend URL (POST JSON)",
+      "webhookPlaceholder": "https://your-vk-bot.example.com/api/champtkd/eta",
+      "sendWebhook": "Push to VK bot",
+      "sending": "Sending…",
+      "sentOk": "Forecast pushed to VK bot ({{time}}).",
+      "sendFailed": "Could not push to VK backend. Check the URL and internet connection."
+    },
     "groupSettings": {
       "title": "Groups and draw",
       "drawMode": "Byes",
@@ -892,6 +918,12 @@
     "dark": "Dark",
     "switchToLight": "Switch to light theme",
     "switchToDark": "Switch to dark theme"
+  },
+  "compact": {
+    "compact": "Compact",
+    "normal": "Standard",
+    "switchToCompact": "Enable compact low-power mode (for small screens & older laptops)",
+    "switchToNormal": "Switch back to standard interface density"
   },
   "phones": {
     "title": "Phone Remotes (Wi-Fi)",

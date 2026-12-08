@@ -1,6 +1,10 @@
+import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { SecretaryDayPlan, SecretaryInput, SecretarySummary } from "../api";
+import { buildVkEtaPayload, computeLiveMatSchedule } from "./liveEta";
 import { defaultTulOverheadSeconds, estimateDivisionTime, tulTimings, tulTimeVariation, type TimeEstimate } from "./tulTiming";
+
+const VK_WEBHOOK_STORAGE = "champtkd.vkEtaWebhookUrl";
 
 export const defaultDayPlan: SecretaryDayPlan = {
   start: "10:00", end: "17:00", minutesPerBout: 5, minutesPerTul: 4, openingMinutes: 0, breakMinutes: 30,
@@ -16,7 +20,8 @@ function clockAt(minutes: number): string {
   return `${String(Math.floor(minutes / 60)).padStart(2, "0")}:${String(minutes % 60).padStart(2, "0")}`;
 }
 
-export function DayEstimate({ divisions, assignments, codes, plan, onChange, busy }: {
+export function DayEstimate({ tournamentName = "", divisions, assignments, codes, plan, onChange, busy }: {
+  tournamentName?: string;
   divisions: SecretarySummary["divisions"];
   assignments: SecretaryInput["matByDivision"];
   codes?: SecretaryInput["categoryCodes"];
@@ -25,6 +30,16 @@ export function DayEstimate({ divisions, assignments, codes, plan, onChange, bus
   busy: boolean;
 }) {
   const { t } = useTranslation();
+  const [webhookUrl, setWebhookUrl] = useState(() => {
+    try {
+      return localStorage.getItem(VK_WEBHOOK_STORAGE) ?? "";
+    } catch {
+      return "";
+    }
+  });
+  const [vkStatus, setVkStatus] = useState<string | null>(null);
+  const [vkSending, setVkSending] = useState(false);
+
   const byDayMat = new Map<string, { day: number; mat: number } & TimeEstimate>();
   for (const division of divisions) {
     const mat = assignments?.[division.id] ?? division.mat;
@@ -48,6 +63,57 @@ export function DayEstimate({ divisions, assignments, codes, plan, onChange, bus
   const overhead = plan.tulOverheadSeconds ?? defaultTulOverheadSeconds;
   const valid = plan.minutesPerBout > 0 && plan.minutesPerTul > 0 && Number.isInteger(overhead)
     && overhead >= 0 && overhead <= 3600 && available >= 0;
+
+  const liveSchedule = valid ? computeLiveMatSchedule(divisions, assignments, codes, plan) : [];
+
+  const copyVkJson = async () => {
+    const payload = buildVkEtaPayload(tournamentName, liveSchedule);
+    try {
+      await navigator.clipboard.writeText(JSON.stringify(payload, null, 2));
+      setVkStatus(t("secretary.eta.copied"));
+    } catch {
+      setVkStatus(t("secretary.eta.sendFailed"));
+    }
+  };
+
+  const downloadVkJson = () => {
+    const payload = buildVkEtaPayload(tournamentName, liveSchedule);
+    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = "champtkd-eta.json";
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const pushVkWebhook = async () => {
+    const target = webhookUrl.trim();
+    if (!target) return;
+    setVkSending(true);
+    setVkStatus(null);
+    try {
+      localStorage.setItem(VK_WEBHOOK_STORAGE, target);
+    } catch {
+      // ignore storage errors
+    }
+    try {
+      const payload = buildVkEtaPayload(tournamentName, liveSchedule);
+      const res = await fetch(target, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const now = new Date();
+      const time = `${String(now.getHours()).padStart(2, "0")}:${String(now.getMinutes()).padStart(2, "0")}`;
+      setVkStatus(t("secretary.eta.sentOk", { time }));
+    } catch {
+      setVkStatus(t("secretary.eta.sendFailed"));
+    } finally {
+      setVkSending(false);
+    }
+  };
 
   const numberFields = [
     ["opening", "openingMinutes", 0], ["break", "breakMinutes", 0],
@@ -97,6 +163,98 @@ export function DayEstimate({ divisions, assignments, codes, plan, onChange, bus
           </>
         ) : <p>{t("secretary.day.invalid")}</p>}
       </div>
+
+      {valid && liveSchedule.length > 0 && (
+        <details open>
+          <summary>{t("secretary.eta.title")}</summary>
+          <p className="secretary-muted">{t("secretary.eta.hint")}</p>
+          <div className="secretary-actions">
+            <button type="button" className="secretary-button" disabled={busy} onClick={() => void copyVkJson()}>
+              {t("secretary.eta.copyJson")}
+            </button>
+            <button type="button" className="secretary-button" disabled={busy} onClick={downloadVkJson}>
+              {t("secretary.eta.downloadJson")}
+            </button>
+          </div>
+          <div className="secretary-actions">
+            <label>
+              {t("secretary.eta.webhookLabel")}{" "}
+              <input
+                type="url"
+                value={webhookUrl}
+                disabled={busy || vkSending}
+                placeholder={t("secretary.eta.webhookPlaceholder")}
+                onChange={(e) => setWebhookUrl(e.target.value)}
+              />
+            </label>
+            <button
+              type="button"
+              className="secretary-button secretary-primary"
+              disabled={busy || vkSending || !webhookUrl.trim()}
+              onClick={() => void pushVkWebhook()}
+            >
+              {t(vkSending ? "secretary.eta.sending" : "secretary.eta.sendWebhook")}
+            </button>
+          </div>
+          {vkStatus && <p role="status">{vkStatus}</p>}
+          {liveSchedule.map((matSummary) => (
+            <div key={`${matSummary.day}:${matSummary.mat}`}>
+              <p>
+                <strong>
+                  {t(multipleDays ? "secretary.eta.matDayHeader" : "secretary.eta.matHeader", {
+                    day: matSummary.day,
+                    mat: matSummary.mat,
+                    minutes: matSummary.remainingMinutes,
+                    finish: matSummary.etaFinish,
+                  })}
+                </strong>{" "}
+                {liveSchedule.length > 1 && (
+                  <span className="secretary-muted">
+                    ({matSummary.deltaFromFastestMin > 0
+                      ? t("secretary.eta.behind", { minutes: matSummary.deltaFromFastestMin })
+                      : t("secretary.eta.fastest")})
+                  </span>
+                )}
+              </p>
+              <div className="secretary-table-wrap">
+                <table className="secretary-table">
+                  <thead>
+                    <tr>
+                      <th scope="col">{t("secretary.eta.category")}</th>
+                      <th scope="col">{t("secretary.eta.progress")}</th>
+                      <th scope="col">{t("secretary.eta.status")}</th>
+                      <th scope="col">{t("secretary.eta.start")}</th>
+                      <th scope="col">{t("secretary.eta.duration")}</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {matSummary.categories.map((cat) => (
+                      <tr key={cat.id}>
+                        <th scope="row">{cat.code ? `${cat.code} · ${cat.name}` : cat.name}</th>
+                        <td>{cat.playedBouts}/{cat.totalBouts}</td>
+                        <td>
+                          {cat.status === "finished"
+                            ? t("secretary.eta.statusFinished")
+                            : cat.status === "running"
+                              ? t("secretary.eta.statusRunning")
+                              : t("secretary.eta.statusUpcoming", { minutes: cat.etaMinutesFromNow })}
+                        </td>
+                        <td>{cat.status === "finished" ? "—" : cat.etaStart}</td>
+                        <td>
+                          {cat.status === "finished"
+                            ? "—"
+                            : t("secretary.eta.minutesShort", { minutes: cat.remainingMinutes })}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          ))}
+        </details>
+      )}
+
       <details>
         <summary>{t("secretary.day.tulTiming")}</summary>
         <p>{t("secretary.day.tulTimingHelp", { percent: tulTimeVariation * 100 })}</p>

@@ -14,6 +14,7 @@ import {
 } from "./api";
 import i18n, { initI18n } from "./i18n";
 import LanguageSwitch from "./components/LanguageSwitch";
+import CompactSwitch from "./components/CompactSwitch";
 import ThemeSwitch from "./components/ThemeSwitch";
 import MatNotices, { useMatNotices } from "./components/MatNotices";
 import StartScreen, { LanJoin } from "./components/StartScreen";
@@ -169,6 +170,7 @@ export default function App() {
             <h1>{t("lan.matRole")}</h1>
           </div>
           <div className="home-training-buttons">
+            <CompactSwitch />
             <ThemeSwitch />
             <LanguageSwitch />
             <a className="shell-nav-button" href="#/home">{t("route.home")}</a>
@@ -196,7 +198,8 @@ export default function App() {
           notices={matNotices}
           footer={
             <>
-              <ThemeSwitch />
+              <CompactSwitch />
+            <ThemeSwitch />
               <LanguageSwitch />
               <a className="shell-nav-button" href="#/home">{t("route.home")}</a>
               <a className="shell-nav-button" href="#/secretary">{t("route.secretary")}</a>
@@ -217,6 +220,7 @@ export default function App() {
             <div><h1>{t("app.title")}</h1><p>{t("home.subtitle")}</p></div>
           </div>
           <div className="home-header-controls">
+            <CompactSwitch />
             <ThemeSwitch />
             <LanguageSwitch />
           </div>

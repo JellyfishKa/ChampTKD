@@ -740,6 +740,32 @@
       "executionRange": "Диапазон, сек.",
       "invalid": "Проверьте время начала, конца, перерыва и длительность боя."
     },
+    "eta": {
+      "title": "Прогноз начала категорий (ETA) и выгрузка для ВК-бота",
+      "hint": "Показывает примерное время начала каждой категории по текущему ходу боёв и разницу нагрузки между коврами, чтобы вовремя перегнать категории на более свободный ковёр.",
+      "matHeader": "Ковёр {{mat}} · осталось ~{{minutes}} мин · финиш ~{{finish}}",
+      "matDayHeader": "День {{day}}, ковёр {{mat}} · осталось ~{{minutes}} мин · финиш ~{{finish}}",
+      "behind": "+{{minutes}} мин от самого быстрого ковра",
+      "fastest": "Самый быстрый ковёр",
+      "category": "Категория",
+      "progress": "Бои",
+      "status": "Статус",
+      "start": "Старт (прогноз)",
+      "duration": "Осталось",
+      "statusFinished": "Завершена",
+      "statusRunning": "Идёт",
+      "statusUpcoming": "Через ~{{minutes}} мин",
+      "minutesShort": "{{minutes}} мин",
+      "copyJson": "Копировать JSON для ВК",
+      "copied": "JSON скопирован в буфер обмена.",
+      "downloadJson": "Скачать eta.json",
+      "webhookLabel": "Адрес бэкенда ВК-бота (POST JSON)",
+      "webhookPlaceholder": "https://your-vk-bot.example.com/api/champtkd/eta",
+      "sendWebhook": "Отправить в ВК-бот",
+      "sending": "Отправка…",
+      "sentOk": "Прогноз отправлен в ВК-бот ({{time}}).",
+      "sendFailed": "Не удалось отправить на сервер ВК. Проверьте адрес и интернет."
+    },
     "groupSettings": {
       "title": "Группы и жеребьёвка",
       "drawMode": "Свободные круги",
@@ -892,6 +918,12 @@
     "dark": "Тёмная",
     "switchToLight": "Включить светлую тему",
     "switchToDark": "Включить тёмную тему"
+  },
+  "compact": {
+    "compact": "Компакт",
+    "normal": "Обычный",
+    "switchToCompact": "Включить компактный режим (для слабых и маленьких экранов)",
+    "switchToNormal": "Вернуть обычный масштаб интерфейса"
   },
   "phones": {
     "title": "Пульты на телефонах (Wi-Fi)",

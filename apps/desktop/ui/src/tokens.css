@@ -88,6 +88,70 @@
   }
 }
 
+/* ---- Compact & Low-Power Mode (for small 1366x768 / 1280x720 screens & older laptops) ---- */
+:root[data-compact="true"] *,
+:root[data-compact="true"] *::before,
+:root[data-compact="true"] *::after {
+  transition: none !important;
+  animation: none !important;
+}
+
+:root[data-compact="true"] .home-actions,
+:root[data-compact="true"] .home-equipment,
+:root[data-compact="true"] .secretary-panel,
+:root[data-compact="true"] .equipment-card {
+  box-shadow: none !important;
+}
+
+:root[data-compact="true"] .op-screen {
+  padding: 6px !important;
+  gap: 6px !important;
+}
+
+:root[data-compact="true"] .op-panel {
+  padding: 8px !important;
+}
+
+:root[data-compact="true"] .op-divisions {
+  width: 196px !important;
+}
+
+:root[data-compact="true"] .op-right {
+  width: 324px !important;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+
+:root[data-compact="true"] .op-mini-board {
+  max-block-size: 165px !important;
+}
+
+:root[data-compact="true"] .op-banner {
+  min-height: 44px !important;
+  padding-block: 4px !important;
+}
+
+:root[data-compact="true"] .op-button {
+  min-height: 36px !important;
+  padding-block: 5px !important;
+  font-size: 14px !important;
+}
+
+:root[data-compact="true"] .secretary {
+  padding: 10px !important;
+  gap: 8px !important;
+}
+
+:root[data-compact="true"] .secretary-panel {
+  padding: 10px !important;
+}
+
+:root[data-compact="true"] .secretary-table th,
+:root[data-compact="true"] .secretary-table td {
+  padding: 4px 6px !important;
+  font-size: 13px !important;
+}
+
 /* ---- Unified surface, typography, and dark-mode bridge across all desktop screens ---- */
 
 body {

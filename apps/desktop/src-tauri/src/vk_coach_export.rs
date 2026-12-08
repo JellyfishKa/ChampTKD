@@ -41,6 +41,7 @@ pub(crate) fn export(source: &Path, folder: &Path) -> Result<PathBuf, String> {
 fn manifest(snapshot: &ResultsSnapshot) -> Value {
     let mut by_athlete: BTreeMap<_, BTreeSet<String>> = BTreeMap::new();
     let teams: BTreeMap<_, _> = snapshot.teams.iter().map(|team| (team.id, team)).collect();
+    let mut mat_cursor_minutes: BTreeMap<(Option<u8>, Option<u16>), u32> = BTreeMap::new();
     let categories: Vec<_> = snapshot
         .divisions
         .iter()
@@ -64,6 +65,38 @@ fn manifest(snapshot: &ResultsSnapshot) -> Value {
                     }
                 }
             }
+            let (total_bouts, played_bouts, status) = if let Some(b) = &data.bracket {
+                let total = b.bouts.len();
+                let played = b.bouts.values().filter(|bt| bt.winner.is_some()).count();
+                let st = if total > 0 && played >= total {
+                    "finished"
+                } else if played > 0 {
+                    "running"
+                } else {
+                    "upcoming"
+                };
+                (total, played, st)
+            } else if let Some(s) = &data.scored {
+                let total = division.entrants.len();
+                let st = if s.closed { "finished" } else { "upcoming" };
+                (total, if s.closed { total } else { 0 }, st)
+            } else {
+                (0, 0, "upcoming")
+            };
+            let remaining_bouts = total_bouts.saturating_sub(played_bouts);
+            let mins_per_bout: u32 = match division.discipline {
+                champ_core::Discipline::Tul => 4,
+                _ => 5,
+            };
+            let remaining_minutes = if status == "finished" {
+                0
+            } else {
+                (remaining_bouts as u32).max(1) * mins_per_bout
+            };
+            let day = category_day(division.code.as_deref());
+            let cursor = mat_cursor_minutes.entry((day, data.mat)).or_insert(0);
+            let eta_minutes_from_now = if status == "finished" { 0 } else { *cursor };
+            *cursor = cursor.saturating_add(remaining_minutes);
             let mut display = division.clone();
             display.code = None;
             json!({
@@ -71,8 +104,14 @@ fn manifest(snapshot: &ResultsSnapshot) -> Value {
                 "code": division.code.as_deref().unwrap_or(&id),
                 "label": board_category(&display, Lang::Ru),
                 "discipline": discipline_label(division.discipline),
-                "day": category_day(division.code.as_deref()),
+                "day": day,
                 "mat": data.mat,
+                "status": status,
+                "playedBouts": played_bouts,
+                "totalBouts": total_bouts,
+                "remainingBouts": remaining_bouts,
+                "remainingMinutes": remaining_minutes,
+                "etaMinutesFromNow": eta_minutes_from_now,
                 "bracketFile": secretary_bracket_png::has_public_image(data).then(|| format!("{id}.png")),
             })
         })
