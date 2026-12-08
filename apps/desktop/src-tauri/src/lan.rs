@@ -2458,11 +2458,13 @@ fn apply_results(path: &Path, mat: u16, rows: Vec<WireRow>) -> Result<u32, Strin
                     .map_err(message)?;
             }
             other => {
-                if !brackets.contains_key(&row.division) {
+                if let std::collections::btree_map::Entry::Vacant(entry) =
+                    brackets.entry(row.division)
+                {
                     let (division, bracket, _) =
                         store.load_division(row.division).map_err(message)?;
                     let bracket = bracket.ok_or("Only bouts with a bracket can be sent")?;
-                    brackets.insert(row.division, (division, bracket));
+                    entry.insert((division, bracket));
                 }
                 let (division, bracket) = brackets
                     .get_mut(&row.division)
@@ -3018,6 +3020,7 @@ pub(super) mod tests {
             &HostPairing {
                 code: host.info.code.clone(),
                 mats: [(2, token().unwrap())].into(),
+                ..HostPairing::default()
             },
         )
         .unwrap();

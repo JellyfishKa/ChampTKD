@@ -791,7 +791,8 @@ impl<'a> Canvas<'a> {
         let end = (x + w).min(self.width);
         for row in y..(y + h).min(self.height) {
             for pixel in self.pixels[(row * self.width + x) * 3..(row * self.width + end) * 3]
-                .chunks_exact_mut(3)
+                .as_chunks_mut::<3>()
+                .0
             {
                 pixel.copy_from_slice(&color);
             }
