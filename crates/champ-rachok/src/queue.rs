@@ -486,11 +486,10 @@ mod tests {
     #[test]
     fn incoming_raw_never_evicts_sole_state_event() {
         let q = EventQueue::new(4);
-        q.push(DeviceEvent::Sound(SoundCue::Start));
-        q.push(DeviceEvent::Sound(SoundCue::Pause));
         q.push(DeviceEvent::Sound(SoundCue::Stop));
-        let mut tul = BoutState::default();
-        tul.mode = Mode::Tul;
+        q.push(DeviceEvent::Sound(SoundCue::Stop));
+        q.push(DeviceEvent::Sound(SoundCue::Stop));
+        let mut tul = BoutState::blank(Mode::Tul);
         tul.timer = ClockTime {
             minutes: 0,
             seconds: 1,
@@ -498,10 +497,8 @@ mod tests {
         tul.red.points = [98, 100, 100, 100, 100];
         tul.blue.points = [100; 5];
         q.push(DeviceEvent::State(tul.clone()));
-        q.push(DeviceEvent::Raw(DeviceRaw::ChecksumMismatch {
-            frame_head: [0; 4],
-            expected: 1,
-            actual: 2,
+        q.push(DeviceEvent::Raw(DeviceRaw::Unknown {
+            hex: "deadbeef".into(),
         }));
         let all = drain(&q);
         let states: Vec<_> = all

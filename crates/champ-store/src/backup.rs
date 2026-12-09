@@ -634,7 +634,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let src_db = dir.path().join("cup.champ");
         let src_j = dir.path().join("cup.champ.journals");
-        Store::create(&src_db).unwrap();
+        Store::open(&src_db).unwrap();
         fs::create_dir_all(src_j.join("1")).unwrap();
         fs::write(src_j.join("1").join("bout-00001.jnl"), b"journal-bytes").unwrap();
 
@@ -649,10 +649,11 @@ mod tests {
             let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
             for i in 0..reader.len() {
                 let mut e = reader.by_index(i).unwrap();
-                if e.name().starts_with(JOURNALS_PREFIX) {
+                let name = e.name().unwrap().to_string();
+                if name.starts_with(JOURNALS_PREFIX) {
                     continue;
                 }
-                writer.start_file(e.name(), opts).unwrap();
+                writer.start_file(&name, opts).unwrap();
                 io::copy(&mut e, &mut writer).unwrap();
             }
             writer.finish().unwrap();
@@ -673,7 +674,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let src_db = dir.path().join("cup.champ");
         let src_j = dir.path().join("cup.champ.journals");
-        Store::create(&src_db).unwrap();
+        Store::open(&src_db).unwrap();
         let at_limit = src_j.join("a").join("b").join("c").join("d");
         fs::create_dir_all(&at_limit).unwrap();
         fs::write(at_limit.join("bout-00001.jnl"), b"ok").unwrap();
