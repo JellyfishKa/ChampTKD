@@ -1279,8 +1279,57 @@ impl Store {
                         s.on_board
                     ],
                 )?;
+            } else {
+                let has_clock: bool = c.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='mat_rule_clock' AND type='table')",
+                    [],
+                    |row| row.get(0),
+                )?;
+                if has_clock {
+                    c.execute("DELETE FROM mat_rule_clock", [])?;
+                }
             }
             Ok(())
+        })
+    }
+
+    /// Persists or clears the active bout's rule-timer clock (`RuleClock` JSON) so medical
+    /// allowances and paused timers survive a session reopen or crash.
+    pub fn save_rule_clock(&mut self, json: Option<&str>) -> Result<(), StoreError> {
+        self.write(|c| {
+            c.execute_batch(
+                "CREATE TABLE IF NOT EXISTS mat_rule_clock(
+                     id INTEGER PRIMARY KEY CHECK(id = 1),
+                     rule_clock_json TEXT NOT NULL
+                 );",
+            )?;
+            c.execute("DELETE FROM mat_rule_clock", [])?;
+            if let Some(json) = json {
+                c.execute(
+                    "INSERT INTO mat_rule_clock (id, rule_clock_json) VALUES (1, ?1)",
+                    [json],
+                )?;
+            }
+            Ok(())
+        })
+    }
+
+    pub fn load_rule_clock(&self) -> Result<Option<String>, StoreError> {
+        self.read(|c| {
+            let has_clock: bool = c.query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='mat_rule_clock' AND type='table')",
+                [],
+                |row| row.get(0),
+            )?;
+            if !has_clock {
+                return Ok(None);
+            }
+            let mut stmt = c.prepare("SELECT rule_clock_json FROM mat_rule_clock WHERE id = 1")?;
+            let mut rows = stmt.query([])?;
+            let Some(row) = rows.next()? else {
+                return Ok(None);
+            };
+            Ok(Some(row.get(0)?))
         })
     }
 

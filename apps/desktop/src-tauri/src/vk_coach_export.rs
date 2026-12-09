@@ -19,7 +19,8 @@ pub(crate) fn export(source: &Path, folder: &Path) -> Result<PathBuf, String> {
     let snapshot = Store::open(source)
         .and_then(|store| store.load_results_snapshot())
         .map_err(|error| error.to_string())?;
-    let index = manifest(&snapshot);
+    let (mins_per_tul, mins_per_bout) = crate::secretary::load_day_plan_minutes(source);
+    let index = manifest(&snapshot, mins_per_tul, mins_per_bout);
     let staging = tempfile::tempdir_in(folder).map_err(|error| error.to_string())?;
     secretary_bracket_png::export_snapshot(&snapshot, staging.path(), |id, _| format!("{id}.png"))?;
     fs::write(
@@ -38,13 +39,29 @@ pub(crate) fn export(source: &Path, folder: &Path) -> Result<PathBuf, String> {
     Ok(target)
 }
 
-fn manifest(snapshot: &ResultsSnapshot) -> Value {
+fn manifest(snapshot: &ResultsSnapshot, mins_per_tul: u32, mins_per_bout: u32) -> Value {
     let mut by_athlete: BTreeMap<_, BTreeSet<String>> = BTreeMap::new();
     let teams: BTreeMap<_, _> = snapshot.teams.iter().map(|team| (team.id, team)).collect();
     let mut mat_cursor_minutes: BTreeMap<(Option<u8>, Option<u16>), u32> = BTreeMap::new();
-    let categories: Vec<_> = snapshot
-        .divisions
-        .iter()
+    let mut ordered_divisions: Vec<_> = snapshot.divisions.iter().collect();
+    ordered_divisions.sort_by(|a, b| {
+        (
+            category_day(a.division.code.as_deref()),
+            a.mat,
+            a.division.seq,
+            a.division.code.as_deref(),
+            a.division.id.0,
+        )
+            .cmp(&(
+                category_day(b.division.code.as_deref()),
+                b.mat,
+                b.division.seq,
+                b.division.code.as_deref(),
+                b.division.id.0,
+            ))
+    });
+    let categories: Vec<_> = ordered_divisions
+        .into_iter()
         .map(|data| {
             let division = &data.division;
             let id = division.id.0.to_string();
@@ -77,21 +94,37 @@ fn manifest(snapshot: &ResultsSnapshot) -> Value {
                 };
                 (total, played, st)
             } else if let Some(s) = &data.scored {
-                let total = division.entrants.len();
-                let st = if s.closed { "finished" } else { "upcoming" };
-                (total, if s.closed { total } else { 0 }, st)
+                let board = s.leaderboard();
+                let total = board.len().max(division.entrants.len());
+                let played = if s.closed {
+                    total
+                } else {
+                    board
+                        .iter()
+                        .filter(|row| row.finished || row.withdrawn || row.eliminated)
+                        .count()
+                };
+                let started = played > 0 || board.iter().any(|row| row.strikes_done > 0);
+                let st = if s.closed {
+                    "finished"
+                } else if started {
+                    "running"
+                } else {
+                    "upcoming"
+                };
+                (total, played, st)
             } else {
                 (0, 0, "upcoming")
             };
             let remaining_bouts = total_bouts.saturating_sub(played_bouts);
-            let mins_per_bout: u32 = match division.discipline {
-                champ_core::Discipline::Tul => 4,
-                _ => 5,
+            let mins_per_unit: u32 = match division.discipline {
+                champ_core::Discipline::Tul => mins_per_tul.max(1),
+                _ => mins_per_bout.max(1),
             };
             let remaining_minutes = if status == "finished" {
                 0
             } else {
-                (remaining_bouts as u32).max(1) * mins_per_bout
+                (remaining_bouts as u32).max(1) * mins_per_unit
             };
             let day = category_day(division.code.as_deref());
             let cursor = mat_cursor_minutes.entry((day, data.mat)).or_insert(0);

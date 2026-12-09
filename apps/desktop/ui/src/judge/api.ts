@@ -79,6 +79,17 @@ export async function leaveMat(token: string): Promise<void> {
   }).catch(() => {});
 }
 
+export class PressRejectedError extends Error {
+  readonly code: string;
+  readonly status: number;
+
+  constructor(code: string, status: number) {
+    super(code);
+    this.code = code;
+    this.status = status;
+  }
+}
+
 export async function sendPressWithRetry(token: string, seq: number, input: Input): Promise<void> {
   let lastErr: unknown;
   for (let attempt = 0; attempt < 3; attempt++) {
@@ -89,16 +100,18 @@ export async function sendPressWithRetry(token: string, seq: number, input: Inpu
         body: JSON.stringify({ token, seq, input }),
       });
       if (res.ok) return;
-      if (res.status === 401 || res.status === 403) {
+      // 4xx is a definitive refusal from the mat (401/403/409/400) — never retry.
+      if (res.status >= 400 && res.status < 500) {
         const body = (await res.json().catch(() => ({}))) as { error?: string };
-        throw new Error(body.error ?? "unauthorized");
+        const fallback = res.status === 401 ? "unauthorized" : `http_${res.status}`;
+        throw new PressRejectedError(body.error ?? fallback, res.status);
       }
       lastErr = new Error(`http_${res.status}`);
     } catch (err) {
-      lastErr = err;
-      if (err instanceof Error && (err.message === "unauthorized" || err.message === "rachok_controls_timer")) {
+      if (err instanceof PressRejectedError) {
         throw err;
       }
+      lastErr = err;
     }
     await new Promise((r) => setTimeout(r, 150 * (attempt + 1)));
   }
@@ -107,7 +120,9 @@ export async function sendPressWithRetry(token: string, seq: number, input: Inpu
 
 let lastHeartbeatRttMs: number | undefined;
 
-export async function sendHeartbeat(token: string): Promise<boolean> {
+export type HeartbeatStatus = "ok" | "unauthorized" | "transient";
+
+export async function sendHeartbeat(token: string): Promise<HeartbeatStatus> {
   let batteryPct: number | undefined;
   try {
     const nav = navigator as Navigator & { getBattery?: () => Promise<{ level: number }> };
@@ -129,7 +144,9 @@ export async function sendHeartbeat(token: string): Promise<boolean> {
     }),
   });
   lastHeartbeatRttMs = Math.max(1, Math.round(performance.now() - started));
-  return res.ok;
+  if (res.ok) return "ok";
+  if (res.status === 401 || res.status === 403) return "unauthorized";
+  return "transient";
 }
 
 export function vibrate(ms = 22): void {

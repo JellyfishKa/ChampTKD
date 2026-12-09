@@ -81,6 +81,8 @@ export default function JudgeApp() {
   } | null>(null);
   const [online, setOnline] = useState(true);
   const [flashKey, setFlashKey] = useState<string | null>(null);
+  const [pressNotice, setPressNotice] = useState<string | null>(null);
+  const sseLiveRef = useRef(false);
 
   const seqRef = useRef<number>((() => {
     try {
@@ -134,29 +136,58 @@ export default function JudgeApp() {
   }, [session]);
 
   // Auto-rejoin on page reload if sessionStorage has a live token + PIN.
+  // Retries on transient network failures so a brief Wi-Fi hiccup does not drop the token.
   useEffect(() => {
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout> | null = null;
     try {
       const savedToken = sessionStorage.getItem(STORAGE_TOKEN);
       const savedRoleRaw = sessionStorage.getItem(STORAGE_ROLE);
       const savedPin = sessionStorage.getItem(STORAGE_PIN);
       if (savedToken && savedRoleRaw && savedPin) {
         const parsedRole = JSON.parse(savedRoleRaw) as PhoneRole;
-        void joinMat({ pin: savedPin, role: parsedRole, existingToken: savedToken })
-          .then((reply) => {
-            setSession({
-              token: reply.token,
-              role: reply.role,
-              allowTimekeeper: true,
-              state: reply.state,
+        const definitiveErrors = new Set([
+          "bad_pin",
+          "locked",
+          "seat_occupied",
+          "timekeeper_disabled",
+          "unauthorized",
+        ]);
+        const tryRestore = (attempt: number) => {
+          if (cancelled) return;
+          void joinMat({ pin: savedPin, role: parsedRole, existingToken: savedToken })
+            .then((reply) => {
+              if (cancelled) return;
+              setSession({
+                token: reply.token,
+                role: reply.role,
+                allowTimekeeper: true,
+                state: reply.state,
+              });
+            })
+            .catch((err) => {
+              if (cancelled) return;
+              const code = err instanceof Error ? err.message : "network";
+              if (definitiveErrors.has(code)) {
+                try {
+                  sessionStorage.removeItem(STORAGE_TOKEN);
+                } catch {
+                  // ignore
+                }
+              } else if (attempt < 5) {
+                timer = setTimeout(() => tryRestore(attempt + 1), 1000 * (attempt + 1));
+              }
             });
-          })
-          .catch(() => {
-            sessionStorage.removeItem(STORAGE_TOKEN);
-          });
+        };
+        tryRestore(0);
       }
     } catch {
       // ignore
     }
+    return () => {
+      cancelled = true;
+      if (timer) clearTimeout(timer);
+    };
   }, []);
 
   const sessionToken = session?.token ?? null;
@@ -197,14 +228,13 @@ export default function JudgeApp() {
   useEffect(() => {
     if (!sessionToken) return;
     let active = true;
+    sseLiveRef.current = false;
     const es = new EventSource(`/api/events?token=${encodeURIComponent(sessionToken)}`);
-    es.onopen = () => {
-      if (active) setOnline(true);
-    };
     es.onmessage = (event) => {
       if (!active) return;
       try {
         const env = JSON.parse(event.data as string) as StateEnvelope;
+        sseLiveRef.current = true;
         setOnline(true);
         setSession((prev) =>
           prev
@@ -222,6 +252,7 @@ export default function JudgeApp() {
     };
     es.addEventListener("kicked", () => {
       if (!active) return;
+      sseLiveRef.current = false;
       try {
         sessionStorage.removeItem(STORAGE_TOKEN);
       } catch {
@@ -231,14 +262,18 @@ export default function JudgeApp() {
       setError(copyKickedRef.current);
     });
     es.onerror = () => {
-      if (active) setOnline(false);
+      if (active) {
+        sseLiveRef.current = false;
+        setOnline(false);
+      }
     };
 
     const hb = setInterval(() => {
       void sendHeartbeat(sessionToken)
-        .then((ok) => {
+        .then((status) => {
           if (!active) return;
-          if (!ok) {
+          if (status === "unauthorized") {
+            sseLiveRef.current = false;
             try {
               sessionStorage.removeItem(STORAGE_TOKEN);
             } catch {
@@ -246,9 +281,10 @@ export default function JudgeApp() {
             }
             setSession(null);
             setError(copyKickedRef.current);
-          } else {
+          } else if (status === "ok" && sseLiveRef.current) {
             setOnline(true);
           }
+          // Transient errors (e.g. 503) never kick the judge or unlock buttons while SSE is down.
         })
         .catch(() => {
           if (active) setOnline(false);
@@ -257,6 +293,7 @@ export default function JudgeApp() {
 
     return () => {
       active = false;
+      sseLiveRef.current = false;
       es.close();
       clearInterval(hb);
     };
@@ -316,6 +353,12 @@ export default function JudgeApp() {
     if (token) await leaveMat(token);
   };
 
+  useEffect(() => {
+    if (!pressNotice) return;
+    const t = setTimeout(() => setPressNotice(null), 2800);
+    return () => clearTimeout(t);
+  }, [pressNotice]);
+
   const sendInput = useCallback(
     (input: Input, keyId: string) => {
       if (!session || !online) return;
@@ -339,17 +382,20 @@ export default function JudgeApp() {
           setSession(null);
           setError(copyKickedRef.current);
         } else if (
-          code !== "timekeeper_disabled" &&
-          code !== "rachok_controls_timer" &&
-          code !== "judge_seat_mismatch" &&
-          code !== "read_only_role" &&
-          code !== "mat_refused"
+          code === "timekeeper_disabled" ||
+          code === "rachok_controls_timer" ||
+          code === "judge_seat_mismatch" ||
+          code === "read_only_role" ||
+          code === "mat_refused"
         ) {
+          const msg = (copy.errors as Record<string, string>)[code] ?? copy.errors.mat_refused;
+          setPressNotice(msg);
+        } else {
           setOnline(false);
         }
       });
     },
-    [session, online],
+    [session, online, copy.errors],
   );
 
   // ---- Join Screen ----
@@ -387,17 +433,19 @@ export default function JudgeApp() {
                 {error}
               </div>
             )}
-            <div className="jg-role-grid">
+            <div className="jg-role-grid" role="group" aria-label={copy.chooseRole}>
               {ALL_JUDGES.map((judge) => {
                 const role: PhoneRole = { kind: "judge", judge };
                 const occupied = info?.occupiedJudges.includes(judge) ?? false;
                 const hybrid = info?.hybridJudges?.[judge - 1] === "Phone";
+                const isSelected = roleKey(selectedRole) === roleKey(role);
                 return (
                   <button
                     key={judge}
                     type="button"
+                    aria-pressed={isSelected}
                     className="jg-role-btn"
-                    data-selected={roleKey(selectedRole) === roleKey(role)}
+                    data-selected={isSelected}
                     disabled={occupied}
                     onClick={() => setSelectedRole(role)}
                   >
@@ -409,6 +457,7 @@ export default function JudgeApp() {
               })}
               <button
                 type="button"
+                aria-pressed={selectedRole.kind === "timekeeper"}
                 className="jg-role-btn jg-role-btn-wide"
                 data-selected={selectedRole.kind === "timekeeper"}
                 disabled={info ? !info.allowTimekeeper || info.timekeeperOccupied : false}
@@ -419,6 +468,7 @@ export default function JudgeApp() {
               </button>
               <button
                 type="button"
+                aria-pressed={selectedRole.kind === "callSheet"}
                 className="jg-role-btn jg-role-btn-wide"
                 data-selected={selectedRole.kind === "callSheet"}
                 onClick={() => setSelectedRole({ kind: "callSheet" })}
@@ -452,7 +502,7 @@ export default function JudgeApp() {
             <button
               type="submit"
               className="jg-primary-btn"
-              disabled={joining || !pin.trim() || selectedOccupied}
+              disabled={joining || !pin.trim() || selectedOccupied || Boolean(info?.locked)}
             >
               {joining ? copy.connecting : copy.connect}
             </button>
@@ -500,6 +550,11 @@ export default function JudgeApp() {
       {!online && (
         <div className="jg-alert" role="alert">
           {copy.reconnecting}
+        </div>
+      )}
+      {online && pressNotice && (
+        <div className="jg-info-banner" role="status">
+          {pressNotice}
         </div>
       )}
 
@@ -604,10 +659,10 @@ function JudgeScoringView({
   const sparringPaused =
     isSparring && "paused" in board && (board.paused || board.inBreak);
   // In 717 Tul mode Rachok may stay on 0:00 ("ready") or 0:01 while live scoring happens,
-  // so only lock phone buttons once a winner is already decided on the result/ended screen.
+  // so only lock phone buttons once the Tul result stage (0:03) or traditional ended screen is reached.
   const tulWaiting =
     board.screen === "tul"
-      ? board.stage.stage === "result" && board.winner !== null
+      ? board.stage.stage === "result"
       : board.screen === "traditional"
         ? board.stage === "ended" && board.winner !== null
         : false;

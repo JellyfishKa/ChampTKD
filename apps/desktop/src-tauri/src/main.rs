@@ -197,6 +197,7 @@ fn main() {
             commands::mat_report_officials,
             commands::secretary_print_brackets,
             commands::secretary_export_vk_coach,
+            commands::secretary_push_eta_webhook,
             commands::secretary_export_protocol,
             commands::secretary_registered_workbooks,
             commands::secretary_call_sheet,

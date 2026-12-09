@@ -364,6 +364,10 @@ pub struct SecretaryDivision {
     pub black_belt: bool,
     #[serde(default)]
     pub performance_count: usize,
+    #[serde(default)]
+    pub scored_played: usize,
+    #[serde(default)]
+    pub scored_closed: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bout_format: Option<SecretaryBoutFormat>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -885,6 +889,22 @@ fn match_lines(
         .collect();
     matches.sort_by_key(|bout| bout.number);
     matches
+}
+
+pub(crate) fn load_day_plan_minutes(source: &Path) -> (u32, u32) {
+    let Ok(connection) = rusqlite::Connection::open(source) else {
+        return (4, 5);
+    };
+    let Ok(doc) = read_document(&connection) else {
+        return (4, 5);
+    };
+    match doc.input.day_plan {
+        Some(plan) => (
+            u32::from(plan.minutes_per_tul.max(1)),
+            u32::from(plan.minutes_per_bout.max(1)),
+        ),
+        None => (4, 5),
+    }
 }
 
 fn read_document(connection: &rusqlite::Connection) -> Result<SecretaryDocument, String> {
@@ -1825,6 +1845,21 @@ fn draft(mut input: SecretaryInput) -> Result<Draft, String> {
                     )
                 }
             });
+            let (scored_played, scored_closed) = list
+                .as_ref()
+                .map(|l| {
+                    let board = l.leaderboard();
+                    let played = if l.closed {
+                        board.len().max(ids.len())
+                    } else {
+                        board
+                            .iter()
+                            .filter(|row| row.finished || row.withdrawn || row.eliminated)
+                            .count()
+                    };
+                    (played, l.closed)
+                })
+                .unwrap_or((0, false));
             divisions.push(SecretaryDivision {
                 compatible_group_ids: compatible_groups.get(&id).cloned().unwrap_or_default(),
                 code: division.code.clone(),
@@ -1845,6 +1880,8 @@ fn draft(mut input: SecretaryInput) -> Result<Draft, String> {
                 reporting: division.reporting == Reporting::Reporting,
                 black_belt,
                 performance_count: ids.len(),
+                scored_played,
+                scored_closed,
                 bout_format: None,
                 tul_timing: None,
             });
@@ -1943,6 +1980,8 @@ fn draft(mut input: SecretaryInput) -> Result<Draft, String> {
             reporting: division.reporting == Reporting::Reporting,
             black_belt,
             performance_count: 0,
+            scored_played: 0,
+            scored_closed: false,
             bout_format: SecretaryBoutFormat::of(&division),
             tul_timing: tul_timing::project(&division, bracket.as_ref(), &entries, &teams),
         });

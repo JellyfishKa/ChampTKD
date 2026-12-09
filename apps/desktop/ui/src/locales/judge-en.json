@@ -63,6 +63,10 @@
     "locked": "New connections are locked by the operator.",
     "seat_occupied": "This judge seat is already taken by another phone.",
     "timekeeper_disabled": "Phone timekeeper is disabled by the operator.",
+    "mat_refused": "The mat refused this press in the current bout phase.",
+    "judge_seat_mismatch": "Press rejected: judge seat mismatch.",
+    "read_only_role": "Your role is read-only.",
+    "rachok_controls_timer": "Rachok hardware currently controls the timer.",
     "network": "Cannot reach the mat laptop. Check your Wi-Fi."
   }
 }

@@ -48,6 +48,8 @@ fn workbook(mut snapshot: ResultsSnapshot, final_results: bool) -> Result<Workbo
     let mut book = Workbook::new();
     let sheet = book.add_worksheet();
     sheet.set_name("Протокол")?;
+    sheet.set_landscape();
+    sheet.set_print_fit_to_pages(1, 0);
     let header = Format::new()
         .set_bold()
         .set_text_wrap()
@@ -248,6 +250,8 @@ fn workbook(mut snapshot: ResultsSnapshot, final_results: bool) -> Result<Workbo
         let name = region_sheet_name(&region, &mut used);
         let sheet = book.add_worksheet();
         sheet.set_name(&name)?;
+        sheet.set_landscape();
+        sheet.set_print_fit_to_pages(1, 0);
         sheet.merge_range(0, 0, 0, 7, &region, &section)?;
         sheet.merge_range(1, 0, 1, 7, &snapshot.settings.name, &category)?;
         for (column, title) in [

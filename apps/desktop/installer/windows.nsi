@@ -67,6 +67,7 @@ Section Install
   File "${REPO_ROOT}\LICENSE"
   File "${REPO_ROOT}\NOTICE"
   File "${REPO_ROOT}\THIRD-PARTY-NOTICES.txt"
+  File "${REPO_ROOT}\scripts\allow-firewall.bat"
   IfErrors Failed
   WriteUninstaller "$INSTDIR\uninstall.exe"
   IfErrors Failed
@@ -101,6 +102,7 @@ Section Uninstall
   Delete "$INSTDIR\LICENSE"
   Delete "$INSTDIR\NOTICE"
   Delete "$INSTDIR\THIRD-PARTY-NOTICES.txt"
+  Delete "$INSTDIR\allow-firewall.bat"
   Delete "$INSTDIR\uninstall.exe"
   RMDir "$INSTDIR"
   DeleteRegKey HKCU "${UNINSTALL_KEY}"

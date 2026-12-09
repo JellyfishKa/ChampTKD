@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
-import type { SecretaryDayPlan, SecretaryInput, SecretarySummary } from "../api";
+import { pushSecretaryEtaWebhook, type SecretaryDayPlan, type SecretaryInput, type SecretarySummary } from "../api";
 import { buildVkEtaPayload, computeLiveMatSchedule } from "./liveEta";
 import { defaultTulOverheadSeconds, estimateDivisionTime, tulTimings, tulTimeVariation, type TimeEstimate } from "./tulTiming";
 
@@ -99,12 +99,7 @@ export function DayEstimate({ tournamentName = "", divisions, assignments, codes
     }
     try {
       const payload = buildVkEtaPayload(tournamentName, liveSchedule);
-      const res = await fetch(target, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(payload),
-      });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      await pushSecretaryEtaWebhook(target, JSON.stringify(payload));
       const now = new Date();
       const time = `${String(now.getHours()).padStart(2, "0")}:${String(now.getMinutes()).padStart(2, "0")}`;
       setVkStatus(t("secretary.eta.sentOk", { time }));

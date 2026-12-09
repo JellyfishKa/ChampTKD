@@ -217,8 +217,11 @@ impl Inner {
     /// - the traditional all-zero board at 0:00, through which `rules::ends_a_run` reads a stop
     ///   (05-trad 250.602).
     fn oldest_droppable_state(&self, incoming: &DeviceEvent) -> Option<usize> {
-        let mut next_sig: Option<&DeviceEvent> =
-            makes_older_droppable(incoming).then_some(incoming);
+        let mut next_sig: Option<&DeviceEvent> = matches!(
+            incoming,
+            DeviceEvent::State(_) | DeviceEvent::Link(LinkEvent::Restarted)
+        )
+        .then_some(incoming);
         let mut candidate: Option<usize> = None;
         for (at, (_, event)) in self.events.iter().enumerate().rev() {
             match event {
@@ -478,6 +481,38 @@ mod tests {
             .collect();
         assert_eq!(states, vec![&state(4)], "{all:?}");
         assert_eq!(dropped_count(&all), 4);
+    }
+
+    #[test]
+    fn incoming_raw_never_evicts_sole_state_event() {
+        let q = EventQueue::new(4);
+        q.push(DeviceEvent::Sound(SoundCue::Start));
+        q.push(DeviceEvent::Sound(SoundCue::Pause));
+        q.push(DeviceEvent::Sound(SoundCue::Stop));
+        let mut tul = BoutState::default();
+        tul.mode = Mode::Tul;
+        tul.timer = ClockTime {
+            minutes: 0,
+            seconds: 1,
+        };
+        tul.red.points = [98, 100, 100, 100, 100];
+        tul.blue.points = [100; 5];
+        q.push(DeviceEvent::State(tul.clone()));
+        q.push(DeviceEvent::Raw(DeviceRaw::ChecksumMismatch {
+            frame_head: [0; 4],
+            expected: 1,
+            actual: 2,
+        }));
+        let all = drain(&q);
+        let states: Vec<_> = all
+            .iter()
+            .filter(|e| matches!(e, DeviceEvent::State(_)))
+            .collect();
+        assert_eq!(
+            states,
+            vec![&DeviceEvent::State(tul)],
+            "diagnostic Raw must never evict the latest State frame: {all:?}"
+        );
     }
 
     #[test]

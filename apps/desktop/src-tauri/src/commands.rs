@@ -1562,6 +1562,33 @@ pub fn secretary_export_vk_coach(
 }
 
 #[tauri::command(async)]
+pub fn secretary_push_eta_webhook(url: String, payload: String) -> Result<(), String> {
+    let parsed =
+        reqwest::Url::parse(url.trim()).map_err(|e| format!("Invalid webhook URL: {e}"))?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return Err("Webhook URL must use http:// or https://".into());
+    }
+    let client = reqwest::blocking::Client::builder()
+        .timeout(std::time::Duration::from_secs(10))
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .map_err(|e| e.to_string())?;
+    let response = client
+        .post(parsed)
+        .header(reqwest::header::CONTENT_TYPE, "application/json")
+        .body(payload)
+        .send()
+        .map_err(|e| format!("Webhook request failed: {e}"))?;
+    if !response.status().is_success() {
+        return Err(format!(
+            "Webhook returned HTTP {}",
+            response.status().as_u16()
+        ));
+    }
+    Ok(())
+}
+
+#[tauri::command(async)]
 pub fn secretary_export_protocol(
     app: AppHandle,
     state: tauri::State<AppState>,

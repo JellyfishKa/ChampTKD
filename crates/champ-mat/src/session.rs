@@ -832,6 +832,7 @@ impl MatSession {
                     .map_err(MatError::RuleTimer)?;
                 self.rule_second_at = Some(now);
                 self.rule_paused_at = None;
+                self.persist_rule_clock();
                 Ok(())
             }
             MatCommand::SetRuleTimerPaused { paused } => {
@@ -850,6 +851,7 @@ impl MatSession {
                     }
                 }
                 self.rule_clock.set_paused(paused);
+                self.persist_rule_clock();
                 Ok(())
             }
             MatCommand::StopRuleTimer => {
@@ -857,6 +859,7 @@ impl MatSession {
                 self.rule_clock.stop();
                 self.rule_second_at = None;
                 self.rule_paused_at = None;
+                self.persist_rule_clock();
                 Ok(())
             }
             MatCommand::CaptureTul => self.capture_tul(now),
@@ -1102,6 +1105,9 @@ impl MatSession {
                 self.rule_second_at = Some(now);
                 break;
             }
+        }
+        if rule_steps > 0 {
+            self.persist_rule_clock();
         }
         while let Some(event) = self.slot.device().poll() {
             pumped.changed = true;
@@ -1396,6 +1402,7 @@ impl MatSession {
         self.rule_clock = RuleClock::new();
         self.rule_second_at = None;
         self.rule_paused_at = None;
+        let _ = self.store.save_rule_clock(None);
         self.board = Some(board);
         self.hybrid.reset_bout();
         self.finished_board = None;
@@ -1480,6 +1487,15 @@ impl MatSession {
             board.write(record);
         }
         board
+    }
+
+    fn persist_rule_clock(&mut self) {
+        if self.board.is_none() {
+            return;
+        }
+        if let Ok(json) = serde_json::to_string(&self.rule_clock) {
+            let _ = self.store.save_rule_clock(Some(&json));
+        }
     }
 
     fn save_on_board(
@@ -1711,6 +1727,18 @@ impl MatSession {
         self.set_selected(board.division, Some(board.key));
         self.chosen_tuls = tuls;
         self.board = Some(board);
+        if let Ok(Some(raw)) = self.store.load_rule_clock() {
+            if let Ok(clock) = serde_json::from_str::<RuleClock>(&raw) {
+                if clock.active().is_some() {
+                    self.rule_second_at = Some(now);
+                    self.rule_paused_at = clock.paused().then_some(now);
+                } else {
+                    self.rule_second_at = None;
+                    self.rule_paused_at = None;
+                }
+                self.rule_clock = clock;
+            }
+        }
         // After a cut not taken over, the journal's last board is the blank power-on board: the
         // board to go on from is the one before the cut.
         let last = match &pending {

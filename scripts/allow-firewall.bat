@@ -22,14 +22,14 @@ if %errorlevel% neq 0 (
 netsh advfirewall firewall delete rule name="ChampTKD LAN (47831)" >nul 2>&1
 netsh advfirewall firewall delete rule name="ChampTKD Phone Remotes (47832)" >nul 2>&1
 
-netsh advfirewall firewall add rule name="ChampTKD LAN (47831)" dir=in action=allow protocol=TCP localport=47831 profile=any >nul
+netsh advfirewall firewall add rule name="ChampTKD LAN (47831)" dir=in action=allow protocol=TCP localport=47831 profile=private,domain remoteip=localsubnet >nul
 if %errorlevel% neq 0 (
     echo [ОШИБКА] Не удалось создать правило для порта 47831.
     pause
     exit /b 1
 )
 
-netsh advfirewall firewall add rule name="ChampTKD Phone Remotes (47832)" dir=in action=allow protocol=TCP localport=47832 profile=any >nul
+netsh advfirewall firewall add rule name="ChampTKD Phone Remotes (47832)" dir=in action=allow protocol=TCP localport=47832 profile=private,domain remoteip=localsubnet >nul
 if %errorlevel% neq 0 (
     echo [ОШИБКА] Не удалось создать правило для порта 47832.
     pause

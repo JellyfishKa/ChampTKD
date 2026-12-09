@@ -78,7 +78,10 @@ enum PublicSheet<'a> {
 fn public_sheet(data: &ResultsDivision) -> Option<PublicSheet<'_>> {
     if matches!(
         data.division.discipline,
-        Discipline::PowerMeter | Discipline::Breaking
+        Discipline::PowerMeter
+            | Discipline::Breaking
+            | Discipline::ChildPower
+            | Discipline::SpecialTechnique
     ) {
         return data.scored.as_ref().map(PublicSheet::Power);
     }

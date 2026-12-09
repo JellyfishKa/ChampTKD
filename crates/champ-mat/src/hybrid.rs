@@ -119,8 +119,13 @@ impl HybridOverlay {
                 let mut first = [[0u8; JUDGE_COUNT]; 2];
                 for j in JudgeId::ALL {
                     let i = j.index();
-                    first[0][i] = self.tul_cards[0][i].value(base.mode);
-                    first[1][i] = self.tul_cards[1][i].value(base.mode);
+                    if self.config.is_overridden(j) {
+                        first[0][i] = self.tul_cards[0][i].value(base.mode);
+                        first[1][i] = self.tul_cards[1][i].value(base.mode);
+                    } else {
+                        first[0][i] = prev.red.points[i];
+                        first[1][i] = prev.blue.points[i];
+                    }
                 }
                 self.tul_first_pass = Some(first);
             }
@@ -146,6 +151,13 @@ impl HybridOverlay {
         let base = self.last_base.as_ref()?;
         let idx = judge.index();
         if base.mode.is_tul_like() {
+            // Block late phone presses on the Tul/TeamTul result stage (0:03), matching the emulator.
+            if matches!(base.mode, champ_bout::Mode::Tul | champ_bout::Mode::TeamTul)
+                && base.timer.minutes == 0
+                && base.timer.seconds == 3
+            {
+                return None;
+            }
             // Level 0 (0.2 / 0.5 / Gross) matches individual Tul and Team/Traditional level 1.
             let level_idx = 0usize;
             let changed = match button {
@@ -380,18 +392,35 @@ fn should_reset_cards(prev: &BoutState, next: &BoutState, config: &HybridConfig)
         {
             return true;
         }
-        // Hardware cleared all non-overridden cards back to 10.0 after deductions were entered.
-        let prev_had_deduction = JudgeId::ALL.into_iter().any(|j| {
-            !config.is_overridden(j)
-                && (prev.red.points[j.index()] < TUL_START_TENTHS
-                    || prev.blue.points[j.index()] < TUL_START_TENTHS)
-        });
-        let next_all_start = JudgeId::ALL.into_iter().all(|j| {
-            config.is_overridden(j)
-                || (next.red.points[j.index()] == TUL_START_TENTHS
-                    && next.blue.points[j.index()] == TUL_START_TENTHS)
-        });
-        return prev_had_deduction && next_all_start;
+        // Hardware cleared the board to blank (all zeros) or cleared multiple distinct cells
+        // back to 10.0 in a single frame. Never reset when a single hardware judge cancels
+        // their own deduction (1 cell returning to 10.0).
+        let next_all_zero =
+            next.red.points == [0; JUDGE_COUNT] && next.blue.points == [0; JUDGE_COUNT];
+        let prev_non_zero =
+            prev.red.points != [0; JUDGE_COUNT] || prev.blue.points != [0; JUDGE_COUNT];
+        if prev_non_zero && next_all_zero {
+            return true;
+        }
+        let mut cleared_cells = 0usize;
+        let mut next_all_start = true;
+        for j in JudgeId::ALL {
+            if config.is_overridden(j) {
+                continue;
+            }
+            let i = j.index();
+            if next.red.points[i] != TUL_START_TENTHS || next.blue.points[i] != TUL_START_TENTHS {
+                next_all_start = false;
+                break;
+            }
+            if prev.red.points[i] < TUL_START_TENTHS {
+                cleared_cells += 1;
+            }
+            if prev.blue.points[i] < TUL_START_TENTHS {
+                cleared_cells += 1;
+            }
+        }
+        return next_all_start && cleared_cells >= 2;
     }
     // Sparring / TeamSparring: round-kind transition (Regular -> Extra -> FirstTechnical) or full clear.
     if prev.round_kind != next.round_kind {
@@ -729,5 +758,130 @@ mod tests {
                 blue: 4
             }
         );
+    }
+
+    #[test]
+    fn hardware_single_judge_cancel_does_not_wipe_phone_tul_card() {
+        let mut hybrid = HybridOverlay::default();
+        let j5 = JudgeId::new(5).unwrap();
+        hybrid.set_source(j5, JudgeSource::Phone);
+
+        // Judge 1 on Rachok has 9.8 for Red; Judges 2..4 at 10.0/10.0.
+        hybrid.apply_base(tul_frame(
+            [98, 100, 100, 100, 0],
+            [100, 100, 100, 100, 0],
+            1,
+        ));
+
+        // Judge 5 on phone deducts 0.2 from Blue -> Red 10.0 vs Blue 9.8 (votes: 1-3-1).
+        let after_phone = hybrid
+            .press(
+                j5,
+                JudgeButton::Tul {
+                    performer: Side::Blue,
+                    button: TulButton::B1,
+                },
+            )
+            .unwrap();
+        assert_eq!(after_phone.blue.points[4], 98);
+        assert_eq!(
+            after_phone.votes,
+            Votes {
+                red: 1,
+                draw: 3,
+                blue: 1
+            }
+        );
+
+        // Judge 1 on Rachok cancels their single deduction back to 10.0.
+        // Judge 5's phone card MUST stay at 10.0/9.8 and votes MUST be 1-4-0, NOT 0-5-0.
+        let after_cancel = hybrid.apply_base(tul_frame(
+            [100, 100, 100, 100, 0],
+            [100, 100, 100, 100, 0],
+            1,
+        ));
+        assert_eq!(after_cancel.red.points[4], 100);
+        assert_eq!(after_cancel.blue.points[4], 98);
+        assert_eq!(
+            after_cancel.votes,
+            Votes {
+                red: 1,
+                draw: 4,
+                blue: 0
+            }
+        );
+    }
+
+    #[test]
+    fn switching_judge_to_phone_in_second_tul_preserves_hardware_first_tul_sum() {
+        let mut hybrid = HybridOverlay::default();
+        let j5 = JudgeId::new(5).unwrap();
+
+        // Pass 1 (0:01): Judge 5 is on Rachok with 9.0 / 9.8.
+        hybrid.apply_base(tul_frame(
+            [100, 100, 100, 100, 90],
+            [100, 100, 100, 100, 98],
+            1,
+        ));
+        // Advance to Pass 2 (0:02): all cards reset to 10.0.
+        hybrid.apply_base(tul_frame(
+            [100, 100, 100, 100, 100],
+            [100, 100, 100, 100, 100],
+            2,
+        ));
+        // Now switch Judge 5 to Phone during Pass 2 and finish Pass 2 at 10.0 / 10.0.
+        hybrid.set_source(j5, JudgeSource::Phone);
+
+        // Result stage (0:03): hardware reports 19.0 / 19.8; hybrid must ALSO report 19.0 / 19.8.
+        let result = hybrid.apply_base(tul_frame(
+            [200, 200, 200, 200, 190],
+            [200, 200, 200, 200, 198],
+            3,
+        ));
+        assert_eq!(result.red.points[4], 190);
+        assert_eq!(result.blue.points[4], 198);
+        assert_eq!(
+            result.votes,
+            Votes {
+                red: 0,
+                draw: 4,
+                blue: 1
+            }
+        );
+    }
+
+    #[test]
+    fn late_phone_press_is_ignored_on_tul_result_stage() {
+        let mut hybrid = HybridOverlay::default();
+        let j1 = JudgeId::new(1).unwrap();
+        hybrid.set_source(j1, JudgeSource::Phone);
+
+        hybrid.apply_base(tul_frame(
+            [100, 100, 100, 100, 100],
+            [100, 100, 100, 100, 100],
+            1,
+        ));
+        let result = hybrid.apply_base(tul_frame(
+            [100, 100, 100, 100, 100],
+            [100, 100, 100, 100, 100],
+            3,
+        ));
+        assert_eq!(
+            result.votes,
+            Votes {
+                red: 0,
+                draw: 5,
+                blue: 0
+            }
+        );
+
+        let late = hybrid.press(
+            j1,
+            JudgeButton::Tul {
+                performer: Side::Blue,
+                button: TulButton::B1,
+            },
+        );
+        assert!(late.is_none(), "late phone tap on 0:03 must be rejected");
     }
 }

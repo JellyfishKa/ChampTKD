@@ -139,6 +139,9 @@ pub fn discipline_named(name: &str) -> Option<Discipline> {
     if name == normalize(STRIKE_POWER) {
         return Some(Discipline::PowerMeter);
     }
+    if matches!(name.as_str(), "масоги" | "мацоги") {
+        return Some(Discipline::Sparring(SparringVariant::Standard));
+    }
     PROGRAMMES
         .iter()
         .find_map(|(label, discipline)| (normalize(label) == name).then_some(*discipline))
@@ -178,7 +181,16 @@ fn matches_header(value: &str, label: &str) -> bool {
                 )
             }
             "техническая квалификация" => {
-                matches!(value.as_str(), "гуп/дан" | "гуп или дан")
+                matches!(
+                    value.as_str(),
+                    "гуп/дан"
+                        | "гуп или дан"
+                        | "техн квал"
+                        | "техн. квал"
+                        | "техн. квал."
+                        | "тех квал"
+                        | "тех. квал."
+                )
             }
             "вес, кг" => matches!(value.as_str(), "вес" | "вес (кг)"),
             "самфсо" => matches!(
@@ -602,7 +614,17 @@ fn import_rows(
             for (&row_no, row) in data {
                 let get =
                     |i: usize| -> String { columns[i].map_or("", |col| cell(row, col)).to_owned() };
-                if cell(row, name_column).is_empty() && (2..SIGNUP.len()).all(|i| get(i).is_empty())
+                let has_flag = flag_columns
+                    .iter()
+                    .any(|(col, _)| !matches!(cell(row, *col), "" | "-" | "−"));
+                // Skip completely blank rows AND template placeholder rows that only contain
+                // default qualification dropdown values or prefilled region/city without any
+                // athlete identity, anthropometry, club/coach, or discipline mark.
+                if cell(row, name_column).is_empty()
+                    && !has_flag
+                    && [2usize, 3, 6, 7, 12, 13, 14]
+                        .into_iter()
+                        .all(|i| get(i).is_empty())
                 {
                     continue;
                 }

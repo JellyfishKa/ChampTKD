@@ -428,6 +428,10 @@ export function exportSecretaryVkCoach(): Promise<string | null> {
   return invoke<string | null>("secretary_export_vk_coach");
 }
 
+export function pushSecretaryEtaWebhook(url: string, payload: string): Promise<void> {
+  return invoke<void>("secretary_push_eta_webhook", { url, payload });
+}
+
 export interface SecretaryDayPlan {
   start: string;
   end: string;
@@ -489,6 +493,8 @@ export interface SecretaryDivision {
   mat: number;
   discipline?: "sparring" | "tul" | "scored";
   performanceCount?: number;
+  scoredPlayed?: number;
+  scoredClosed?: boolean;
   order?: number;
   reporting?: boolean;
   blackBelt?: boolean;

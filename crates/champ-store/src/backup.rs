@@ -38,6 +38,8 @@ pub struct BackupManifest {
     pub schema_version: u32,
     pub db_bytes: u64,
     pub journal_files: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub journal_paths: Option<Vec<String>>,
 }
 
 /// Packs a consistent SQLite snapshot of `db_path` and every regular file inside `journals_dir`
@@ -81,6 +83,7 @@ pub fn pack_archive(
         copy_file_into(&tmp_db, &mut writer)?;
 
         let mut journal_files = 0usize;
+        let mut journal_paths = Vec::new();
         if let Some(dir) = journals_dir.filter(|d| d.is_dir()) {
             let mut entries = Vec::new();
             collect_files(dir, dir, 0, &mut entries)?;
@@ -91,6 +94,7 @@ pub fn pack_archive(
                     .start_file(&archive_name, options)
                     .map_err(|e| StoreError::Corrupt(e.to_string()))?;
                 copy_file_into(&full, &mut writer)?;
+                journal_paths.push(rel);
                 journal_files += 1;
             }
         }
@@ -100,6 +104,7 @@ pub fn pack_archive(
             schema_version,
             db_bytes,
             journal_files,
+            journal_paths: Some(journal_paths),
         };
         let manifest_bytes =
             serde_json::to_vec_pretty(&manifest).map_err(|e| StoreError::Corrupt(e.to_string()))?;
@@ -185,6 +190,8 @@ fn unpack_archive_with_limits(
         let mut journal_files = 0usize;
         let mut total_bytes = 0u64;
         let mut seen_paths = HashSet::<String>::new();
+        let mut extracted_paths = Vec::<String>::new();
+        let mut manifest: Option<BackupManifest> = None;
 
         for i in 0..archive.len() {
             let mut entry = archive
@@ -198,6 +205,11 @@ fn unpack_archive_with_limits(
                 continue;
             }
             if name == MANIFEST_ENTRY {
+                if manifest.is_some() {
+                    return Err(StoreError::Corrupt(
+                        "duplicate manifest.json entry in backup archive".into(),
+                    ));
+                }
                 let mut raw = Vec::new();
                 copy_bounded(
                     &mut entry,
@@ -214,6 +226,7 @@ fn unpack_archive_with_limits(
                         parsed.format
                     )));
                 }
+                manifest = Some(parsed);
             } else if name == DB_ENTRY {
                 if extracted_db {
                     return Err(StoreError::Corrupt(
@@ -259,6 +272,7 @@ fn unpack_archive_with_limits(
                     &mut total_bytes,
                     max_total_bytes,
                 )?;
+                extracted_paths.push(rel.to_string());
                 journal_files += 1;
             }
         }
@@ -300,6 +314,41 @@ fn unpack_archive_with_limits(
             )));
         }
 
+        if let Some(declared) = manifest {
+            if declared.db_bytes > 0 && declared.db_bytes != db_bytes {
+                return Err(StoreError::Corrupt(format!(
+                    "backup archive database size mismatch: manifest declares {} bytes, found {}",
+                    declared.db_bytes, db_bytes
+                )));
+            }
+            if declared.schema_version != schema_version {
+                return Err(StoreError::Corrupt(format!(
+                    "backup archive schema mismatch: manifest declares v{}, found v{}",
+                    declared.schema_version, schema_version
+                )));
+            }
+            if let Some(expected_paths) = declared.journal_paths {
+                let missing: Vec<&str> = expected_paths
+                    .iter()
+                    .filter(|p| !seen_paths.contains(&p.to_ascii_lowercase()))
+                    .map(String::as_str)
+                    .collect();
+                if !missing.is_empty() {
+                    return Err(StoreError::Corrupt(format!(
+                        "backup archive is missing {} journal file(s): {}",
+                        missing.len(),
+                        missing.join(", ")
+                    )));
+                }
+            }
+            if declared.journal_files != journal_files {
+                return Err(StoreError::Corrupt(format!(
+                    "backup archive journal count mismatch: manifest declares {}, found {}",
+                    declared.journal_files, journal_files
+                )));
+            }
+        }
+
         if journal_files > 0 {
             if let Some(jp) = dest_journals.parent().filter(|p| !p.as_os_str().is_empty()) {
                 fs::create_dir_all(jp).map_err(|e| StoreError::Corrupt(e.to_string()))?;
@@ -314,11 +363,13 @@ fn unpack_archive_with_limits(
             return Err(StoreError::Corrupt(err.to_string()));
         }
 
+        extracted_paths.sort();
         Ok(BackupManifest {
             format: 1,
             schema_version,
             db_bytes,
             journal_files,
+            journal_paths: Some(extracted_paths),
         })
     })();
 
@@ -445,7 +496,9 @@ fn safe_relative_path(rel: &str) -> Result<PathBuf, StoreError> {
                     )));
                 }
                 depth += 1;
-                if depth > MAX_DIR_DEPTH {
+                // Allow up to MAX_DIR_DEPTH nested directories plus 1 filename component,
+                // matching `collect_files` on write.
+                if depth > MAX_DIR_DEPTH + 1 {
                     return Err(StoreError::Corrupt(format!(
                         "path nested too deeply in backup archive: {rel}"
                     )));
@@ -512,11 +565,12 @@ mod tests {
             "1/trailing.",
             "1/trailing ",
             "a\\b.jnl",
-            "1/2/3/4/too-deep.jnl",
+            "1/2/3/4/5/too-deep.jnl",
         ] {
             assert!(safe_relative_path(bad).is_err(), "{bad} must be rejected");
         }
         assert!(safe_relative_path("1/bout-00001.jnl").is_ok());
+        assert!(safe_relative_path("1/2/3/4/at-limit.jnl").is_ok());
     }
 
     #[test]
@@ -573,5 +627,71 @@ mod tests {
             leftovers.is_empty(),
             "leftover staging files: {leftovers:?}"
         );
+    }
+
+    #[test]
+    fn rejects_archive_missing_journal_declared_by_manifest() {
+        let dir = tempfile::tempdir().unwrap();
+        let src_db = dir.path().join("cup.champ");
+        let src_j = dir.path().join("cup.champ.journals");
+        Store::create(&src_db).unwrap();
+        fs::create_dir_all(src_j.join("1")).unwrap();
+        fs::write(src_j.join("1").join("bout-00001.jnl"), b"journal-bytes").unwrap();
+
+        let full_zip = dir.path().join("full.zip");
+        pack_archive(&src_db, Some(&src_j), &full_zip).unwrap();
+
+        // Build a tampered copy containing manifest.json + tournament.champ, but missing the journal.
+        let incomplete_zip = dir.path().join("incomplete.zip");
+        {
+            let mut reader = ZipArchive::new(File::open(&full_zip).unwrap()).unwrap();
+            let mut writer = ZipWriter::new(File::create(&incomplete_zip).unwrap());
+            let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
+            for i in 0..reader.len() {
+                let mut e = reader.by_index(i).unwrap();
+                if e.name().starts_with(JOURNALS_PREFIX) {
+                    continue;
+                }
+                writer.start_file(e.name(), opts).unwrap();
+                io::copy(&mut e, &mut writer).unwrap();
+            }
+            writer.finish().unwrap();
+        }
+
+        let dest_db = dir.path().join("restored").join("cup.champ");
+        let dest_j = dir.path().join("restored").join("cup.champ.journals");
+        let err = unpack_archive(&incomplete_zip, &dest_db, &dest_j).unwrap_err();
+        assert!(
+            err.to_string().contains("bout-00001.jnl") || err.to_string().contains("journal"),
+            "unexpected error: {err}"
+        );
+        assert!(!dest_db.exists(), "incomplete restore must not publish db");
+    }
+
+    #[test]
+    fn pack_and_unpack_agree_on_max_directory_depth() {
+        let dir = tempfile::tempdir().unwrap();
+        let src_db = dir.path().join("cup.champ");
+        let src_j = dir.path().join("cup.champ.journals");
+        Store::create(&src_db).unwrap();
+        let at_limit = src_j.join("a").join("b").join("c").join("d");
+        fs::create_dir_all(&at_limit).unwrap();
+        fs::write(at_limit.join("bout-00001.jnl"), b"ok").unwrap();
+
+        let zip_path = dir.path().join("depth4.zip");
+        pack_archive(&src_db, Some(&src_j), &zip_path).unwrap();
+
+        let dest_db = dir.path().join("out").join("cup.champ");
+        let dest_j = dir.path().join("out").join("cup.champ.journals");
+        let restored = unpack_archive(&zip_path, &dest_db, &dest_j).unwrap();
+        assert_eq!(restored.journal_files, 1);
+        assert!(dest_j.join("a/b/c/d/bout-00001.jnl").is_file());
+
+        // Depth 5 must fail on write as well.
+        let too_deep = at_limit.join("e");
+        fs::create_dir_all(&too_deep).unwrap();
+        fs::write(too_deep.join("bout-00002.jnl"), b"too-deep").unwrap();
+        let zip_bad = dir.path().join("depth5.zip");
+        assert!(pack_archive(&src_db, Some(&src_j), &zip_bad).is_err());
     }
 }
