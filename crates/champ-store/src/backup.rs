@@ -250,7 +250,10 @@ fn unpack_archive_with_limits(
                 extracted_db = true;
             } else if let Some(rel) = name.strip_prefix(JOURNALS_PREFIX) {
                 let safe = safe_relative_path(rel)?;
-                let key = safe.to_string_lossy().to_ascii_lowercase();
+                let key = safe
+                    .to_string_lossy()
+                    .replace('\\', "/")
+                    .to_ascii_lowercase();
                 if !seen_paths.insert(key) {
                     return Err(StoreError::Corrupt(format!(
                         "duplicate journal path in backup archive: {rel}"
@@ -330,7 +333,7 @@ fn unpack_archive_with_limits(
             if let Some(expected_paths) = declared.journal_paths {
                 let missing: Vec<&str> = expected_paths
                     .iter()
-                    .filter(|p| !seen_paths.contains(&p.to_ascii_lowercase()))
+                    .filter(|p| !seen_paths.contains(&p.replace('\\', "/").to_ascii_lowercase()))
                     .map(String::as_str)
                     .collect();
                 if !missing.is_empty() {
