@@ -77,6 +77,7 @@ pub const COMMANDS: &[&str] = &[
     "mat_report_officials",
     "secretary_print_brackets",
     "secretary_export_vk_coach",
+    "secretary_push_eta_webhook",
     "secretary_export_protocol",
     "secretary_registered_workbooks",
     "secretary_call_sheet",

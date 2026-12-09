@@ -44,6 +44,7 @@
     "allow-mat-report-officials",
     "allow-secretary-print-brackets",
     "allow-secretary-export-vk-coach",
+    "allow-secretary-push-eta-webhook",
     "allow-secretary-export-protocol",
     "allow-secretary-registered-workbooks",
     "allow-secretary-call-sheet",
