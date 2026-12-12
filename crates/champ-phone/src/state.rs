@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 const MAX_RECENT_SEQS: usize = 64;
 const MAX_CALL_VIEWERS: usize = 64;
 const SEAT_STALE_AFTER: Duration = Duration::from_secs(12);
+const SEAT_EXPIRE_AFTER: Duration = Duration::from_secs(120);
 const MAX_ATTENDANCE_ENTRIES: usize = 512;
 const MAX_KEY_BYTES: usize = 160;
 
