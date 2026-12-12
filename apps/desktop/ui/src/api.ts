@@ -79,6 +79,7 @@ export interface PhoneServerStatus {
   autoHybrid: boolean;
   seats: PhoneSeatInfo[];
   callSheetViewers: number;
+  attendance?: Record<string, "called" | "present" | "absent">;
 }
 
 export function getPhoneServerStatus(): Promise<PhoneServerStatus | null> {

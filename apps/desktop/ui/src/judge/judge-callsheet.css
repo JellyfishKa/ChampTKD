@@ -1,0 +1,245 @@
+/* ---- Rich Call-Sheet, Live Bracket & Attendance ---- */
+
+.jg-cs-wrap {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.jg-cs-tabs {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  padding: 8px 14px;
+  background: #101724;
+  border-bottom: 1px solid #223047;
+  flex: none;
+}
+
+.jg-cs-tab {
+  min-height: 44px;
+  border: 1px solid #2d3e59;
+  border-radius: 10px;
+  background: #172133;
+  color: #b7c8e0;
+  font-size: 15px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.jg-cs-tab[aria-selected="true"] {
+  background: #2563eb;
+  border-color: #60a5fa;
+  color: #fff;
+}
+
+.jg-cs-corner-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.jg-cs-name-btn {
+  padding: 0;
+  margin: 0;
+  border: 0;
+  background: transparent;
+  color: #fff;
+  font-size: 15px;
+  font-weight: 700;
+  text-align: left;
+  text-decoration: underline dotted rgba(156, 176, 203, 0.45);
+  text-underline-offset: 3px;
+  cursor: pointer;
+}
+
+.jg-cs-att-badge {
+  flex: none;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 800;
+  text-transform: uppercase;
+}
+
+.jg-cs-att-badge[data-status="called"] {
+  background: rgba(245, 158, 11, 0.22);
+  color: #fcd34d;
+  border: 1px solid rgba(245, 158, 11, 0.5);
+}
+
+.jg-cs-att-badge[data-status="present"] {
+  background: rgba(34, 197, 94, 0.22);
+  color: #86efac;
+  border: 1px solid rgba(34, 197, 94, 0.5);
+}
+
+.jg-cs-att-badge[data-status="absent"] {
+  background: rgba(239, 68, 68, 0.28);
+  color: #fca5a5;
+  border: 1px solid rgba(239, 68, 68, 0.65);
+}
+
+.jg-cs-att-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.jg-cs-att-btn {
+  min-height: 38px;
+  padding: 4px 9px;
+  border-radius: 8px;
+  border: 1px solid #30425f;
+  background: #1b2638;
+  color: #c7d5ea;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.jg-cs-att-btn[data-active="true"][data-kind="called"] {
+  background: #b45309;
+  border-color: #f59e0b;
+  color: #fff;
+}
+
+.jg-cs-att-btn[data-active="true"][data-kind="present"] {
+  background: #15803d;
+  border-color: #22c55e;
+  color: #fff;
+}
+
+.jg-cs-att-btn[data-active="true"][data-kind="absent"] {
+  background: #b91c1c;
+  border-color: #ef4444;
+  color: #fff;
+}
+
+.jg-cs-att-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.jg-cs-bracket-cat {
+  font-size: 14px;
+  font-weight: 700;
+  color: #cbd5e1;
+  margin-bottom: 10px;
+}
+
+.jg-cs-rounds {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.jg-cs-round-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  gap: 8px;
+}
+
+.jg-cs-bcell {
+  padding: 10px;
+  border-radius: 10px;
+  background: #151f2f;
+  border: 1px solid #26354d;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.jg-cs-bcell[data-live="true"] {
+  border-color: #2ec26b;
+  background: #132820;
+}
+
+.jg-cs-bcell-head {
+  display: flex;
+  justify-content: space-between;
+  font-size: 12px;
+  color: #9cb0cb;
+  font-weight: 700;
+}
+
+.jg-cs-slot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 5px 8px;
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.04);
+  border-left: 3px solid transparent;
+}
+
+.jg-cs-slot-red {
+  border-left-color: #e02835;
+}
+
+.jg-cs-slot-blue {
+  border-left-color: #2563eb;
+}
+
+.jg-cs-slot[data-winner="true"] {
+  background: rgba(34, 197, 94, 0.16);
+}
+
+.jg-cs-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  background: rgba(4, 7, 13, 0.78);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 14px;
+  z-index: 40;
+}
+
+.jg-cs-modal {
+  width: 100%;
+  max-width: 560px;
+  max-height: 88dvh;
+  overflow-y: auto;
+  background: #141d2c;
+  border: 1px solid #30425f;
+  border-radius: 14px;
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.jg-cs-modal-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.jg-cs-modal-head h2 {
+  margin: 0;
+  font-size: 17px;
+}
+
+.jg-cs-dl {
+  margin: 0;
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 6px 12px;
+  font-size: 14px;
+}
+
+.jg-cs-dl dt {
+  color: #9cb0cb;
+  font-weight: 600;
+}
+
+.jg-cs-dl dd {
+  margin: 0;
+  font-weight: 700;
+}

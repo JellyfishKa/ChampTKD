@@ -958,7 +958,8 @@
     "kick": "Disconnect",
     "timekeeperRole": "Timekeeper / Head Judge",
     "selectIp": "Wi-Fi address",
-    "firewallHint": "If the phone cannot open the page, run allow-firewall.bat as Administrator and make sure the phone is on the same Wi-Fi (no VPN)."
+    "firewallHint": "If the phone cannot open the page, run allow-firewall.bat as Administrator and make sure the phone is on the same Wi-Fi (no VPN).",
+    "attendanceSummary": "Call sheet attendance: called {{called}}, present {{present}}, missing {{absent}}"
   },
   "board": {
     "mat": "Do Jang {{mat}}",

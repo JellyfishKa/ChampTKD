@@ -13,5 +13,6 @@ pub use server::{
     default_bind_addr, mime_for_path, AssetLoader, CommandSink, PhoneServer, DEFAULT_PORT,
 };
 pub use state::{
-    PhoneCallEntry, PhoneRole, PhoneSeatInfo, PhoneServerStatus, PhoneSnapshot, PublicMatInfo,
+    AttendanceStatus, PhoneAthleteInfo, PhoneBracket, PhoneBracketCell, PhoneCallEntry, PhoneRole,
+    PhoneSeatInfo, PhoneServerStatus, PhoneSnapshot, PublicMatInfo,
 };

@@ -105,3 +105,253 @@ test("judge joins with PIN and scores sparring points with idempotent seq", asyn
   expect(sent.seq).toBe(1);
   expect(sent.input).toEqual({ Judge: { judge: 3, button: { Point: { side: "Red", value: 2 } } } });
 });
+
+test("unified tul pad shows 0.2, 0.5 (disabled in individual, active in team), and 0; judge can inspect bracket", async () => {
+  const tulState = (team: boolean) => ({
+    mat: 1,
+    tournament: "Tul Cup",
+    deviceKind: "Manual",
+    hybridJudges: ["Default", "Default", "Default", "Default", "Default"],
+    boutOnBoard: true,
+    callSheet: [],
+    bracket: {
+      category: "Black Belt 1 Dan",
+      rounds: [[{
+        number: 1,
+        stage: "Final",
+        state: "onBoard",
+        redName: "Sokolov",
+        redKey: "#1:Sokolov",
+        blueName: "Orlov",
+        blueKey: "#2:Orlov",
+        winner: null,
+        onBoard: true,
+      }]],
+      thirdPlace: null,
+    },
+    athletes: [
+      { key: "#1:Sokolov", name: "Sokolov", club: "Tiger", region: "North", coach: "Kim", drawNumber: 1, team: false },
+    ],
+    attendance: { "#1:Sokolov": "present" },
+    board: {
+      screen: "tul",
+      header: { mat: 1, category: "Black Belt 1 Dan", position: null },
+      tulName: "Кван-Ге",
+      stage: { tuls: 2, tul: 1, stage: "firstTul" },
+      team,
+      red: { name: "Sokolov", club: "Tiger", cells: [100, 100, 100, 100, 100], remarks: 0, warnings: 0, total: null },
+      blue: { name: "Orlov", club: "Bars", cells: [100, 100, 100, 100, 100], remarks: 0, warnings: 0, total: null },
+      votes: { red: 0, draw: 5, blue: 0 },
+      passScores: [],
+      winner: null,
+    },
+  });
+
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (url: string) => {
+      if (url === "/api/info") {
+        return new Response(JSON.stringify({
+          mat: 1, tournament: "Tul Cup", locked: false, allowTimekeeper: true,
+          deviceKind: "Manual", occupiedJudges: [], timekeeperOccupied: false,
+          hybridJudges: ["Default", "Default", "Default", "Default", "Default"],
+        }), { status: 200 });
+      }
+      if (url === "/api/join") {
+        return new Response(JSON.stringify({
+          token: "tok-j1",
+          role: { kind: "judge", judge: 1 },
+          state: tulState(false),
+        }), { status: 200 });
+      }
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    }),
+  );
+
+  render(<JudgeApp />);
+  await screen.findByText("Tul Cup");
+  fireEvent.change(screen.getByLabelText(/PIN-код/), { target: { value: "1234" } });
+  await act(async () => {
+    fireEvent.click(screen.getByRole("button", { name: "Подключиться" }));
+  });
+
+  expect(await screen.findByText("Sokolov")).toBeInTheDocument();
+  const btn02 = screen.getAllByRole("button", { name: "0.2" });
+  const btn05 = screen.getAllByRole("button", { name: "0.5" });
+  const btn0 = screen.getAllByRole("button", { name: "0" });
+  expect(btn02[0]).not.toBeDisabled();
+  expect(btn05[0]).toBeDisabled();
+  expect(btn05[0]).toHaveAttribute("data-pad-off", "true");
+  expect(btn0[0]).not.toBeDisabled();
+
+  // Judge opens read-only live bracket overlay
+  fireEvent.click(screen.getByRole("button", { name: "Сетка" }));
+  expect(await screen.findByText("Black Belt 1 Dan")).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "Закрыть" }));
+
+  // SSE update switches to team Tul -> 0.5 becomes enabled
+  const es = FakeEventSource.instances[FakeEventSource.instances.length - 1];
+  await act(async () => {
+    es.onmessage?.(new MessageEvent("message", {
+      data: JSON.stringify({ role: { kind: "judge", judge: 1 }, allowTimekeeper: true, state: tulState(true) }),
+    }));
+  });
+  expect(screen.getAllByRole("button", { name: "0.5" })[0]).not.toBeDisabled();
+});
+
+test("press queue preserves strict FIFO order on slow Wi-Fi", async () => {
+  let resolveFirst!: () => void;
+  const sentInputs: number[] = [];
+  let pressCount = 0;
+
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (url: string, init?: RequestInit) => {
+      if (url === "/api/info") {
+        return new Response(JSON.stringify({
+          mat: 1, tournament: "FIFO Test", locked: false, allowTimekeeper: true,
+          deviceKind: "Manual", occupiedJudges: [], timekeeperOccupied: false,
+          hybridJudges: ["Default", "Default", "Default", "Default", "Default"],
+        }), { status: 200 });
+      }
+      if (url === "/api/join") {
+        return new Response(JSON.stringify({
+          token: "tok-fifo",
+          role: { kind: "judge", judge: 1 },
+          state: {
+            mat: 1, tournament: "FIFO Test", deviceKind: "Manual",
+            hybridJudges: ["Default", "Default", "Default", "Default", "Default"],
+            boutOnBoard: true, callSheet: [],
+            board: {
+              screen: "sparring",
+              header: { mat: 1, category: "Men", position: null },
+              time: "1:00",
+              round: { kind: "Regular", index: 1, count: 2 },
+              paused: false, inBreak: false,
+              red: { name: "A", club: "X", cells: [0, 0, 0, 0, null], remarks: 0, warnings: 0, total: null },
+              blue: { name: "B", club: "Y", cells: [0, 0, 0, 0, null], remarks: 0, warnings: 0, total: null },
+              votes: { red: 0, draw: 4, blue: 0 },
+              winner: null,
+            },
+          },
+        }), { status: 200 });
+      }
+      if (url === "/api/press") {
+        const body = JSON.parse(String(init?.body)) as { seq: number };
+        sentInputs.push(body.seq);
+        pressCount += 1;
+        if (pressCount === 1) {
+          await new Promise<void>((r) => { resolveFirst = r; });
+        }
+        return new Response(JSON.stringify({ ok: true, seq: body.seq, duplicate: false }), { status: 200 });
+      }
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    }),
+  );
+
+  render(<JudgeApp />);
+  await screen.findByText("FIFO Test");
+  fireEvent.change(screen.getByLabelText(/PIN-код/), { target: { value: "1111" } });
+  await act(async () => {
+    fireEvent.click(screen.getByRole("button", { name: "Подключиться" }));
+  });
+
+  // Fire +1 and -1 back-to-back while +1 is still in-flight
+  await act(async () => {
+    fireEvent.click(screen.getAllByRole("button", { name: "+1" })[0]);
+    fireEvent.click(screen.getAllByRole("button", { name: /−1/ })[0]);
+  });
+  expect(sentInputs).toEqual([1]);
+
+  await act(async () => {
+    resolveFirst();
+    await Promise.resolve();
+    await Promise.resolve();
+  });
+  expect(sentInputs).toEqual([1, 2]);
+});
+
+test("callSheet opens athlete details, switches to bracket, and posts attendance", async () => {
+  const attendancePosts: unknown[] = [];
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (url: string, init?: RequestInit) => {
+      if (url === "/api/info") {
+        return new Response(JSON.stringify({
+          mat: 1, tournament: "Call Cup", locked: false, allowTimekeeper: true,
+          deviceKind: "Manual", occupiedJudges: [], timekeeperOccupied: false,
+          hybridJudges: ["Default", "Default", "Default", "Default", "Default"],
+        }), { status: 200 });
+      }
+      if (url === "/api/join") {
+        return new Response(JSON.stringify({
+          token: "tok-cs",
+          role: { kind: "callSheet" },
+          state: {
+            mat: 1, tournament: "Call Cup", deviceKind: "Manual",
+            hybridJudges: ["Default", "Default", "Default", "Default", "Default"],
+            boutOnBoard: true,
+            callSheet: [{
+              category: "Junior -55",
+              boutNumber: 3,
+              stage: "1/2",
+              redName: "Smirnov A.",
+              redClub: "Tiger",
+              redKey: "#1:Smirnov A.",
+              blueName: "Volkov D.",
+              blueClub: "Dragon",
+              blueKey: "#2:Volkov D.",
+              onBoard: false,
+            }],
+            bracket: {
+              category: "Junior -55",
+              rounds: [[{
+                number: 3, stage: "1/2", state: "ready",
+                redName: "Smirnov A.", redKey: "#1:Smirnov A.",
+                blueName: "Volkov D.", blueKey: "#2:Volkov D.",
+                winner: null, onBoard: false,
+              }]],
+              thirdPlace: null,
+            },
+            athletes: [
+              { key: "#1:Smirnov A.", name: "Smirnov A.", club: "Tiger", region: "Mordovia", coach: "Pak S.", drawNumber: 1, team: false },
+            ],
+            attendance: {},
+          },
+        }), { status: 200 });
+      }
+      if (url === "/api/attendance") {
+        attendancePosts.push(JSON.parse(String(init?.body)));
+        return new Response(JSON.stringify({ ok: true }), { status: 200 });
+      }
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    }),
+  );
+
+  render(<JudgeApp />);
+  await screen.findByText("Call Cup");
+  fireEvent.click(screen.getByRole("button", { name: /Лист вызова/ }));
+  fireEvent.change(screen.getByLabelText(/PIN-код/), { target: { value: "9999" } });
+  await act(async () => {
+    fireEvent.click(screen.getByRole("button", { name: "Подключиться" }));
+  });
+
+  expect(await screen.findByText("Smirnov A.")).toBeInTheDocument();
+
+  // Open athlete detail sheet
+  fireEvent.click(screen.getByRole("button", { name: "Smirnov A." }));
+  expect(await screen.findByText("Mordovia")).toBeInTheDocument();
+  expect(screen.getByText("Pak S.")).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "Закрыть" }));
+
+  // Mark Smirnov absent
+  const absentBtns = screen.getAllByRole("button", { name: "Нет" });
+  await act(async () => {
+    fireEvent.click(absentBtns[0]);
+  });
+  expect(attendancePosts).toEqual([{ token: "tok-cs", key: "#1:Smirnov A.", status: "absent" }]);
+
+  // Switch to Bracket tab
+  fireEvent.click(screen.getByRole("tab", { name: "Сетка" }));
+  expect(await screen.findByText("Junior -55")).toBeInTheDocument();
+});

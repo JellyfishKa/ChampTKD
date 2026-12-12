@@ -112,7 +112,7 @@ impl HybridOverlay {
                 matches!(base.mode, champ_bout::Mode::Tul | champ_bout::Mode::TeamTul)
                     && prev.mode == base.mode
                     && prev.timer.minutes == 0
-                    && prev.timer.seconds == 1
+                    && matches!(prev.timer.seconds, 0 | 1)
                     && base.timer.minutes == 0
                     && base.timer.seconds == 2;
             if tul_advance_to_second {
@@ -383,12 +383,17 @@ fn should_reset_cards(prev: &BoutState, next: &BoutState, config: &HybridConfig)
         return true;
     }
     if next.mode.is_tul_like() {
-        // Stage transition (e.g. 0:01 -> 0:02 or 0:03 -> 0:01) resets the board for the next tul.
+        // Stage transition resets the board when advancing to 2nd tul (0:00/0:01 -> 0:02)
+        // or starting a new tul (0:02/0:03 -> 0:00/0:01). Keep phone cards across 0:00 -> 0:01
+        // because Rachok 717 may remain on 0:00 while scoring begins.
         // Do NOT apply to TraditionalSparring, whose timer is a live 0:00..0:75 stopwatch!
         if matches!(next.mode, champ_bout::Mode::Tul | champ_bout::Mode::TeamTul)
             && prev.timer != next.timer
             && next.timer.minutes == 0
-            && matches!(next.timer.seconds, 0..=2)
+            && (next.timer.seconds == 2
+                || (prev.timer.minutes == 0
+                    && matches!(prev.timer.seconds, 2 | 3)
+                    && matches!(next.timer.seconds, 0 | 1)))
         {
             return true;
         }
@@ -883,5 +888,54 @@ mod tests {
             },
         );
         assert!(late.is_none(), "late phone tap on 0:03 must be rejected");
+    }
+
+    #[test]
+    fn phone_tul_press_at_zero_survives_transition_to_one_and_two() {
+        let mut hybrid = HybridOverlay::default();
+        let j1 = JudgeId::new(1).unwrap();
+        hybrid.set_source(j1, JudgeSource::Phone);
+
+        // Scoring begins while Rachok still shows 0:00 (scoring level 0 / ready).
+        hybrid.apply_base(tul_frame(
+            [100, 100, 100, 100, 100],
+            [100, 100, 100, 100, 100],
+            0,
+        ));
+        let pressed = hybrid
+            .press(
+                j1,
+                JudgeButton::Tul {
+                    performer: Side::Red,
+                    button: TulButton::B1,
+                },
+            )
+            .expect("phone tap at 0:00 must succeed");
+        assert_eq!(pressed.red.points[0], 98);
+
+        // Operator advances Rachok 0:00 -> 0:01: phone score MUST stay intact!
+        let at_one = hybrid.apply_base(tul_frame(
+            [100, 100, 100, 100, 100],
+            [100, 100, 100, 100, 100],
+            1,
+        ));
+        assert_eq!(at_one.red.points[0], 98);
+
+        // Advance 0:01 -> 0:02: pass 1 score (9.8) is saved and cards reset to 10.0 for pass 2.
+        let at_two = hybrid.apply_base(tul_frame(
+            [100, 100, 100, 100, 100],
+            [100, 100, 100, 100, 100],
+            2,
+        ));
+        assert_eq!(at_two.red.points[0], 100);
+
+        // Final result (0:03): pass 1 (9.8) + pass 2 (10.0) = 19.8 vs Blue 20.0.
+        let result = hybrid.apply_base(tul_frame(
+            [200, 200, 200, 200, 200],
+            [200, 200, 200, 200, 200],
+            3,
+        ));
+        assert_eq!(result.red.points[0], 198);
+        assert_eq!(result.blue.points[0], 200);
     }
 }

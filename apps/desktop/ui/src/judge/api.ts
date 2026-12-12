@@ -1,4 +1,34 @@
-import type { BoardView, DeviceKind, Input, JudgeId, JudgeSource } from "../lib/view";
+import type { BoardView, DeviceKind, Input, JudgeId, JudgeSource, Side } from "../lib/view";
+
+export type AttendanceStatus = "called" | "present" | "absent";
+
+export interface PhoneAthleteInfo {
+  key: string;
+  name: string;
+  club: string;
+  region?: string;
+  coach?: string;
+  drawNumber?: number | null;
+  team?: boolean;
+}
+
+export interface PhoneBracketCell {
+  number: number | null;
+  stage: string;
+  state: string;
+  redName?: string | null;
+  redKey?: string | null;
+  blueName?: string | null;
+  blueKey?: string | null;
+  winner?: Side | null;
+  onBoard: boolean;
+}
+
+export interface PhoneBracket {
+  category: string;
+  rounds: PhoneBracketCell[][];
+  thirdPlace?: PhoneBracketCell | null;
+}
 
 export type PhoneRole =
   | { kind: "judge"; judge: JudgeId }
@@ -11,8 +41,10 @@ export interface PhoneCallEntry {
   stage: string;
   redName: string;
   redClub: string;
+  redKey?: string;
   blueName: string;
   blueClub: string;
+  blueKey?: string;
   onBoard: boolean;
 }
 
@@ -24,6 +56,9 @@ export interface PhoneSnapshot {
   board: BoardView | null;
   boutOnBoard: boolean;
   callSheet: PhoneCallEntry[];
+  bracket?: PhoneBracket | null;
+  athletes?: PhoneAthleteInfo[];
+  attendance?: Record<string, AttendanceStatus>;
 }
 
 export interface PublicMatInfo {
@@ -93,11 +128,14 @@ export class PressRejectedError extends Error {
 export async function sendPressWithRetry(token: string, seq: number, input: Input): Promise<void> {
   let lastErr: unknown;
   for (let attempt = 0; attempt < 3; attempt++) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 3000);
     try {
       const res = await fetch("/api/press", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ token, seq, input }),
+        signal: controller.signal,
       });
       if (res.ok) return;
       // 4xx is a definitive refusal from the mat (401/403/409/400) — never retry.
@@ -112,10 +150,35 @@ export async function sendPressWithRetry(token: string, seq: number, input: Inpu
         throw err;
       }
       lastErr = err;
+    } finally {
+      clearTimeout(timer);
     }
     await new Promise((r) => setTimeout(r, 150 * (attempt + 1)));
   }
   throw lastErr ?? new Error("network");
+}
+
+export async function setAttendance(
+  token: string,
+  key: string,
+  status: AttendanceStatus | null,
+): Promise<void> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 4000);
+  try {
+    const res = await fetch("/api/attendance", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ token, key, status }),
+      signal: controller.signal,
+    });
+    if (res.ok) return;
+    const body = (await res.json().catch(() => ({}))) as { error?: string };
+    const fallback = res.status === 401 ? "unauthorized" : `http_${res.status}`;
+    throw new PressRejectedError(body.error ?? fallback, res.status);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 let lastHeartbeatRttMs: number | undefined;

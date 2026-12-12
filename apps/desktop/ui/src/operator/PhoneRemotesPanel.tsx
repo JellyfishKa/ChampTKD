@@ -311,6 +311,17 @@ export function PhoneRemotesPanel({
               );
             })()}
           </div>
+          {status.attendance && Object.keys(status.attendance).length > 0 && (() => {
+            const vals = Object.values(status.attendance);
+            const called = vals.filter((v) => v === "called").length;
+            const present = vals.filter((v) => v === "present").length;
+            const absent = vals.filter((v) => v === "absent").length;
+            return (
+              <div className="ph-seat-meta" data-testid="phone-attendance-summary">
+                {t("phones.attendanceSummary", { called, present, absent })}
+              </div>
+            );
+          })()}
         </>
       )}
     </div>

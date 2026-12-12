@@ -1,15 +1,16 @@
 //! Desktop integration for `champ-phone`: manages the mat's local Wi-Fi HTTP/SSE server for
 //! phone judge handsets, timekeeper console, and call-sheet viewers.
 
+use std::collections::BTreeMap;
 use std::net::{IpAddr, Ipv4Addr};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use champ_mat::views::{CellState, StageView};
+use champ_mat::views::{BracketCell, CellState, EntrantLine, StageView};
 use champ_mat::{BoardView, OperatorView};
 use champ_phone::{
-    default_bind_addr, mime_for_path, AssetLoader, CommandSink, PhoneCallEntry, PhoneRole,
-    PhoneServer, PhoneServerStatus, PhoneSnapshot,
+    default_bind_addr, mime_for_path, AssetLoader, CommandSink, PhoneAthleteInfo, PhoneBracket,
+    PhoneBracketCell, PhoneCallEntry, PhoneRole, PhoneServer, PhoneServerStatus, PhoneSnapshot,
 };
 use tauri::AppHandle;
 
@@ -111,6 +112,9 @@ impl PhoneRemotes {
             snap.hybrid_judges = view.hybrid_judges;
             snap.bout_on_board = view.bout.as_ref().is_some_and(|b| b.on_board);
             snap.call_sheet = extract_call_sheet(view);
+            let (bracket, athletes) = extract_bracket_and_athletes(view);
+            snap.bracket = bracket;
+            snap.athletes = athletes;
             snap.clone()
         };
         if let Some(server) = lock(&self.server).as_ref() {
@@ -154,6 +158,90 @@ fn stage_label(stage: StageView) -> String {
     }
 }
 
+fn cell_state_label(state: CellState) -> &'static str {
+    match state {
+        CellState::Waiting => "waiting",
+        CellState::Ready => "ready",
+        CellState::Selected => "selected",
+        CellState::OnBoard => "onBoard",
+        CellState::Played => "played",
+        CellState::Bye => "bye",
+    }
+}
+
+pub(crate) fn entrant_key(entrant: &EntrantLine) -> String {
+    match entrant.number {
+        Some(n) => format!("#{n}:{}", entrant.name),
+        None => format!("?:{}:{}", entrant.name, entrant.club),
+    }
+}
+
+fn push_athlete(map: &mut BTreeMap<String, PhoneAthleteInfo>, entrant: &EntrantLine) {
+    let key = entrant_key(entrant);
+    map.entry(key.clone()).or_insert_with(|| PhoneAthleteInfo {
+        key,
+        name: entrant.name.clone(),
+        club: entrant.club.clone(),
+        region: entrant.region.clone(),
+        coach: entrant.coach.clone(),
+        draw_number: entrant.number,
+        team: entrant.team,
+    });
+}
+
+fn to_phone_cell(cell: &BracketCell) -> PhoneBracketCell {
+    PhoneBracketCell {
+        number: cell.number.and_then(|n| u16::try_from(n).ok()),
+        stage: cell
+            .position
+            .as_ref()
+            .map(|p| stage_label(p.stage))
+            .unwrap_or_default(),
+        state: cell_state_label(cell.state).to_string(),
+        red_name: cell.red.as_ref().map(|e| e.name.clone()),
+        red_key: cell.red.as_ref().map(entrant_key),
+        blue_name: cell.blue.as_ref().map(|e| e.name.clone()),
+        blue_key: cell.blue.as_ref().map(entrant_key),
+        winner: cell.winner,
+        on_board: cell.state == CellState::OnBoard,
+    }
+}
+
+fn extract_bracket_and_athletes(
+    view: &OperatorView,
+) -> (Option<PhoneBracket>, Vec<PhoneAthleteInfo>) {
+    let Some(div) = view.selected_division.as_ref() else {
+        return (None, Vec::new());
+    };
+    let Some(bracket) = div.bracket.as_ref() else {
+        return (None, Vec::new());
+    };
+    let mut athletes = BTreeMap::new();
+    for cell in bracket
+        .rounds
+        .iter()
+        .flatten()
+        .chain(bracket.third_place.iter())
+    {
+        if let Some(red) = &cell.red {
+            push_athlete(&mut athletes, red);
+        }
+        if let Some(blue) = &cell.blue {
+            push_athlete(&mut athletes, blue);
+        }
+    }
+    let phone_bracket = PhoneBracket {
+        category: div.label.clone(),
+        rounds: bracket
+            .rounds
+            .iter()
+            .map(|round| round.iter().map(to_phone_cell).collect())
+            .collect(),
+        third_place: bracket.third_place.as_ref().map(to_phone_cell),
+    };
+    (Some(phone_bracket), athletes.into_values().collect())
+}
+
 fn extract_call_sheet(view: &OperatorView) -> Vec<PhoneCallEntry> {
     let Some(div) = view.selected_division.as_ref() else {
         return Vec::new();
@@ -187,8 +275,10 @@ fn extract_call_sheet(view: &OperatorView) -> Vec<PhoneCallEntry> {
                 .unwrap_or_default(),
             red_name: red.name.clone(),
             red_club: red.club.clone(),
+            red_key: entrant_key(red),
             blue_name: blue.name.clone(),
             blue_club: blue.club.clone(),
+            blue_key: entrant_key(blue),
             on_board: cell.state == CellState::OnBoard,
         });
     }

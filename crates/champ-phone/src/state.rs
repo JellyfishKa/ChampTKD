@@ -5,14 +5,15 @@ use std::collections::{BTreeMap, VecDeque};
 use std::fmt::Write as _;
 use std::time::{Duration, Instant};
 
-use champ_bout::{DeviceKind, Input, JudgeId};
+use champ_bout::{DeviceKind, Input, JudgeId, Side};
 use champ_mat::{BoardView, JudgeSource};
 use serde::{Deserialize, Serialize};
 
 const MAX_RECENT_SEQS: usize = 64;
 const MAX_CALL_VIEWERS: usize = 64;
 const SEAT_STALE_AFTER: Duration = Duration::from_secs(12);
-const SEAT_EXPIRE_AFTER: Duration = Duration::from_secs(120);
+const MAX_ATTENDANCE_ENTRIES: usize = 512;
+const MAX_KEY_BYTES: usize = 160;
 
 /// Constant-time byte slice equality to prevent timing leaks on PINs and session tokens.
 pub fn ct_eq(a: &str, b: &str) -> bool {
@@ -36,8 +37,64 @@ pub enum PhoneRole {
     CallSheet,
 }
 
-/// Compact call-sheet entry sent to phones with the `CallSheet` role.
+/// Live marshalling status for an athlete or team entry, controlled by `CallSheet` phones.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AttendanceStatus {
+    Called,
+    Present,
+    Absent,
+}
+
+/// Athlete/team card shown on phone tap without leaking personal contact or document data.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PhoneAthleteInfo {
+    pub key: String,
+    pub name: String,
+    pub club: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub region: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub coach: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub draw_number: Option<u16>,
+    #[serde(default)]
+    pub team: bool,
+}
+
+/// One cell of the live category bracket streamed to connected phones.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PhoneBracketCell {
+    pub number: Option<u16>,
+    pub stage: String,
+    pub state: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub red_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub red_key: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blue_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blue_key: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub winner: Option<Side>,
+    pub on_board: bool,
+}
+
+/// Current selected category's bracket streamed in `PhoneSnapshot`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PhoneBracket {
+    pub category: String,
+    pub rounds: Vec<Vec<PhoneBracketCell>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub third_place: Option<PhoneBracketCell>,
+}
+
+/// Compact call-sheet entry sent to phones with the `CallSheet` role.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PhoneCallEntry {
     pub category: String,
@@ -45,13 +102,17 @@ pub struct PhoneCallEntry {
     pub stage: String,
     pub red_name: String,
     pub red_club: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub red_key: String,
     pub blue_name: String,
     pub blue_club: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub blue_key: String,
     pub on_board: bool,
 }
 
 /// Live state pushed to every connected phone via SSE and `GET /api/state`.
-#[derive(Debug, Clone, Default, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PhoneSnapshot {
     pub mat: Option<u16>,
@@ -61,6 +122,9 @@ pub struct PhoneSnapshot {
     pub board: Option<BoardView>,
     pub bout_on_board: bool,
     pub call_sheet: Vec<PhoneCallEntry>,
+    pub bracket: Option<PhoneBracket>,
+    pub athletes: Vec<PhoneAthleteInfo>,
+    pub attendance: BTreeMap<String, AttendanceStatus>,
 }
 
 /// Connection health of one active phone seat, displayed on the operator's screen.
@@ -105,6 +169,7 @@ pub struct PhoneServerStatus {
     pub auto_hybrid: bool,
     pub seats: Vec<PhoneSeatInfo>,
     pub call_sheet_viewers: usize,
+    pub attendance: BTreeMap<String, AttendanceStatus>,
 }
 
 #[derive(Debug)]
@@ -220,6 +285,34 @@ impl Registry {
             timekeeper_occupied,
             hybrid_judges: self.snapshot.hybrid_judges,
         }
+    }
+
+    /// Reconnects a phone holding a live session token without requiring the current PIN
+    /// (so regenerating PIN or temporary IP lockouts do not break active seats on F5/reload).
+    pub fn reconnect(
+        &mut self,
+        role: PhoneRole,
+        existing_token: &str,
+        now: Instant,
+    ) -> Option<Result<(String, bool), JoinError>> {
+        self.prune_expired(now);
+        if role == PhoneRole::Timekeeper && !self.allow_timekeeper {
+            return Some(Err(JoinError::TimekeeperDisabled));
+        }
+        if role == PhoneRole::CallSheet {
+            if self.call_viewers.contains_key(existing_token) {
+                self.call_viewers.insert(existing_token.to_string(), now);
+                return Some(Ok((existing_token.to_string(), false)));
+            }
+            return None;
+        }
+        let existing = self.seats.get_mut(&role)?;
+        if ct_eq(existing_token, &existing.token) {
+            existing.last_seen = now;
+            self.version += 1;
+            return Some(Ok((existing.token.clone(), false)));
+        }
+        None
     }
 
     pub fn join(
@@ -391,6 +484,42 @@ impl Registry {
     pub fn rollback_press_seq(&mut self, token: &str, seq: u64) {
         if let Some(seat) = self.seats.values_mut().find(|s| ct_eq(&s.token, token)) {
             seat.recent_seqs.retain(|&seen| seen != seq);
+        }
+    }
+
+    pub fn set_attendance(
+        &mut self,
+        token: &str,
+        key: String,
+        status: Option<AttendanceStatus>,
+        now: Instant,
+    ) -> PressCheck {
+        let Some(seen) = self.call_viewers.get_mut(token) else {
+            if self.seats.values().any(|s| ct_eq(&s.token, token)) {
+                return PressCheck::Forbidden("read_only_role");
+            }
+            return PressCheck::Unauthorized;
+        };
+        *seen = now;
+        let trimmed = key.trim();
+        if trimmed.is_empty() || trimmed.len() > MAX_KEY_BYTES {
+            return PressCheck::Forbidden("bad_request");
+        }
+        if let Some(value) = status {
+            if !self.snapshot.attendance.contains_key(trimmed)
+                && self.snapshot.attendance.len() >= MAX_ATTENDANCE_ENTRIES
+            {
+                if let Some(first_key) = self.snapshot.attendance.keys().next().cloned() {
+                    self.snapshot.attendance.remove(&first_key);
+                }
+            }
+            self.snapshot.attendance.insert(trimmed.to_string(), value);
+        } else {
+            self.snapshot.attendance.remove(trimmed);
+        }
+        self.version += 1;
+        PressCheck::Accepted {
+            role: PhoneRole::CallSheet,
         }
     }
 

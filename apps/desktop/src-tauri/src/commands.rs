@@ -2285,6 +2285,9 @@ pub fn start_phone_server(
 #[tauri::command(async)]
 pub fn stop_phone_server(state: tauri::State<AppState>) {
     state.phone_remotes.stop();
+    if let Ok(handle) = state.mat_handle() {
+        let _ = handle.command(MatCommand::ClearHybridOverrides);
+    }
 }
 
 #[tauri::command(async)]

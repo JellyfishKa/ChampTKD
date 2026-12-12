@@ -256,3 +256,106 @@ fn timekeeper_works_without_rachok_and_call_sheet_is_read_only() {
     );
     assert_eq!(code, 401); // CallSheet viewers are not in active control seats
 }
+
+#[test]
+fn attendance_requires_call_sheet_role_and_survives_snapshot_publish_and_pin_regen() {
+    let (server, _) = test_server();
+    let pin = server.pin();
+
+    // Judge 1 joins
+    let (code, j_reply) = http_call(
+        server.port(),
+        "POST",
+        "/api/join",
+        Some(&format!(
+            r#"{{"pin":"{pin}","role":{{"kind":"judge","judge":1}}}}"#
+        )),
+    );
+    assert_eq!(code, 200);
+    let j_token = serde_json::from_str::<serde_json::Value>(&j_reply).unwrap()["token"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    // CallSheet joins
+    let (code, cs_reply) = http_call(
+        server.port(),
+        "POST",
+        "/api/join",
+        Some(&format!(
+            r#"{{"pin":"{pin}","role":{{"kind":"callSheet"}}}}"#
+        )),
+    );
+    assert_eq!(code, 200);
+    let cs_token = serde_json::from_str::<serde_json::Value>(&cs_reply).unwrap()["token"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    // Judge cannot mark attendance (403 read_only_role)
+    let j_mark = serde_json::json!({
+        "token": j_token,
+        "key": "#1:Иванов И.",
+        "status": "absent"
+    });
+    let (code, _) = http_call(
+        server.port(),
+        "POST",
+        "/api/attendance",
+        Some(&j_mark.to_string()),
+    );
+    assert_eq!(code, 403);
+
+    // CallSheet marks athlete present
+    let cs_mark = serde_json::json!({
+        "token": cs_token,
+        "key": "#1:Иванов И.",
+        "status": "present"
+    });
+    let (code, _) = http_call(
+        server.port(),
+        "POST",
+        "/api/attendance",
+        Some(&cs_mark.to_string()),
+    );
+    assert_eq!(code, 200);
+
+    // Snapshot republish preserves attendance
+    server.publish_snapshot(PhoneSnapshot {
+        mat: Some(1),
+        tournament: "Cup".into(),
+        ..Default::default()
+    });
+    let st = server.status();
+    assert_eq!(
+        st.attendance.get("#1:Иванов И.").copied(),
+        Some(champ_phone::AttendanceStatus::Present)
+    );
+
+    // Clearing attendance with status: null removes it
+    let cs_clear = serde_json::json!({
+        "token": cs_token,
+        "key": "#1:Иванов И.",
+        "status": null
+    });
+    let (code, _) = http_call(
+        server.port(),
+        "POST",
+        "/api/attendance",
+        Some(&cs_clear.to_string()),
+    );
+    assert_eq!(code, 200);
+    assert!(!server.status().attendance.contains_key("#1:Иванов И."));
+
+    // Reconnecting with valid existingToken works even after PIN regeneration!
+    let _new_pin = server.regenerate_pin().unwrap();
+    let (code, _) = http_call(
+        server.port(),
+        "POST",
+        "/api/join",
+        Some(&format!(
+            r#"{{"pin":"{pin}","role":{{"kind":"judge","judge":1}},"existingToken":"{j_token}"}}"#
+        )),
+    );
+    assert_eq!(code, 200);
+}

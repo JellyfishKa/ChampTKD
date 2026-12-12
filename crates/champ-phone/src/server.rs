@@ -14,7 +14,9 @@ use champ_mat::{JudgeSource, MatCommand};
 use serde::{Deserialize, Serialize};
 
 use crate::qr;
-use crate::state::{JoinError, PhoneRole, PhoneServerStatus, PhoneSnapshot, PressCheck, Registry};
+use crate::state::{
+    AttendanceStatus, JoinError, PhoneRole, PhoneServerStatus, PhoneSnapshot, PressCheck, Registry,
+};
 
 pub const DEFAULT_PORT: u16 = 47832;
 const MAX_BODY: usize = 64 * 1024;
@@ -197,8 +199,12 @@ impl PhoneServer {
         self.addresses = addresses;
     }
 
-    pub fn publish_snapshot(&self, snapshot: PhoneSnapshot) {
+    pub fn publish_snapshot(&self, mut snapshot: PhoneSnapshot) {
         let mut reg = self.shared.lock_registry();
+        snapshot.attendance = reg.snapshot.attendance.clone();
+        if reg.snapshot == snapshot {
+            return;
+        }
         reg.snapshot = snapshot;
         reg.version += 1;
         drop(reg);
@@ -280,6 +286,7 @@ impl PhoneServer {
             auto_hybrid: reg.auto_hybrid,
             seats: reg.seats_info(now),
             call_sheet_viewers: reg.call_viewer_count(now),
+            attendance: reg.snapshot.attendance.clone(),
         }
     }
 }
@@ -513,6 +520,15 @@ struct PressBody {
     input: Input,
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AttendanceBody {
+    token: String,
+    key: String,
+    #[serde(default)]
+    status: Option<AttendanceStatus>,
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct PressReply {
@@ -571,16 +587,6 @@ fn handle_connection(mut stream: TcpStream, shared: Arc<Shared>, peer_ip: IpAddr
         }
         ("POST", "/api/join") => {
             let now = Instant::now();
-            if shared.is_pin_locked(peer_ip, now) {
-                write_json(
-                    &mut stream,
-                    "429 Too Many Requests",
-                    &ErrorReply {
-                        error: "too_many_attempts",
-                    },
-                );
-                return;
-            }
             let Ok(body) = serde_json::from_slice::<JoinBody>(&req.body) else {
                 write_json(
                     &mut stream,
@@ -591,13 +597,30 @@ fn handle_connection(mut stream: TcpStream, shared: Arc<Shared>, peer_ip: IpAddr
                 );
                 return;
             };
-            let result = shared.lock_registry().join(
-                &body.pin,
-                body.role,
-                body.label,
-                body.existing_token.as_deref(),
-                now,
-            );
+            let reconnected = body
+                .existing_token
+                .as_deref()
+                .and_then(|tok| shared.lock_registry().reconnect(body.role, tok, now));
+            if reconnected.is_none() && shared.is_pin_locked(peer_ip, now) {
+                write_json(
+                    &mut stream,
+                    "429 Too Many Requests",
+                    &ErrorReply {
+                        error: "too_many_attempts",
+                    },
+                );
+                return;
+            }
+            let result = match reconnected {
+                Some(res) => res,
+                None => shared.lock_registry().join(
+                    &body.pin,
+                    body.role,
+                    body.label,
+                    body.existing_token.as_deref(),
+                    now,
+                ),
+            };
             match result {
                 Ok((token, enable_hybrid)) => {
                     shared.clear_pin_failures(peer_ip);
@@ -779,6 +802,45 @@ fn handle_connection(mut stream: TcpStream, shared: Arc<Shared>, peer_ip: IpAddr
                 }
                 PressCheck::Forbidden(code) => {
                     write_json(&mut stream, "403 Forbidden", &ErrorReply { error: code });
+                }
+            }
+        }
+        ("POST", "/api/attendance") => {
+            let Ok(body) = serde_json::from_slice::<AttendanceBody>(&req.body) else {
+                write_json(
+                    &mut stream,
+                    "400 Bad Request",
+                    &ErrorReply {
+                        error: "bad_request",
+                    },
+                );
+                return;
+            };
+            let check = shared.lock_registry().set_attendance(
+                &body.token,
+                body.key,
+                body.status,
+                Instant::now(),
+            );
+            match check {
+                PressCheck::Accepted { .. } => {
+                    shared.notify_all();
+                    write_json(&mut stream, "200 OK", &serde_json::json!({ "ok": true }));
+                }
+                PressCheck::Unauthorized => {
+                    write_json(
+                        &mut stream,
+                        "401 Unauthorized",
+                        &ErrorReply {
+                            error: "unauthorized",
+                        },
+                    );
+                }
+                PressCheck::Forbidden(code) => {
+                    write_json(&mut stream, "403 Forbidden", &ErrorReply { error: code });
+                }
+                PressCheck::Duplicate => {
+                    write_json(&mut stream, "200 OK", &serde_json::json!({ "ok": true }));
                 }
             }
         }

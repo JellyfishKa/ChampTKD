@@ -15,6 +15,7 @@ import {
   type PublicMatInfo,
   type StateEnvelope,
 } from "./api";
+import { BracketModal, CallSheetView } from "./CallSheet";
 import "./judge.css";
 
 type Lang = "ru" | "en";
@@ -41,8 +42,10 @@ function formatTenths(value: number | null | undefined): string {
   return (value / 10).toFixed(1);
 }
 
-function isDuelBoard(board: BoardView | null): board is Extract<BoardView, { red: BoardSide }> {
-  return board !== null && "red" in board;
+function isDuelBoard(
+  board: BoardView | null | undefined,
+): board is Extract<BoardView, { red: BoardSide }> {
+  return board != null && "red" in board;
 }
 
 export default function JudgeApp() {
@@ -82,7 +85,9 @@ export default function JudgeApp() {
   const [online, setOnline] = useState(true);
   const [flashKey, setFlashKey] = useState<string | null>(null);
   const [pressNotice, setPressNotice] = useState<string | null>(null);
+  const [bracketOpen, setBracketOpen] = useState(false);
   const sseLiveRef = useRef(false);
+  const pressQueueRef = useRef<Promise<void>>(Promise.resolve());
 
   const seqRef = useRef<number>((() => {
     try {
@@ -371,29 +376,32 @@ export default function JudgeApp() {
       } catch {
         // ignore
       }
-      void sendPressWithRetry(session.token, seq, input).catch((err) => {
-        const code = err instanceof Error ? err.message : "network";
-        if (code === "unauthorized") {
-          try {
-            sessionStorage.removeItem(STORAGE_TOKEN);
-          } catch {
-            // ignore
+      const token = session.token;
+      pressQueueRef.current = pressQueueRef.current
+        .then(() => sendPressWithRetry(token, seq, input))
+        .catch((err) => {
+          const code = err instanceof Error ? err.message : "network";
+          if (code === "unauthorized") {
+            try {
+              sessionStorage.removeItem(STORAGE_TOKEN);
+            } catch {
+              // ignore
+            }
+            setSession(null);
+            setError(copyKickedRef.current);
+          } else if (
+            code === "timekeeper_disabled" ||
+            code === "rachok_controls_timer" ||
+            code === "judge_seat_mismatch" ||
+            code === "read_only_role" ||
+            code === "mat_refused"
+          ) {
+            const msg = (copy.errors as Record<string, string>)[code] ?? copy.errors.mat_refused;
+            setPressNotice(msg);
+          } else {
+            setOnline(false);
           }
-          setSession(null);
-          setError(copyKickedRef.current);
-        } else if (
-          code === "timekeeper_disabled" ||
-          code === "rachok_controls_timer" ||
-          code === "judge_seat_mismatch" ||
-          code === "read_only_role" ||
-          code === "mat_refused"
-        ) {
-          const msg = (copy.errors as Record<string, string>)[code] ?? copy.errors.mat_refused;
-          setPressNotice(msg);
-        } else {
-          setOnline(false);
-        }
-      });
+        });
     },
     [session, online, copy.errors],
   );
@@ -534,6 +542,11 @@ export default function JudgeApp() {
           </span>
         </div>
         <div className="jg-topbar-actions">
+          {role.kind !== "callSheet" && (
+            <button type="button" className="jg-small-btn" onClick={() => setBracketOpen(true)}>
+              {copy.callSheetV2.openBracket}
+            </button>
+          )}
           <button type="button" className="jg-small-btn" onClick={toggleLang}>
             {lang === "ru" ? "EN" : "RU"}
           </button>
@@ -559,7 +572,16 @@ export default function JudgeApp() {
       )}
 
       {role.kind === "callSheet" ? (
-        <CallSheetView entries={state.callSheet} copy={copy} />
+        <CallSheetView
+          token={session.token}
+          entries={state.callSheet}
+          bracket={state.bracket ?? null}
+          athletes={state.athletes ?? []}
+          attendance={state.attendance ?? {}}
+          online={online}
+          copy={copy}
+          onNotice={setPressNotice}
+        />
       ) : role.kind === "timekeeper" ? (
         <TimekeeperView
           board={duel}
@@ -576,6 +598,16 @@ export default function JudgeApp() {
           copy={copy}
           flashKey={flashKey}
           onInput={sendInput}
+        />
+      )}
+      {role.kind !== "callSheet" && (
+        <BracketModal
+          open={bracketOpen}
+          bracket={state.bracket ?? null}
+          athletes={state.athletes ?? []}
+          attendance={state.attendance ?? {}}
+          copy={copy}
+          onClose={() => setBracketOpen(false)}
         />
       )}
     </div>
@@ -673,15 +705,39 @@ function JudgeScoringView({
     { side: "Blue", data: board.blue, cls: "blue", tag: copy.blue },
   ];
   const isIndividualTul = board.screen === "tul" && !board.team;
-  const tulKeys: { key: TulButton; label: string; undoShort: string }[] = [
-    { key: "B1", label: copy.deduct02, undoShort: "0.2" },
-    {
-      key: "B2",
-      label: isIndividualTul ? copy.tulMark : copy.deduct05,
-      undoShort: isIndividualTul ? copy.tulMarkShort : "0.5",
-    },
-    { key: "B3", label: copy.gross, undoShort: "0" },
-  ];
+  type PadItem = {
+    id: string;
+    label: string;
+    disabled: boolean;
+    input: Input;
+    undo?: { id: string; label: string; aria: string; input: Input };
+  };
+  const padFor = (side: Side): PadItem[] =>
+    isTul
+      ? (
+          [
+            { key: "B1", label: "0.2", name: copy.deduct02, off: false },
+            { key: "B2", label: "0.5", name: copy.deduct05, off: isIndividualTul },
+            { key: "B3", label: "0", name: copy.gross, off: false },
+          ] as { key: TulButton; label: string; name: string; off: boolean }[]
+        ).map(({ key, label, name, off }) => ({
+          id: `tul-${side}-${key}`,
+          label,
+          disabled: off,
+          input: { Judge: { judge, button: { Tul: { performer: side, button: key } } } },
+          undo: {
+            id: `tul-cancel-${side}-${key}`,
+            label: `↶ ${label}`,
+            aria: `${copy.undo} ${name}`,
+            input: { Judge: { judge, button: { TulCancel: { performer: side, button: key } } } },
+          },
+        }))
+      : [1, 2, 3].map((val) => ({
+          id: `pt-${side}-${val}`,
+          label: `+${val}`,
+          disabled: false,
+          input: { Judge: { judge, button: { Point: { side, value: val } } } },
+        }));
 
   return (
     <>
@@ -699,77 +755,40 @@ function JudgeScoringView({
                 <div className="jg-athlete">{data.name}</div>
               </div>
               <div className="jg-score-box">{scoreDisplay}</div>
-              {isTul ? (
-                <>
-                  <div className="jg-pad">
-                    {tulKeys.map(({ key, label }) => {
-                      const id = `tul-${side}-${key}`;
-                      return (
-                        <button
-                          key={key}
-                          type="button"
-                          className={`jg-btn jg-btn-${cls} jg-btn-tul`}
-                          disabled={blocked}
-                          data-flash={flashKey === id}
-                          onClick={() =>
-                            onInput(
-                              { Judge: { judge, button: { Tul: { performer: side, button: key } } } },
-                              id,
-                            )
-                          }
-                        >
-                          {label}
-                        </button>
-                      );
-                    })}
-                  </div>
-                  <div className="jg-undo-row">
-                    {tulKeys.map(({ key, label, undoShort }) => (
-                      <button
-                        key={key}
-                        type="button"
-                        className="jg-btn-undo"
-                        disabled={blocked}
-                        aria-label={`${copy.undo} ${label}`}
-                        onClick={() =>
-                          onInput(
-                            { Judge: { judge, button: { TulCancel: { performer: side, button: key } } } },
-                            `tul-cancel-${side}-${key}`,
-                          )
-                        }
-                      >
-                        ↶ {undoShort}
-                      </button>
-                    ))}
-                  </div>
-                </>
-              ) : (
-                <>
-                  <div className="jg-pad">
-                    {[1, 2, 3].map((val) => {
-                      const id = `pt-${side}-${val}`;
-                      return (
-                        <button
-                          key={val}
-                          type="button"
-                          className={`jg-btn jg-btn-${cls}`}
-                          disabled={blocked}
-                          data-flash={flashKey === id}
-                          onClick={() =>
-                            onInput(
-                              { Judge: { judge, button: { Point: { side, value: val } } } },
-                              id,
-                            )
-                          }
-                        >
-                          +{val}
-                        </button>
-                      );
-                    })}
-                  </div>
+              <div className="jg-pad" data-pad={isTul ? "tul" : "sparring"}>
+                {padFor(side).map((item) => (
+                  <button
+                    key={item.id}
+                    type="button"
+                    className={`jg-btn jg-btn-${cls}`}
+                    disabled={blocked || item.disabled}
+                    data-pad-off={item.disabled || undefined}
+                    data-flash={flashKey === item.id}
+                    onClick={() => onInput(item.input, item.id)}
+                  >
+                    {item.label}
+                  </button>
+                ))}
+              </div>
+              <div className="jg-undo-row">
+                {isTul ? (
+                  padFor(side).map((item) => (
+                    <button
+                      key={item.id}
+                      type="button"
+                      className="jg-btn-undo"
+                      disabled={blocked || item.disabled}
+                      data-pad-off={item.disabled || undefined}
+                      aria-label={item.undo?.aria}
+                      onClick={() => item.undo && onInput(item.undo.input, item.undo.id)}
+                    >
+                      {item.undo?.label}
+                    </button>
+                  ))
+                ) : (
                   <button
                     type="button"
-                    className="jg-btn-undo"
+                    className="jg-btn-undo jg-pad-undo-wide"
                     disabled={blocked}
                     onClick={() =>
                       onInput(
@@ -780,8 +799,8 @@ function JudgeScoringView({
                   >
                     −1 {copy.undo}
                   </button>
-                </>
-              )}
+                )}
+              </div>
             </section>
           );
         })}
@@ -932,39 +951,5 @@ function TimekeeperView({
         </div>
       </div>
     </>
-  );
-}
-
-function CallSheetView({ entries, copy }: { entries: PhoneSnapshot["callSheet"]; copy: Copy }) {
-  return (
-    <div className="jg-scroll">
-      {entries.length === 0 ? (
-        <div className="jg-wait-center">{copy.noBouts}</div>
-      ) : (
-        <div className="jg-call-list">
-          {entries.map((entry, idx) => (
-            <article key={`${entry.boutNumber ?? idx}-${entry.redName}`} className="jg-call-card" data-live={entry.onBoard}>
-              <div className="jg-call-meta">
-                <span>
-                  {entry.onBoard ? copy.onBoardNow : entry.boutNumber ? formatText(copy.boutNum, { n: entry.boutNumber }) : ""}
-                  {entry.stage ? ` · ${entry.stage}` : ""}
-                </span>
-                <span>{entry.category}</span>
-              </div>
-              <div className="jg-call-pair">
-                <div className="jg-call-corner">
-                  <div className="jg-call-name">{entry.redName}</div>
-                  {entry.redClub && <div className="jg-call-club">{entry.redClub}</div>}
-                </div>
-                <div className="jg-call-corner jg-call-corner-blue">
-                  <div className="jg-call-name">{entry.blueName}</div>
-                  {entry.blueClub && <div className="jg-call-club">{entry.blueClub}</div>}
-                </div>
-              </div>
-            </article>
-          ))}
-        </div>
-      )}
-    </div>
   );
 }
