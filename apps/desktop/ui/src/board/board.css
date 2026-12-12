@@ -6,6 +6,7 @@
 .sb-root {
   --u: min(calc(100vw / 1280), calc(100vh / 720));
   --mark: calc(84 * var(--u));
+  --mark-dense: calc(52 * var(--u));
   --blue: #0000e6;
   --red: #e00000;
   --panel: #1e2026;
@@ -242,14 +243,35 @@
 
 /* ---- team match: closed fights ---- */
 
+.board-marks {
+  min-width: 0;
+}
+
 .board-fights {
   display: grid;
   align-items: center;
+  gap: calc(4 * var(--u));
   height: 100%;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.board-fights > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .board-difference {
   font-size: calc(30 * var(--u));
+}
+
+.board-fights-dense {
+  gap: calc(2 * var(--u));
+}
+
+.board-fights-dense .board-difference {
+  font-size: calc(24 * var(--u));
 }
 
 .board-lead-Red {
@@ -270,6 +292,10 @@
   height: auto;
 }
 
+.board-fights-dense.board-fight-numbers {
+  font-size: calc(22 * var(--u));
+}
+
 .board-fights-label {
   color: #b4b7be;
   font-size: calc(28 * var(--u));
@@ -278,10 +304,18 @@
 .board-fight {
   justify-self: center;
   text-align: center;
-  min-width: calc(40 * var(--u));
-  line-height: calc(40 * var(--u));
+  width: 100%;
+  max-width: calc(40 * var(--u));
+  min-width: 0;
+  line-height: calc(36 * var(--u));
   border-radius: calc(8 * var(--u));
   background: var(--panel);
+}
+
+.board-fights-dense .board-fight {
+  max-width: calc(32 * var(--u));
+  line-height: calc(30 * var(--u));
+  border-radius: calc(6 * var(--u));
 }
 
 .board-fight-Red {
@@ -298,9 +332,11 @@
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: calc(8 * var(--u));
+  gap: calc(6 * var(--u));
   width: 100%;
   min-width: 0;
+  min-height: 0;
+  overflow: hidden;
 }
 
 .board-match {
@@ -309,6 +345,8 @@
   justify-content: center;
   gap: calc(10 * var(--u));
   line-height: 1;
+  min-width: 0;
+  white-space: nowrap;
 }
 
 .board-match-score {
@@ -327,6 +365,24 @@
 .board-match-sep {
   color: #c2c5cc;
   font-size: calc(38 * var(--u));
+}
+
+.board-compact .board-fights-total {
+  gap: calc(4 * var(--u));
+}
+
+.board-compact .board-match {
+  gap: calc(6 * var(--u));
+}
+
+.board-compact .board-fight {
+  line-height: 1.25;
+  padding: 1px 0;
+}
+
+.board-compact .board-fights-dense .board-difference,
+.board-compact .board-fights-dense.board-fight-numbers {
+  font-size: max(10px, calc(22 * var(--u)));
 }
 
 /* ---- the winner, over the lower part ---- */

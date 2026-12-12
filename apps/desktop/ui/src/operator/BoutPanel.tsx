@@ -13,6 +13,7 @@ import type {
   PromptId,
   PrimaryAction,
   Side,
+  Votes,
   WinBy,
 } from "../lib/view";
 import { clockText } from "./Banner";
@@ -56,6 +57,23 @@ const MODE_CODE: Record<BoutMode, string> = {
 };
 
 const other = (side: Side): Side => (side === "Red" ? "Blue" : "Red");
+
+function liveTulVotes(board: Extract<BoardView, { screen: "tul" }>): Votes {
+  if (board.votes) return board.votes;
+  let red = 0;
+  let blue = 0;
+  let draw = 0;
+  const count = Math.min(board.red.cells.length, board.blue.cells.length);
+  for (let i = 0; i < count; i += 1) {
+    const r = board.red.cells[i];
+    const b = board.blue.cells[i];
+    if (r === null || b === null) continue;
+    if (r > b) red += 1;
+    else if (b > r) blue += 1;
+    else draw += 1;
+  }
+  return { red, draw, blue };
+}
 
 /** The two names of the board, by side; none on the waiting screen with no pair, or the leaders. */
 export function namesOf(board: BoardView): Names | null {
@@ -263,6 +281,18 @@ export function BoutPanel({ view, commands, notice }: { view: OperatorView; comm
   if (timeClosedFor !== null && timeClosedFor !== timeKey) setTimeClosedFor(null);
   const timeOpen = timeKey !== null && timeClosedFor !== timeKey;
   const inProgress = boutInProgress(bout);
+  const tulLead = (() => {
+    if (!bout?.onBoard || bout.board.screen !== "tul" || bout.board.team) return null;
+    if (action.action === "confirmWinner") return null;
+    if (bout.board.stage.tuls > 1 && bout.board.stage.stage === "firstTul") return null;
+    const votes = liveTulVotes(bout.board);
+    if (votes.red === votes.blue) return null;
+    const winner: Side = votes.red > votes.blue ? "Red" : "Blue";
+    const winVotes = Math.max(votes.red, votes.blue);
+    const loseVotes = Math.min(votes.red, votes.blue);
+    const name = winner === "Red" ? bout.board.red.name : bout.board.blue.name;
+    return { winner, name, score: `${winVotes}–${loseVotes}`, by: "Operator" as WinBy };
+  })();
   const canAward = bout && names && (bout.board.screen === "sparring" ||
     (bout.board.screen === "tul" && !bout.board.team));
   const awardOpen = canAward && award && award.bout.division === bout.division &&
@@ -347,6 +377,20 @@ export function BoutPanel({ view, commands, notice }: { view: OperatorView; comm
         <div className="op-stored-as" data-testid="stored-as">
           {t("operator.bout.primary.storedAs", { method: t(`operator.bout.method.${storedAs}`) })}
         </div>
+      )}
+
+      {tulLead && (
+        <button
+          type="button"
+          className="op-button op-award-score"
+          data-testid="award-by-score"
+          disabled={busy}
+          onClick={() => {
+            if (ready()) void run({ ConfirmResult: { winner: tulLead.winner, by: tulLead.by } });
+          }}
+        >
+          {t("operator.award.byScore", { name: tulLead.name, score: tulLead.score })}
+        </button>
       )}
 
       <div className="op-actions-row">

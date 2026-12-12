@@ -55,6 +55,10 @@ export function TulBoard({
   const votes = displayedVotes(view);
   const order = sidesInOrder(perspective);
   const [left, right] = order.map((s) => (s === "Red" ? view.red : view.blue));
+  const [leftSide, rightSide] = order;
+  const passScores = view.passScores ?? [];
+  const votesOf = (item: NonNullable<TulView["passScores"]>[number], side: "Red" | "Blue") =>
+    side === "Red" ? item.redVotes : item.blueVotes;
   return (
     <ScoreFrame screen="tul" perspective={perspective}>
       {perspective === "hall" && <HeaderLine header={view.header} />}
@@ -84,6 +88,32 @@ export function TulBoard({
           </>
         }
       />
+      {passScores.length > 0 && (
+        <div className="sb-history-bar" data-testid="tul-pass-scores">
+          {passScores.map((item) => {
+            const passWinner =
+              item.redVotes > item.blueVotes
+                ? "Red"
+                : item.blueVotes > item.redVotes
+                  ? "Blue"
+                  : "Draw";
+            return (
+              <span
+                key={item.pass}
+                className="sb-history-item"
+                data-winner={passWinner}
+                title={item.tulName ?? undefined}
+              >
+                {t("board.tul.passScore", {
+                  n: item.pass,
+                  red: votesOf(item, leftSide),
+                  blue: votesOf(item, rightSide),
+                })}
+              </span>
+            );
+          })}
+        </div>
+      )}
     </ScoreFrame>
   );
 }

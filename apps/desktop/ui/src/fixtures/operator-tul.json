@@ -27,6 +27,22 @@
           }
         }
       },
+      "passScores": [
+        {
+          "blueVotes": 4,
+          "drawVotes": 0,
+          "pass": 1,
+          "redVotes": 1,
+          "tulName": "До-Сан"
+        },
+        {
+          "blueVotes": 3,
+          "drawVotes": 0,
+          "pass": 2,
+          "redVotes": 2,
+          "tulName": "Вон-Хё"
+        }
+      ],
       "red": {
         "cells": [
           193,

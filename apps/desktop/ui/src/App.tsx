@@ -16,6 +16,7 @@ import i18n, { initI18n } from "./i18n";
 import LanguageSwitch from "./components/LanguageSwitch";
 import CompactSwitch from "./components/CompactSwitch";
 import ThemeSwitch from "./components/ThemeSwitch";
+import ExportLogsButton from "./components/ExportLogsButton";
 import MatNotices, { useMatNotices } from "./components/MatNotices";
 import StartScreen, { LanJoin } from "./components/StartScreen";
 import { LanRebind } from "./components/LanRebind";
@@ -201,6 +202,7 @@ export default function App() {
               <CompactSwitch />
             <ThemeSwitch />
               <LanguageSwitch />
+              <ExportLogsButton />
               <a className="shell-nav-button" href="#/home">{t("route.home")}</a>
               <a className="shell-nav-button" href="#/secretary">{t("route.secretary")}</a>
               <a className="shell-nav-button" href="#/lan">{t("lan.join")}</a>
@@ -233,6 +235,7 @@ export default function App() {
         <footer className="home-footer">
           <span>{t("home.offline")}</span>
           <span className="home-credits">{t("home.developedBy")}</span>
+          <ExportLogsButton />
           {versionLine}
         </footer>
       </div>

@@ -24,6 +24,15 @@
       }
     }
   },
+  "passScores": [
+    {
+      "blueVotes": 0,
+      "drawVotes": 5,
+      "pass": 1,
+      "redVotes": 0,
+      "tulName": null
+    }
+  ],
   "red": {
     "cells": [
       96,

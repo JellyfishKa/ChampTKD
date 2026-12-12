@@ -1,4 +1,6 @@
-import { useCallback, useRef, useState, type ReactNode } from "react";
+import {
+  useCallback, useEffect, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent, type ReactNode,
+} from "react";
 import { useTranslation } from "react-i18next";
 import {
   editMatBracket, isCommandError, loadMatBracketEditor, logUiError, needsConfirmation,
@@ -53,6 +55,52 @@ const TOLD: string[] = [
  * dialog's button must not land on the bracket underneath.
  */
 export const AFTER_DIALOG_MS = 400;
+
+const PANE_SIZES_KEY = "champtkd.opPaneSizes";
+const PANE_BOUNDS = {
+  left: [170, 460],
+  right: [280, 620],
+  board: [140, 460],
+} as const;
+
+type PaneKey = keyof typeof PANE_BOUNDS;
+interface PaneSizes {
+  left: number | null;
+  right: number | null;
+  board: number | null;
+}
+
+const DEFAULT_PANE_SIZES: PaneSizes = { left: null, right: null, board: null };
+
+function clampPane(key: PaneKey, value: number): number {
+  const [min, max] = PANE_BOUNDS[key];
+  return Math.round(Math.min(max, Math.max(min, value)));
+}
+
+function loadPaneSizes(): PaneSizes {
+  try {
+    const raw = window.localStorage.getItem(PANE_SIZES_KEY);
+    if (!raw) return DEFAULT_PANE_SIZES;
+    const parsed = JSON.parse(raw) as Partial<Record<PaneKey, unknown>>;
+    const read = (key: PaneKey): number | null =>
+      typeof parsed[key] === "number" && Number.isFinite(parsed[key]) ? clampPane(key, parsed[key]) : null;
+    return { left: read("left"), right: read("right"), board: read("board") };
+  } catch {
+    return DEFAULT_PANE_SIZES;
+  }
+}
+
+function savePaneSizes(sizes: PaneSizes) {
+  try {
+    if (sizes.left === null && sizes.right === null && sizes.board === null) {
+      window.localStorage.removeItem(PANE_SIZES_KEY);
+    } else {
+      window.localStorage.setItem(PANE_SIZES_KEY, JSON.stringify(sizes));
+    }
+  } catch {
+    // Ignore storage errors in restricted environments.
+  }
+}
 
 /** What the window puts on the operator's screen, which covers it: notices on top, a bottom line. */
 export interface ScreenFrame {
@@ -121,9 +169,68 @@ export function OperatorPanels({
     error?: unknown;
   } | null>(null);
   const [context, setContext] = useState<{ division: number; key: string; target: MenuTarget; side?: Side } | null>(null);
+  const [paneSizes, setPaneSizes] = useState<PaneSizes>(loadPaneSizes);
+  const [activeResizer, setActiveResizer] = useState<PaneKey | null>(null);
+  const columnsRef = useRef<HTMLDivElement>(null);
+  const paneSizesRef = useRef<PaneSizes>(paneSizes);
+  const dragCleanupRef = useRef<(() => void) | null>(null);
+  useEffect(() => {
+    paneSizesRef.current = paneSizes;
+  }, [paneSizes]);
+  useEffect(() => () => {
+    dragCleanupRef.current?.();
+  }, []);
   const boutTools = useRef<HTMLElement>(null);
   const inFlight = useRef(false);
   const dialogClosedAt = useRef(-Infinity);
+
+  const resetPaneSizes = useCallback(() => {
+    setPaneSizes(DEFAULT_PANE_SIZES);
+    savePaneSizes(DEFAULT_PANE_SIZES);
+  }, []);
+
+  const startResize = useCallback((which: PaneKey, event: ReactPointerEvent<HTMLDivElement>) => {
+    if (event.button !== 0) return;
+    event.preventDefault();
+    dragCleanupRef.current?.();
+    const container = columnsRef.current;
+    const selector = which === "left" ? ".op-divisions" : which === "right" ? ".op-right" : ".op-mini-board";
+    const rect = container?.querySelector<HTMLElement>(selector)?.getBoundingClientRect();
+    const fallback = which === "left" ? 220 : which === "right" ? 380 : 220;
+    const startSize = paneSizesRef.current[which] ?? (rect ? (which === "board" ? rect.height : rect.width) : fallback);
+    const startCoord = which === "board" ? event.clientY : event.clientX;
+    setActiveResizer(which);
+
+    const onMove = (move: PointerEvent) => {
+      const delta = (which === "board" ? move.clientY : move.clientX) - startCoord;
+      const raw = which === "right" ? startSize - delta : startSize + delta;
+      const next = { ...paneSizesRef.current, [which]: clampPane(which, raw) };
+      paneSizesRef.current = next;
+      setPaneSizes(next);
+    };
+    const cleanup = () => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onStop);
+      window.removeEventListener("pointercancel", onStop);
+      dragCleanupRef.current = null;
+    };
+    const onStop = () => {
+      cleanup();
+      setActiveResizer(null);
+      savePaneSizes(paneSizesRef.current);
+    };
+    dragCleanupRef.current = cleanup;
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onStop);
+    window.addEventListener("pointercancel", onStop);
+  }, []);
+
+  const hasCustomPanes = paneSizes.left !== null || paneSizes.right !== null || paneSizes.board !== null;
+  const columnsStyle: CSSProperties = {
+    ...(paneSizes.left !== null ? { "--op-left-w": `${paneSizes.left}px` } : {}),
+    ...(paneSizes.right !== null ? { "--op-right-w": `${paneSizes.right}px` } : {}),
+    ...(paneSizes.board !== null ? { "--op-board-h": `${paneSizes.board}px` } : {}),
+  } as CSSProperties;
 
   /** Clicks right after a dialog closed, or while a command is on its way, are dropped. */
   const ready = useCallback(
@@ -350,8 +457,20 @@ export function OperatorPanels({
           }}
         />
       )}
-      <div className="op-columns">
+      <div className="op-columns" ref={columnsRef} style={columnsStyle}>
         <HostCategoryAssignments rows={view.divisions} onPick={pickDivision} />
+
+        <div
+          role="separator"
+          aria-orientation="vertical"
+          aria-label={t("operator.layout.resizeHint")}
+          title={t("operator.layout.resizeHint")}
+          tabIndex={0}
+          className={`op-resizer-x${activeResizer === "left" ? " op-resizer-active" : ""}`}
+          data-testid="resizer-left"
+          onPointerDown={(event) => startResize("left", event)}
+          onDoubleClick={resetPaneSizes}
+        />
 
         <section className="op-panel op-centre">
           {/* Printing: the call sheet of the mat's queue, and the selected category's bracket. */}
@@ -378,6 +497,11 @@ export function OperatorPanels({
               <a className="op-equipment-link" href="#/equipment">
                 {t("route.equipment")}
               </a>
+            )}
+            {hasCustomPanes && (
+              <button type="button" className="op-equipment-link" onClick={resetPaneSizes}>
+                {t("operator.layout.resetPanes")}
+              </button>
             )}
           </div>
           {division ? (
@@ -438,6 +562,18 @@ export function OperatorPanels({
           )}
         </section>
 
+        <div
+          role="separator"
+          aria-orientation="vertical"
+          aria-label={t("operator.layout.resizeHint")}
+          title={t("operator.layout.resizeHint")}
+          tabIndex={0}
+          className={`op-resizer-x${activeResizer === "right" ? " op-resizer-active" : ""}`}
+          data-testid="resizer-right"
+          onPointerDown={(event) => startResize("right", event)}
+          onDoubleClick={resetPaneSizes}
+        />
+
         <aside ref={boutTools} tabIndex={-1} className={`op-panel op-right${handsets && !scored ? " op-right-with-handsets" : ""}`}>
           {!scored?.powerMeter && (
             <DeviceLine
@@ -456,6 +592,17 @@ export function OperatorPanels({
             header: { mat: null, category: division?.label ?? "", position: null },
             rows: scored.rows,
           } : bout?.board ?? null} />
+          <div
+            role="separator"
+            aria-orientation="horizontal"
+            aria-label={t("operator.layout.resizeHint")}
+            title={t("operator.layout.resizeHint")}
+            tabIndex={0}
+            className={`op-resizer-y${activeResizer === "board" ? " op-resizer-active" : ""}`}
+            data-testid="resizer-board"
+            onPointerDown={(event) => startResize("board", event)}
+            onDoubleClick={resetPaneSizes}
+          />
           {view.winnerDisplay !== undefined && (
             <button type="button" className="op-button op-winner-display" disabled={busy} onClick={() => {
               if (ready()) void commands.run({ SetWinnerDisplay: { visible: !view.winnerDisplay } });

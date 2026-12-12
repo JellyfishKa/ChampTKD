@@ -34,15 +34,18 @@ impl PhoneRemotes {
         if let Some(existing) = slot.as_ref() {
             return Ok(existing.status());
         }
-        let ip = crate::lan::available_host_address().unwrap_or(IpAddr::V4(Ipv4Addr::LOCALHOST));
+        let all_ips = crate::lan::all_local_ips();
+        let ip = all_ips
+            .first()
+            .copied()
+            .unwrap_or(IpAddr::V4(Ipv4Addr::LOCALHOST));
+        let addresses = if all_ips.is_empty() {
+            vec![ip.to_string()]
+        } else {
+            all_ips.iter().map(ToString::to_string).collect()
+        };
         let assets = build_asset_loader(app);
-        let server = PhoneServer::start(
-            default_bind_addr(),
-            ip,
-            vec![ip.to_string()],
-            assets,
-            commands,
-        )?;
+        let server = PhoneServer::start(default_bind_addr(), ip, addresses, assets, commands)?;
         server.publish_snapshot(lock(&self.snapshot).clone());
         let status = server.status();
         *slot = Some(server);

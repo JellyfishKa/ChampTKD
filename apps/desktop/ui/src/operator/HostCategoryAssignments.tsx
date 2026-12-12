@@ -27,6 +27,12 @@ export function HostCategoryAssignments({ rows, onPick }: {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [pending, setPending] = useState(false);
+  const [lastMove, setLastMove] = useState<{
+    id: number;
+    label: string;
+    fromMat: number | null;
+    toMat: number | null;
+  } | null>(null);
   const overviewRequest = useRef(0);
 
   const refreshOverview = useCallback(async () => {
@@ -80,8 +86,11 @@ export function HostCategoryAssignments({ rows, onPick }: {
     setBusy(true);
     setError("");
     setPending(true);
+    const fromMat = category.mat;
+    const toMat = Number(target) || null;
     try {
-      acceptOverview(await assignHostCategory(selection.id, Number(target) || null, confirmed));
+      acceptOverview(await assignHostCategory(selection.id, toMat, confirmed));
+      setLastMove({ id: selection.id, label: selection.label, fromMat, toMat });
       setPending(false);
       setSelection(null);
     } catch (reason) {
@@ -93,9 +102,51 @@ export function HostCategoryAssignments({ rows, onPick }: {
     }
   }
 
+  async function quickMove(cat: HostCategory, destinationMat: number, anchor: HTMLElement) {
+    if (busy) return;
+    const catOnBoard = cat.onBoard || rows.some((row) => row.id === cat.id && row.onBoard);
+    if (catOnBoard || cat.started) {
+      openAssignment(cat.id, cat.label, anchor, destinationMat);
+      return;
+    }
+    setBusy(true);
+    setError("");
+    try {
+      acceptOverview(await assignHostCategory(cat.id, destinationMat, false));
+      setLastMove({ id: cat.id, label: cat.label, fromMat: cat.mat, toMat: destinationMat });
+    } catch {
+      openAssignment(cat.id, cat.label, anchor, destinationMat);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function undoLastMove() {
+    if (!lastMove || busy) return;
+    setBusy(true);
+    setError("");
+    try {
+      acceptOverview(await assignHostCategory(lastMove.id, lastMove.fromMat, true));
+      setLastMove(null);
+    } catch (reason) {
+      const message = typeof reason === "string" ? reason : "operator.assignment.cancelFailed";
+      setError(message.startsWith("operator.assignment.") || message.startsWith("secretary.errors.") ? t(message) : message);
+      void refreshOverview().catch(() => {});
+    } finally {
+      setBusy(false);
+    }
+  }
+
   const menuCategory = overview?.divisions.find((row) => row.id === menu?.id);
-  const localRow = menuCategory && (overview?.currentMat === null || menuCategory.mat === overview?.currentMat)
-    ? rows.find((row) => row.id === menuCategory.id) : undefined;
+  const localRow = menuCategory ? rows.find((row) => row.id === menuCategory.id) : undefined;
+  const quickMoveActions = menu && menuCategory
+    ? (overview?.mats ?? [])
+      .filter((m) => m.mat !== menuCategory.mat)
+      .map((m) => ({
+        label: t("operator.assignment.quickMove", { mat: m.mat }),
+        run: () => { void quickMove(menuCategory, m.mat, menu.target.anchor); },
+      }))
+    : [];
   const menuActions = menu && menuCategory ? [
     ...(localRow ? [{
       label: t(localRow.state === "Finished" ? "operator.assignment.openResults" : "operator.assignment.openCategory"),
@@ -110,6 +161,7 @@ export function HostCategoryAssignments({ rows, onPick }: {
         onBoard: menuCategory.onBoard || !!localRow?.onBoard,
       }),
     }] : []),
+    ...quickMoveActions,
     {
       label: t(menuCategory.mat === null ? "operator.assignment.assign" : "operator.assignment.move"),
       run: () => openAssignment(menu.id, menu.label, menu.target.anchor, menuCategory.mat),
@@ -120,8 +172,27 @@ export function HostCategoryAssignments({ rows, onPick }: {
     }]),
   ] : [];
 
+  const undoBanner = lastMove ? (
+    <div className="op-undo-move" role="status">
+      <span>
+        {t("operator.assignment.movedNotice", {
+          category: lastMove.label,
+          mat: lastMove.toMat ?? t("operator.assignment.unassigned"),
+        })}
+      </span>
+      <div className="op-undo-move-actions">
+        <button type="button" className="op-button" disabled={busy} onClick={() => { void undoLastMove(); }}>
+          {t("operator.assignment.undoMoveBtn")}
+        </button>
+        <button type="button" className="op-button" aria-label={t("operator.events.close")} onClick={() => setLastMove(null)}>
+          ×
+        </button>
+      </div>
+    </div>
+  ) : null;
+
   return <>
-    <DivisionList rows={rows} onPick={onPick} overview={overview ?? undefined} menuId={menu?.id}
+    <DivisionList rows={rows} onPick={onPick} overview={overview ?? undefined} menuId={menu?.id} undoBanner={undoBanner}
       onManage={overview ? (entry, contextTarget) => {
         setMenu({ id: entry.id, label: entry.label, target: contextTarget });
         void refreshOverview().catch(() => {});

@@ -8,6 +8,7 @@
     "allow-get-settings",
     "allow-set-language",
     "allow-log-ui-error",
+    "allow-export-diagnostics-logs",
     "allow-set-secretary-unsaved",
     "allow-app-version",
     "allow-tournament-open",

@@ -1,3 +1,4 @@
+import { useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import type { HostCategory, HostCategoryOverview } from "../api";
 import type { DivisionRow } from "../lib/view";
@@ -21,6 +22,7 @@ export function DivisionList({
   onManage,
   onOverview,
   onOpenMat,
+  undoBanner,
 }: {
   rows: DivisionRow[];
   onPick: (row: DivisionRow) => void;
@@ -29,15 +31,19 @@ export function DivisionList({
   onManage?: (category: HostCategory, target: ContextTarget) => void;
   onOverview?: (anchor: HTMLElement) => void;
   onOpenMat?: () => void;
+  undoBanner?: ReactNode;
 }) {
   const { t } = useTranslation();
+  const [matFilter, setMatFilter] = useState<number | "all">("all");
   const rowsById = new Map(rows.map((row) => [row.id, row]));
+  const categoryById = new Map((overview?.divisions ?? []).map((category) => [category.id, category]));
   const categoriesByMat = new Map<number | null, HostCategory[]>();
   for (const category of overview?.divisions ?? []) {
     const list = categoriesByMat.get(category.mat) ?? [];
     list.push(category);
     categoriesByMat.set(category.mat, list);
   }
+  const activeFilter = matFilter !== "all" && overview?.mats.some((m) => m.mat === matFilter) ? matFilter : "all";
 
   function renderCategory(row: DivisionRow | undefined, category?: HostCategory) {
     const entry = row ?? category;
@@ -47,13 +53,14 @@ export function DivisionList({
       ? { key: "boardElsewhere", tone: "live" }
       : category?.state === "Finished" ? { key: "finished", tone: "done" }
         : { key: category?.started ? "started" : category?.state === "Draft" ? "draft" : "planned", tone: "plain" };
+    const finished = state.tone === "done";
     const manage = category && onManage
       ? (anchor: HTMLElement, x = 0, y = 0) => onManage(category, { anchor, x, y })
       : undefined;
     const button = (
       <button
         type="button"
-        className={`op-division${row?.selected ? " op-division-selected" : ""}`}
+        className={`op-division${row?.selected ? " op-division-selected" : ""}${finished ? " op-division-finished" : ""}`}
         aria-current={row?.selected ? "true" : undefined}
         data-testid="division"
         onClick={(event) => row ? onPick(row) : manage?.(event.currentTarget)}
@@ -97,19 +104,23 @@ export function DivisionList({
   }
 
   // Local rows carry live state and are already in the running order of the mat.
-  const renderFolder = (mat: number | null) => {
+  const renderFolder = (mat: number | null, forceOpen = false) => {
     const categories = categoriesByMat.get(mat) ?? [];
     const local = mat !== null && mat === overview?.currentMat;
     const byId = new Map(categories.map((category) => [category.id, category]));
+    const localRows = local
+      ? rows.filter((row) => {
+        const cat = categoryById.get(row.id);
+        return !cat || cat.mat === mat;
+      })
+      : [];
     const entries = local
-      ? [...rows.map((row) => renderCategory(row, byId.get(row.id))),
+      ? [...localRows.map((row) => renderCategory(row, byId.get(row.id))),
         ...categories.filter((category) => !rowsById.has(category.id)).map((category) => renderCategory(undefined, category))]
-      : overview?.currentMat === null
-        ? categories.map((category) => renderCategory(rowsById.get(category.id), category))
-        : categories.filter((category) => !rowsById.has(category.id)).map((category) => renderCategory(undefined, category));
+      : categories.map((category) => renderCategory(rowsById.get(category.id), category));
     const label = mat === null ? t("operator.assignment.unassigned") : t("operator.assignment.matNumber", { mat });
     return (
-      <details className="op-division-folder" key={mat ?? "unassigned"} open={local}
+      <details className="op-division-folder" key={mat ?? "unassigned"} open={local || forceOpen}
         onToggle={local ? undefined : (event) => { if (event.currentTarget.open) onOpenMat?.(); }}>
         <summary>
           <span>{label}{local && <small>{t("operator.assignment.thisMat")}</small>}</span>
@@ -126,12 +137,42 @@ export function DivisionList({
     <nav className={`op-panel op-divisions${overview ? " op-divisions-host" : ""}`}
       aria-label={t(overview ? "operator.assignment.sidebar" : "operator.divisions.title")}>
       <div className="op-panel-title">{t(overview ? "operator.assignment.sidebar" : "operator.divisions.title")}</div>
+      {undoBanner}
       {onOverview && <button type="button" className="op-button op-overview-button" onClick={(event) => onOverview(event.currentTarget)}>{t("operator.assignment.overview")}</button>}
+      {overview && overview.mats.length > 1 && (
+        <div className="op-mat-switcher" role="group" aria-label={t("operator.divisions.switchMat")}>
+          <button
+            type="button"
+            className={`op-mat-chip${activeFilter === "all" ? " op-mat-chip-active" : ""}`}
+            aria-pressed={activeFilter === "all"}
+            onClick={() => setMatFilter("all")}
+          >
+            {t("operator.divisions.allMats")}
+          </button>
+          {overview.mats.map(({ mat }) => (
+            <button
+              key={mat}
+              type="button"
+              className={`op-mat-chip${activeFilter === mat ? " op-mat-chip-active" : ""}`}
+              aria-pressed={activeFilter === mat}
+              aria-label={t("operator.assignment.matNumber", { mat })}
+              onClick={() => {
+                setMatFilter(mat);
+                if (mat !== overview.currentMat) onOpenMat?.();
+              }}
+            >
+              #{mat}
+            </button>
+          ))}
+        </div>
+      )}
       <div className={`op-division-list${overview ? " op-division-list-grouped" : ""}`}>
-        {overview ? <>
-          {overview.mats.map(({ mat }) => renderFolder(mat))}
-          {renderFolder(null)}
-        </> : rows.length
+        {overview ? (
+          activeFilter === "all" ? <>
+            {overview.mats.map(({ mat }) => renderFolder(mat))}
+            {renderFolder(null)}
+          </> : renderFolder(activeFilter, true)
+        ) : rows.length
           ? rows.map((row) => renderCategory(row))
           : <div className="op-empty">{t("operator.divisions.none")}</div>}
       </div>

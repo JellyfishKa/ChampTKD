@@ -124,6 +124,45 @@ pub fn meeting_pool(a: Qualification, b: Qualification) -> Vec<TulName> {
     }
 }
 
+/// Designated first-pass tul pool for black belts (ITF rule): 1st Dan+ perform one of their three
+/// dan-level patterns on pass 1. Returns `None` for gup qualifications.
+pub fn designated_dan_pool(q: Qualification) -> Option<Vec<TulName>> {
+    let range = match q.kind() {
+        QualKind::Gup(_) => return None,
+        QualKind::Dan(1) => 11..=13,
+        QualKind::Dan(2) => 14..=16,
+        QualKind::Dan(3) => 17..=19,
+        QualKind::Dan(_) => 20..=22,
+    };
+    Some(
+        NAMES[range]
+            .iter()
+            .map(|n| TulName((*n).to_string()))
+            .collect(),
+    )
+}
+
+/// Tul pool for a specific pass of a meeting: for pass 1 of a non-tie-break bout between black
+/// belts, restricts to the junior's designated dan pool; otherwise delegates to `tie_pool` or
+/// `meeting_pool`.
+pub fn meeting_pool_for_pass(
+    a: Qualification,
+    b: Qualification,
+    pass_no: u8,
+    tie_break: bool,
+) -> Vec<TulName> {
+    if !tie_break && pass_no == 1 {
+        if let Some(dan_pool) = designated_dan_pool(a.min(b)) {
+            return dan_pool;
+        }
+    }
+    if tie_break {
+        tie_pool(a, b)
+    } else {
+        meeting_pool(a, b)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TieTulDraw {
     pub tul: TulName,
@@ -384,5 +423,70 @@ mod tests {
         assert_eq!(TulScore::two_part(59, 0), None);
         assert_eq!(TulScore::two_part(60, 37), None);
         assert_eq!(TulScore::two_part(60, 45), None);
+    }
+
+    #[test]
+    fn designated_dan_pool_and_meeting_pool_for_pass_follow_itf_dan_rules() {
+        assert_eq!(designated_dan_pool(q_gup(1)), None);
+        assert_eq!(designated_dan_pool(q_gup(10)), None);
+        assert_eq!(
+            names(&designated_dan_pool(q_dan(1)).unwrap()),
+            ["Кван-Ге", "По-Ун", "Ге-Бек"]
+        );
+        assert_eq!(
+            names(&designated_dan_pool(q_dan(2)).unwrap()),
+            ["Йи-Ам", "Чунг-Джанг", "Джуче"]
+        );
+        assert_eq!(
+            names(&designated_dan_pool(q_dan(3)).unwrap()),
+            ["Сам-Ил", "Ю-Син", "Че-Юнг"]
+        );
+        assert_eq!(
+            names(&designated_dan_pool(q_dan(4)).unwrap()),
+            ["Ён-Ге", "Ул-Дзи", "Мун-Му"]
+        );
+        assert_eq!(
+            names(&designated_dan_pool(q_dan(6)).unwrap()),
+            ["Ён-Ге", "Ул-Дзи", "Мун-Му"]
+        );
+
+        // 1st Dan pass 1: only the 3 Dan-1 tuls.
+        assert_eq!(
+            names(&meeting_pool_for_pass(q_dan(1), q_dan(1), 1, false)),
+            ["Кван-Ге", "По-Ун", "Ге-Бек"]
+        );
+        // Mixed 2nd Dan vs 1st Dan pass 1: uses junior (1st Dan).
+        assert_eq!(
+            names(&meeting_pool_for_pass(q_dan(2), q_dan(1), 1, false)),
+            ["Кван-Ге", "По-Ун", "Ге-Бек"]
+        );
+        // 2nd Dan pass 1: only the 3 Dan-2 tuls.
+        assert_eq!(
+            names(&meeting_pool_for_pass(q_dan(2), q_dan(2), 1, false)),
+            ["Йи-Ам", "Чунг-Джанг", "Джуче"]
+        );
+        // Pass 2: full pool up to ceiling.
+        assert_eq!(
+            meeting_pool_for_pass(q_dan(1), q_dan(1), 2, false),
+            meeting_pool(q_dan(1), q_dan(1))
+        );
+        assert_eq!(
+            meeting_pool_for_pass(q_dan(2), q_dan(2), 2, false),
+            meeting_pool(q_dan(2), q_dan(2))
+        );
+        // Tie-break: full tie_pool even on pass 1.
+        assert_eq!(
+            meeting_pool_for_pass(q_dan(1), q_dan(1), 1, true),
+            tie_pool(q_dan(1), q_dan(1))
+        );
+        // Gup: normal meeting_pool on pass 1.
+        assert_eq!(
+            meeting_pool_for_pass(q_gup(4), q_gup(4), 1, false),
+            meeting_pool(q_gup(4), q_gup(4))
+        );
+        assert_eq!(
+            meeting_pool_for_pass(q_gup(1), q_dan(1), 1, false),
+            meeting_pool(q_gup(1), q_dan(1))
+        );
     }
 }

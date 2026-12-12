@@ -131,6 +131,10 @@ export function appVersion(): Promise<string> {
   return invoke<string>("app_version");
 }
 
+export function exportDiagnosticsLogs(): Promise<string | null> {
+  return invoke<string | null>("export_diagnostics_logs");
+}
+
 // ---- the mat and the board (commands and events of the Tauri shell) ----
 
 export interface HostCategory {

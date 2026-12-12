@@ -9,7 +9,7 @@ use champ_bout::{
     EditError, Emulator, IgnoreReason, Input, Journal, JournalRecord, JudgeId, JudgingDevice,
     LinkEvent, ManualAction, ManualDevice, Mode, OperatorAction, Outcome, Prompt, RecordBody,
     RemarkDeduction, RoundKind, RuleClock, RuleTimerKind, SetupDifference, Side, SoundCue, Ticks,
-    TulChoice, UnixMillis, WinBy, ROUND_PRESETS, TUL_START_TENTHS,
+    TulCards, TulChoice, UnixMillis, WinBy, ROUND_PRESETS, TUL_RESULT_STAGE, TUL_START_TENTHS,
 };
 use champ_core::{
     BoutKey, Bracket, BracketError, Discipline, Division, DivisionEntryId, DivisionId, EntryId,
@@ -2047,10 +2047,7 @@ impl MatSession {
             return Err(MatError::TulCaptureUnavailable);
         }
         let board = self.board.as_mut().ok_or(MatError::NotOnBoard)?;
-        let (stage, cards) = board
-            .journal
-            .available_tul_capture()
-            .ok_or(MatError::TulCaptureUnavailable)?;
+        let (stage, cards) = available_tul_capture(board).ok_or(MatError::TulCaptureUnavailable)?;
         board.record_operator(now, OperatorAction::TulCaptured { stage, cards });
         if board.writer.is_none() {
             return Err(MatError::JournalNotWriting);
@@ -2066,6 +2063,11 @@ impl MatSession {
         let captured = u8::try_from(board.journal.captured_tuls().count()).unwrap_or(u8::MAX);
         let required = board.setup.tuls_per_meeting;
         let meeting = board.journal.derived_tul()?;
+        let link_ok = self.slot.kind() != DeviceKind::Hardware
+            || matches!(
+                self.slot.link_line(),
+                Some(crate::device_slot::LinkLine::Connected { .. })
+            );
         Some(crate::views::TulCaptureStatus {
             captured,
             required,
@@ -2073,12 +2075,9 @@ impl MatSession {
                 && meeting.winner.is_none()
                 && board.gate_open
                 && board.writer.is_some()
-                && matches!(
-                    self.slot.link_line(),
-                    Some(crate::device_slot::LinkLine::Connected { .. })
-                )
+                && link_ok
                 && self.restarted.is_none()
-                && board.journal.available_tul_capture().is_some(),
+                && available_tul_capture(board).is_some(),
         })
     }
 
@@ -2461,6 +2460,112 @@ fn cancellation(
         journal,
         payload_json: Payload::Cancelled { cancels: &cancels }.json()?,
     }))
+}
+
+/// A tul frame ready for operator capture. Uses `Journal::available_tul_capture` first; in a 1-tul
+/// meeting, also accepts valid `Mode::Tul` frames at `0:00` or `0:03` (preferring the last
+/// individual scored cards over the `0:03` aggregate when present).
+fn available_tul_capture(board: &OnBoard) -> Option<(u8, TulCards)> {
+    if let Some(found) = board.journal.available_tul_capture() {
+        return Some(found);
+    }
+    if board.setup.tuls_per_meeting != 1 {
+        return None;
+    }
+    let latest = board.journal.last_state()?;
+    let stage = latest.timer.seconds;
+    if latest.mode != Mode::Tul || latest.timer.minutes != 0 || !matches!(stage, 0..=3) {
+        return None;
+    }
+    let has_cards = |s: &BoutState| s.red.points != [0; 5] || s.blue.points != [0; 5];
+    let is_start = |s: &BoutState| {
+        s.red.points == [TUL_START_TENTHS; 5] && s.blue.points == [TUL_START_TENTHS; 5]
+    };
+
+    let mut previous_capture: Option<TulCards> = None;
+    let mut saw_clear = false;
+    let mut saw_start = false;
+    let mut saw_stage_change = false;
+    let mut last_individual: Option<(u8, TulCards)> = None;
+    let mut last_scored_individual: Option<(u8, TulCards)> = None;
+
+    for record in board.journal.records().iter().rev() {
+        match &record.body {
+            RecordBody::Operator(OperatorAction::TulCaptured { cards, .. }) => {
+                previous_capture = Some(cards.clone());
+                break;
+            }
+            RecordBody::Snapshot { state, .. } if state.mode == Mode::Tul => {
+                if state.timer != latest.timer {
+                    saw_stage_change = true;
+                }
+                if !has_cards(state) {
+                    saw_clear = true;
+                }
+                if is_start(state) {
+                    saw_start = true;
+                }
+                if state.timer.minutes == 0
+                    && state.timer.seconds != TUL_RESULT_STAGE
+                    && has_cards(state)
+                {
+                    let entry = (
+                        state.timer.seconds,
+                        TulCards {
+                            red: state.red.points,
+                            blue: state.blue.points,
+                        },
+                    );
+                    if last_individual.is_none() {
+                        last_individual = Some(entry.clone());
+                    }
+                    if last_scored_individual.is_none() && !is_start(state) {
+                        last_scored_individual = Some(entry);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    if let Some(prev) = previous_capture {
+        let prev_at_start = prev.red == [TUL_START_TENTHS; 5] && prev.blue == [TUL_START_TENTHS; 5];
+        let restarted = saw_clear
+            || (saw_start && !prev_at_start)
+            || (saw_stage_change && stage != TUL_RESULT_STAGE);
+        if !restarted {
+            return None;
+        }
+    }
+
+    if stage == TUL_RESULT_STAGE {
+        if let Some(scored) = last_scored_individual {
+            return Some(scored);
+        }
+        let latest_scored = has_cards(latest)
+            && (latest.red.points[..4] != [TUL_START_TENTHS; 4]
+                || latest.blue.points[..4] != [TUL_START_TENTHS; 4]);
+        if latest_scored {
+            return Some((
+                stage,
+                TulCards {
+                    red: latest.red.points,
+                    blue: latest.blue.points,
+                },
+            ));
+        }
+        if let Some(ind) = last_individual {
+            return Some(ind);
+        }
+    }
+
+    has_cards(latest).then_some((
+        stage,
+        TulCards {
+            red: latest.red.points,
+            blue: latest.blue.points,
+        },
+    ))
 }
 
 /// The grounds the cards decide.

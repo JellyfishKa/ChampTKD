@@ -41,6 +41,7 @@ pub const COMMANDS: &[&str] = &[
     "get_board_settings",
     "set_language",
     "log_ui_error",
+    "export_diagnostics_logs",
     "set_secretary_unsaved",
     "app_version",
     "tournament_open",
@@ -1587,6 +1588,48 @@ pub fn secretary_push_eta_webhook(url: String, payload: String) -> Result<(), St
         ));
     }
     Ok(())
+}
+
+#[tauri::command(async)]
+pub fn export_diagnostics_logs(
+    app: AppHandle,
+    state: tauri::State<AppState>,
+) -> Result<Option<PathBuf>, String> {
+    let Some(path) = file_dialog(&app)
+        .add_filter("Log", &["log", "txt"])
+        .set_file_name("champtkd-diagnostics.log")
+        .save_file()
+    else {
+        return Ok(None);
+    };
+    let ips: Vec<String> = lan::all_local_ips()
+        .into_iter()
+        .map(|ip| ip.to_string())
+        .collect();
+    let phone = state.phone_remotes.status();
+    let log_dir = state.data_dir.join("logs");
+    let logs = crate::logging::read_diagnostics_snapshot(&log_dir);
+    let mut report = String::new();
+    report.push_str(&format!(
+        "ChampTKD v{} diagnostics ({} {})\n",
+        env!("CARGO_PKG_VERSION"),
+        std::env::consts::OS,
+        std::env::consts::ARCH
+    ));
+    report.push_str(&format!("Logs folder: {}\n", log_dir.display()));
+    report.push_str(&format!("Detected LAN IPs: {}\n", ips.join(", ")));
+    if let Some(p) = phone {
+        report.push_str(&format!(
+            "Phone server: running={} url={} addresses={:?} viewers={}\n",
+            p.running, p.url, p.addresses, p.call_sheet_viewers
+        ));
+    } else {
+        report.push_str("Phone server: stopped\n");
+    }
+    report.push('\n');
+    report.push_str(&logs);
+    std::fs::write(&path, report).map_err(|e| e.to_string())?;
+    Ok(Some(path))
 }
 
 #[tauri::command(async)]

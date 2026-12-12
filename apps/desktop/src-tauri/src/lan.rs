@@ -483,10 +483,7 @@ fn udp_local_ip() -> Option<IpAddr> {
 }
 
 #[cfg(windows)]
-fn local_ip() -> IpAddr {
-    if let Some(ip) = udp_local_ip() {
-        return ip;
-    }
+pub(crate) fn all_local_ips() -> Vec<IpAddr> {
     use std::{os::windows::process::CommandExt, process::Command};
 
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -507,21 +504,43 @@ fn local_ip() -> IpAddr {
             }
         }
         $addresses | Sort-Object NoGateway, Metric, Index, Address |
-            Select-Object -First 1 -ExpandProperty Address
+            Select-Object -ExpandProperty Address
     "#;
-    let address = Command::new("powershell.exe")
+    let mut ips = Vec::new();
+    if let Ok(output) = Command::new("powershell.exe")
         .args(["-NoProfile", "-NonInteractive", "-Command", script])
         .creation_flags(CREATE_NO_WINDOW)
         .output()
-        .ok()
-        .filter(|output| output.status.success())
-        .and_then(|output| String::from_utf8_lossy(&output.stdout).trim().parse().ok());
-    address.unwrap_or(IpAddr::V4(Ipv4Addr::LOCALHOST))
+    {
+        if output.status.success() {
+            for line in String::from_utf8_lossy(&output.stdout).lines() {
+                if let Ok(ip) = line.trim().parse::<IpAddr>() {
+                    let is_apipa = matches!(ip, IpAddr::V4(v4) if v4.is_link_local());
+                    if !ip.is_loopback() && !is_apipa && lan_ip(ip) && !ips.contains(&ip) {
+                        ips.push(ip);
+                    }
+                }
+            }
+        }
+    }
+    if let Some(ip) = udp_local_ip() {
+        if !ips.contains(&ip) {
+            ips.push(ip);
+        }
+    }
+    ips
 }
 
 #[cfg(not(windows))]
+pub(crate) fn all_local_ips() -> Vec<IpAddr> {
+    udp_local_ip().into_iter().collect()
+}
+
 fn local_ip() -> IpAddr {
-    udp_local_ip().unwrap_or(IpAddr::V4(Ipv4Addr::LOCALHOST))
+    all_local_ips()
+        .into_iter()
+        .next()
+        .unwrap_or(IpAddr::V4(Ipv4Addr::LOCALHOST))
 }
 
 fn bind_host_listener(address: IpAddr) -> io::Result<TcpListener> {

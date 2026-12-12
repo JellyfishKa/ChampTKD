@@ -24,10 +24,14 @@ export default function TeamBoard({
 }) {
   const { t } = useTranslation();
   const { fights, tally } = view;
+  const dense = fights.length >= 5;
   // The Roman number, then a column a closed fight; the fight numbers line up below them.
   const columns: CSSProperties = {
-    gridTemplateColumns: fights.length ? `var(--mark) repeat(${fights.length}, minmax(0, 1fr))` : "1fr",
+    gridTemplateColumns: fights.length
+      ? `${dense ? "var(--mark-dense)" : "var(--mark)"} repeat(${fights.length}, minmax(0, 1fr))`
+      : "1fr",
   };
+  const fightsClass = dense ? "board-fights board-fights-dense" : "board-fights";
   const status = view.paused
     ? t("board.pause")
     : view.inBreak
@@ -43,7 +47,7 @@ export default function TeamBoard({
         : null;
 
   const middle = (judge: number, mark: string) => (
-    <div className="board-fights" style={columns}>
+    <div className={fightsClass} style={columns}>
       <span>{mark}</span>
       {fights.map((f) => {
         // Red minus blue: shown as how far the leader was ahead.
@@ -59,7 +63,7 @@ export default function TeamBoard({
   );
 
   const fightNumbers = (
-    <div className="board-fights board-fight-numbers" style={columns}>
+    <div className={`${fightsClass} board-fight-numbers`} style={columns}>
       <span className="board-fights-label" />
       {fights.map((f) => (
         <span
@@ -76,6 +80,12 @@ export default function TeamBoard({
 
   // The match's own score beside the votes that decide it: the fights each side has won.
   const wonBy = (side: Side) => fights.reduce((n, f) => n + (f.winner === side ? 1 : 0), 0);
+  const summaryLabel = t("board.team.summary", {
+    red: wonBy("Red"),
+    blue: wonBy("Blue"),
+    redTally: tally.red,
+    blueTally: tally.blue,
+  });
   const order = sidesInOrder(perspective);
   const fightScore = (
     <div className="board-match" data-testid="match">
@@ -107,7 +117,11 @@ export default function TeamBoard({
         testId: "tally",
         blue: tally.blue,
         middle: (
-          <div className="board-fights-total">
+          <div
+            className={`board-fights-total${dense ? " board-fights-dense" : ""}`}
+            aria-label={summaryLabel}
+            title={summaryLabel}
+          >
             {fightScore}
             {fightNumbers}
           </div>

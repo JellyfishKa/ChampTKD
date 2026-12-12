@@ -32,6 +32,7 @@ export function PhoneRemotesPanel({
 }) {
   const { t } = useTranslation();
   const [status, setStatus] = useState<PhoneServerStatus | null>(null);
+  const [selectedIp, setSelectedIp] = useState<string>("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -67,6 +68,15 @@ export function PhoneRemotesPanel({
 
   const isHardware = deviceKind === "Hardware";
   const hasAnyHybrid = hybridJudges?.some((s) => s === "Phone") ?? false;
+  const addresses = status?.addresses ?? [];
+  const primaryIp = addresses[0] ?? "";
+  const activeIp = selectedIp && addresses.includes(selectedIp) ? selectedIp : primaryIp;
+  const isAlternateIp = Boolean(activeIp && primaryIp && activeIp !== primaryIp);
+  const displayUrl =
+    status && isAlternateIp
+      ? `http://${activeIp}:${status.port}/?pin=${status.pin}`
+      : (status?.url ?? "");
+  const showQr = Boolean(status?.qrSvg && !isAlternateIp);
   const seatFor = (role: PhoneRole) =>
     status?.seats.find((s) =>
       role.kind === "judge"
@@ -123,8 +133,8 @@ export function PhoneRemotesPanel({
         <p className="ph-seat-meta">{t("phones.intro")}</p>
       ) : (
         <>
-          <div className="ph-hero">
-            {status.qrSvg && (
+          <div className={`ph-hero${showQr ? "" : " ph-hero-no-qr"}`}>
+            {showQr && status.qrSvg && (
               <img
                 className="ph-qr"
                 src={`data:image/svg+xml;utf8,${encodeURIComponent(status.qrSvg)}`}
@@ -133,7 +143,24 @@ export function PhoneRemotesPanel({
             )}
             <div className="ph-connect-meta">
               <div className="ph-seat-title">{t("phones.scanHint")}</div>
-              <div className="ph-url">{status.url}</div>
+              {addresses.length > 1 && (
+                <label className="ph-ip-row">
+                  <span className="ph-seat-meta">{t("phones.selectIp")}:</span>
+                  <select
+                    className="ph-select"
+                    value={activeIp}
+                    onChange={(e) => setSelectedIp(e.target.value)}
+                  >
+                    {addresses.map((ip) => (
+                      <option key={ip} value={ip}>
+                        {ip}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              )}
+              <div className="ph-url">{displayUrl}</div>
+              <p className="ph-firewall-note">{t("phones.firewallHint", { port: status.port })}</p>
               <div className="ph-pin-row">
                 <span className="ph-seat-meta">{t("phones.pinLabel")}:</span>
                 <span className="ph-pin">{status.pin}</span>
@@ -284,8 +311,6 @@ export function PhoneRemotesPanel({
               );
             })()}
           </div>
-
-          <p className="ph-firewall-note">{t("phones.firewallHint", { port: status.port })}</p>
         </>
       )}
     </div>

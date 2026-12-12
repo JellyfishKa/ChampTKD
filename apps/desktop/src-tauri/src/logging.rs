@@ -197,6 +197,48 @@ pub fn init(dir: &Path) -> io::Result<LogGuard> {
     Ok(LogGuard { _private: () })
 }
 
+/// Reads `panic.log` and up to the last 512 KiB of numbered log files in `dir`.
+pub fn read_diagnostics_snapshot(dir: &Path) -> String {
+    const MAX_TAIL_BYTES: usize = 512 * 1024;
+    let mut out = String::new();
+    let panic_path = dir.join(PANIC_FILE);
+    if let Ok(panic_text) = fs::read_to_string(&panic_path) {
+        if !panic_text.trim().is_empty() {
+            out.push_str("=== panic.log ===\n");
+            out.push_str(&panic_text);
+            if !panic_text.ends_with('\n') {
+                out.push('\n');
+            }
+            out.push('\n');
+        }
+    }
+    if let Ok(mut files) = log_files(dir) {
+        let mut chunks: Vec<String> = Vec::new();
+        let mut remaining = MAX_TAIL_BYTES;
+        while let Some((_, path)) = files.pop() {
+            if remaining == 0 {
+                break;
+            }
+            let Ok(bytes) = fs::read(&path) else {
+                continue;
+            };
+            let take = bytes.len().min(remaining);
+            let slice = &bytes[bytes.len() - take..];
+            let text = String::from_utf8_lossy(slice);
+            let name = path
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or("champtkd.log");
+            chunks.push(format!("=== {name} ===\n{text}\n"));
+            remaining = remaining.saturating_sub(take);
+        }
+        for chunk in chunks.into_iter().rev() {
+            out.push_str(&chunk);
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

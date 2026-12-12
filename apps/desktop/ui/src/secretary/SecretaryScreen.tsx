@@ -40,6 +40,7 @@ import { JournalBackup } from "./JournalBackup";
 import LanguageSwitch from "../components/LanguageSwitch";
 import CompactSwitch from "../components/CompactSwitch";
 import ThemeSwitch from "../components/ThemeSwitch";
+import ExportLogsButton from "../components/ExportLogsButton";
 import { Dialog } from "../operator/Dialog";
 import { CallSheetButton } from "../print/CallSheet";
 import { DayEstimate, defaultDayPlan } from "./DayEstimate";
@@ -387,6 +388,12 @@ export default function SecretaryScreen({ onOpened, matOpen = false }: { onOpene
   }
 
   const orderOf = (division: SecretarySummary["divisions"][number]) => input.orderByDivision?.[division.id] ?? division.order ?? 0;
+  const isDivisionFinished = (division: SecretarySummary["divisions"][number]) => {
+    if (division.scoredClosed) return true;
+    if (division.discipline === "scored") return false;
+    if (division.boutCount <= 0 || !division.matches?.length) return false;
+    return division.matches.filter((m) => Boolean(m.winner)).length >= division.boutCount;
+  };
   const sortedDivisions = [...(summary?.divisions ?? [])].sort((a, b) => orderOf(a) - orderOf(b));
   const query = categorySearch.trim().toLocaleLowerCase();
   const visibleDivisions = sortedDivisions.map((division, index) => ({ division, index }))
@@ -444,11 +451,37 @@ export default function SecretaryScreen({ onOpened, matOpen = false }: { onOpene
         <CompactSwitch />
         <ThemeSwitch />
         <LanguageSwitch />
+        <ExportLogsButton className="secretary-button" />
         <button type="button" className="secretary-button" disabled={busy} onClick={() => back("#/home")}>{t("route.home")}</button>
         {matOpen && <button type="button" className="secretary-button" disabled={busy} onClick={() => back()}>{t("secretary.back")}</button>}
       </header>
       {matOpen && <LiveMatStatus saved={saved} workspaceRevision={workspaceRevision} />}
       {saved && unsaved && <p className="secretary-panel" role="status">{t("secretary.unsavedBanner")}</p>}
+      <nav className="secretary-workflow" aria-label={t("secretary.workflow.label")}>
+        <button type="button" className="secretary-step" data-active={tab === "entries"} data-done={Boolean(summary)}
+          disabled={busy} onClick={() => changeTab("entries")}>
+          <span className="secretary-step-num">1</span>
+          <span>{t("secretary.workflow.step1")}</span>
+        </button>
+        <span className="secretary-step-arrow" aria-hidden="true">→</span>
+        <button type="button" className="secretary-step" data-active={tab === "groups"} data-done={saved}
+          disabled={busy} onClick={() => changeTab("groups")}>
+          <span className="secretary-step-num">2</span>
+          <span>{t("secretary.workflow.step2")}</span>
+        </button>
+        <span className="secretary-step-arrow" aria-hidden="true">→</span>
+        <button type="button" className="secretary-step" data-active={tab === "plan"} data-done={saved && mats.length > 0}
+          disabled={busy} onClick={() => changeTab("plan")}>
+          <span className="secretary-step-num">3</span>
+          <span>{t("secretary.workflow.step3")}</span>
+        </button>
+        <span className="secretary-step-arrow" aria-hidden="true">→</span>
+        <button type="button" className="secretary-step" data-active={tab === "results" || Boolean(lanHost)} data-done={matOpen || Boolean(lanHost)}
+          disabled={busy || !saved} onClick={() => changeTab(saved ? "results" : "plan")}>
+          <span className="secretary-step-num">4</span>
+          <span>{t("secretary.workflow.step4")}</span>
+        </button>
+      </nav>
       <nav className="secretary-tabs" aria-label={t("route.secretary")}>
         {tabs.filter((step) => !["results", "statistics", "protests"].includes(step) || saved).map((step) => <button type="button" key={step} className="secretary-button" disabled={busy}
           aria-current={tab === step ? "step" : undefined} onClick={() => changeTab(step)}>{t(step === "results" || step === "statistics" ? `${step}.title` : step === "protests" ? "secretary.protests.title" : `secretary.tabs.${step}`)}</button>)}
@@ -691,9 +724,14 @@ export default function SecretaryScreen({ onOpened, matOpen = false }: { onOpene
                       {tab === "plan" && <th scope="col">{t("secretary.reporting")}</th>}
                     {tab === "plan" && <th scope="col">{t("secretary.order.title")}</th>}
                   </tr></thead>
-                  <tbody>{visibleDivisions.map(({ division, index }) => (
-                    <tr key={division.id}>
-                      <th scope="row">{division.name}</th>
+                  <tbody>{visibleDivisions.map(({ division, index }) => {
+                    const finished = isDivisionFinished(division);
+                    return (
+                    <tr key={division.id} className={finished ? "secretary-division-finished" : undefined} data-finished={finished ? "true" : undefined}>
+                      <th scope="row">
+                        {finished && <span className="secretary-division-check" aria-hidden="true">✓</span>}
+                        <span className="secretary-division-name">{division.name}</span>
+                      </th>
                       <td>{input.categoryCodes?.[division.id] ?? division.code ?? "—"}</td>
                       <td>{division.athleteCount}</td>
                       <td>{division.discipline === "scored" ? t("secretary.scoredAttempts", { count: division.performanceCount ?? 0 }) : division.boutCount}</td>
@@ -729,7 +767,8 @@ export default function SecretaryScreen({ onOpened, matOpen = false }: { onOpene
                           aria-label={t("secretary.order.down", { name: division.name })}>↓</button>
                       </td>}
                     </tr>
-                  ))}</tbody>
+                    );
+                  })}</tbody>
                 </table>
               </div>
               {tab === "plan" && <div className="secretary-actions">

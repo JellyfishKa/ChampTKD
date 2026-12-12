@@ -461,6 +461,13 @@
       "plan": "Mats and day plan",
       "mandate": "Accreditation"
     },
+    "workflow": {
+      "label": "Secretary workflow",
+      "step1": "Entries",
+      "step2": "Groups & draws",
+      "step3": "Mats & plan",
+      "step4": "Share / Run"
+    },
     "new": "New tournament",
     "savedEntryHint": "This tournament is saved. Use entry corrections or accreditation to edit athletes, and the Groups tab to add late entrants to a bracket.",
     "newDraftReady": "New draft opened. Enter the tournament name and add entries.",
@@ -950,7 +957,8 @@
     "clearHybrid": "Return all judges to Rachok",
     "kick": "Disconnect",
     "timekeeperRole": "Timekeeper / Head Judge",
-    "firewallHint": "If a phone cannot open the page: verify laptop and phones are on the same Wi-Fi network and Windows Firewall allows ChampTKD inbound traffic (port {{port}})."
+    "selectIp": "Wi-Fi address",
+    "firewallHint": "If the phone cannot open the page, run allow-firewall.bat as Administrator and make sure the phone is on the same Wi-Fi (no VPN)."
   },
   "board": {
     "mat": "Do Jang {{mat}}",
@@ -988,7 +996,11 @@
       "sumOfTwo": "SUM OF TWO TULS",
       "tieBreak": "TIE-BREAK TUL",
       "tieBreakN": "TIE-BREAK TUL {{n}}",
-      "tieBreakResult": "TIE-BREAK RESULT"
+      "tieBreakResult": "TIE-BREAK RESULT",
+      "passScore": "Tul {{n}}: {{red}}–{{blue}}"
+    },
+    "team": {
+      "summary": "Fights: {{red}}–{{blue}} · Points: {{redTally}}–{{blueTally}}"
     },
     "traditional": {
       "ready": "GET READY",
@@ -1008,6 +1020,10 @@
     }
   },
   "operator": {
+    "layout": {
+      "resetPanes": "Reset pane sizes",
+      "resizeHint": "Drag to resize (double-click to reset)"
+    },
     "bracketEditor": {
       "localOnly": "You can edit this bracket on the laptop with the main tournament file."
     },
@@ -1015,7 +1031,8 @@
       "open": "Award victory",
       "confirm": "Winner: {{name}}",
       "reason": "Reason",
-      "hint": "Choose a reason and the winner. The decision is saved in the bracket regardless of the score."
+      "hint": "Choose a reason and the winner. The decision is saved in the bracket regardless of the score.",
+      "byScore": "Award by score: {{name}} ({{score}})"
     },
     "events": {
       "close": "Close",
@@ -1162,7 +1179,9 @@
       "scoredWaiting": "Waiting for performances",
       "boardElsewhere": "On the board",
       "started": "In progress",
-      "planned": "Queued"
+      "planned": "Queued",
+      "allMats": "All mats",
+      "switchMat": "Mat"
     },
     "bracket": {
       "choose": "Choose a category on the left",
@@ -1469,7 +1488,10 @@
       "missing": "Category no longer found. Reopen the list.",
       "invalidMat": "Choose mat 1–50, or 0 to unassign.",
       "cancelFailed": "Could not cancel the move. Retry cancellation to let the source mat continue.",
-      "unassignedPlan": "Some categories have no mat. Their time is not included in the plan."
+      "unassignedPlan": "Some categories have no mat. Their time is not included in the plan.",
+      "quickMove": "Move to mat {{mat}}",
+      "movedNotice": "Moved \"{{category}}\" → mat {{mat}}",
+      "undoMoveBtn": "Undo move"
     }
   },
   "close": {
@@ -1630,5 +1652,11 @@
       "unreadable": "The journal of this bout cannot be read (the disk, a lock or the file's rights): the protocol cannot be shown now. The file is there and was not deleted."
     },
     "or": "{{a}} or {{b}}"
+  },
+  "diagnostics": {
+    "exportLogs": "Save logs",
+    "saved": "Logs saved",
+    "failed": "Failed to save logs",
+    "hint": "Save application logs and network diagnostics to a file"
   }
 }

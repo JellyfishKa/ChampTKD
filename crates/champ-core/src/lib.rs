@@ -97,8 +97,9 @@ pub use tournament::{
     DEFAULT_POWER_STRIKES, DEFAULT_TEAM_ABSENT_PENALTY, DEFAULT_WEIGH_IN_TOLERANCE_G,
 };
 pub use tul::{
-    draw_meeting_tul, draw_tie_tul, meeting_pool, tie_pool, tul_catalogue, tul_ceiling, Tenths,
-    TieTulDraw, TulInfo, TulKind, TulName, TulScore, TulSelection,
+    designated_dan_pool, draw_meeting_tul, draw_tie_tul, meeting_pool, meeting_pool_for_pass,
+    tie_pool, tul_catalogue, tul_ceiling, Tenths, TieTulDraw, TulInfo, TulKind, TulName, TulScore,
+    TulSelection,
 };
 pub use votes::{
     deduction, penalties_disqualify, sparring_tally, vote_from_points, JudgeTotal, Side, SideStats,

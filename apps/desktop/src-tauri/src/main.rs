@@ -161,6 +161,7 @@ fn main() {
             commands::get_board_settings,
             commands::set_language,
             commands::log_ui_error,
+            commands::export_diagnostics_logs,
             commands::set_secretary_unsaved,
             commands::app_version,
             commands::tournament_open,

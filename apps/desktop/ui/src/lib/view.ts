@@ -233,6 +233,13 @@ export type BoardView =
       blue: BoardSide;
       votes: Votes | null;
       winner: Side | null;
+      passScores?: {
+        pass: number;
+        tulName?: string | null;
+        redVotes: number;
+        blueVotes: number;
+        drawVotes: number;
+      }[];
     }
   | {
       screen: "traditional";
@@ -555,6 +562,7 @@ export const KNOWN_KEYS: ReadonlySet<string> = new Set([
   "screen", "tournament", "next", "header", "mat", "category", "position", "stage", "index", "count",
   "kind", "denominator", "name", "club", "time", "round", "paused", "inBreak", "red", "blue", "votes",
   "winner", "winnerHidden", "draw", "team", "tulName", "attempt", "tieBreak", "tuls", "cells", "remarks", "warnings",
+  "passScores", "pass", "redVotes", "blueVotes", "drawVotes",
   "total", "fight", "tally", "draws", "fights", "differences", "rows", "rank", "strikesDone",
   "strikesTotal", "finished", "eliminated", "withdrawn", "inReround",
   // operator

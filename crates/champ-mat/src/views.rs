@@ -135,6 +135,17 @@ pub struct TulStageView {
     pub tuls: u8,
 }
 
+/// Summary of a completed tul pass (votes and chosen tul name) for board history.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TulPassScoreView {
+    pub pass: u8,
+    pub tul_name: Option<String>,
+    pub red_votes: u8,
+    pub blue_votes: u8,
+    pub draw_votes: u8,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum TraditionalStageView {
@@ -204,6 +215,8 @@ pub enum BoardView {
         blue: BoardSide,
         votes: Option<Votes>,
         winner: Option<Side>,
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        pass_scores: Vec<TulPassScoreView>,
     },
     Traditional {
         header: BoardHeader,
@@ -648,11 +661,7 @@ impl MatSession {
         pass_numbers
             .map(|pass_no| {
                 let tie_break = extra.is_some();
-                let pool = if tie_break {
-                    champ_core::tie_pool(red, blue)
-                } else {
-                    champ_core::meeting_pool(red, blue)
-                };
+                let pool = champ_core::meeting_pool_for_pass(red, blue, pass_no, tie_break);
                 let used: Vec<String> = (1..=pass_no.max(count))
                     .filter(|&n| n != pass_no)
                     .filter_map(|n| self.chosen_tul(n))
@@ -843,6 +852,10 @@ impl MatSession {
                             r.tul_cells(meeting.as_ref()),
                         )
                     };
+                let pass_scores = self.tul_pass_scores(
+                    meeting.as_ref(),
+                    r.journal.is_some_and(Journal::uses_tul_capture),
+                );
                 BoardView::Tul {
                     header,
                     team: setup.mode == Mode::TeamTul,
@@ -852,6 +865,7 @@ impl MatSession {
                     blue: tul_side(setup, s, Side::Blue, cells.map(|c| c[1])),
                     votes: cells.map(|[red, blue]| tul_votes(&red, &blue)),
                     winner,
+                    pass_scores,
                 }
             }
             Mode::TraditionalSparring => BoardView::Traditional {
@@ -864,6 +878,49 @@ impl MatSession {
                 winner_hidden: false,
             },
         }
+    }
+
+    fn tul_pass_scores(
+        &self,
+        meeting: Option<&TulMeeting>,
+        uses_capture: bool,
+    ) -> Vec<TulPassScoreView> {
+        let Some(meeting) = meeting else {
+            return Vec::new();
+        };
+        let decisive = meeting.decisive_attempt().map(|(index, _)| index);
+        let mut scores = Vec::new();
+        let mut pass = 0u8;
+        for (index, attempt) in meeting.attempts.iter().enumerate() {
+            if decisive.is_some_and(|last| index > last) {
+                break;
+            }
+            let tie_break = index > 0;
+            let completed: &[champ_bout::TulCards] = if attempt.concluded || decisive == Some(index)
+            {
+                attempt.scored_performances(tie_break)
+            } else if uses_capture {
+                &attempt.performances[..]
+            } else if attempt.performances.len() > 1 {
+                &attempt.performances[..attempt.performances.len() - 1]
+            } else {
+                &[]
+            };
+            for cards in completed {
+                pass = pass.saturating_add(1);
+                let red = cards.red.map(u16::from);
+                let blue = cards.blue.map(u16::from);
+                let votes = tul_votes(&red, &blue);
+                scores.push(TulPassScoreView {
+                    pass,
+                    tul_name: self.chosen_tul(pass).map(|t| t.0.clone()),
+                    red_votes: votes.red,
+                    blue_votes: votes.blue,
+                    draw_votes: votes.draw,
+                });
+            }
+        }
+        scores
     }
 
     /// The selected bout, or the one on the board, for the operator's panel.

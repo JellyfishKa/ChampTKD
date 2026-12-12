@@ -115,6 +115,7 @@
 .sb-total-box,
 .sb-centre-total {
   flex: 1 1 auto;
+  min-height: 0;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -163,6 +164,69 @@
 .sb-tie-again {
   font-size: calc(28 * var(--sb-u));
   color: #c2c5cc;
+}
+
+/* ---- tul pass history strip in normal flex flow (never overlaps cells or totals) ---- */
+
+.sb-history-bar {
+  flex: none;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: nowrap;
+  gap: calc(12 * var(--sb-u));
+  padding: calc(6 * var(--sb-u)) calc(14 * var(--sb-u));
+  border-radius: calc(10 * var(--sb-u));
+  background: var(--sb-bar);
+  font-size: calc(24 * var(--sb-u));
+  line-height: 1.2;
+  font-variant-numeric: tabular-nums;
+  overflow: hidden;
+}
+
+.sb-history-item {
+  flex: 0 1 auto;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  padding: calc(4 * var(--sb-u)) calc(12 * var(--sb-u));
+  border-radius: calc(8 * var(--sb-u));
+  background: rgba(255, 255, 255, 0.08);
+  color: #e4e5e8;
+}
+
+.sb-history-item[data-winner="Red"] {
+  box-shadow: inset 0 0 0 calc(2 * var(--sb-u)) rgba(224, 0, 0, 0.85);
+}
+
+.sb-history-item[data-winner="Blue"] {
+  box-shadow: inset 0 0 0 calc(2 * var(--sb-u)) rgba(74, 118, 255, 0.9);
+}
+
+.sb-frame:has(.sb-history-bar) .sb-names {
+  height: calc(130 * var(--sb-u));
+}
+
+.sb-frame:has(.sb-history-bar) .sb-cell {
+  height: calc(48 * var(--sb-u));
+  line-height: calc(48 * var(--sb-u));
+  font-size: calc(42 * var(--sb-u));
+}
+
+.sb-frame:has(.sb-history-bar) .sb-total {
+  font-size: calc(96 * var(--sb-u));
+}
+
+.board-compact .sb-history-bar {
+  gap: calc(6 * var(--sb-u));
+  padding: calc(4 * var(--sb-u)) calc(8 * var(--sb-u));
+  font-size: max(11px, calc(24 * var(--sb-u)));
+}
+
+.board-compact .sb-history-item {
+  padding: calc(2 * var(--sb-u)) calc(8 * var(--sb-u));
 }
 
 /* ---- leaders: at most eight rows a page, nothing that carries information under 28 px ---- */
