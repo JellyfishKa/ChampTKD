@@ -100,9 +100,15 @@ jobs:
 
       - name: Browser simulation and small laptop workflow
         run: |
-          python -m pip install playwright==1.60.0
+          python -m pip install playwright==1.60.0 markdown-it-py==4.0.0
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python scripts/competition-e2e.py
+
+      - name: Offline guide and single-page desk card
+        run: |
+          python scripts/build-guide.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python scripts/check-guide.py
 
       - name: Power leaderboard with a local receipt service
         run: python scripts/power-sync-e2e.py
@@ -112,6 +118,9 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: laptop-layout
-          path: target/competition-e2e/
+          path: |
+            target/competition-e2e/
+            target/release-assets/*-guide.html
+            target/release-assets/*-desk.pdf
           if-no-files-found: ignore
           retention-days: 7

@@ -7,7 +7,7 @@
  *
  * Usage:
  *   node scripts/capture-guide-screenshots.mjs --serve [--port 4173]
- *   node scripts/capture-guide-screenshots.mjs               # auto-captures all PNGs via Chrome/Edge headless
+ *   node scripts/capture-guide-screenshots.mjs               # captures SCENES via headless Chrome/Edge
  */
 
 import http from "node:http";
@@ -18,7 +18,7 @@ import { promisify } from "node:util";
 
 const REPO_ROOT = path.resolve(import.meta.dirname, "..");
 const DIST_DIR = process.env.CHAMPTKD_TEST_DIST ?? path.join(REPO_ROOT, "apps", "desktop", "ui", "dist");
-const OUT_DIR = path.join(REPO_ROOT, "docs", "guide", "images");
+const OUT_DIR = process.env.CHAMPTKD_GUIDE_OUT ?? path.join(REPO_ROOT, "docs", "guide", "images");
 
 const APP_VERSION = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, "apps/desktop/ui/package.json"), "utf8")).version;
 
@@ -623,6 +623,17 @@ function buildMockTauriScript(scene) {
       open();
     });
   }
+  if (SCENE === "results") {
+    window.addEventListener("load", () => {
+      let retries = 25;
+      const open = () => {
+        const tab = [...document.querySelectorAll(".secretary-tabs button")].find(b => b.textContent.trim() === "Результаты");
+        if (tab) tab.click();
+        else if (--retries > 0) setTimeout(open, 80);
+      };
+      open();
+    });
+  }
   if (SCENE === "operator-phones") {
     window.addEventListener("load", () => {
       setTimeout(() => {
@@ -765,20 +776,22 @@ function createServer() {
 }
 
 export const SCENES = [
+  { file: "results.png", url: "/?scene=results#/secretary", width: 1360, height: 970 },
   { file: "quick-secretary.png", url: "/?scene=secretary#/secretary", width: 1024, height: 600 },
   { file: "quick-operator.png", url: "/?scene=quick-operator", width: 1024, height: 600 },
   { file: "quick-diagnostics.png", url: "/?scene=quick-diagnostics", width: 1024, height: 600 },
-  { file: "01-start-light.png", url: "/?scene=start-light", width: 1280, height: 820 },
-  { file: "02-start-dark.png", url: "/?scene=start-dark", width: 1280, height: 820 },
+  { file: "01-start-light.png", url: "/?scene=start-light", width: 1280, height: 1240 },
+  { file: "02-start-dark.png", url: "/?scene=start-dark", width: 1280, height: 1240 },
   { file: "03-secretary.png", url: "/?scene=secretary#/secretary", width: 1360, height: 860 },
   { file: "04-operator-mat.png", url: "/?scene=operator", width: 1360, height: 860 },
   { file: "05-phones-qr-hybrid.png", url: "/?scene=operator-phones", width: 1360, height: 860 },
   { file: "06-board-sparring.png", url: "/?scene=board-sparring#/board", width: 1280, height: 720 },
   { file: "07-board-tul.png", url: "/?scene=board-tul#/board", width: 1280, height: 720 },
-  { file: "08-phone-judge-sparring.png", url: "/judge.html?scene=phone-sparring", width: 390, height: 844 },
-  { file: "09-phone-judge-tul.png", url: "/judge.html?scene=phone-tul", width: 390, height: 844 },
-  { file: "10-phone-callsheet.png", url: "/judge.html?scene=phone-callsheet", width: 390, height: 844 },
-  { file: "11-equipment.png", url: "/?scene=equipment#/equipment", width: 1280, height: 860 },
+  { file: "08-phone-join.png", url: "/judge.html?scene=phone-join", width: 390, height: 844 },
+  { file: "09-phone-judge-sparring.png", url: "/judge.html?scene=phone-sparring", width: 390, height: 844 },
+  { file: "10-phone-judge-tul.png", url: "/judge.html?scene=phone-tul", width: 390, height: 844 },
+  { file: "12-phone-callsheet.png", url: "/judge.html?scene=phone-callsheet", width: 390, height: 844 },
+  { file: "11-equipment.png", url: "/?scene=equipment#/equipment", width: 1280, height: 1050 },
 ];
 
 function findBrowser() {
@@ -828,7 +841,6 @@ async function main() {
       browser,
       [
         "--headless=new",
-        "--no-sandbox",
         "--disable-gpu",
         "--hide-scrollbars",
         "--force-device-scale-factor=2",

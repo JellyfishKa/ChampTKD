@@ -91,6 +91,18 @@ jobs:
       - name: Build Windows x86 (32-bit) binary
         run: cargo build --release --locked --target i686-pc-windows-msvc -p champtkd-desktop --features tauri/custom-protocol
 
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Build and verify the offline guide
+        run: |
+          python -m pip install playwright==1.60.0 markdown-it-py==4.0.0
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python scripts/build-guide.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python scripts/check-guide.py
+
       - name: Package NSIS installers & portable archives
         shell: pwsh
         run: |
@@ -135,6 +147,7 @@ jobs:
             Compress-Archive -Path "$stage\*" -DestinationPath "$root\release-assets\ChampTKD-$ver-portable-$($arch.name).zip" -Force
           }
 
+          Copy-Item -LiteralPath "target/release-assets/ChampTKD-$ver-guide.html", "target/release-assets/ChampTKD-$ver-desk.pdf" -Destination release-assets -ErrorAction Stop
           Get-ChildItem release-assets | ForEach-Object {
             $hash = (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
             "$hash  $($_.Name)"
@@ -152,15 +165,13 @@ jobs:
             Бесплатная открытая система проведения соревнований и судейства по таэквон-до ИТФ (лицензия **Apache-2.0**).
             **Powered by / Developed by Sergej "JellyfishKa" Maklakov**
 
-            ### Что выбрать для скачивания (Windows 10 / 11)
-            - **`ChampTKD-${{ steps.version.outputs.version }}-setup-x64.exe`** — стандартный установщик для всех современных 64-битных ноутбуков (выбирайте его в 95% случаев).
-            - **`ChampTKD-${{ steps.version.outputs.version }}-setup-x86.exe`** — установщик для старых 32-битных ноутбуков.
-            - **`*-portable-*.zip`** — версия без установки (распаковал и запустил `champtkd.exe`).
+            ### Какой файл скачать
+            - `*-setup-x64.exe` для установки на 64-разрядную Windows 10 или 11.
+            - `*-setup-x86.exe` для 32-разрядной Windows.
+            - `*-portable-*.zip` для запуска без установки. Распакуйте весь архив и запустите `champtkd.exe`.
+            - `*-guide.html` для чтения всех инструкций без интернета. Сохраните файл на ноутбук и откройте его в браузере.
+            - `*-desk.pdf` для печати памятки судейской бригаде на одном листе A4.
 
-            ### Главные возможности
-            - Полный цикл турнира: заявки Excel/ЛДЖ → группы → жеребьёвка → ковры → мандатная → протесты → протоколы, статистика, общекомандный зачёт.
-            - Работа **с «Рачком»**, **полностью без «Рачка»** (программный пульт + телефоны) и **в гибридном режиме** («Рачок» + часть пультов на телефонах, в т.ч. 5-й судья на туль и горячий перехват боя).
-            - Подключение любых iPhone и Android по QR-коду через локальный Wi-Fi (без интернета и без установки приложений): судьи 1–5, секундометрист/рефери и живой лист вызова.
-            - Светлая и тёмная темы интерфейса, высококонтрастное табло на второй экран, единый переносимый ZIP-бэкап.
+            Перед обновлением сохраните резервную копию турнира и журналы ковров. Закройте ChampTKD. Установите одну версию на головной ноутбук и все ковры. Проверьте на копии турнира связь, форматы встреч и поступление одного результата в сетку.
 
-            Подробные руководства со скриншотами: см. `docs/guide/` в репозитории.
+            [Изменения](https://github.com/JellyfishKa/ChampTKD/blob/${{ steps.version.outputs.tag }}/CHANGELOG.md) · [Инструкции по ролям](https://github.com/JellyfishKa/ChampTKD/blob/${{ steps.version.outputs.tag }}/docs/guide/README.md)

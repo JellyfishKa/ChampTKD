@@ -1,0 +1,109 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'">
+<title>ChampTKD @VERSION@ · Руководство</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;color:#14243b;background:#f2f5fa;font:17px/1.55 "Segoe UI",sans-serif;overflow-wrap:break-word}
+a{color:#1454ac;text-underline-offset:.17em}
+a:focus-visible,button:focus-visible{outline:3px solid #d87b00;outline-offset:3px}
+a,code{overflow-wrap:anywhere}
+header{position:sticky;top:0;z-index:1;background:#12243e;color:#fff;display:flex;align-items:center;justify-content:space-between;padding:14px 5%;gap:12px;flex-wrap:wrap}
+header a{color:white;text-decoration:none;font-size:21px;font-weight:700}
+header span{font-size:15px;font-weight:400;border-left:1px solid #91aac5;padding-left:12px;margin-left:10px}
+button{color:#12243e;background:white;font:inherit;font-weight:600;cursor:pointer;padding:7px 14px;border:0;border-radius:6px}
+.layout{display:grid;grid-template-columns:235px minmax(0,1fr);max-width:1220px;margin:26px auto;gap:24px;padding:0 20px}
+nav{display:grid;gap:4px;position:sticky;top:90px;scroll-margin-top:84px;align-self:start;max-height:calc(100vh - 108px);overflow:auto;padding:6px}
+nav a{display:block;color:#193557;padding:9px 12px;border-radius:6px;text-decoration:none;font-weight:600}
+nav a:hover{background:#dce7f5}
+nav a[aria-current]{background:#194f9d;color:white}
+main{min-width:0;background:white;border-radius:10px;padding:clamp(16px,3vw,38px)}
+article{scroll-margin:90px;outline:none}
+h1,h2,h3{line-height:1.24;text-wrap:pretty}
+h1{font-size:clamp(26px,3vw,34px);margin:0 0 18px}
+h2{font-size:1.36em;color:#173f79;margin:1.7em 0 .65em}
+h3{font-size:1.12em}
+ol,ul{padding-left:1.5em}
+li{margin:0 0 .55em}
+li::marker{font-weight:bold;color:#1b58aa}
+img{display:block;max-width:100%;height:auto;margin:20px auto;border:1px solid #d1dce9;border-radius:6px}
+img[width="320"]{max-width:min(100%,320px)}
+.table{overflow:auto}
+table{width:100%;border-collapse:collapse;font-size:.95em}
+th,td{text-align:left;vertical-align:top;padding:10px;border:1px solid #c9d6e5}
+th{background:#edf3fb}
+code{font:94%/1.5 Consolas,monospace;background:#eff3f9;padding:1px 3px}
+pre{background:#eff3f9;padding:14px;white-space:pre-wrap;overflow-wrap:anywhere}
+blockquote{border-left:4px solid #ba7013;background:#fff7e7;margin:16px 0;padding:1px 16px}
+footer{margin-top:30px;border-top:1px solid #d1dce9;padding-top:16px;font-size:.9em}
+a[href^="https:"]::after{content:" ↗"}
+@media(max-width:810px){
+ .layout{display:block;margin:10px auto;padding:0 8px}
+ nav{position:static;max-height:none;grid-template-columns:1fr 1fr;margin-bottom:12px;font-size:16px}
+ nav a{padding:9px;line-height:1.35}
+ header{gap:7px;padding:10px 12px}
+ header span{display:none}
+ article,nav{scroll-margin-top:68px}
+ header a{font-size:18px}
+ button{font-size:15px}
+ body{font-size:16px}
+ th,td{padding:7px}
+}
+@page{size:A4;margin:13mm}
+@media print{
+ body,main,.layout{display:block;background:white;padding:0;margin:0;font:10.5pt/1.37 "Segoe UI",sans-serif}
+ nav,header,footer{display:none}
+ a{color:inherit;text-decoration:none}
+ a[href^="https:"]::after{content:none}
+ h1{font-size:17pt}h2{font-size:13pt;margin-top:12pt}
+ h1,h2,h3{break-after:avoid}
+ img{max-height:128mm;object-fit:contain;max-width:100%;width:auto;break-inside:avoid}
+ tr,li,blockquote{break-inside:avoid}
+ th,td{padding:5px}
+ .table{overflow:visible}
+ p,li{margin-block:5pt}
+ article::before{content:"ChampTKD @VERSION@";display:block;color:#15467d;font-weight:600;letter-spacing:.04em;border-bottom:1pt solid #15467d;margin-bottom:9pt;padding-bottom:4pt}
+ #desk{font-size:10.5pt}
+ #desk th:first-child{width:21%}
+}
+</style>
+</head>
+<body>
+<header id="top">
+<a href="#home">ChampTKD <span>@VERSION@</span></a>
+<button id="print" type="button">Печать раздела</button>
+</header>
+<div class="layout">
+<nav aria-label="Разделы руководства" id="contents">
+@NAV@
+</nav>
+<main>
+@BODY@
+<footer><a href="#contents">К списку разделов ↑</a> · Ссылки со знаком ↗ открываются через интернет.</footer>
+</main>
+</div>
+<script>
+const chapters = Array.from(document.querySelectorAll('article'));
+function displayChapter() {
+  if (location.hash === '#contents' && chapters.some(chapter => chapter.hidden)) return;
+  const page = chapters.find(item => '#' + item.id === location.hash) || chapters[0];
+  for (const chapter of chapters) chapter.hidden = chapter !== page;
+  for (const link of document.querySelectorAll('nav a')) {
+    if (link.hash === '#' + page.id) link.setAttribute('aria-current', 'page');
+    else link.removeAttribute('aria-current');
+  }
+  document.title = page.querySelector('h1').textContent + ' · ChampTKD @VERSION@';
+  if (location.hash && location.hash !== '#contents') {
+    page.focus({preventScroll:true});
+    page.scrollIntoView();
+  }
+}
+window.addEventListener('hashchange', displayChapter);
+document.getElementById('print').addEventListener('click', () => window.print());
+displayChapter();
+</script>
+</body>
+</html>
