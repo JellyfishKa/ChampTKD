@@ -26,7 +26,7 @@
   gap: 12px;
   align-items: start;
 }
-.mat-card, .mat-history {
+.mat-card, .mat-history, .mat-logs {
   background: var(--mm-bg);
   border: 1px solid var(--mm-line);
   border-radius: 12px;
@@ -77,3 +77,11 @@
 .mat-history li { display: flex; flex-wrap: wrap; gap: 6px 14px; padding: 8px; }
 .mat-history time { font-variant-numeric: tabular-nums; }
 .mat-history li span { flex: 1 1 13rem; }
+.mat-logs-action, .mat-logs-state {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 16px;
+  align-items: center;
+}
+.mat-logs-action p { flex: 1 1 22rem; color: var(--mm-caption); }
+.mat-logs-state:not(:empty), .mat-logs > p:not(:empty) { margin-block-start: 8px; }

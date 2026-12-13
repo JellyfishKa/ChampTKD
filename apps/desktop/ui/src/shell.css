@@ -48,6 +48,11 @@ body { margin: 0; }
 .lan-join input { width: 10rem; max-width: 100%; padding: .45rem; }
 .lan-join input[type="number"] { width: 5rem; }
 .lan-join p { flex-basis: 100%; }
+@media (min-width: 761px) {
+  .home-lan { flex-wrap: wrap; gap: 16px 24px; }
+  .home-lan > div { flex: 1 1 18rem; }
+  .home-lan > form { flex: 1 1 40rem; }
+}
 .home-footer { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding-top: 20px; color: #526175; font-size: 14px; }
 .home-footer p { margin: 0; }
 .home-notice, .app-home .mat-notice { padding: 14px 18px; background: #fff4dc; border: 1px solid #d5b976; border-radius: 5px; overflow-wrap: anywhere; }

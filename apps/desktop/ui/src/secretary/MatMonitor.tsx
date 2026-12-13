@@ -1,5 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useId, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { loadSecretaryTournament, type SecretaryInput, type SecretarySummary } from "../api";
 import type { BoardScreen, BoardSide, BoutPhase, DeviceKind, RoundLine, Side, Votes } from "../lib/view";
@@ -48,7 +48,57 @@ interface MatEvent extends Pick<MatLive, "division" | "number" | "phase" | "prob
   redWarnings?: number | null;
   blueWarnings?: number | null;
 }
-interface Overview { mats: MatStatus[]; events: MatEvent[]; journalError: boolean }
+interface LogCollection {
+  ready: number[];
+  pending: number[];
+  failed: number[];
+  localError: boolean;
+}
+interface Overview { mats: MatStatus[]; events: MatEvent[]; journalError: boolean; collection?: LogCollection }
+type ExportKind = "json" | "zip" | null;
+
+function CompetitionLogs({ collection, exporting, setExporting }: {
+  collection?: LogCollection;
+  exporting: ExportKind;
+  setExporting: (kind: ExportKind) => void;
+}) {
+  const { t } = useTranslation();
+  const hint = useId();
+  // The host keeps receiving logs after a save. Only the export result describes that ZIP.
+  const [result, setResult] = useState<LogCollection | "failed" | null>(null);
+  async function saveZip() {
+    setExporting("zip");
+    setResult(null);
+    try {
+      setResult(await invoke<LogCollection | null>("export_competition_logs"));
+    } catch { setResult("failed"); }
+    finally { setExporting(null); }
+  }
+  const matLabel = (mat: number) => t("monitor.logMat", { mat });
+  const numbers = (ids: number[]) => ids.map(matLabel).join(", ");
+  const incomplete: string[] = [];
+  if (result && result !== "failed") {
+    if (result.localError) incomplete.push(t("monitor.host"));
+    incomplete.push(...[...result.pending, ...result.failed].sort((a, b) => a - b).map(matLabel));
+  }
+  return <div className="mat-logs">
+    <div className="mat-logs-action">
+      <button className="secretary-button" type="button" disabled={exporting !== null} aria-describedby={hint}
+        onClick={() => void saveZip()}>{t(exporting === "zip" ? "monitor.zipSaving" : "monitor.zip")}</button>
+      <p id={hint}>{t("monitor.zipHint")}</p>
+    </div>
+    {collection && <div className="mat-logs-state">
+      {collection.ready.length > 0 && <span>{t("monitor.logsReady", { mats: numbers(collection.ready) })}</span>}
+      {collection.pending.length > 0 && <span>{t("monitor.logsPending", { mats: numbers(collection.pending) })}</span>}
+      {collection.failed.length > 0 && <span className="mat-alert">{t("monitor.logsFailed", { mats: numbers(collection.failed) })}</span>}
+      {collection.localError && <span className="mat-alert">{t("monitor.logsLocalError")}</span>}
+    </div>}
+    {result === "failed" ? <p role="alert">{t("monitor.zipFailed")}</p> :
+      <p role="status" className={incomplete.length ? "mat-alert" : undefined}>
+        {result && (incomplete.length ? t("monitor.zipPartial", { sources: incomplete.join(", ") }) : t("monitor.zipSaved"))}
+      </p>}
+  </div>;
+}
 
 function clock(at: number) {
   return new Date(at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
@@ -165,7 +215,7 @@ export default function MatMonitor({ input, preview }: Plan) {
   const [planError, setPlanError] = useState(false);
   const [minute, setMinute] = useState(() => Math.floor(Date.now() / 60000));
   const [filter, setFilter] = useState("");
-  const [exporting, setExporting] = useState(false);
+  const [exporting, setExporting] = useState<ExportKind>(null);
   const [notice, setNotice] = useState("");
   useEffect(() => {
     let disposed = false;
@@ -230,12 +280,12 @@ export default function MatMonitor({ input, preview }: Plan) {
     return map;
   }, [plan]);
   async function saveLog() {
-    setExporting(true);
+    setExporting("json");
     setNotice("");
     try {
       if (await invoke<boolean>("export_mat_monitor")) setNotice("monitor.saved");
     } catch { setNotice("monitor.failed"); }
-    finally { setExporting(false); }
+    finally { setExporting(null); }
   }
   if (error && !data) return <p role="alert" className="secretary-panel">{t(error)}</p>;
   if (!data) return <p role="status">{t("monitor.loading")}</p>;
@@ -296,6 +346,7 @@ export default function MatMonitor({ input, preview }: Plan) {
         </article>;
       })}
     </div>
+    <CompetitionLogs collection={data.collection} exporting={exporting} setExporting={setExporting} />
     <details className="mat-history">
       <summary>{t("monitor.log")} · {data.events.length}</summary>
       <div className="mat-monitor-head">
@@ -303,7 +354,7 @@ export default function MatMonitor({ input, preview }: Plan) {
           <option value="">{t("monitor.all")}</option>
           {historyIds.map(id => <option value={id} key={id}>{id === 0 ? t("monitor.host") : id}</option>)}
         </select></label>
-        <button className="secretary-button" type="button" disabled={exporting}
+        <button className="secretary-button" type="button" disabled={exporting !== null}
           onClick={() => void saveLog()}>{t("monitor.export")}</button>
         {notice && <span role="status">{t(notice)}</span>}
       </div>

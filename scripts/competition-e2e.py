@@ -316,6 +316,10 @@ def monitor_journey(page, url, output):
         window.mode = 'live';
         window.exportsRequested = 0;
         api.invoke = async (cmd,...args) => {
+            const collection = window.mode==='offline'
+                ? {ready:[],pending:[2],failed:[],localError:false}
+                : {ready:[2],pending:[],failed:[],localError:false};
+            if(cmd === 'export_competition_logs') return collection;
             if(cmd === 'export_mat_monitor') {
                 if(++window.exportsRequested === 1) throw 'disk';
                 return true;
@@ -328,7 +332,7 @@ def monitor_journey(page, url, output):
                     category:board.header.category, device:'Hardware',link:'Connected',
                     resultsBehind:i, syncFailed:false}
             }));
-            return {mats, journalError:window.mode==='offline', events:[
+            return {mats, collection, journalError:window.mode==='offline', events:[
                 {kind:'verdict',mat:2,division:11,number:1,atMs:1000,screen:'tul',
                  redCells:mats[1].live.red.cells,blueCells:mats[1].live.blue.cells},
                 {kind:'connected',mat:1,atMs:500}
@@ -346,6 +350,9 @@ def monitor_journey(page, url, output):
     assert page.evaluate(MEASURE)["overflow"] == 0
     assert card.locator("table").evaluate("t=>t.scrollWidth<=t.closest('article').clientWidth")
     page.set_viewport_size({"width":1366, "height":768})
+    logs = page.locator(".mat-logs")
+    logs.get_by_role("button", name="Собрать логи в ZIP").click()
+    logs.get_by_text("ZIP сохранён.", exact=True).wait_for()
     history = page.locator(".mat-history")
     history.locator(":scope > summary").click()
     history.locator("select").select_option("2")
@@ -358,6 +365,8 @@ def monitor_journey(page, url, output):
     history.get_by_text("Журнал сохранён").wait_for()
     page.evaluate("window.mode='offline'")
     card.get_by_text("Нет связи", exact=True).wait_for()
+    logs.get_by_role("button", name="Собрать логи в ZIP").click()
+    logs.get_by_text("Логи могут быть неполными", exact=False).wait_for()
     assert "Вон-Хё" not in card.inner_text()
     assert "Журнал отстаёт" in card.inner_text() and "Прогноз до" not in card.inner_text()
     assert "При последней связи" in card.inner_text()

@@ -25,6 +25,7 @@
     "allow-host-category-overview",
     "allow-host-mat-monitor",
     "allow-export-mat-monitor",
+    "allow-export-competition-logs",
     "allow-host-assign-category",
     "allow-host-cancel-category-assignment",
     "allow-host-save-category-format",

@@ -110,7 +110,7 @@ fn main() {
             if let Err(e) = logging::append_panic(&log_dir, &text) {
                 eprintln!("ChampTKD: cannot write panic.log: {e}");
             }
-            tracing::error!("{text}");
+            tracing::error!(target: "champtkd_panic", "{text}");
             previous(info);
         }
     }));
@@ -178,6 +178,7 @@ fn main() {
             commands::host_category_overview,
             commands::host_mat_monitor,
             commands::export_mat_monitor,
+            commands::export_competition_logs,
             commands::host_assign_category,
             commands::host_cancel_category_assignment,
             commands::host_save_category_format,

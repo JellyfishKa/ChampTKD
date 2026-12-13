@@ -15,6 +15,7 @@ use std::{
     time::Duration,
 };
 
+use crate::competition_logs::{self, Collection, Frame, Progress, Receipt, Upload};
 use crate::mat_monitor::{Live, Seen};
 use champ_bout::UnixMillis;
 use champ_core::{
@@ -25,6 +26,9 @@ use champ_store::{AssignmentMetadata, OutboxItem, Store};
 use hmac::{Hmac, Mac};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+
+#[cfg(test)]
+mod log_tests;
 
 const PORT: u16 = 47831;
 const MAX_PACKET: usize = 64 * 1024 * 1024;
@@ -84,6 +88,7 @@ pub(crate) struct Client {
     assignment_view_pending: Arc<AtomicBool>,
     receipt_epoch: Arc<Mutex<Option<String>>>,
     monitor_supported: Arc<AtomicBool>,
+    log_epoch: Arc<Mutex<Option<String>>>,
 }
 
 /// What a mat keeps to find its secretary again: written beside its own tournament file.
@@ -102,6 +107,12 @@ pub(crate) struct Pairing {
 struct HostPairing {
     #[serde(skip)]
     seen: BTreeMap<u16, Seen>,
+    #[serde(skip)]
+    log_progress: BTreeMap<u16, (std::time::Instant, Progress)>,
+    #[serde(skip)]
+    log_revision: BTreeMap<u16, u64>,
+    #[serde(skip)]
+    log_io: BTreeMap<u16, Arc<Mutex<()>>>,
     code: String,
     #[serde(default)]
     mats: BTreeMap<u16, String>,
@@ -136,6 +147,14 @@ fn read_host_pairing(path: &Path) -> Option<HostPairing> {
     let bytes = fs::read(host_file(path)).ok()?;
     let pairing: HostPairing = serde_json::from_slice(&bytes).ok()?;
     (!pairing.code.trim().is_empty()).then_some(pairing)
+}
+
+pub(crate) fn offline_collection(path: &Path) -> Collection {
+    let mut collection = Collection::default();
+    if let Some(pairing) = read_host_pairing(path) {
+        collection.pending.extend(pairing.mats.into_keys());
+    }
+    collection
 }
 
 pub(crate) fn has_saved_host(path: &Path) -> bool {
@@ -193,6 +212,17 @@ impl StageSupport {
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 enum Request {
+    LogRevision {
+        token: String,
+        mat: u16,
+    },
+    CompetitionLogs {
+        revision: u64,
+        token: String,
+        mat: u16,
+        epoch: String,
+        frame: Frame,
+    },
     LiveMat {
         token: String,
         mat: u16,
@@ -226,9 +256,15 @@ enum Request {
         canonical_history: bool,
     },
     /// Prove knowledge of the existing pairing without receiving either credential.
-    AddressProof { mat: u16, challenge: [u8; 32] },
+    AddressProof {
+        mat: u16,
+        challenge: [u8; 32],
+    },
     /// The same mat, already holding its own copy: a new session, no tournament sent.
-    Resume { code: String, mat: u16 },
+    Resume {
+        code: String,
+        mat: u16,
+    },
     Results {
         token: String,
         mat: u16,
@@ -241,7 +277,10 @@ enum Request {
         rows: Vec<WireRow>,
     },
     /// Version negotiation works even when there are no results to send.
-    ReceiptEpoch { token: String, mat: u16 },
+    ReceiptEpoch {
+        token: String,
+        mat: u16,
+    },
     ReceiptMissing {
         token: String,
         mat: u16,
@@ -339,6 +378,8 @@ type NetworkAssignment = (
 struct AssignmentSnapshot {
     #[serde(default)]
     monitor: bool,
+    #[serde(default)]
+    log_epoch: Option<String>,
     current: Vec<i64>,
     assigned: Vec<NetworkAssignment>,
     release: Vec<(i64, String)>,
@@ -769,6 +810,15 @@ pub(crate) fn available_host_address() -> Option<IpAddr> {
 }
 
 impl Host {
+    pub(crate) fn collection(&self) -> Collection {
+        let guard = pairing_lock(&self.pairing);
+        let mut collection = Collection::default();
+        for &mat in guard.mats.keys() {
+            collection.add(mat, guard.log_progress.get(&mat));
+        }
+        collection
+    }
+
     pub(crate) fn observed_mats(&self) -> BTreeMap<u16, Seen> {
         let guard = pairing_lock(&self.pairing);
         guard
@@ -856,7 +906,7 @@ impl Host {
                 while !server_stopping.load(Ordering::Acquire) {
                     match listener.accept() {
                         Ok((mut stream, peer)) if lan_ip(peer.ip()) => {
-                            tracing::info!(%peer, "Secretary LAN accepted TCP connection");
+                            tracing::info!(target:"champtkd_sync",%peer, "Secretary LAN accepted TCP connection");
                             if active_connections.fetch_add(1, Ordering::AcqRel)
                                 >= MAX_ACTIVE_CONNECTIONS
                             {
@@ -1214,6 +1264,56 @@ fn handle(
     }
     let request = read_packet(stream, MAX_REQUEST).map_err(message)?;
     match serde_json::from_slice(&request).map_err(message)? {
+        Request::LogRevision { token, mat } => {
+            check_mat_token(pairing, mat, &token)?;
+            let revision = pairing_lock(pairing)
+                .log_revision
+                .get(&mat)
+                .copied()
+                .unwrap_or_default();
+            write_response(stream, true, &revision.to_be_bytes()).map_err(message)?;
+        }
+        Request::CompetitionLogs {
+            revision,
+            token,
+            mat,
+            epoch,
+            frame,
+        } => {
+            if epoch != receipt_epoch {
+                return Err("Log receiver restarted".into());
+            }
+            check_mat_token(pairing, mat, &token)?;
+            // Neither the tournament nor the pairing mutex is held across log file I/O.
+            let gate = pairing_lock(pairing).log_io.entry(mat).or_default().clone();
+            let _guard = gate.lock().unwrap_or_else(PoisonError::into_inner);
+            check_mat_token(pairing, mat, &token)?;
+            let result = competition_logs::receive(path, mat, frame);
+            let progress = result
+                .as_ref()
+                .map_or(Progress::Failed, |(_, state)| *state);
+            {
+                let mut guard = pairing_lock(pairing);
+                if guard.mats.get(&mat) != Some(&token) {
+                    return Err("Mat session changed".into());
+                }
+                // A receipt for an earlier snapshot must not turn a just-finished
+                // bout green before its last journal frame has arrived.
+                let progress = if progress == Progress::Ready
+                    && guard.log_revision.get(&mat).copied().unwrap_or_default() != revision
+                {
+                    Progress::Pending
+                } else {
+                    progress
+                };
+                guard
+                    .log_progress
+                    .insert(mat, (std::time::Instant::now(), progress));
+            }
+            drop(_guard);
+            let bytes = serde_json::to_vec(&result?.0).map_err(message)?;
+            write_response(stream, true, &bytes).map_err(message)?;
+        }
         Request::LiveMat { token, mat, live } => {
             if request.len() > 16 * 1024 || !live.valid() {
                 return Err("Invalid live mat snapshot".into());
@@ -1398,6 +1498,7 @@ fn handle(
             }
             let bytes = serde_json::to_vec(&AssignmentSnapshot {
                 monitor: true,
+                log_epoch: Some(receipt_epoch.to_owned()),
                 current,
                 assigned,
                 release,
@@ -1476,6 +1577,7 @@ fn handle(
                 let mut guard = pairing_lock(pairing);
                 let mut next = guard.clone();
                 next.mats.insert(mat, session.clone());
+                next.log_progress.remove(&mat);
                 next.stage_support.insert(mat, stages);
                 next.seen.insert(mat, Seen::now(None));
                 write_json(&host_file(path), &next)?;
@@ -1511,6 +1613,7 @@ fn handle(
                 }
                 let mut next = guard.clone();
                 next.mats.insert(mat, session.clone());
+                next.log_progress.remove(&mat);
                 next.seen.insert(mat, Seen::now(None));
                 write_json(&host_file(path), &next)?;
                 *guard = next;
@@ -1522,6 +1625,11 @@ fn handle(
             // A structural edit and a result replay must see each other's committed state.
             let _actions = acquire_actions(actions, stopping, "Secretary is busy; retry results")?;
             let count = apply_results(path, mat, rows)?;
+            if count != 0 {
+                let mut guard = pairing_lock(pairing);
+                *guard.log_revision.entry(mat).or_default() += 1;
+                guard.log_progress.remove(&mat);
+            }
             drop(_actions);
             write_response(stream, true, &count.to_be_bytes()).map_err(message)?;
         }
@@ -1591,6 +1699,11 @@ fn handle(
                 return Err(BACKUP_RECOVERY_CONFLICT.into());
             }
             let count = apply_results(path, mat, rows)?;
+            if count != 0 {
+                let mut guard = pairing_lock(pairing);
+                *guard.log_revision.entry(mat).or_default() += 1;
+                guard.log_progress.remove(&mat);
+            }
             drop(_actions);
             write_response(stream, true, &count.to_be_bytes()).map_err(message)?;
         }
@@ -1710,6 +1823,7 @@ pub(crate) fn join(address: &str, code: &str, mat: u16, path: PathBuf) -> Result
         assignment_view_pending: Arc::new(AtomicBool::new(false)),
         receipt_epoch: Arc::new(Mutex::new(None)),
         monitor_supported: Arc::default(),
+        log_epoch: Arc::default(),
     })
 }
 
@@ -1791,6 +1905,66 @@ pub(crate) fn ensure_join_preserves_results(
 }
 
 impl Client {
+    pub(crate) fn sync_logs(
+        &self,
+        upload: &mut Upload,
+        active: impl Fn() -> bool,
+    ) -> Result<(), String> {
+        let Some(epoch) = self
+            .log_epoch
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+        else {
+            return Ok(());
+        };
+        let token = self
+            .token
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        let (_, reply) = exchange_with_limit(
+            self.server(),
+            &Request::LogRevision {
+                token: token.clone(),
+                mat: self.mat,
+            },
+            8,
+        )
+        .map_err(RequestFailure::into_message)?;
+        let revision = u64::from_be_bytes(reply.try_into().map_err(|_| "Invalid log revision")?);
+        upload.sync(&self.path, &epoch, |mut frame| {
+            // Strike attempts have no .jnl. Never report their history delivered until
+            // the normal results channel has received the secretary's acknowledgment.
+            if let Frame::Report(source, Progress::Ready) = frame {
+                frame = Frame::Report(
+                    source,
+                    match ensure_join_preserves_results(&self.path, Some(self)) {
+                        Ok(()) => Progress::Ready,
+                        Err(error) if error == "lan.pendingBeforeJoin" => Progress::Pending,
+                        Err(_) => Progress::Failed,
+                    },
+                );
+            }
+            if !active() {
+                return Err("Mat changed".into());
+            }
+            let (_, reply) = exchange_with_limit(
+                self.server(),
+                &Request::CompetitionLogs {
+                    revision,
+                    token: token.clone(),
+                    mat: self.mat,
+                    epoch: epoch.clone(),
+                    frame,
+                },
+                512,
+            )
+            .map_err(RequestFailure::into_message)?;
+            serde_json::from_slice::<Receipt>(&reply).map_err(message)
+        })
+    }
+
     pub(crate) fn monitor_supported(&self) -> bool {
         self.monitor_supported.load(Ordering::Acquire)
     }
@@ -1834,6 +2008,7 @@ impl Client {
             assignment_view_pending: Arc::new(AtomicBool::new(false)),
             receipt_epoch: Arc::new(Mutex::new(None)),
             monitor_supported: Arc::default(),
+            log_epoch: Arc::default(),
         })
     }
 
@@ -2187,6 +2362,10 @@ impl Client {
         let snapshot: AssignmentSnapshot = serde_json::from_slice(&bytes).map_err(message)?;
         self.monitor_supported
             .store(snapshot.monitor, Ordering::Release);
+        *self
+            .log_epoch
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = snapshot.log_epoch;
         let _actions = try_lock_or_busy(actions, BRACKET_WAITING)?;
         if let Some(officials) = snapshot.report_officials.as_ref() {
             if local.load_report_officials().map_err(message)? != *officials {
@@ -2964,6 +3143,8 @@ pub(super) mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let host = Host::serve(secretary.clone(), listener, "127.0.0.1".parse().unwrap()).unwrap();
         let client = join(&host.info.address, &host.info.code, 2, operator.clone()).unwrap();
+        assert_eq!(client.synchronize(&Mutex::new(()), || Ok(())).unwrap(), 0);
+        let mut upload = crate::competition_logs::Upload::default();
         let store = Store::open(&operator).unwrap();
         let division = store.list_divisions_on_mat(2).unwrap()[0];
         let (group, _, list) = store.load_division(division).unwrap();
@@ -3037,8 +3218,20 @@ pub(super) mod tests {
         assert!(offline.send().is_err());
         let secretary_store = Store::open(&secretary).unwrap();
         assert_eq!(secretary_store.load_outbox().unwrap().len(), 2);
+        // A power meter has no .jnl. Copying all log files is not enough until
+        // the secretary has accepted the tie-break and both of its readings.
+        let local = Store::open_read_only(&operator).unwrap();
+        let waiting = local.load_outbox().unwrap();
+        assert_eq!(waiting.len(), 5);
+        client.sync_logs(&mut upload, || true).unwrap();
+        assert!(host.collection().pending.contains(&2));
+        assert_eq!(local.load_outbox().unwrap(), waiting);
+        assert_eq!(secretary_store.load_outbox().unwrap().len(), 2);
         assert_eq!(client.send().unwrap(), 3);
+        assert!(host.collection().pending.contains(&2));
         assert_eq!(client.send().unwrap(), 0);
+        client.sync_logs(&mut upload, || true).unwrap();
+        assert!(host.collection().ready.contains(&2));
         let report = crate::secretary_reports::load(&secretary, champ_mat::Lang::Ru).unwrap();
         assert!(report.provisional);
         mat.handle(
@@ -3049,13 +3242,64 @@ pub(super) mod tests {
             UnixMillis(5),
         )
         .unwrap();
+        let old_revision = pairing_lock(&host.pairing).log_revision[&2];
         assert_eq!(client.send().unwrap(), 1);
+        assert!(host.collection().pending.contains(&2));
+        // A delayed Ready from the previous sweep must not mask this close.
+        request(
+            client.server(),
+            &Request::CompetitionLogs {
+                token: client.token.lock().unwrap().clone(),
+                epoch: client.log_epoch.lock().unwrap().clone().unwrap(),
+                mat: 2,
+                revision: old_revision,
+                frame: Frame::Report("a".repeat(32), Progress::Ready),
+            },
+        )
+        .unwrap();
+        assert!(host.collection().pending.contains(&2));
         assert_eq!(client.send().unwrap(), 0);
         let (_, _, list) = secretary_store.load_division(division).unwrap();
         let list = list.unwrap();
         assert!(list.closed);
         assert_eq!(list.leaderboard()[0].id, red);
         assert_eq!(secretary_store.load_outbox().unwrap().len(), 6);
+        let original = local.load_outbox().unwrap();
+        let local_list = local.load_division(division).unwrap().2.unwrap();
+        client.sync_logs(&mut upload, || true).unwrap();
+        let events = dir.path().join("events.json");
+        fs::write(&events, b"[]").unwrap();
+        let out = dir.path().join("power.zip");
+        let collection =
+            crate::competition_logs::export(&secretary, &out, &events, host.collection()).unwrap();
+        assert!(collection.ready.contains(&2) && !collection.local_error);
+        let mut archive = zip::ZipArchive::new(fs::File::open(&out).unwrap()).unwrap();
+        let content = io::read_to_string(archive.by_name("results.jsonl").unwrap()).unwrap();
+        let rows: Vec<serde_json::Value> = content
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert_eq!(rows.len(), 6);
+        assert_eq!(original.len(), 6);
+        for (row, item) in rows.iter().zip(&original) {
+            assert_eq!(row["id"], item.id);
+            assert_eq!(row["journal"], "");
+            assert_eq!(
+                row["payload"],
+                serde_json::from_str::<serde_json::Value>(&item.payload_json).unwrap()
+            );
+        }
+        assert_eq!(rows[2]["payload"]["kind"], "reround");
+        assert_eq!(rows[2]["payload"]["contested_place"], 1);
+        assert_eq!(rows[3]["payload"]["result"]["Points"], 11);
+        assert_eq!(rows[4]["payload"]["result"]["Points"], 9);
+        assert_eq!(rows[5]["payload"]["kind"], "scored_closed");
+        assert_eq!(local.load_outbox().unwrap(), original);
+        assert_eq!(
+            local.load_division(division).unwrap().2.unwrap(),
+            local_list
+        );
+        assert_eq!(client.send().unwrap(), 0);
         let report = crate::secretary_reports::load(&secretary, champ_mat::Lang::Ru).unwrap();
         assert!(!report.provisional);
         assert_eq!(

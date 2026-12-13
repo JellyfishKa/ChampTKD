@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useId, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { isCommandError, joinLanMat, logUiError, openSecretaryTournament, startTrainingTournament, type StartupNotice } from "../api";
 
@@ -147,6 +147,7 @@ export function LanJoin({ onStarted, disabled = false, onJoiningChange }: {
     }
   });
   const [code, setCode] = useState("");
+  const joinHint = useId();
   const [mat, setMat] = useState("1");
   const [joining, setJoining] = useState(false);
   const [joinError, setJoinError] = useState<"joinError" | "activeBout" | "pendingBeforeJoin" | null>(null);
@@ -170,13 +171,15 @@ export function LanJoin({ onStarted, disabled = false, onJoiningChange }: {
   }
 
   return (
-      <section className="home-equipment" aria-labelledby="lan-mat-heading">
-        <div><h3 id="lan-mat-heading">{t("lan.matRole")}</h3><p>{t("lan.joinHint")}</p></div>
+      <section className="home-equipment home-lan" aria-labelledby="lan-mat-heading">
+        <div><h3 id="lan-mat-heading">{t("lan.matRole")}</h3><p id={joinHint}>{t("lan.joinHint")}</p></div>
         <form className="lan-join" onSubmit={(event) => { event.preventDefault(); void join(); }} aria-busy={joining}>
           <label>{t("lan.address")}<input value={address} placeholder={t("lan.addressPlaceholder")} onChange={(event) => setAddress(event.target.value)} required autoComplete="off" spellCheck={false} /></label>
           <label>{t("lan.code")}<input value={code} placeholder={t("lan.codePlaceholder")} onChange={(event) => setCode(event.target.value)} required autoComplete="off" spellCheck={false} /></label>
           <label>{t("lan.matNumber")}<input type="number" min={1} max={50} value={mat} onChange={(event) => setMat(event.target.value)} required /></label>
-          <button className="home-button" type="submit" disabled={disabled || joining}>{t("lan.join")}</button>
+          <button className="home-button" type="submit" disabled={disabled || joining} aria-describedby={joinHint}>
+            {t("lan.join")}
+          </button>
           {joining && <p role="status">{t("lan.joining")}</p>}
           {joinError && <p className="home-error" role="alert">{t(`lan.${joinError}`)}</p>}
         </form>

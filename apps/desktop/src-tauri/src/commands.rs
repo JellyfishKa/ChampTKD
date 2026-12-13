@@ -15,6 +15,7 @@ use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager};
 
 use crate::board_window::{self, BoardControl, MonitorInfo, BOARD_LABEL, MAIN_LABEL};
+use crate::competition_logs::{self, Collection};
 use crate::equipment::{self, EquipmentStatus, PortInventory, PresentedBoard, SharedEquipment};
 use crate::lan;
 use crate::mat::{self, CommandError, MatPlace, OpenMat, StartupNotice};
@@ -58,6 +59,7 @@ pub const COMMANDS: &[&str] = &[
     "host_category_overview",
     "host_mat_monitor",
     "export_mat_monitor",
+    "export_competition_logs",
     "host_assign_category",
     "host_cancel_category_assignment",
     "host_save_category_format",
@@ -219,7 +221,21 @@ impl AppState {
     /// The startup's work: the last tournament when it can be opened, then the sound player,
     /// which may wait on the audio output (`sound::OPEN_WAIT`). Not on the main thread.
     pub fn start(&self, app: AppHandle) {
-        if let Some(db) = self.current().last_tournament {
+        let settings = self.current();
+        if let Some(path) = settings
+            .last_tournament
+            .as_ref()
+            .filter(|p| p.is_file())
+            .or_else(|| {
+                settings
+                    .secretary_tournament
+                    .as_ref()
+                    .filter(|p| p.is_file())
+            })
+        {
+            crate::logging::set_tournament_logs(std::slice::from_ref(path));
+        }
+        if let Some(db) = settings.last_tournament {
             match mat::probe(&db) {
                 Ok(()) => {
                     self.open_in(&mut lock(&self.mat), app.clone(), db.clone());
@@ -363,6 +379,13 @@ impl AppState {
         if guard.last_tournament != next.last_tournament {
             self.lan_epoch.fetch_add(1, Ordering::AcqRel);
         }
+        // The current tournament alone owns the tracing stream. A stale secretary path in
+        // settings must never cause the next mat's diagnostics to cross tournaments.
+        if guard.last_tournament != next.last_tournament {
+            crate::logging::set_tournament_logs(next.last_tournament.as_slice());
+        } else if guard.secretary_tournament != next.secretary_tournament {
+            crate::logging::set_tournament_logs(next.secretary_tournament.as_slice());
+        }
         *guard = next.clone();
         Ok(next)
     }
@@ -383,6 +406,30 @@ impl AppState {
         let shared = self.lan_epoch.clone();
         let shutting_down = self.shutting_down.clone();
         let actions = self.mat_actions.clone();
+        // Separate TCP exchanges: a slow drive, a large log or a lost response must
+        // never stall scoring, result delivery or the live scoreboard.
+        {
+            let client = client.clone();
+            let shared = shared.clone();
+            let stopping = shutting_down.clone();
+            std::thread::spawn(move || {
+                let active =
+                    || !stopping.load(Ordering::Acquire) && shared.load(Ordering::Acquire) == epoch;
+                let mut upload = competition_logs::Upload::default();
+                let mut previous = None;
+                while active() {
+                    match client.sync_logs(&mut upload, active) {
+                        Ok(()) => previous = None,
+                        Err(error) if previous.as_ref() != Some(&error) => {
+                            tracing::warn!(%error, "LAN tournament logs will retry");
+                            previous = Some(error);
+                        }
+                        Err(_) => {}
+                    }
+                    std::thread::sleep(Duration::from_secs(2));
+                }
+            });
+        }
         let sync_failed = Arc::new(AtomicBool::new(false));
         {
             // A slow / unreachable head can delay the next observation, never a result.
@@ -508,6 +555,8 @@ impl AppState {
     /// The mat on the tournament at `db`, in place of the one in `slot`, under the caller's lock.
     fn open_in(&self, slot: &mut Option<OpenMat>, app: AppHandle, db: PathBuf) {
         let settings = self.current();
+        crate::logging::set_tournament_logs(std::slice::from_ref(&db));
+        tracing::info!(version=env!("CARGO_PKG_VERSION"),mat=?settings.last_mat, "Mat opened");
         if !lock(&self.lan_client)
             .as_ref()
             .is_some_and(|client| client.path == db)
@@ -618,7 +667,11 @@ impl AppState {
         let stamp = SystemClock.now().0;
         (0..)
             .map(|index| dir.join(format!("tournament-{stamp}-{index}.champ")))
-            .find(|path| !path.exists() && !mat::journals_dir(path).exists())
+            .find(|path| {
+                !path.exists()
+                    && !mat::journals_dir(path).exists()
+                    && !crate::logging::tournament_log_dir(path).exists()
+            })
             .ok_or_else(|| "secretary.errors.failed".into())
     }
 
@@ -635,8 +688,12 @@ impl AppState {
 
     fn monitor_path(&self) -> Result<PathBuf, String> {
         let path = self.secretary_path()?;
-        if current_lan_client(self).is_some()
-            || path.with_extension("mat").is_file()
+        // The last mat can still be connected to an older event when a different
+        // tournament is opened as secretary on this laptop.
+        if current_lan_client(self).is_some_and(|client| {
+            crate::mat_monitor::canonical_path(&client.path)
+                == crate::mat_monitor::canonical_path(&path)
+        }) || path.with_extension("mat").is_file()
             || !path.is_file()
         {
             return Err("operator.assignment.hostOnly".into());
@@ -1052,7 +1109,9 @@ pub fn start_lan_host(state: tauri::State<AppState>) -> Result<lan::HostInfo, St
         return Ok(host.info.clone());
     }
     drop(active.take());
-    let host = lan::Host::start(path, state.mat_actions.clone())?;
+    let host = lan::Host::start(path.clone(), state.mat_actions.clone())?;
+    crate::logging::set_tournament_logs(&[path]);
+    tracing::info!(version = env!("CARGO_PKG_VERSION"), "Secretary LAN started");
     let info = host.info.clone();
     *active = Some(host);
     Ok(info)
@@ -1194,15 +1253,80 @@ type MonitorSample = (
     Option<(u16, crate::mat_monitor::Live)>,
 );
 
+#[derive(Serialize)]
+pub struct HostMonitor {
+    #[serde(flatten)]
+    overview: crate::mat_monitor::Overview,
+    collection: Collection,
+}
+
+fn log_collection(state: &AppState, path: &Path) -> Collection {
+    let mut status = lock(&state.lan_host)
+        .as_ref()
+        .filter(|h| h.path == path)
+        .map(lan::Host::collection)
+        .unwrap_or_else(|| lan::offline_collection(path));
+    status.local_error = crate::logging::tournament_log_failed(path);
+    status
+}
+
 #[tauri::command(async)]
-pub fn host_mat_monitor(
+pub fn export_competition_logs(
+    app: AppHandle,
     state: tauri::State<AppState>,
-) -> Result<crate::mat_monitor::Overview, String> {
+) -> Result<Option<Collection>, String> {
+    let db = state.monitor_path()?;
+    let name = format!(
+        "ChampTKD-logs-{}.zip",
+        chrono::Local::now().format("%Y%m%d-%H%M%S")
+    );
+    let Some(mut out) = file_dialog(&app)
+        .add_filter("ZIP", &["zip"])
+        .set_file_name(&name)
+        .save_file()
+    else {
+        return Ok(None);
+    };
+    if out.extension().is_none() {
+        out.set_extension("zip");
+    }
+    if state.monitor_path()? != db {
+        return Err("operator.assignment.hostOnly".into());
+    }
+    let temp = tempfile::tempdir_in(&state.data_dir).map_err(|e| e.to_string())?;
+    let events = temp.path().join("events.json");
+    {
+        let mut monitor = lock(&state.monitor);
+        monitor.select(&db);
+        monitor.export_full(&events)?;
+    }
+    // Take receipts and their readiness together before copying possibly large
+    // journals to a USB drive. No result or live score waits for ZIP compression.
+    let (status, rows) = {
+        let _actions = lock(&state.mat_actions);
+        if state.monitor_path()? != db {
+            return Err("operator.assignment.hostOnly".into());
+        }
+        let rows = champ_store::Store::open_read_only(&db)
+            .and_then(|store| store.load_outbox())
+            .map_err(|e| e.to_string())?;
+        (log_collection(&state, &db), rows)
+    };
+    competition_logs::export_snapshot(&db, &out, &events, status, &rows).map(Some)
+}
+
+#[tauri::command(async)]
+pub fn host_mat_monitor(state: tauri::State<AppState>) -> Result<HostMonitor, String> {
     state.wait_started();
     let path = state.monitor_path()?;
     let mut monitor = lock(&state.monitor);
     monitor.select(&path);
-    Ok(monitor.overview())
+    let overview = monitor.overview();
+    drop(monitor);
+    Ok(HostMonitor {
+        overview,
+        collection: log_collection(&state, &path),
+    })
 }
 
 #[tauri::command(async)]
@@ -1363,7 +1487,12 @@ pub fn secretary_open_tournament(
         picked
     };
     let document = secretary::load_live_brackets(&path)?;
-    state.update(|s| s.secretary_tournament = Some(path))?;
+    state.update(|s| s.secretary_tournament = Some(path.clone()))?;
+    crate::logging::set_tournament_logs(&[path]);
+    tracing::info!(
+        version = env!("CARGO_PKG_VERSION"),
+        "Secretary tournament opened"
+    );
     Ok(Some(document))
 }
 
@@ -2879,6 +3008,27 @@ mod tests {
                 ..Settings::default()
             },
         )
+    }
+
+    #[test]
+    fn former_mat_session_does_not_block_another_tournaments_monitor() {
+        let d = tempfile::tempdir().unwrap();
+        let st = state(d.path(), Language::Ru);
+        let head = d.path().join("new.champ");
+        let mat = d.path().join("former.champ");
+        std::fs::write(&head, b"").unwrap();
+        std::fs::write(&mat, b"").unwrap();
+        std::fs::write(
+            mat.with_extension("mat"),
+            br#"{"address":"127.0.0.1:47831","code":"123456","mat":2}"#,
+        )
+        .unwrap();
+        *lock(&st.lan_client) = Some(lan::Client::restored(mat.clone()).unwrap());
+        lock(&st.settings).last_tournament = Some(mat.clone());
+        lock(&st.settings).secretary_tournament = Some(head.clone());
+        assert_eq!(st.monitor_path().unwrap(), head);
+        lock(&st.settings).secretary_tournament = Some(mat);
+        assert!(st.monitor_path().is_err());
     }
 
     #[test]

@@ -41,6 +41,9 @@ test("a mat operator joins with the secretary's address, code and mat number", a
   vi.mocked(api.joinLanMat).mockResolvedValue();
   const onStarted = vi.fn();
   render(<StartScreen notice={null} trainingExists={false} onStarted={onStarted} />);
+  expect(screen.getByRole("button", { name: "Connect mat" })).toHaveAccessibleDescription(
+    /automatically sends.*tournament.*secretary.*local network/,
+  );
   fireEvent.change(screen.getByLabelText("Secretary address"), { target: { value: "192.168.1.10:47831" } });
   fireEvent.change(screen.getByLabelText("Connection code"), { target: { value: "test-code" } });
   fireEvent.change(screen.getByLabelText("Mat number"), { target: { value: "2" } });

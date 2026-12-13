@@ -149,6 +149,59 @@ pub fn read_complete(path: &Path) -> io::Result<Vec<JournalRecord>> {
     }
 }
 
+/// Write one compact JSON line per verified record. An empty or damaged
+/// journal yields only its valid prefix and `false`. I/O failures remain errors.
+pub fn write_json_lines(mut source: impl Read, mut target: impl Write) -> io::Result<bool> {
+    // At a record boundary EOF is normal. Inside a header or body it is a torn tail.
+    fn fill(source: &mut impl Read, buf: &mut [u8]) -> io::Result<usize> {
+        let mut n = 0;
+        while n < buf.len() {
+            match source.read(&mut buf[n..]) {
+                Ok(0) => break,
+                Ok(count) => n += count,
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(n)
+    }
+
+    let mut source = io::BufReader::new(&mut source);
+    let mut magic = [0; JOURNAL_MAGIC.len()];
+    if fill(&mut source, &mut magic)? != magic.len() || &magic != JOURNAL_MAGIC {
+        return Ok(false);
+    }
+    let mut frame = Vec::new();
+    let mut wrote_record = false;
+    let complete = loop {
+        let mut header = [0; HEADER_LEN];
+        match fill(&mut source, &mut header)? {
+            0 => break wrote_record,
+            HEADER_LEN => {}
+            _ => break false,
+        }
+        let len = u32::from_le_bytes([header[0], header[1], header[2], header[3]]);
+        let crc = u32::from_le_bytes([header[4], header[5], header[6], header[7]]);
+        if !(1..=MAX_RECORD_LEN).contains(&len) {
+            break false;
+        }
+        frame.resize(len as usize, 0);
+        if fill(&mut source, &mut frame)? != frame.len() || crc32fast::hash(&frame) != crc {
+            break false;
+        }
+        let Ok(record) = serde_json::from_slice::<JournalRecord>(&frame) else {
+            break false;
+        };
+        frame.clear();
+        serde_json::to_writer(&mut frame, &record).map_err(io::Error::other)?;
+        frame.push(b'\n');
+        target.write_all(&frame)?;
+        wrote_record = true;
+    };
+    target.flush()?;
+    Ok(complete)
+}
+
 /// The whole, valid records before the first damage, and the byte the damage starts at; `None`
 /// when the file has none (a torn tail is no damage). `read` refuses a damaged file whole; this is
 /// for keeping what came before the damage.
@@ -331,6 +384,66 @@ mod tests {
         let rep = read(&p).unwrap();
         assert_eq!(rep.records, recs(5));
         assert!(!rep.torn_tail);
+    }
+
+    fn exported(bytes: &[u8]) -> (bool, Vec<JournalRecord>) {
+        let mut lines = Vec::new();
+        let complete = write_json_lines(bytes, &mut lines).unwrap();
+        assert!(lines.is_empty() || lines.ends_with(b"\n"));
+        let records = std::str::from_utf8(&lines)
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        (complete, records)
+    }
+
+    #[test]
+    fn json_lines_exports_each_record_and_stops_before_a_torn_or_corrupt_frame() {
+        let (_d, p) = written(3);
+        let mut bytes = std::fs::read(&p).unwrap();
+        let starts = offsets(&bytes);
+        assert_eq!(exported(&bytes), (true, recs(3)));
+        for empty in [&bytes[..0], &bytes[..4], JOURNAL_MAGIC, b"wrong-id"] {
+            assert_eq!(exported(empty), (false, vec![]));
+        }
+        for end in [starts[1] + 3, starts[2] - 1] {
+            assert_eq!(exported(&bytes[..end]), (false, recs(1)));
+        }
+        bytes[starts[1] + 4] ^= 1;
+        assert_eq!(exported(&bytes), (false, recs(1)));
+        for len in [0, MAX_RECORD_LEN + 1] {
+            bytes[starts[1]..starts[1] + 4].copy_from_slice(&len.to_le_bytes());
+            assert_eq!(exported(&bytes), (false, recs(1)));
+        }
+        bytes.truncate(starts[1]);
+        let body = b"{}";
+        bytes.extend_from_slice(&(body.len() as u32).to_le_bytes());
+        bytes.extend_from_slice(&crc32fast::hash(body).to_le_bytes());
+        bytes.extend_from_slice(body);
+        assert_eq!(exported(&bytes), (false, recs(1)));
+    }
+
+    #[test]
+    fn json_lines_propagates_read_and_write_errors_after_streaming_complete_records() {
+        struct Fault;
+        impl Read for Fault {
+            fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+                Err(ErrorKind::ConnectionReset.into())
+            }
+        }
+        let (_d, p) = written(1);
+        let bytes = std::fs::read(&p).unwrap();
+        let mut written = Vec::new();
+        let source = bytes.as_slice().chain(Fault);
+        let error = write_json_lines(source, &mut written).unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::ConnectionReset);
+        assert_eq!(
+            serde_json::from_slice::<JournalRecord>(&written).unwrap(),
+            recs(1)[0]
+        );
+        let error = write_json_lines(bytes.as_slice(), &mut [0u8; 3][..]).unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::WriteZero);
     }
 
     #[test]
