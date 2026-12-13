@@ -1,4 +1,5 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { initI18n } from "../../i18n";
 import { saveHostCategoryFormat, type SecretaryBoutFormat, type HostCategory } from "../../api";
 import { HostCategoryFormat } from "../../operator/HostCategoryFormat";
@@ -127,4 +128,102 @@ test("a live assignment change cannot silently shorten a batch already being edi
   click("Select all shown");
   click("Save settings");
   expect(save).toHaveBeenCalledExactlyOnceWith({ 1: tul });
+});
+
+const stage = (number: number) => within(screen.getByRole("group", { name: new RegExp("^Stage " + number + " ·") }));
+
+test("saves quarterfinals and the final together and keeps team rounds fixed in every stage", () => {
+  const first = { ...sparring, rounds: 1, roundSeconds: 60 };
+  const save = bulk([first, { ...first, fixedRounds: true, rounds: 5 }]);
+  toggle("Change format at a later stage");
+  change("When to change format", "quarter");
+  change("Bout rounds from this stage", "2");
+  click("Add stage");
+  expect(stage(2).getByLabelText("When to change format")).toHaveValue("final");
+  fireEvent.change(stage(2).getByLabelText("Round duration from this stage, seconds"), { target: { value: "120" } });
+  expect(screen.getByText(/From the final · 2 × 2:00 · teams 5 × 2:00/)).toBeVisible();
+  expect(screen.queryByText("Counting back from the final")).not.toBeInTheDocument();
+  click("Save settings");
+  const later = [
+    { from: "lastRounds", count: 3, rounds: 2, roundSeconds: 60 },
+    { from: "lastRounds", count: 1, rounds: 2, roundSeconds: 120 },
+  ];
+  expect(save).toHaveBeenCalledExactlyOnceWith({
+    1: { ...first, later },
+    2: { ...first, rounds: 5, later: later.map(rule => ({ ...rule, rounds: 5 })) },
+  });
+});
+
+test("mixed boundaries are legal and removing them restores the old single-rule and no-rule payloads", () => {
+  const first = { from: "afterRounds", count: 1, tuls: 2 } as const;
+  const final = { from: "lastRounds", count: 1, tuls: 1 } as const;
+  const save = bulk([{ ...tul, later: [first, final] }, { ...tul, later: [final, first] }]);
+  expect(screen.getByText("Counting from the start of the bracket").nextElementSibling).toHaveTextContent("From bracket round 2 · 2 tuls");
+  expect(screen.getByText("Counting back from the final").nextElementSibling).toHaveTextContent("From the final · 1 tul");
+  expect(screen.queryByText(/different formats/)).not.toBeInTheDocument();
+  expect(stage(1).getByLabelText("Tuls per meeting from this stage")).toHaveValue("2");
+  expect(stage(2).getByLabelText("Tuls per meeting from this stage")).toHaveValue("1");
+  click("Save settings");
+  expect(save).toHaveBeenLastCalledWith({ 1: { ...tul, later: [first, final] }, 2: { ...tul, later: [first, final] } });
+  click("Remove stage 2");
+  click("Save settings");
+  expect(save).toHaveBeenLastCalledWith({ 1: { ...tul, later: first }, 2: { ...tul, later: first } });
+  click("Remove stage 1");
+  click("Save settings");
+  expect(save).toHaveBeenLastCalledWith({ 1: tul, 2: tul });
+});
+
+test("a named phase and its numeric equivalent cannot silently overwrite one another", () => {
+  const save = bulk([staged]);
+  click("Add stage");
+  fireEvent.change(stage(2).getByLabelText("When to change format"), { target: { value: "last" } });
+  change("Number of final bracket rounds", "2");
+  expect(stage(2).getByRole("alert")).toHaveTextContent("already set");
+  expect(screen.getByRole("button", { name: "Save settings" })).toBeDisabled();
+  click("Save settings");
+  expect(save).not.toHaveBeenCalled();
+  change("Number of final bracket rounds", "31");
+  expect(screen.getByRole("button", { name: "Save settings" })).toBeEnabled();
+  change("Number of final bracket rounds", "0");
+  expect(screen.getByRole("button", { name: "Save settings" })).toBeDisabled();
+});
+
+test("the host can edit 2 → 1 → 2 in Russian and keep both transitions when toggling stages", async () => {
+  await initI18n("ru");
+  const category: HostCategory = {
+    id: 8, label: "Туль", participants: 32, mat: 1, started: false, onBoard: false,
+    formatLocked: false, state: "Drawn", boutFormat: { kind: "tul", tuls: 2 },
+  };
+  render(<HostCategoryFormat category={category} onSaved={vi.fn()} onClose={vi.fn()} />);
+  toggle("Другой формат на поздних этапах");
+  change("Тулей на встречу с этого этапа", "1");
+  change("Когда менять формат", "quarter");
+  click("Добавить этап");
+  const second = within(screen.getByRole("group", { name: /Этап 2 · С финала/ }));
+  fireEvent.change(second.getByLabelText("Тулей на встречу с этого этапа"), { target: { value: "2" } });
+  toggle("Другой формат на поздних этапах");
+  toggle("Другой формат на поздних этапах");
+  click("Сохранить настройки");
+  await waitFor(() => expect(saveHostCategoryFormat).toHaveBeenCalledExactlyOnceWith(8, {
+    kind: "tul", tuls: 2, later: [{ from: "lastRounds", count: 3, tuls: 1 }, { from: "lastRounds", count: 1, tuls: 2 }],
+  }));
+});
+
+test("keyboard users keep focus on the new or adjacent stage and then the format toggle", async () => {
+  const user = userEvent.setup();
+  bulk([staged]);
+  screen.getByRole("button", { name: "Add stage" }).focus();
+  await user.keyboard("{Enter}");
+  expect(stage(2).getByLabelText("When to change format")).toHaveFocus();
+  const final = stage(2).getByLabelText("When to change format");
+  await user.click(screen.getByRole("button", { name: "Remove stage 1" }));
+  expect(final).toHaveFocus();
+  await user.click(screen.getByRole("button", { name: "Add stage" }));
+  await user.tab({ shift: true });
+  expect(screen.getByRole("button", { name: "Remove stage 2" })).toHaveFocus();
+  await user.keyboard("{Enter}");
+  expect(final).toHaveFocus();
+  await user.tab({ shift: true });
+  await user.keyboard("{Enter}");
+  expect(screen.getByLabelText("Change format at a later stage")).toHaveFocus();
 });

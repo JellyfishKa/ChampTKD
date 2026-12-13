@@ -37,7 +37,7 @@ export function HostCategoryFormat({ category, onSaved, onClose }: {
       { label: t(blocked ? "operator.details.close" : "operator.assignment.cancel"), disabled: busy, onClick: close },
       ...(!blocked && format ? [{
         label: t("secretary.boutFormats.save"),
-        disabled: busy,
+        disabled: busy || editor.blocked,
         onClick: () => form.current?.requestSubmit(),
       }] : []),
     ]}>

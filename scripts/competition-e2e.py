@@ -174,7 +174,6 @@ def stage_journey(page, url, output):
     dialog.get_by_label("Когда менять формат").select_option("semi")
     dialog.get_by_label("Тулей на встречу с этого этапа").select_option("2")
     show_later_stage()
-    page.screenshot(path=output / "stage-tul.png")
     tul = {"kind": "tul", "tuls": 1, "later": {"from": "lastRounds", "count": 2, "tuls": 2}}
     assert save() == {"2": tul, "6": tul}
     open_formats()
@@ -190,11 +189,73 @@ def stage_journey(page, url, output):
     dialog.get_by_label("Длительность раунда с этого этапа").fill("120")
     assert page.evaluate(MEASURE)["overflow"] == 0
     show_later_stage()
-    page.screenshot(path=output / "stage-sparring.png")
     sparring = {"kind": "sparring", "rounds": 1, "roundSeconds": 90,
                 "later": {"from": "afterRounds", "count": 2, "rounds": 2, "roundSeconds": 120}}
     assert save() == {"3": sparring, "4": sparring}
-    print("Stage settings: semifinal, after two rounds and protected categories OK", flush=True)
+    def select_all(kind):
+        open_formats()
+        dialog.get_by_label("Дисциплина").select_option(kind)
+        dialog.get_by_role("button", name="Отметить все показанные").click()
+
+    def show_summary(name):
+        summary = dialog.locator(".bout-summary")
+        summary.evaluate("el => el.scrollIntoView({block:'center', behavior:'instant'})")
+        rect = summary.bounding_box()
+        bar = dialog.locator(".bout-save").bounding_box()
+        assert 0 < rect["y"] and rect["y"] + rect["height"] <= bar["y"] + 1
+        assert page.evaluate(MEASURE)["overflow"] == 0
+        page.set_viewport_size({"width": 1080, "height": 984})
+        summary.evaluate("el => el.scrollIntoView({block:'end', behavior:'instant'})")
+        page.screenshot(path=output / name)
+        page.set_viewport_size({"width": 800, "height": 540})
+        return summary.inner_text()
+
+    stages = dialog.locator(".bout-stage")
+    add_stage = dialog.get_by_role("button", name="Добавить этап")
+    select_all("tul")
+    add_stage.click()
+    second = stages.nth(1)
+    boundary = second.get_by_label("Когда менять формат")
+    boundary.select_option("semi")
+    assert dialog.locator(".bout-error").count() == 2
+    assert dialog.get_by_role("button", name="Сохранить настройки").is_disabled()
+    boundary.select_option("final")
+    second.get_by_label("Тулей на встречу с этого этапа").select_option("1")
+    show_later_stage()
+    show_summary("stage-tul.png")
+    multi_tul = {**tul, "later": [tul["later"], {"from": "lastRounds", "count": 1, "tuls": 1}]}
+    assert save() == {"2": multi_tul, "6": multi_tul}
+
+    select_all("sparring")
+    assert stages.first.get_by_label("Когда менять формат").input_value() == "after"
+    dialog.get_by_label("Длительность раунда, сек.", exact=True).fill("60")
+    stages.first.get_by_label("Когда менять формат").select_option("quarter")
+    stages.first.get_by_label("Длительность раунда с этого этапа").fill("60")
+    add_stage.click()
+    assert boundary.input_value() == "final"
+    assert boundary.evaluate("el => document.activeElement === el")
+    second.get_by_label("Длительность раунда с этого этапа").fill("120")
+    show_later_stage()
+    summary = show_summary("stage-sparring.png")
+    assert summary.index("1 × 1:00") < summary.index("2 × 1:00") < summary.index("2 × 2:00")
+    multi_sparring = {"kind": "sparring", "rounds": 1, "roundSeconds": 60, "later": [
+        {"from": "lastRounds", "count": 3, "rounds": 2, "roundSeconds": 60},
+        {"from": "lastRounds", "count": 1, "rounds": 2, "roundSeconds": 120},
+    ]}
+    assert save() == {"3": multi_sparring, "4": multi_sparring}
+
+    select_all("sparring")
+    assert stages.count() == 2
+    assert second.get_by_label("Длительность раунда с этого этапа").input_value() == "120"
+    second.get_by_role("button", name="Удалить этап 2").click()
+    quarter_only = {**multi_sparring, "later": multi_sparring["later"][0]}
+    assert save() == {"3": quarter_only, "4": quarter_only}
+    select_all("tul")
+    assert stages.count() == 2
+    dialog.get_by_label("Другой формат на поздних этапах").uncheck()
+    plain = {"kind": "tul", "tuls": 1}
+    assert save() == {"2": plain, "6": plain}
+    print("Stage settings: single, multiple, duplicate, reopen, removal and protected categories OK", flush=True)
 
 
 def check_languages(page, url, output):

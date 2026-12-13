@@ -76,16 +76,116 @@ pub enum StageFormat {
     },
 }
 
-impl StageFrom {
-    fn applies(self, bracket: &Bracket, key: BoutKey, count: u8) -> bool {
+impl StageFormat {
+    fn boundary(self) -> (StageFrom, u8) {
+        match self {
+            Self::Tul { from, count, .. } | Self::Sparring { from, count, .. } => (from, count),
+        }
+    }
+}
+
+/// One rule keeps the original wire format. Multiple rules are a flat list.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StageSchedule(Vec<StageFormat>);
+
+impl StageSchedule {
+    pub fn new(stages: Vec<StageFormat>) -> Result<Self, &'static str> {
+        let first = stages.first().ok_or("empty stage schedule")?;
+        let mut seen = [0u32; 2];
+        for stage in &stages {
+            if std::mem::discriminant(stage) != std::mem::discriminant(first) {
+                return Err("mixed disciplines in stage schedule");
+            }
+            let (from, count) = stage.boundary();
+            if !(1..=31).contains(&count) {
+                return Err("invalid stage boundary");
+            }
+            let mask = &mut seen[from as usize];
+            if *mask & (1 << count) != 0 {
+                return Err("duplicate stage boundary");
+            }
+            *mask |= 1 << count;
+        }
+        Ok(Self(stages))
+    }
+
+    pub fn stages(&self) -> &[StageFormat] {
+        &self.0
+    }
+
+    pub fn is_multiple(&self) -> bool {
+        self.0.len() > 1
+    }
+
+    fn at(&self, bracket: &Bracket, key: BoutKey) -> Option<StageFormat> {
         let round = match key {
             BoutKey::Main { round, .. } => round,
             BoutKey::ThirdPlace => 1,
         };
-        match self {
-            Self::LastRounds => round <= count,
-            Self::AfterRounds => bracket.has_earlier_rounds(round, count),
+        // Only the most recent boundary of each kind can win. Compare the number of
+        // real levels preceding that named stage with the number skipped from the start.
+        let named = self
+            .0
+            .iter()
+            .copied()
+            .filter_map(|s| match s.boundary() {
+                (StageFrom::LastRounds, count) if round <= count => Some((count, s)),
+                _ => None,
+            })
+            .min_by_key(|&(count, _)| count);
+        if !self
+            .0
+            .iter()
+            .any(|s| s.boundary().0 == StageFrom::AfterRounds)
+        {
+            return named.map(|(_, stage)| stage);
         }
+        let limit = named.map_or(u8::MAX, |(count, _)| count);
+        let mut preceding = 0;
+        let mut earlier = 0;
+        for level in bracket.earlier_rounds(round) {
+            earlier += 1;
+            if level > limit {
+                preceding += 1;
+            }
+        }
+        self.0
+            .iter()
+            .copied()
+            .filter_map(|s| match s.boundary() {
+                (StageFrom::AfterRounds, count) if count <= earlier && count > preceding => {
+                    Some((count, s))
+                }
+                _ => None,
+            })
+            .max_by_key(|&(count, _)| count)
+            .or(named)
+            .map(|(_, stage)| stage)
+    }
+}
+
+impl Serialize for StageSchedule {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self.0.as_slice() {
+            [one] => one.serialize(serializer),
+            many => many.serialize(serializer),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for StageSchedule {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Wire {
+            One(StageFormat),
+            Many(Vec<StageFormat>),
+        }
+        Self::new(match Wire::deserialize(deserializer)? {
+            Wire::One(stage) => vec![stage],
+            Wire::Many(stages) => stages,
+        })
+        .map_err(serde::de::Error::custom)
     }
 }
 
@@ -106,7 +206,7 @@ pub struct Division {
     pub weight: Option<WeightClass>,
     pub round_rules: Option<RoundRules>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub stage_format: Option<StageFormat>,
+    pub stage_format: Option<StageSchedule>,
     pub format: DivisionFormat,
     pub reporting: Reporting,
     pub tuls_per_meeting: TulsPerMeeting,
@@ -120,27 +220,20 @@ pub struct Division {
 impl Division {
     /// Stage default. A journalled count from `Bracket::tuls_for` takes precedence.
     pub fn tuls_at(&self, bracket: &Bracket, key: BoutKey) -> TulsPerMeeting {
-        match self.stage_format {
-            Some(StageFormat::Tul { from, count, tuls })
-                if self.discipline == Discipline::Tul && from.applies(bracket, key, count) =>
-            {
-                tuls
-            }
+        match self.stage_format.as_ref().and_then(|s| s.at(bracket, key)) {
+            Some(StageFormat::Tul { tuls, .. }) if self.discipline == Discipline::Tul => tuls,
             _ => self.tuls_per_meeting,
         }
     }
 
     pub fn round_rules_at(&self, bracket: &Bracket, key: BoutKey) -> Option<RoundRules> {
         if let Some(StageFormat::Sparring {
-            from,
-            count,
             rounds,
             round_seconds,
-        }) = self.stage_format
+            ..
+        }) = self.stage_format.as_ref().and_then(|s| s.at(bracket, key))
         {
-            if matches!(self.discipline, Discipline::Sparring(_))
-                && from.applies(bracket, key, count)
-            {
+            if matches!(self.discipline, Discipline::Sparring(_)) {
                 return Some(RoundRules {
                     rounds,
                     round_seconds,
@@ -226,7 +319,7 @@ impl Division {
             qual,
             weight,
             round_rules: a.round_rules.clone(),
-            stage_format: a.stage_format,
+            stage_format: a.stage_format.clone(),
             format: a.format,
             reporting,
             tuls_per_meeting: a.tuls_per_meeting,
@@ -770,16 +863,160 @@ mod tests {
         d
     }
 
+    fn tul_stage(from: StageFrom, count: u8, tuls: TulsPerMeeting) -> StageFormat {
+        StageFormat::Tul { from, count, tuls }
+    }
+
+    #[test]
+    fn stage_schedule_keeps_legacy_json_and_validates_every_boundary() {
+        use StageFrom::{AfterRounds, LastRounds};
+        use TulsPerMeeting::{One, Two};
+        let legacy = serde_json::json!({"tul": {"from": "lastRounds", "count": 1, "tuls": "Two"}});
+        let single = serde_json::from_value::<StageSchedule>(legacy.clone()).unwrap();
+        assert!(!single.is_multiple());
+        assert_eq!(single.stages(), &[tul_stage(LastRounds, 1, Two)]);
+        assert_eq!(serde_json::to_value(single).unwrap(), legacy);
+        let all: Vec<_> = (1..=31)
+            .flat_map(|count| {
+                [
+                    tul_stage(LastRounds, count, One),
+                    tul_stage(AfterRounds, count, Two),
+                ]
+            })
+            .collect();
+        let schedule = StageSchedule::new(all.clone()).unwrap();
+        assert!(schedule.is_multiple());
+        let json = serde_json::to_value(&schedule).unwrap();
+        assert_eq!(json, serde_json::to_value(all).unwrap());
+        assert_eq!(
+            serde_json::from_value::<StageSchedule>(json).unwrap(),
+            schedule
+        );
+        let sparring = StageFormat::Sparring {
+            from: AfterRounds,
+            count: 2,
+            rounds: 1,
+            round_seconds: 90,
+        };
+        for invalid in [
+            vec![],
+            vec![tul_stage(LastRounds, 0, One)],
+            vec![tul_stage(AfterRounds, 32, One)],
+            vec![tul_stage(LastRounds, 1, One), tul_stage(LastRounds, 1, Two)],
+            vec![tul_stage(LastRounds, 1, One), sparring],
+        ] {
+            let json = serde_json::to_value(&invalid).unwrap();
+            assert!(StageSchedule::new(invalid).is_err());
+            assert!(serde_json::from_value::<StageSchedule>(json).is_err());
+        }
+        assert!(serde_json::from_value::<StageSchedule>(serde_json::json!([[legacy]])).is_err());
+    }
+
+    #[test]
+    fn stage_schedule_sparring_quarterfinals_and_medal_bouts() {
+        let mut d = base(1);
+        d.round_rules = Some(RoundRules {
+            rounds: 1,
+            round_seconds: 60,
+            break_seconds: 30,
+            tie_break: Default::default(),
+        });
+        let stage = |count, round_seconds| StageFormat::Sparring {
+            from: StageFrom::LastRounds,
+            count,
+            rounds: 2,
+            round_seconds,
+        };
+        d.stage_format = Some(StageSchedule::new(vec![stage(1, 120), stage(3, 60)]).unwrap());
+        let mut b = draw(&draw_entrants(16), DrawMode::Spread, 1).unwrap().0;
+        b.set_third_place_match(true).unwrap();
+        for key in b.scheduled_bouts() {
+            let rules = d.round_rules_at(&b, key).unwrap();
+            let expected = match key {
+                BoutKey::Main { round: 4, .. } => (1, 60),
+                BoutKey::Main { round: 2 | 3, .. } => (2, 60),
+                BoutKey::Main { round: 1, .. } | BoutKey::ThirdPlace => (2, 120),
+                _ => panic!("unexpected stage"),
+            };
+            assert_eq!((rules.rounds, rules.round_seconds), expected);
+            assert_eq!(rules.break_seconds, 30);
+        }
+    }
+
+    #[test]
+    fn stage_schedule_named_boundary_wins_ties_but_a_later_real_round_can_supersede_it() {
+        use StageFrom::{AfterRounds, LastRounds};
+        use TulsPerMeeting::{One, Two};
+        let mut d = tul(1, TulFormat::Standard);
+        for n in [40, 50] {
+            let mut b = draw(&draw_entrants(n), DrawMode::Legacy, 1).unwrap().0;
+            b.set_third_place_match(true).unwrap();
+            let mut rules = vec![
+                tul_stage(AfterRounds, 2, One),
+                tul_stage(LastRounds, 4, Two),
+                tul_stage(AfterRounds, 4, One),
+            ];
+            for _ in 0..2 {
+                d.stage_format = Some(StageSchedule::new(rules.clone()).unwrap());
+                for key in b.scheduled_bouts() {
+                    let expected = match key {
+                        BoutKey::Main { round: 3 | 4, .. } => Two,
+                        _ => One,
+                    };
+                    assert_eq!(d.tuls_at(&b, key), expected, "{n} entrants, {key:?}");
+                }
+                rules.reverse();
+            }
+            change(&mut b, TulCountScope::Bout(BoutKey::ThirdPlace));
+            assert_eq!(
+                b.tuls_for(BoutKey::ThirdPlace, d.tuls_at(&b, BoutKey::ThirdPlace)),
+                Ok(Two)
+            );
+        }
+    }
+
+    #[test]
+    fn stage_schedule_on_a_small_draw_uses_the_closest_reached_named_round() {
+        use StageFrom::{AfterRounds, LastRounds};
+        use TulsPerMeeting::{One, Two};
+        let mut d = tul(1, TulFormat::Standard);
+        d.stage_format = Some(
+            StageSchedule::new(vec![
+                tul_stage(LastRounds, 1, One),
+                tul_stage(LastRounds, 3, Two),
+                tul_stage(LastRounds, 4, One),
+                tul_stage(AfterRounds, 1, Two),
+            ])
+            .unwrap(),
+        );
+        for n in [2, 3, 4] {
+            let b = draw(&draw_entrants(n), DrawMode::Spread, 1).unwrap().0;
+            for key in b.scheduled_bouts() {
+                assert_eq!(
+                    d.tuls_at(&b, key),
+                    if matches!(key, BoutKey::Main { round: 1, .. }) {
+                        One
+                    } else {
+                        Two
+                    }
+                );
+            }
+        }
+    }
+
     #[test]
     fn stage_format_after_two_real_rounds_in_large_draws_with_byes() {
         for n in [40, 50] {
             for mode in [DrawMode::Legacy, DrawMode::Spread] {
                 let mut d = tul(1, TulFormat::Standard);
-                d.stage_format = Some(StageFormat::Tul {
-                    from: StageFrom::AfterRounds,
-                    count: 2,
-                    tuls: TulsPerMeeting::Two,
-                });
+                d.stage_format = Some(
+                    StageSchedule::new(vec![StageFormat::Tul {
+                        from: StageFrom::AfterRounds,
+                        count: 2,
+                        tuls: TulsPerMeeting::Two,
+                    }])
+                    .unwrap(),
+                );
                 let b = draw_division(&d, &draw_entrants(n), mode, 3, None)
                     .unwrap()
                     .bracket;
@@ -790,11 +1027,14 @@ mod tests {
                     .filter(|&&key| d.tuls_at(&b, key) == TulsPerMeeting::Two)
                     .count();
                 assert_eq!(two, 15, "last sixteen entrants in a draw of {n}");
-                d.stage_format = Some(StageFormat::Tul {
-                    from: StageFrom::LastRounds,
-                    count: 3,
-                    tuls: TulsPerMeeting::Two,
-                });
+                d.stage_format = Some(
+                    StageSchedule::new(vec![StageFormat::Tul {
+                        from: StageFrom::LastRounds,
+                        count: 3,
+                        tuls: TulsPerMeeting::Two,
+                    }])
+                    .unwrap(),
+                );
                 assert_eq!(
                     scheduled
                         .iter()
@@ -821,11 +1061,14 @@ mod tests {
         let gold = BoutKey::Main { round: 1, pair: 0 };
         let semi = BoutKey::Main { round: 2, pair: 0 };
         for from in [StageFrom::AfterRounds, StageFrom::LastRounds] {
-            d.stage_format = Some(StageFormat::Tul {
-                from,
-                count: 1,
-                tuls: TulsPerMeeting::Two,
-            });
+            d.stage_format = Some(
+                StageSchedule::new(vec![StageFormat::Tul {
+                    from,
+                    count: 1,
+                    tuls: TulsPerMeeting::Two,
+                }])
+                .unwrap(),
+            );
             assert_eq!(d.tuls_at(&b, semi), TulsPerMeeting::One);
             assert_eq!(d.tuls_at(&b, gold), TulsPerMeeting::Two);
             assert_eq!(d.tuls_at(&b, BoutKey::ThirdPlace), TulsPerMeeting::Two);
@@ -851,11 +1094,14 @@ mod tests {
             .unwrap()
             .bracket;
         for (from, count) in [(StageFrom::LastRounds, 1), (StageFrom::AfterRounds, 2)] {
-            d.stage_format = Some(StageFormat::Tul {
-                from,
-                count,
-                tuls: TulsPerMeeting::Two,
-            });
+            d.stage_format = Some(
+                StageSchedule::new(vec![StageFormat::Tul {
+                    from,
+                    count,
+                    tuls: TulsPerMeeting::Two,
+                }])
+                .unwrap(),
+            );
             for key in b.scheduled_bouts() {
                 assert_eq!(
                     d.tuls_at(&b, key) == TulsPerMeeting::Two,
@@ -877,12 +1123,15 @@ mod tests {
             break_seconds: 30,
             tie_break: crate::SparringTieBreak::FirstTechniqueOnly,
         });
-        d.stage_format = Some(StageFormat::Sparring {
-            from: StageFrom::LastRounds,
-            count: 1,
-            rounds: 2,
-            round_seconds: 90,
-        });
+        d.stage_format = Some(
+            StageSchedule::new(vec![StageFormat::Sparring {
+                from: StageFrom::LastRounds,
+                count: 1,
+                rounds: 2,
+                round_seconds: 90,
+            }])
+            .unwrap(),
+        );
         let b = draw(&draw_entrants(4), DrawMode::Spread, 1).unwrap().0;
         assert_eq!(
             d.round_rules_at(&b, BoutKey::Main { round: 2, pair: 0 }),

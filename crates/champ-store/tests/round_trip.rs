@@ -853,6 +853,14 @@ fn stage_format_survives_both_write_paths_and_can_be_cleared() {
         rounds: 2,
         round_seconds: 90,
     };
+    let final_rule = StageFormat::Sparring {
+        from: StageFrom::AfterRounds,
+        count: 2,
+        rounds: 2,
+        round_seconds: 120,
+    };
+    let single = StageSchedule::new(vec![rule]).unwrap();
+    let multiple = StageSchedule::new(vec![rule, final_rule]).unwrap();
     let mut store = Store::open(&path).unwrap();
     store.save_division(&d, Some(&b), None).unwrap();
     drop(store);
@@ -864,9 +872,11 @@ fn stage_format_survives_both_write_paths_and_can_be_cleared() {
         )
         .unwrap();
     for (partial, stage) in [
-        (true, Some(rule)),
+        (true, Some(single.clone())),
+        (false, Some(multiple.clone())),
+        (true, Some(single)),
         (false, None),
-        (false, Some(rule)),
+        (true, Some(multiple)),
         (true, None),
     ] {
         d.stage_format = stage;
@@ -880,6 +890,28 @@ fn stage_format_survives_both_write_paths_and_can_be_cleared() {
         }
         drop(store);
         let reopened = Store::open(&path).unwrap();
+        assert_eq!(reopened.schema_version().unwrap(), 6);
+        let json: Option<String> = Connection::open(&path)
+            .unwrap()
+            .query_row(
+                "SELECT stage_format_json FROM division WHERE id = ?1",
+                [d.id.0],
+                |row| row.get(0),
+            )
+            .unwrap();
+        match d.stage_format.as_ref() {
+            Some(schedule) if schedule.is_multiple() => {
+                assert_eq!(
+                    serde_json::from_str::<Vec<StageFormat>>(&json.unwrap()).unwrap(),
+                    vec![rule, final_rule]
+                );
+            }
+            Some(_) => assert_eq!(
+                serde_json::from_str::<StageFormat>(&json.unwrap()).unwrap(),
+                rule
+            ),
+            None => assert_eq!(json, None),
+        }
         assert_eq!(
             reopened.load_division(d.id).unwrap(),
             (d.clone(), Some(b.clone()), None)
@@ -897,11 +929,14 @@ fn stage_tul_count_is_the_default_but_local_bout_changes_win() {
     for local_override in [false, true] {
         let (mut b, numbers, _) = draw(&draw_entrants(2), DrawMode::Spread, 3).unwrap();
         let mut d = drawn_division(4, Discipline::Tul, &numbers);
-        d.stage_format = Some(StageFormat::Tul {
-            from: StageFrom::LastRounds,
-            count: 1,
-            tuls: TulsPerMeeting::Two,
-        });
+        d.stage_format = Some(
+            StageSchedule::new(vec![StageFormat::Tul {
+                from: StageFrom::LastRounds,
+                count: 1,
+                tuls: TulsPerMeeting::Two,
+            }])
+            .unwrap(),
+        );
         if local_override {
             b.change_tul_count(
                 TulCountScope::Bout(FINAL),

@@ -492,9 +492,10 @@ export interface SecretaryMatch {
 
 export type BoutStage = { from: "lastRounds" | "afterRounds"; count: number };
 type SparringTiming = { rounds: number; roundSeconds: number };
+type Later<T> = (BoutStage & T) | (BoutStage & T)[];
 export type SecretaryBoutFormat =
-  | { kind: "tul"; tuls: 1 | 2; later?: BoutStage & { tuls: 1 | 2 } }
-  | ({ kind: "sparring"; fixedRounds?: boolean; later?: BoutStage & SparringTiming } & SparringTiming);
+  | { kind: "tul"; tuls: 1 | 2; later?: Later<{ tuls: 1 | 2 }> }
+  | ({ kind: "sparring"; fixedRounds?: boolean; later?: Later<SparringTiming> } & SparringTiming);
 
 export function saveSecretaryBoutFormats(formats: Record<string, SecretaryBoutFormat>): Promise<SecretaryWorkspace> {
   return invoke<SecretaryWorkspace>("secretary_save_plan", { plan: { boutFormats: formats } });

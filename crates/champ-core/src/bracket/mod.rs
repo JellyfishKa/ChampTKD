@@ -955,14 +955,11 @@ impl Bracket {
 
     /// Count levels with real meetings across the entire draw, including festival parts.
     /// Byes and empty legacy entry levels do not consume a round.
-    pub(crate) fn has_earlier_rounds(&self, round: u8, count: u8) -> bool {
+    pub(crate) fn earlier_rounds(&self, round: u8) -> impl Iterator<Item = u8> + '_ {
         (1..=self.depth)
             .rev()
-            .take_while(|&r| r > round)
+            .take_while(move |&r| r > round)
             .filter(|&r| self.round_pairs(r).any(|key| self.is_real_pair(key)))
-            .take(usize::from(count))
-            .count()
-            == usize::from(count)
     }
 
     fn is_real_pair(&self, key: BoutKey) -> bool {

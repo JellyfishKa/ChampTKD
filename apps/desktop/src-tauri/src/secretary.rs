@@ -628,8 +628,45 @@ pub struct LaterSparring {
     pub round_seconds: u16,
 }
 
+/// Keep the one-transition shape used by existing secretary documents.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(untagged)]
+pub enum LaterStages<T> {
+    One(T),
+    Many(Vec<T>),
+}
+
+impl<T> LaterStages<T> {
+    fn project(
+        division: &Division,
+        convert: impl Fn(champ_core::StageFormat) -> Option<T>,
+    ) -> Option<Self> {
+        match division.stage_format.as_ref()?.stages() {
+            [one] => convert(*one).map(Self::One),
+            many => many
+                .iter()
+                .copied()
+                .map(convert)
+                .collect::<Option<Vec<_>>>()
+                .map(Self::Many),
+        }
+    }
+
+    fn schedule(
+        &self,
+        convert: impl FnMut(&T) -> Result<champ_core::StageFormat, String>,
+    ) -> Result<champ_core::StageSchedule, String> {
+        let stages = match self {
+            Self::One(one) => std::slice::from_ref(one),
+            Self::Many(many) => many.as_slice(),
+        };
+        let stages = stages.iter().map(convert).collect::<Result<Vec<_>, _>>()?;
+        champ_core::StageSchedule::new(stages).map_err(|_| INVALID_BOUT_FORMAT.into())
+    }
+}
+
 /// What the mat's normal bout setup takes from its category.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(
     tag = "kind",
     rename_all = "camelCase",
@@ -639,11 +676,11 @@ pub enum SecretaryBoutFormat {
     Tul {
         tuls: u8,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        later: Option<LaterTul>,
+        later: Option<LaterStages<LaterTul>>,
     },
     Sparring {
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        later: Option<LaterSparring>,
+        later: Option<LaterStages<LaterSparring>>,
         rounds: u8,
         round_seconds: u16,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -682,28 +719,20 @@ fn checked_tuls(count: u8) -> Result<champ_core::TulsPerMeeting, String> {
     }
 }
 
-fn checked_boundary(count: u8) -> Result<u8, String> {
-    if (1..=31).contains(&count) {
-        Ok(count)
-    } else {
-        Err(INVALID_BOUT_FORMAT.into())
-    }
-}
-
 impl SecretaryBoutFormat {
     pub(crate) fn of(division: &Division) -> Option<Self> {
         use champ_core::StageFormat;
         match division.discipline {
             Discipline::Tul => Some(Self::Tul {
                 tuls: tul_count(division.tuls_per_meeting),
-                later: match division.stage_format {
-                    Some(StageFormat::Tul { from, count, tuls }) => Some(LaterTul {
+                later: LaterStages::project(division, |stage| match stage {
+                    StageFormat::Tul { from, count, tuls } => Some(LaterTul {
                         from,
                         count,
                         tuls: tul_count(tuls),
                     }),
                     _ => None,
-                },
+                }),
             }),
             Discipline::Sparring(_) => {
                 let rules = sparring_round_rules(division);
@@ -711,39 +740,43 @@ impl SecretaryBoutFormat {
                     rounds: rules.rounds,
                     round_seconds: rules.round_seconds,
                     fixed_rounds: division.mode != Mode::Individual,
-                    later: match division.stage_format {
-                        Some(StageFormat::Sparring {
+                    later: LaterStages::project(division, |stage| match stage {
+                        StageFormat::Sparring {
                             from,
                             count,
                             rounds,
                             round_seconds,
-                        }) => Some(LaterSparring {
+                        } => Some(LaterSparring {
                             from,
                             count,
                             rounds,
                             round_seconds,
                         }),
                         _ => None,
-                    },
+                    }),
                 })
             }
             _ => None,
         }
     }
 
-    fn apply(self, division: &mut Division) -> Result<(), String> {
+    fn apply(&self, division: &mut Division) -> Result<(), String> {
         use champ_core::StageFormat;
         match (self, division.discipline) {
             (Self::Tul { tuls, later }, Discipline::Tul) => {
-                let first = checked_tuls(tuls)?;
-                division.stage_format = match later {
-                    Some(next) => Some(StageFormat::Tul {
-                        from: next.from,
-                        count: checked_boundary(next.count)?,
-                        tuls: checked_tuls(next.tuls)?,
-                    }),
-                    None => None,
-                };
+                let first = checked_tuls(*tuls)?;
+                division.stage_format = later
+                    .as_ref()
+                    .map(|stages| {
+                        stages.schedule(|next| {
+                            Ok(StageFormat::Tul {
+                                from: next.from,
+                                count: next.count,
+                                tuls: checked_tuls(next.tuls)?,
+                            })
+                        })
+                    })
+                    .transpose()?;
                 division.tuls_per_meeting = first;
             }
             (
@@ -765,20 +798,23 @@ impl SecretaryBoutFormat {
                     setup.round_seconds = seconds;
                     setup.validate().map_err(|_| INVALID_BOUT_FORMAT)
                 };
-                check(rounds, round_seconds)?;
-                division.stage_format = if let Some(next) = later {
-                    check(next.rounds, next.round_seconds)?;
-                    Some(StageFormat::Sparring {
-                        from: next.from,
-                        count: checked_boundary(next.count)?,
-                        rounds: next.rounds,
-                        round_seconds: next.round_seconds,
+                check(*rounds, *round_seconds)?;
+                division.stage_format = later
+                    .as_ref()
+                    .map(|stages| {
+                        stages.schedule(|next| {
+                            check(next.rounds, next.round_seconds)?;
+                            Ok(StageFormat::Sparring {
+                                from: next.from,
+                                count: next.count,
+                                rounds: next.rounds,
+                                round_seconds: next.round_seconds,
+                            })
+                        })
                     })
-                } else {
-                    None
-                };
-                rules.rounds = rounds;
-                rules.round_seconds = round_seconds;
+                    .transpose()?;
+                rules.rounds = *rounds;
+                rules.round_seconds = *round_seconds;
                 division.round_rules = Some(rules);
             }
             _ => return Err(INVALID_BOUT_FORMAT.into()),
@@ -788,10 +824,7 @@ impl SecretaryBoutFormat {
 }
 
 fn staged_sparring_seconds(division: &Division, bracket: Option<&Bracket>) -> Option<Vec<u32>> {
-    if !matches!(
-        division.stage_format,
-        Some(champ_core::StageFormat::Sparring { .. })
-    ) {
+    if division.stage_format.is_none() || !matches!(division.discipline, Discipline::Sparring(_)) {
         return None;
     }
     let bracket = bracket?;
@@ -1152,10 +1185,10 @@ pub(crate) fn save_bout_formats(
         let had_round_rules = division.round_rules.is_some();
         format.apply(&mut division)?;
         let after = SecretaryBoutFormat::of(&division).ok_or(INVALID_BOUT_FORMAT)?;
-        if before == Some(after) && had_round_rules == division.round_rules.is_some() {
+        if before.as_ref() == Some(&after) && had_round_rules == division.round_rules.is_some() {
             continue;
         }
-        displayed.bout_format = Some(after);
+        displayed.bout_format = Some(after.clone());
         document.input.bout_formats.insert(id, after);
         updated.push(division);
     }
@@ -4747,6 +4780,41 @@ mod group_edit_tests {
 
     #[test]
     fn staged_formats_survive_reopen_and_follow_the_draw_to_the_final() {
+        verify_stage_draws(
+            serde_json::json!({"kind":"tul","tuls":1,
+                "later":{"from":"lastRounds","count":2,"tuls":2}}),
+            serde_json::json!({"kind":"sparring","rounds":1,"roundSeconds":90,
+                "later":{"from":"afterRounds","count":2,"rounds":2,"roundSeconds":120}}),
+            |round| if round <= 2 { 2 } else { 1 },
+            // Both sizes start in the round of 64.
+            |round| if round <= 4 { (2, 120) } else { (1, 90) },
+        );
+    }
+
+    #[test]
+    fn multiple_stages_match_the_mat_and_the_day_plan_after_reopen() {
+        verify_stage_draws(
+            serde_json::json!({"kind":"tul","tuls":1,"later":[
+                {"from":"lastRounds","count":3,"tuls":2},
+                {"from":"lastRounds","count":1,"tuls":1}]}),
+            serde_json::json!({"kind":"sparring","rounds":1,"roundSeconds":60,"later":[
+                {"from":"lastRounds","count":3,"rounds":2,"roundSeconds":60},
+                {"from":"lastRounds","count":1,"rounds":2,"roundSeconds":120}]}),
+            |round| if matches!(round, 2 | 3) { 2 } else { 1 },
+            |round| match round {
+                1 => (2, 120),
+                2 | 3 => (2, 60),
+                _ => (1, 60),
+            },
+        );
+    }
+
+    fn verify_stage_draws(
+        tul: serde_json::Value,
+        sparring: serde_json::Value,
+        tuls_at: impl Fn(u8) -> u8,
+        rounds_at: impl Fn(u8) -> (u8, u16),
+    ) {
         use champ_core::{BoutKey, Side, WinMethod};
         for athletes in [40, 50] {
             let dir = tempfile::tempdir().unwrap();
@@ -4761,12 +4829,8 @@ mod group_edit_tests {
             let mut formats = BTreeMap::new();
             for entry in &original.divisions {
                 let value = match entry.division.discipline {
-                    Discipline::Tul => serde_json::json!({"kind":"tul","tuls":1,
-                        "later":{"from":"lastRounds","count":2,"tuls":2}}),
-                    Discipline::Sparring(_) => {
-                        serde_json::json!({"kind":"sparring","rounds":1,"roundSeconds":90,
-                        "later":{"from":"afterRounds","count":2,"rounds":2,"roundSeconds":120}})
-                    }
+                    Discipline::Tul => tul.clone(),
+                    Discipline::Sparring(_) => sparring.clone(),
                     _ => unreachable!(),
                 };
                 formats.insert(
@@ -4783,14 +4847,40 @@ mod group_edit_tests {
                 assert_eq!(bracket, entry.bracket);
                 let mut bracket = bracket.unwrap();
                 let id = crate::secretary_groups::key(&d);
-                assert_eq!(SecretaryBoutFormat::of(&d), Some(formats[&id]));
+                assert_eq!(SecretaryBoutFormat::of(&d), Some(formats[&id].clone()));
                 let view = doc
                     .preview
                     .divisions
                     .iter()
                     .find(|row| row.id == id)
                     .unwrap();
-                assert_eq!(view.bout_format, Some(formats[&id]));
+                assert_eq!(view.bout_format, Some(formats[&id].clone()));
+                let json = serde_json::to_value(&view.bout_format).unwrap();
+                assert_eq!(
+                    &json,
+                    if d.discipline == Discipline::Tul {
+                        &tul
+                    } else {
+                        &sparring
+                    }
+                );
+                let planned = bracket.scheduled_bouts();
+                for (i, key) in planned.iter().enumerate() {
+                    let BoutKey::Main { round, .. } = *key else {
+                        panic!("unexpected bronze")
+                    };
+                    if d.discipline == Discipline::Tul {
+                        assert_eq!(
+                            view.tul_timing.as_ref().unwrap().meetings[i].tuls,
+                            tuls_at(round)
+                        );
+                    } else {
+                        let (rounds, seconds) = rounds_at(round);
+                        let duration =
+                            u32::from(rounds) * u32::from(seconds) + u32::from(rounds - 1) * 60;
+                        assert_eq!(view.sparring_seconds.as_ref().unwrap()[i], duration);
+                    }
+                }
                 let roster = champ_mat::Roster::build(&d, &original.entries, &[], &[]);
                 let mut starts = 0;
                 while let Some(key) = bracket.pending_bouts().first().copied() {
@@ -4802,12 +4892,10 @@ mod group_edit_tests {
                             .unwrap();
                     match d.discipline {
                         Discipline::Tul => {
-                            assert_eq!(setup.tuls_per_meeting, if round <= 2 { 2 } else { 1 })
+                            assert_eq!(setup.tuls_per_meeting, tuls_at(round))
                         }
                         Discipline::Sparring(_) => {
-                            // 40 and 50 entrants both play a round of 64 before the round of 32.
-                            let expected = if round <= 4 { (2, 120) } else { (1, 90) };
-                            assert_eq!((setup.rounds, setup.round_seconds), expected);
+                            assert_eq!((setup.rounds, setup.round_seconds), rounds_at(round));
                         }
                         _ => unreachable!(),
                     }
@@ -4818,16 +4906,12 @@ mod group_edit_tests {
                     assert!(starts < athletes);
                 }
                 assert_eq!(starts, athletes - 1);
-                if d.discipline == Discipline::Tul {
-                    let meetings = &view.tul_timing.as_ref().unwrap().meetings;
-                    assert_eq!(meetings.len(), starts);
-                    assert_eq!(meetings.iter().filter(|m| m.tuls == 2).count(), 3);
+                let count = if d.discipline == Discipline::Tul {
+                    view.tul_timing.as_ref().unwrap().meetings.len()
                 } else {
-                    let times = view.sparring_seconds.as_ref().unwrap();
-                    assert_eq!(times.len(), starts);
-                    assert_eq!(times.iter().filter(|&&s| s == 300).count(), 15);
-                    assert_eq!(times.iter().filter(|&&s| s == 90).count(), starts - 15);
-                }
+                    view.sparring_seconds.as_ref().unwrap().len()
+                };
+                assert_eq!(count, starts);
             }
         }
     }
@@ -4846,6 +4930,7 @@ mod group_edit_tests {
             (3, 2, 2, 90),
             (2, 0, 2, 90),
             (2, 32, 2, 90),
+            (2, 1, 2, 90), // Duplicate the first boundary.
             (2, 2, 0, 90),
             (2, 2, 10, 90),
             (2, 2, 2, 0),
@@ -4854,9 +4939,9 @@ mod group_edit_tests {
             let formats = original.divisions.iter().map(|e| {
                 let value = match e.division.discipline {
                     Discipline::Tul => serde_json::json!({"kind":"tul","tuls":1,
-                        "later":{"from":"lastRounds","count":2,"tuls":tuls}}),
+                        "later":[{"from":"lastRounds","count":3,"tuls":1},{"from":"lastRounds","count":2,"tuls":tuls}]}),
                     Discipline::Sparring(_) => serde_json::json!({"kind":"sparring","rounds":1,"roundSeconds":60,
-                        "later":{"from":"afterRounds","count":count,"rounds":rounds,"roundSeconds":seconds}}),
+                        "later":[{"from":"afterRounds","count":1,"rounds":1,"roundSeconds":90},{"from":"afterRounds","count":count,"rounds":rounds,"roundSeconds":seconds}]}),
                     _ => unreachable!(),
                 };
                 (crate::secretary_groups::key(&e.division), serde_json::from_value(value).unwrap())

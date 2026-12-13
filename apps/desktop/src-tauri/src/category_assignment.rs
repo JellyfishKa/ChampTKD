@@ -541,12 +541,12 @@ mod tests {
             }))
             .unwrap();
         assert_eq!(
-            save_format(&path, id, format).unwrap_err(),
+            save_format(&path, id, format.clone()).unwrap_err(),
             "secretary.errors.alreadyStarted"
         );
         assert_eq!(store.bracket_revision(id).unwrap(), original_revision);
         store.save_mat_state(None).unwrap();
-        save_format(&path, id, format).unwrap();
+        save_format(&path, id, format.clone()).unwrap();
         let listed = overview(&path).unwrap();
         assert_eq!(listed.divisions[0].bout_format, Some(format));
         assert_eq!(listed.divisions[0].state, DivisionState::Drawn);

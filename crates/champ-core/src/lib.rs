@@ -48,7 +48,7 @@ pub use discipline_action::{
 pub use division::{
     add_late_entrant, draw_division, draw_division_with_affiliations, move_entrant,
     remove_drawn_entrant, Division, DivisionDraw, DivisionEntry, DivisionError, DivisionFormat,
-    DivisionState, DrawnEditError, Participant, StageFormat, StageFrom,
+    DivisionState, DrawnEditError, Participant, StageFormat, StageFrom, StageSchedule,
 };
 pub use entry::{
     apply_delegation_defaults, Affiliation, AthleteDocument, AthleteEntry, Delegation, Discipline,

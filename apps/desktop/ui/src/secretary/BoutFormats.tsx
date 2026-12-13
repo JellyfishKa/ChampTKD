@@ -28,7 +28,8 @@ export default function BoutFormats({ divisions, busy, onSave }: {
     onSave(Object.fromEntries(targets.map(({ id, boutFormat }) => [id, editor.valueFor(boutFormat!)])));
   };
 
-  return <form className="secretary-form" onSubmit={(event) => { event.preventDefault(); save(); }}>
+  return <form className="bout-bulk" onSubmit={(event) => { event.preventDefault(); save(); }}>
+    <div className="secretary-form bout-scroll">
     <div className="secretary-form-row">
       <label>{t("secretary.boutFormats.discipline")}
         <select value={kind} disabled={busy} onChange={(event) => {
@@ -82,6 +83,7 @@ export default function BoutFormats({ divisions, busy, onSave }: {
     {selectionChanged ? <p role="alert" className="secretary-error">{t("secretary.boutFormats.stages.changed")}</p>
       : <p className="secretary-muted">{t("secretary.boutFormats.stages.choose")}</p>}
     {targets.length > 0 && <fieldset className="bout-format-wrap" disabled={busy}>{editor.fields}</fieldset>}
+    </div>
     <div className="secretary-actions bout-save">
       <button type="submit" className="secretary-button secretary-primary" disabled={busy || selectionChanged || editor.blocked}>
         {t("secretary.boutFormats.save")}

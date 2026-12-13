@@ -39,13 +39,36 @@
 .op-dialog .bout-format-wrap { padding: 0; border: 0; min-width: 0; margin: 0; }
 /* The dialog body scrolls. A second scroll container would trap the last fields. */
 .op-assignment-content.bout-host { max-height: none; overflow: visible; }
-.op-dialog .bout-save {
-  position: sticky;
-  bottom: 0;
-  padding-block: 6px;
-  background: var(--surface-panel, #fff);
+.op-dialog .op-dialog-body:has(> .bout-bulk), .bout-bulk {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  gap: 8px;
 }
-.op-dialog .bout-format :is(select, input) { scroll-margin-block-end: 60px; }
+.bout-scroll { min-height: 0; overflow: auto; padding: 3px; }
+.bout-save { flex: none; }
+.bout-stage-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.bout-format .bout-stage-action {
+  justify-self: start;
+  border: 1px solid var(--border-default, #bcc8d7);
+  border-radius: 6px;
+  padding: 7px 12px;
+  background: var(--surface-subtle, #edf1f6);
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+.bout-format .bout-stage-action:disabled { cursor: not-allowed; opacity: .6; }
+.bout-format .bout-stage-action:enabled:hover { background: var(--surface-hover, #dfe7f2); }
+.bout-summary {
+  background: var(--surface-subtle, #edf1f6);
+  padding: 10px 12px;
+  border-radius: 6px;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.bout-error { padding: 6px 10px; background: #fff1d6; color: #653f00; }
+.bout-summary p + strong { display: block; margin-top: 8px; }
 @media (max-height: 650px) {
   .op-dialog .secretary-bout-category-list { max-block-size: 8rem; }
 }

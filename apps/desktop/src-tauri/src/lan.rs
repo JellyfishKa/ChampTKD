@@ -41,6 +41,8 @@ const HISTORY_UPGRADE_REQUIRED: &str =
     "Обновите ChampTKD на ковре, чтобы получить категорию с исправленными результатами.";
 const STAGE_UPGRADE_REQUIRED: &str =
     "Обновите ChampTKD на ковре, чтобы получить правила для разных этапов соревнований.";
+const MULTIPLE_STAGES_UPGRADE_REQUIRED: &str =
+    "Обновите ChampTKD на ковре. В назначенной категории задано несколько правил по этапам, а эта версия поддерживает только одно.";
 const HISTORY_HEAD_UPGRADE_REQUIRED: &str =
     "Обновите ChampTKD у секретариата, чтобы получить сетку вместе с историей исправлений.";
 pub(crate) const BACKUP_RECOVERY_CONFLICT: &str = "lan.backupRecoveryConflict";
@@ -103,6 +105,9 @@ struct HostPairing {
     code: String,
     #[serde(default)]
     mats: BTreeMap<u16, String>,
+    /// Last authenticated capabilities. Older .lan files have no evidence until the next poll.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    stage_support: BTreeMap<u16, StageSupport>,
     #[serde(skip)]
     failed_by_ip: BTreeMap<IpAddr, (u32, Option<std::time::Instant>)>,
 }
@@ -153,6 +158,38 @@ impl Pairing {
     }
 }
 
+// v5 clients sent neither field. ChampTKD 1.2.0 advertised only stage_formats.
+#[derive(Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+struct StageSupport {
+    stage_formats: bool,
+    multiple_stage_formats: bool,
+}
+
+impl StageSupport {
+    const CURRENT: Self = Self {
+        stage_formats: true,
+        multiple_stage_formats: true,
+    };
+
+    fn supports_all(self) -> bool {
+        self.stage_formats && self.multiple_stage_formats
+    }
+
+    fn check(self, json: &str) -> Result<(), &'static str> {
+        if !self.stage_formats {
+            return Err(STAGE_UPGRADE_REQUIRED);
+        }
+        // The v1.2.0 reader expects exactly one object, even in a raw SQLite snapshot.
+        if !self.multiple_stage_formats
+            && serde_json::from_str::<champ_core::StageFormat>(json).is_err()
+        {
+            return Err(MULTIPLE_STAGES_UPGRADE_REQUIRED);
+        }
+        Ok(())
+    }
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 enum Request {
@@ -164,8 +201,8 @@ enum Request {
     AssignmentRefresh {
         token: String,
         mat: u16,
-        #[serde(default)]
-        stage_formats: bool,
+        #[serde(flatten)]
+        stages: StageSupport,
         known: Vec<i64>,
         #[serde(default)]
         metadata: bool,
@@ -183,8 +220,8 @@ enum Request {
     Join {
         code: String,
         mat: u16,
-        #[serde(default)]
-        stage_formats: bool,
+        #[serde(flatten)]
+        stages: StageSupport,
         #[serde(default)]
         canonical_history: bool,
     },
@@ -226,8 +263,8 @@ enum Request {
     BracketRefresh {
         token: String,
         mat: u16,
-        #[serde(default)]
-        stage_formats: bool,
+        #[serde(flatten)]
+        stages: StageSupport,
         revisions: Vec<(i64, BracketRevision)>,
     },
 }
@@ -320,6 +357,7 @@ struct AssignmentSnapshot {
 }
 
 const ASSIGNMENT_WAITING: &str = "operator.assignment.waiting";
+const ASSIGNMENT_STAGE_UPGRADE: &str = "operator.assignment.stageUpgradeRequired";
 
 fn assignment_connection(path: &Path) -> Result<rusqlite::Connection, String> {
     let c = rusqlite::Connection::open(path).map_err(message)?;
@@ -350,6 +388,29 @@ pub(crate) fn change_assignment<T>(
         )
         .map_err(message)?;
         return action();
+    }
+    // Refuse the transfer before asking the current mat to relinquish the category.
+    // Already paired mats from older .lan files must first report their capabilities.
+    // Unpaired mats can still be scheduled in advance. Join checks the final assignment.
+    if let Some(stages) = new_mat
+        .and_then(|mat| {
+            let pairing = read_host_pairing(path)?;
+            pairing.mats.get(&mat)?;
+            Some(pairing.stage_support.get(&mat).copied())
+        })
+        .filter(|stages| !stages.is_some_and(StageSupport::supports_all))
+    {
+        let json: Option<String> = c
+            .query_row(
+                "SELECT stage_format_json FROM division WHERE id = ?1",
+                [division.0],
+                |r| r.get(0),
+            )
+            .map_err(message)?;
+        if let Some(json) = json {
+            let stages = stages.ok_or("operator.assignment.stageSyncRequired")?;
+            stages.check(&json).map_err(|_| ASSIGNMENT_STAGE_UPGRADE)?;
+        }
     }
     if let Some(old) = old.filter(|mat| was_shared(path, *mat)) {
         c.execute("INSERT OR IGNORE INTO lan_assignment_release(division_id,old_mat,new_mat,request_id) VALUES(?1,?2,?3,?4)", (division.0,old,new_mat,token()?)).map_err(message)?;
@@ -599,6 +660,32 @@ fn check_mat_token(pairing: &Mutex<HostPairing>, mat: u16, token: &str) -> Resul
         .is_some_and(|saved| ct_eq(saved, token))
     {
         return Err("Mat pairing is no longer valid".into());
+    }
+    Ok(())
+}
+
+fn remember_stage_support(
+    path: &Path,
+    pairing: &Mutex<HostPairing>,
+    mat: u16,
+    token: &str,
+    stages: StageSupport,
+) -> Result<(), String> {
+    let mut guard = pairing_lock(pairing);
+    if !guard
+        .mats
+        .get(&mat)
+        .is_some_and(|saved| ct_eq(saved, token))
+    {
+        return Err("Mat pairing is no longer valid".into());
+    }
+    if guard.stage_support.get(&mat) != Some(&stages) {
+        let previous = guard.stage_support.clone();
+        guard.stage_support.insert(mat, stages);
+        if let Err(error) = write_json(&host_file(path), &*guard) {
+            guard.stage_support = previous;
+            return Err(error);
+        }
     }
     Ok(())
 }
@@ -966,24 +1053,28 @@ fn check_legacy_stage_formats(
     db: &rusqlite::Connection,
     mat: u16,
     releasing: &[(i64, String)],
+    stages: StageSupport,
 ) -> Result<(), String> {
+    if stages.supports_all() {
+        return Ok(());
+    }
     let mut statement = db
-        .prepare("SELECT id FROM division WHERE mat_id = ?1 AND stage_format_json IS NOT NULL")
+        .prepare("SELECT id, stage_format_json FROM division WHERE mat_id = ?1 AND stage_format_json IS NOT NULL")
         .map_err(message)?;
-    let ids = statement
-        .query_map([mat], |r| r.get::<_, i64>(0))
-        .map_err(message)?;
-    for id in ids {
-        let id = id.map_err(message)?;
+    let mut rows = statement.query([mat]).map_err(message)?;
+    while let Some(row) = rows.next().map_err(message)? {
+        let id: i64 = row.get(0).map_err(message)?;
         // A release sends no category data. The old mat must still be able to acknowledge it.
-        if !releasing.iter().any(|(released, _)| *released == id) {
-            return Err(STAGE_UPGRADE_REQUIRED.into());
+        if releasing.iter().any(|(released, _)| *released == id) {
+            continue;
         }
+        let json: String = row.get(1).map_err(message)?;
+        stages.check(&json)?;
     }
     Ok(())
 }
 
-fn snapshot_bytes(path: &Path, mat: u16, stage_formats: bool) -> Result<Vec<u8>, String> {
+fn snapshot_bytes(path: &Path, mat: u16, stages: StageSupport) -> Result<Vec<u8>, String> {
     let dir = tempfile::tempdir().map_err(message)?;
     let copy = dir.path().join("mat.champ");
     crate::commands::copy_tournament(path, &copy)?;
@@ -994,7 +1085,8 @@ fn snapshot_bytes(path: &Path, mat: u16, stage_formats: bool) -> Result<Vec<u8>,
         .map_err(message)?;
     db.execute("DELETE FROM division WHERE mat_id IS NOT ?1", [mat])
         .map_err(message)?;
-    if !stage_formats {
+    check_legacy_stage_formats(&db, mat, &[], stages)?;
+    if !stages.stage_formats {
         // Only the isolated, mat-filtered v6 copy can be made readable by a v5 client.
         // Never downgrade a future schema or remove a populated rule.
         let version: u32 = db
@@ -1003,7 +1095,6 @@ fn snapshot_bytes(path: &Path, mat: u16, stage_formats: bool) -> Result<Vec<u8>,
         if version != 6 {
             return Err(STAGE_UPGRADE_REQUIRED.into());
         }
-        check_legacy_stage_formats(&db, mat, &[])?;
         db.execute_batch(
             "ALTER TABLE division DROP COLUMN stage_format_json; PRAGMA user_version = 5;",
         )
@@ -1121,7 +1212,7 @@ fn handle(
         Request::AssignmentRefresh {
             token,
             mat,
-            stage_formats,
+            stages,
             known,
             metadata,
             cached_codes,
@@ -1137,6 +1228,7 @@ fn handle(
             drop(guard);
             let _actions =
                 acquire_actions(actions, stopping, "Secretary is busy; retry assignments")?;
+            remember_stage_support(path, pairing, mat, &token, stages)?;
             let c = assignment_connection(path)?;
             let release = c
                 .prepare(
@@ -1148,9 +1240,7 @@ fn handle(
                 .collect::<Result<Vec<_>, _>>()
                 .map_err(message)?;
             let store = Store::open(path).map_err(message)?;
-            if !stage_formats {
-                check_legacy_stage_formats(&c, mat, &release)?;
-            }
+            check_legacy_stage_formats(&c, mat, &release, stages)?;
             let corrected: BTreeSet<_> = store
                 .protest_corrected_divisions()
                 .map_err(message)?
@@ -1325,7 +1415,7 @@ fn handle(
         Request::Join {
             code: submitted,
             mat,
-            stage_formats,
+            stages,
             canonical_history,
         } => {
             tracing::info!(peer = ?stream.peer_addr(), mat, "Secretary LAN received pairing request");
@@ -1356,11 +1446,12 @@ fn handle(
                 return Err(HISTORY_UPGRADE_REQUIRED.into());
             }
             drop(store);
-            let bytes = snapshot_bytes(path, mat, stage_formats)?;
+            let bytes = snapshot_bytes(path, mat, stages)?;
             let session = token()?;
             {
                 let mut guard = pairing_lock(pairing);
                 guard.mats.insert(mat, session.clone());
+                guard.stage_support.insert(mat, stages);
                 guard.seen.insert(mat, Seen::now(None));
                 write_json(&host_file(path), &*guard)?;
             }
@@ -1478,19 +1569,20 @@ fn handle(
         Request::BracketRefresh {
             token,
             mat,
-            stage_formats,
+            stages,
             revisions,
         } => {
             check_mat_token(pairing, mat, &token)?;
             let _actions = acquire_actions(actions, stopping, "Secretary is busy; retry refresh")?;
+            remember_stage_support(path, pairing, mat, &token, stages)?;
             let store = Store::open(path).map_err(message)?;
-            if !stage_formats {
+            if !stages.supports_all() {
                 let db = rusqlite::Connection::open_with_flags(
                     path,
                     rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
                 )
                 .map_err(message)?;
-                check_legacy_stage_formats(&db, mat, &[])?;
+                check_legacy_stage_formats(&db, mat, &[], stages)?;
             }
             let revisions = revisions.into_iter().collect::<BTreeMap<_, _>>();
             let corrected: BTreeSet<_> = store
@@ -1558,7 +1650,7 @@ pub(crate) fn join(address: &str, code: &str, mat: u16, path: PathBuf) -> Result
         &Request::Join {
             code: code.clone(),
             mat,
-            stage_formats: true,
+            stages: StageSupport::CURRENT,
             canonical_history: true,
         },
     )?;
@@ -2040,7 +2132,7 @@ impl Client {
                 &Request::AssignmentRefresh {
                     token,
                     mat: self.mat,
-                    stage_formats: true,
+                    stages: StageSupport::CURRENT,
                     known: local_metadata.keys().map(|id| id.0).collect(),
                     metadata: true,
                     cached_codes: cached_codes.clone(),
@@ -2259,7 +2351,7 @@ impl Client {
                 &Request::BracketRefresh {
                     token,
                     mat: self.mat,
-                    stage_formats: true,
+                    stages: StageSupport::CURRENT,
                     revisions: revisions.clone(),
                 },
             )
@@ -3363,11 +3455,14 @@ pub(super) mod tests {
         let (mut division, bracket, _) = store.load_division(id).unwrap();
         let mut local = bracket.unwrap();
         let key = local.pending_bouts()[0];
-        division.stage_format = Some(StageFormat::Tul {
-            from: StageFrom::LastRounds,
-            count: 1,
-            tuls: TulsPerMeeting::Two,
-        });
+        division.stage_format = Some(
+            champ_core::StageSchedule::new(vec![StageFormat::Tul {
+                from: StageFrom::LastRounds,
+                count: 1,
+                tuls: TulsPerMeeting::Two,
+            }])
+            .unwrap(),
+        );
         assert_eq!(division.tuls_at(&local, key), TulsPerMeeting::Two);
         store.save_division(&division, Some(&local), None).unwrap();
         let pass = TulPass {
@@ -3834,7 +3929,11 @@ pub(super) mod tests {
         assert_eq!(client.synchronize(&actions, || Ok(())).unwrap(), 0);
         assert_eq!(store.load_outbox().unwrap().len(), 1);
         let second = dir.path().join("other.champ");
-        fs::write(&second, snapshot_bytes(&head, 1, true).unwrap()).unwrap();
+        fs::write(
+            &second,
+            snapshot_bytes(&head, 1, StageSupport::CURRENT).unwrap(),
+        )
+        .unwrap();
         let empty = Store::open(&second).unwrap();
         assert!(empty.load_outbox().unwrap().is_empty());
         assert!(empty.load_entries().unwrap().is_empty());
@@ -4494,7 +4593,7 @@ pub(super) mod tests {
             let old_join = Request::Join {
                 code: host.info.code.clone(),
                 mat: destination,
-                stage_formats: false,
+                stages: StageSupport::default(),
                 canonical_history: false,
             };
             assert_eq!(
@@ -4504,7 +4603,7 @@ pub(super) mod tests {
             let old_poll = Request::AssignmentRefresh {
                 token: token.clone(),
                 mat: destination,
-                stage_formats: false,
+                stages: StageSupport::default(),
                 known: vec![],
                 metadata: true,
                 cached_codes: vec![],
@@ -4517,7 +4616,7 @@ pub(super) mod tests {
             let bare_bracket = Request::BracketRefresh {
                 token,
                 mat: destination,
-                stage_formats: false,
+                stages: StageSupport::default(),
                 revisions: vec![(division.0, BracketRevision::default())],
             };
             assert_eq!(
@@ -4667,23 +4766,25 @@ pub(super) mod tests {
         let store = Store::open(&head).unwrap();
         let original = store.load_division(id).unwrap();
         let format = SecretaryBoutFormat::Sparring {
-            later: Some(crate::secretary::LaterSparring {
-                from: champ_core::StageFrom::LastRounds,
-                count: 2,
-                rounds: 2,
-                round_seconds: 120,
-            }),
+            later: Some(crate::secretary::LaterStages::One(
+                crate::secretary::LaterSparring {
+                    from: champ_core::StageFrom::LastRounds,
+                    count: 2,
+                    rounds: 2,
+                    round_seconds: 120,
+                },
+            )),
             rounds: 1,
             round_seconds: 90,
             fixed_rounds: false,
         };
         assert!(category_assignment::overview(&head).unwrap().divisions[0].format_locked);
         assert_eq!(
-            category_assignment::save_format(&head, id, format).unwrap_err(),
+            category_assignment::save_format(&head, id, format.clone()).unwrap_err(),
             "operator.assignment.formatShared"
         );
         let group = crate::secretary_groups::key(&original.0);
-        let batch = BTreeMap::from([(group, format)]);
+        let batch = BTreeMap::from([(group, format.clone())]);
         assert_eq!(
             crate::secretary::save_requested_formats(&head, batch).unwrap_err(),
             "secretary.errors.sharedFormat"
@@ -4697,7 +4798,7 @@ pub(super) mod tests {
         let actions = Mutex::new(());
         client.synchronize(&actions, || Ok(())).unwrap();
         change_assignment(&head, id, None, unassign).unwrap();
-        category_assignment::save_format(&head, id, format).unwrap();
+        category_assignment::save_format(&head, id, format.clone()).unwrap();
         change_assignment(&head, id, Some(2), || {
             category_assignment::assign(&head, id, Some(2), false)
         })
@@ -4708,6 +4809,123 @@ pub(super) mod tests {
         assert_eq!(SecretaryBoutFormat::of(&received_division), Some(format));
         assert_eq!(received_bracket, original.1);
         assert!(local.load_outbox().unwrap().is_empty());
+    }
+
+    #[test]
+    fn incompatible_transfer_keeps_source_and_destination_until_mat_upgrades() {
+        let dir = tempfile::tempdir().unwrap();
+        let head = prepared(
+            dir.path(),
+            "secretary.champ",
+            2,
+            json!({
+                "signups": "Red One\tRed Club\t2010\tМ\t60\nBlue One\tBlue Club\t2010\tМ\t60\nRed Two\tRed Club\t2010\tЖ\t60\nBlue Two\tBlue Club\t2010\tЖ\t60"
+            }),
+        );
+        let mut store = Store::open(&head).unwrap();
+        let existing = store.list_divisions_on_mat(2).unwrap()[0];
+        let incoming = store
+            .list_divisions()
+            .unwrap()
+            .into_iter()
+            .find(|&id| id != existing)
+            .unwrap();
+        assign_sql(&head, incoming, Some(1)).unwrap();
+        let (mut division, bracket, _) = store.load_division(incoming).unwrap();
+        division.stage_format = Some(
+            champ_core::StageSchedule::new(
+                [2, 1]
+                    .into_iter()
+                    .map(|count| champ_core::StageFormat::Sparring {
+                        from: champ_core::StageFrom::LastRounds,
+                        count,
+                        rounds: 2,
+                        round_seconds: if count == 2 { 90 } else { 120 },
+                    })
+                    .collect(),
+            )
+            .unwrap(),
+        );
+        store
+            .save_division(&division, bracket.as_ref(), None)
+            .unwrap();
+        let host = Host::serve(
+            head.clone(),
+            TcpListener::bind("127.0.0.1:0").unwrap(),
+            "127.0.0.1".parse().unwrap(),
+        )
+        .unwrap();
+        let source = join(
+            &host.info.address,
+            &host.info.code,
+            1,
+            dir.path().join("source.champ"),
+        )
+        .unwrap();
+        let server = server_addr(&host.info.address).unwrap();
+        let old_join = serde_json::from_value(json!({
+            "kind":"join", "mat":2, "code":host.info.code, "stage_formats":true
+        }))
+        .unwrap();
+        let (mut stream, session) = request(server, &old_join).unwrap();
+        read_packet(&mut stream, MAX_PACKET).unwrap();
+        let token = String::from_utf8(session).unwrap();
+        let transfer = || {
+            change_assignment(&head, incoming, Some(2), || {
+                assign_sql(&head, incoming, Some(2))
+            })
+        };
+        assert_eq!(transfer().unwrap_err(), ASSIGNMENT_STAGE_UPGRADE);
+        // Simulate the saved pairing of a host upgraded before the mat polls.
+        {
+            let mut pairing = pairing_lock(&host.pairing);
+            pairing.stage_support.clear();
+            write_json(&host_file(&head), &*pairing).unwrap();
+        }
+        assert_eq!(
+            transfer().unwrap_err(),
+            "operator.assignment.stageSyncRequired"
+        );
+        assert_eq!(store.division_mat(incoming).unwrap(), Some(1));
+        assert_eq!(
+            assignment_connection(&head)
+                .unwrap()
+                .query_row("SELECT count(*) FROM lan_assignment_release", [], |row| row
+                    .get::<_, i64>(0))
+                .unwrap(),
+            0
+        );
+        let poll = |stages| {
+            let (_, bytes) = request(
+                server,
+                &Request::AssignmentRefresh {
+                    token: token.clone(),
+                    mat: 2,
+                    stages,
+                    known: vec![],
+                    metadata: true,
+                    cached_codes: vec![],
+                    history_proofs: None,
+                },
+            )
+            .unwrap();
+            serde_json::from_slice::<AssignmentSnapshot>(&bytes).unwrap()
+        };
+        let old = StageSupport {
+            stage_formats: true,
+            multiple_stage_formats: false,
+        };
+        assert_eq!(poll(old).current, vec![existing.0]);
+        assert_eq!(transfer().unwrap_err(), ASSIGNMENT_STAGE_UPGRADE);
+        assert_eq!(poll(StageSupport::CURRENT).current, vec![existing.0]);
+        assert_eq!(transfer().unwrap_err(), ASSIGNMENT_WAITING);
+        source.synchronize(&Mutex::new(()), || Ok(())).unwrap();
+        transfer().unwrap();
+        assert_eq!(store.division_mat(incoming).unwrap(), Some(2));
+        assert!(poll(StageSupport::CURRENT)
+            .assigned
+            .iter()
+            .any(|(d, _, _, _)| d == &division));
     }
 
     #[test]
@@ -4746,12 +4964,13 @@ pub(super) mod tests {
         .unwrap();
         let token = client.token.lock().unwrap().clone();
         let (mut division, bracket, _) = store.load_division(id).unwrap();
-        division.stage_format = Some(champ_core::StageFormat::Sparring {
+        let final_rule = champ_core::StageFormat::Sparring {
             from: champ_core::StageFrom::LastRounds,
             count: 1,
             rounds: 2,
             round_seconds: 120,
-        });
+        };
+        division.stage_format = Some(champ_core::StageSchedule::new(vec![final_rule]).unwrap());
         store
             .save_division(&division, bracket.as_ref(), None)
             .unwrap();
@@ -4777,7 +4996,7 @@ pub(super) mod tests {
         let other_join = Request::Join {
             code: host.info.code.clone(),
             mat: 1,
-            stage_formats: false,
+            stages: StageSupport::default(),
             canonical_history: false,
         };
         let (mut stream, _) = request(server, &other_join).unwrap();
@@ -4792,6 +5011,56 @@ pub(super) mod tests {
         );
         assert_eq!(store.schema_version().unwrap(), 6);
         assert_eq!(store.load_division(id).unwrap().0, division);
+
+        // The intermediate client can read v6 with a single stage object.
+        let old_join: Request = serde_json::from_value(json!({
+            "kind":"join", "mat":2, "code":host.info.code, "stage_formats":true
+        }))
+        .unwrap();
+        let (mut stream, session) = request(server, &old_join).unwrap();
+        let token = String::from_utf8(session).unwrap();
+        let single_path = dir.path().join("single.champ");
+        fs::write(&single_path, read_packet(&mut stream, MAX_PACKET).unwrap()).unwrap();
+        let single = Store::open_read_only(&single_path).unwrap();
+        assert_eq!(single.schema_version().unwrap(), 6);
+        assert_eq!(single.load_division(id).unwrap().0, division);
+        let old_poll: Request = serde_json::from_value(json!({
+            "kind":"assignment_refresh", "mat":2, "token":token, "known":[id.0], "stage_formats":true
+        })).unwrap();
+        let old_refresh: Request = serde_json::from_value(json!({
+            "kind":"bracket_refresh", "mat":2, "token":token, "revisions":[], "stage_formats":true
+        }))
+        .unwrap();
+        request(server, &old_poll).unwrap();
+        request(server, &old_refresh).unwrap();
+
+        division.stage_format = Some(
+            champ_core::StageSchedule::new(vec![
+                champ_core::StageFormat::Sparring {
+                    from: champ_core::StageFrom::LastRounds,
+                    count: 2,
+                    rounds: 2,
+                    round_seconds: 90,
+                },
+                final_rule,
+            ])
+            .unwrap(),
+        );
+        store
+            .save_division(&division, bracket.as_ref(), None)
+            .unwrap();
+        for req in [old_join, old_poll, old_refresh] {
+            assert_eq!(
+                request(server, &req).unwrap_err(),
+                MULTIPLE_STAGES_UPGRADE_REQUIRED
+            );
+        }
+        let results = Request::Results {
+            token,
+            mat: 2,
+            rows: vec![],
+        };
+        assert_eq!(request(server, &results).unwrap().1, 0u32.to_be_bytes());
 
         let updated = join(
             &host.info.address,
@@ -4824,12 +5093,20 @@ pub(super) mod tests {
             BTreeMap::from([(
                 group,
                 crate::secretary::SecretaryBoutFormat::Sparring {
-                    later: Some(crate::secretary::LaterSparring {
-                        from: champ_core::StageFrom::AfterRounds,
-                        count: 1,
-                        rounds: 2,
-                        round_seconds: 120,
-                    }),
+                    later: Some(crate::secretary::LaterStages::Many(vec![
+                        crate::secretary::LaterSparring {
+                            from: champ_core::StageFrom::LastRounds,
+                            count: 2,
+                            rounds: 2,
+                            round_seconds: 90,
+                        },
+                        crate::secretary::LaterSparring {
+                            from: champ_core::StageFrom::LastRounds,
+                            count: 1,
+                            rounds: 2,
+                            round_seconds: 120,
+                        },
+                    ])),
                     rounds: 1,
                     round_seconds: 90,
                     fixed_rounds: false,
@@ -4852,13 +5129,21 @@ pub(super) mod tests {
         assert!(refreshed);
         let (updated, received_bracket, _) = local.load_division(id).unwrap();
         assert!(matches!(
-            updated.stage_format,
-            Some(champ_core::StageFormat::Sparring {
-                from: champ_core::StageFrom::AfterRounds,
-                count: 1,
-                rounds: 2,
-                round_seconds: 120
-            })
+            updated.stage_format.as_ref().unwrap().stages(),
+            [
+                champ_core::StageFormat::Sparring {
+                    from: champ_core::StageFrom::LastRounds,
+                    count: 2,
+                    rounds: 2,
+                    round_seconds: 90
+                },
+                champ_core::StageFormat::Sparring {
+                    from: champ_core::StageFrom::LastRounds,
+                    count: 1,
+                    rounds: 2,
+                    round_seconds: 120
+                }
+            ]
         ));
         let rules = updated.round_rules.unwrap();
         assert_eq!((rules.rounds, rules.round_seconds), (1, 90));
@@ -5008,7 +5293,7 @@ Blue Two	Blue Club	2010	Ж	60",
         let request = Request::Join {
             code: "invalid".into(),
             mat: 2,
-            stage_formats: false,
+            stages: StageSupport::default(),
             canonical_history: false,
         };
         write_packet(&mut stream, &serde_json::to_vec(&request).unwrap()).unwrap();

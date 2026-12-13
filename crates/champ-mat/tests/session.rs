@@ -834,11 +834,21 @@ fn record_two_tuls(by_stage: bool) {
     let entrants = ids(500, 2);
     let mut d = division(5, 1, Discipline::Tul, &entrants);
     if by_stage {
-        d.stage_format = Some(champ_core::StageFormat::Tul {
-            from: champ_core::StageFrom::LastRounds,
-            count: 1,
-            tuls: TulsPerMeeting::Two,
-        });
+        d.stage_format = Some(
+            champ_core::StageSchedule::new(vec![
+                champ_core::StageFormat::Tul {
+                    from: champ_core::StageFrom::LastRounds,
+                    count: 1,
+                    tuls: TulsPerMeeting::Two,
+                },
+                champ_core::StageFormat::Tul {
+                    from: champ_core::StageFrom::LastRounds,
+                    count: 2,
+                    tuls: TulsPerMeeting::One,
+                },
+            ])
+            .unwrap(),
+        );
     } else {
         d.tuls_per_meeting = TulsPerMeeting::Two;
     }

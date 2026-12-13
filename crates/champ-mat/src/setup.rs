@@ -480,12 +480,15 @@ mod tests {
     #[test]
     fn stage_format_sparring_can_override_the_default_preset_for_the_final() {
         let mut d = sparring(&[1, 2]);
-        d.stage_format = Some(champ_core::StageFormat::Sparring {
-            from: champ_core::StageFrom::LastRounds,
-            count: 1,
-            rounds: 1,
-            round_seconds: 90,
-        });
+        d.stage_format = Some(
+            champ_core::StageSchedule::new(vec![champ_core::StageFormat::Sparring {
+                from: champ_core::StageFrom::LastRounds,
+                count: 1,
+                rounds: 1,
+                round_seconds: 90,
+            }])
+            .unwrap(),
+        );
         let setup = final_setup(&d).unwrap();
         assert_eq!(
             (setup.round_seconds, setup.rounds, setup.break_seconds),
