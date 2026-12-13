@@ -155,7 +155,7 @@
   cursor: pointer;
 }
 .op-device-switch:not(:disabled):hover {
-  background: #fff;
+  background: var(--op-panel, #fff);
 }
 .op-device-switch:disabled {
   opacity: 0.5;
@@ -245,7 +245,7 @@
   .op-panel.op-right { gap: 5px; padding: 8px; overflow-y: auto; }
   .op-right .op-handset-mode { padding-block: 3px; }
   .op-right .op-device { padding-block: 4px; }
-  .op-right .op-mini-board { max-block-size: clamp(138px, 26vh, 204px); }
+  .op-right .op-mini-board { max-block-size: var(--op-board-h, clamp(138px, 26vh, 204px)); }
   .op-right .op-actions { gap: 5px; flex: none; }
   .op-right > .op-clock-controls { top: -1px; }
 }

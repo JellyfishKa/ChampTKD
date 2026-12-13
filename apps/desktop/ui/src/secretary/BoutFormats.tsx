@@ -1,11 +1,21 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
+import type { TFunction } from "i18next";
 import { useBoutFormat } from "../components/BoutFormatEditor";
 import type { SecretaryBoutFormat, SecretaryDivision } from "../api";
 
-export default function BoutFormats({ divisions, busy, onSave }: {
+function formatBadge(format: SecretaryBoutFormat | undefined, t: TFunction): string | null {
+  if (!format) return null;
+  const base = format.kind === "tul"
+    ? t(`secretary.boutFormats.stages.${format.tuls === 1 ? "oneTul" : "twoTuls"}`)
+    : `${format.rounds} × ${Math.floor(format.roundSeconds / 60)}:${String(format.roundSeconds % 60).padStart(2, "0")}`;
+  return format.later ? `${base} · ${t("secretary.boutFormats.stages.staged")}` : base;
+}
+
+export default function BoutFormats({ divisions, busy, onSave, onDirtyChange }: {
   divisions: SecretaryDivision[];
   busy: boolean;
+  onDirtyChange?: (dirty: boolean) => void;
   onSave: (formats: Record<string, SecretaryBoutFormat>) => void;
 }) {
   const { t } = useTranslation();
@@ -16,12 +26,19 @@ export default function BoutFormats({ divisions, busy, onSave }: {
   const mats = Array.from(new Set(disciplines.map(({ mat }) => mat))).sort((a, b) => a - b);
   const categories = disciplines.filter((division) => !mat || String(division.mat) === mat);
   const available = categories.filter(d => !d.formatLock);
+  const availableIds = new Set(available.map(({ id }) => id));
   const targets = available.filter(({ id }) => categoryIds.includes(id));
   const selectionChanged = targets.length !== categoryIds.length;
   const editor = useBoutFormat(targets.map(({ boutFormat }) => boutFormat!));
-  const select = (ids: string[]) => {
-    setCategoryIds(ids);
-    editor.reset();
+  useEffect(() => { onDirtyChange?.(editor.changed); }, [editor.changed, onDirtyChange]);
+  const select = (ids: string[], preserveDraft = false) => {
+    const filtered = ids.filter((id) => availableIds.has(id));
+    setCategoryIds(filtered);
+    if (preserveDraft && filtered.length > 0 && !selectionChanged && !editor.mixed) {
+      editor.keepDraftFor(available.filter(d => filtered.includes(d.id)).map(d => d.boutFormat!));
+    } else {
+      editor.reset();
+    }
   };
   const save = () => {
     if (busy || selectionChanged || editor.blocked) return;
@@ -56,7 +73,7 @@ export default function BoutFormats({ divisions, busy, onSave }: {
       {categories.length === 0 ? <p className="secretary-muted">{t("secretary.boutFormats.empty")}</p> : <>
         <div className="secretary-actions">
           <button type="button" className="secretary-button" disabled={!available.length || (!selectionChanged && targets.length === available.length)}
-            onClick={() => select(available.map(({ id }) => id))}>
+            onClick={() => select(available.map(({ id }) => id), true)}>
             {t("secretary.boutFormats.selectAll")}
           </button>
           <button type="button" className="secretary-button" disabled={!categoryIds.length}
@@ -68,25 +85,43 @@ export default function BoutFormats({ divisions, busy, onSave }: {
           </p>
         </div>
         <div className="secretary-bout-category-list">
-          {categories.map(({ id, code, name, mat, formatLock }) => <label key={id}>
-            <input type="checkbox" name="categories" value={id} disabled={!!formatLock} checked={!formatLock && categoryIds.includes(id)}
-              onChange={(event) => {
-                const checked = event.currentTarget.checked;
-                select(checked ? [...categoryIds, id] : categoryIds.filter((selectedId) => selectedId !== id));
-              }} />
-            <span>{code ? `${code} · ${name}` : `${mat} · ${name}`}{formatLock && " · " + t("secretary.boutFormats.stages." + formatLock)}</span>
-          </label>)}
+          {categories.map(({ id, code, name, mat, formatLock, boutFormat }) => {
+            const badge = formatBadge(boutFormat, t);
+            return (
+              <div className="secretary-bout-category-row" key={id}>
+                <label>
+                  <input type="checkbox" name="categories" value={id} disabled={!!formatLock} checked={!formatLock && categoryIds.includes(id)}
+                    onChange={(event) => {
+                      const checked = event.currentTarget.checked;
+                      select(checked ? [...categoryIds, id] : categoryIds.filter((selectedId) => selectedId !== id), true);
+                    }} />
+                  <span>{code ? `${code} · ${name}` : `${mat} · ${name}`}{formatLock && " · " + t("secretary.boutFormats.stages." + formatLock)}</span>
+                </label>
+                {badge && <span className="secretary-bout-format-badge">{badge}</span>}
+              </div>
+            );
+          })}
         </div>
       </>}
     </fieldset>
     {categories.some(d => d.formatLock === "shared") && <p className="secretary-muted">{t("secretary.errors.sharedFormat")}</p>}
-    {selectionChanged ? <p role="alert" className="secretary-error">{t("secretary.boutFormats.stages.changed")}</p>
+    {selectionChanged ? <div className="secretary-actions">
+      <p role="alert" className="secretary-error">{t("secretary.boutFormats.stages.changed")}</p>
+      <button type="button" className="secretary-button" disabled={busy} onClick={() => {
+        setCategoryIds(targets.map(d => d.id));
+        if (targets.length) editor.keepDraftFor(targets.map(d => d.boutFormat!));
+        else editor.reset();
+      }}>{t("secretary.boutFormats.stages.removeUnavailable")}</button>
+    </div>
       : <p className="secretary-muted">{t("secretary.boutFormats.stages.choose")}</p>}
     {targets.length > 0 && <fieldset className="bout-format-wrap" disabled={busy}>{editor.fields}</fieldset>}
     </div>
     <div className="secretary-actions bout-save">
       <button type="submit" className="secretary-button secretary-primary" disabled={busy || selectionChanged || editor.blocked}>
         {t("secretary.boutFormats.save")}
+      </button>
+      <button type="button" className="secretary-button" disabled={busy || !targets.length || !editor.dirty} onClick={editor.reset}>
+        {t("secretary.boutFormats.reset")}
       </button>
     </div>
   </form>;

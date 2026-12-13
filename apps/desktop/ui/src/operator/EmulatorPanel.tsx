@@ -64,15 +64,15 @@ export function EmulatorPanel({ board, commands }: { board: HandsetBoard | null;
       <summary>{t("operator.handsets.openPanel")}</summary>
       <section className="op-handsets" aria-label={t("operator.handsets.title")}>
         <fieldset className="op-handset op-other-keys" disabled={commands.busy}>
+          <div className="op-handset-keys op-handset-pauses">
+            {PAUSE_TIMEKEEPER.map((key) => (
+              <button key={key} type="button" onClick={() => press(commands, { Timekeeper: key })}>
+                {t(`operator.handsets.keys.${key}`)}
+              </button>
+            ))}
+          </div>
           <details className="op-handset-more">
             <summary>{t("operator.handsets.moreKeys")}</summary>
-            <div className="op-handset-keys op-handset-pauses">
-              {PAUSE_TIMEKEEPER.map((key) => (
-                <button key={key} type="button" onClick={() => press(commands, { Timekeeper: key })}>
-                  {t(`operator.handsets.keys.${key}`)}
-                </button>
-              ))}
-            </div>
             <div className="op-handset-keys">
               {SERVICE_TIMEKEEPER.map((key) => (
                 <button key={key} type="button" onClick={() => press(commands, { Timekeeper: key })}>

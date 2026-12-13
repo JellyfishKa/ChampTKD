@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen } from "@testing-library/react";
 import { initI18n } from "../../i18n";
 import { clearPhoneAttendance, getPhoneServerStatus, type PhoneServerStatus } from "../../api";
 import { PhoneRemotesPanel } from "../PhoneRemotesPanel";
@@ -10,6 +10,32 @@ vi.mock("../../api", async (importActual) => ({
 }));
 
 beforeAll(() => initI18n("ru"));
+
+test("alternate addresses require manual entry and a returning phone needs a new disconnect confirmation", async () => {
+  const snapshot: PhoneServerStatus = {
+    running: true, port: 7878, url: "http://localhost:7878/", addresses: ["localhost", "127.0.0.1"],
+    qrSvg: "<svg/>", pin: "5555", locked: false, allowTimekeeper: true, autoHybrid: true, callSheetViewers: 0,
+    seats: [{ role: { kind: "judge", judge: 1 }, label: "Phone A", online: true, lastSeenMs: 0,
+      rttMs: null, batteryPct: null, lastPressMs: null }],
+  };
+  vi.mocked(getPhoneServerStatus).mockResolvedValueOnce(snapshot)
+    .mockResolvedValueOnce({ ...snapshot, seats: [] }).mockResolvedValue(snapshot);
+  vi.useFakeTimers();
+  try {
+    await act(async () => { render(<PhoneRemotesPanel />); });
+    expect(screen.getByRole("img")).toBeVisible();
+    fireEvent.change(screen.getByRole("combobox"), { target: { value: "127.0.0.1" } });
+    expect(screen.queryByRole("img")).toBeNull();
+    expect(screen.getByText(/нет QR-кода/)).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "Отключить" }));
+    expect(screen.getByText("Подтвердить отключение")).toBeVisible();
+    await act(async () => { await vi.advanceTimersByTimeAsync(1500); });
+    expect(screen.queryByText(/Phone A/)).toBeNull();
+    await act(async () => { await vi.advanceTimersByTimeAsync(1500); });
+    expect(screen.getByText(/Phone A/)).toBeVisible();
+    expect(screen.queryByText("Подтвердить отключение")).toBeNull();
+  } finally { vi.useRealTimers(); }
+});
 
 test("operator shares a viewer-only address and cannot erase an updated mark from an old row", async () => {
   const snapshot: PhoneServerStatus = {

@@ -262,6 +262,7 @@ export function BoutPanel({ view, commands, notice }: { view: OperatorView; comm
   const [chosen, setChosen] = useState<{ prompt: PromptId; winner: Side } | null>(null);
   const [askUndo, setAskUndo] = useState(false);
   const [award, setAward] = useState<{ bout: BoutData; by: WinBy } | null>(null);
+  const [confirmTulScore, setConfirmTulScore] = useState<string | null>(null);
   /** The time hint whose dialog the operator closed; the hint's button opens it again. */
   const [timeClosedFor, setTimeClosedFor] = useState<string | null>(null);
 
@@ -291,7 +292,9 @@ export function BoutPanel({ view, commands, notice }: { view: OperatorView; comm
     const winVotes = Math.max(votes.red, votes.blue);
     const loseVotes = Math.min(votes.red, votes.blue);
     const name = winner === "Red" ? bout.board.red.name : bout.board.blue.name;
-    return { winner, name, score: `${winVotes}–${loseVotes}`, by: "Operator" as WinBy };
+    const key = JSON.stringify([bout.division, bout.key, bout.board.stage, bout.board.tulName,
+      bout.board.red.name, bout.board.blue.name, votes.red, votes.draw, votes.blue]);
+    return { key, winner, name, score: `${winVotes}–${loseVotes}` };
   })();
   const canAward = bout && names && (bout.board.screen === "sparring" ||
     (bout.board.screen === "tul" && !bout.board.team));
@@ -300,6 +303,12 @@ export function BoutPanel({ view, commands, notice }: { view: OperatorView; comm
   const closeAward = () => {
     dialogClosed();
     setAward(null);
+  };
+  // A correction may restore the old score later. Require a new confirmation then too.
+  if (confirmTulScore !== null && confirmTulScore !== tulLead?.key) setConfirmTulScore(null);
+  const closeTulScore = () => {
+    dialogClosed();
+    setConfirmTulScore(null);
   };
 
   const act = () => {
@@ -386,14 +395,21 @@ export function BoutPanel({ view, commands, notice }: { view: OperatorView; comm
           data-testid="award-by-score"
           disabled={busy}
           onClick={() => {
-            if (ready()) void run({ ConfirmResult: { winner: tulLead.winner, by: tulLead.by } });
+            if (ready()) setConfirmTulScore(tulLead.key);
           }}
         >
           {t("operator.award.byScore", { name: tulLead.name, score: tulLead.score })}
         </button>
       )}
 
-      {(canAward || view.canUndo) && (
+      {view.canUndo && (
+        <button type="button" className="op-button op-undo" disabled={busy} onClick={askToUndo}>
+          {t("operator.bout.undo")}
+          <span className="op-key">Ctrl+Z</span>
+        </button>
+      )}
+
+      {(canAward || !view.canUndo) && (
         <details
           className="op-bout-tools"
           key={JSON.stringify([bout?.division, bout?.key])}
@@ -406,12 +422,35 @@ export function BoutPanel({ view, commands, notice }: { view: OperatorView; comm
             {canAward && <button type="button" className="op-button" disabled={busy} onClick={() => {
               if (ready()) setAward({ bout, by: "Operator" });
             }}>{t("operator.award.open")}</button>}
-            <button type="button" className="op-button op-undo" disabled={busy || !view.canUndo} onClick={askToUndo}>
-              {t("operator.bout.undo")}
-              <span className="op-key">Ctrl+Z</span>
-            </button>
+            {!view.canUndo && (
+              <button type="button" className="op-button op-undo" disabled={true} onClick={askToUndo}>
+                {t("operator.bout.undo")}
+                <span className="op-key">Ctrl+Z</span>
+              </button>
+            )}
           </div>
         </details>
+      )}
+
+      {tulLead && confirmTulScore === tulLead.key && (
+        <Dialog
+          title={t("operator.award.byScoreTitle")}
+          onClose={closeTulScore}
+          actions={[
+            { label: t("operator.events.close"), onClick: closeTulScore, hotkey: "Esc" },
+            {
+              label: t("operator.award.confirm", { name: tulLead.name }),
+              disabled: busy,
+              tone: "main",
+              onClick: () => {
+                closeTulScore();
+                void run({ ConfirmResult: { winner: tulLead.winner, by: "Operator" } });
+              },
+            },
+          ]}
+        >
+          <p>{t("operator.award.byScoreConfirm", { name: tulLead.name, score: tulLead.score })}</p>
+        </Dialog>
       )}
 
       {awardOpen && (

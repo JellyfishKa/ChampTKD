@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { MatCommand, Side, TeamFighter, TeamMatchView } from "../lib/view";
 import type { Commands } from "./BoutPanel";
@@ -120,14 +120,14 @@ function ExtraFighters({ match, onSubmit }: { match: TeamMatchView; onSubmit: (c
         {t("operator.team.redFighter")}
         <select required value={red} onChange={(event) => setRed(event.target.value)}>
           <option value="">{t("operator.events.choose")}</option>
-          {match.redFighters.map((name) => <option key={name}>{name}</option>)}
+          {match.redFighters.map((name, index) => <option key={`${index}:${name}`} value={name}>{name}</option>)}
         </select>
       </label>
       <label>
         {t("operator.team.blueFighter")}
         <select required value={blue} onChange={(event) => setBlue(event.target.value)}>
           <option value="">{t("operator.events.choose")}</option>
-          {match.blueFighters.map((name) => <option key={name}>{name}</option>)}
+          {match.blueFighters.map((name, index) => <option key={`${index}:${name}`} value={name}>{name}</option>)}
         </select>
       </label>
       <button type="submit" className="op-button op-button-main" disabled={!red || !blue}>
@@ -146,6 +146,15 @@ export function TeamMatchPanel({
 }) {
   const { t } = useTranslation();
   const [dialog, setDialog] = useState<"setup" | "extra" | number | null>(null);
+  const formHostRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!dialog) return;
+    const host = formHostRef.current;
+    if (!host) return;
+    const submitButton = host.querySelector<HTMLButtonElement>('button[type="submit"]:not(:disabled)');
+    const firstSelect = host.querySelector<HTMLSelectElement>('select:not(:disabled)');
+    (submitButton ?? firstSelect)?.focus();
+  }, [dialog]);
   const close = () => {
     setFailed(false);
     setDialog(null);
@@ -153,7 +162,7 @@ export function TeamMatchPanel({
   };
   const [failed, setFailed] = useState(false);
   const submit = (cmd: MatCommand) => {
-    if (!commands.ready()) return;
+    if (commands.busy) return;
     setFailed(false);
     void commands.run(cmd).then((saved) => {
       if (saved === false) setFailed(true);
@@ -222,14 +231,16 @@ export function TeamMatchPanel({
           title={typeof dialog === "number" ? t("operator.team.pairTitle", { fight: dialog })
             : t(dialog === "setup" ? "operator.team.setup" : "operator.team.fighters")}
           onClose={close}
-          actions={[{ label: t("operator.events.close"), onClick: close }]}
+          actions={[{ label: t("operator.events.close"), onClick: close, hotkey: "Esc" }]}
         >
           {failed && <p role="alert">{t("operator.failed")}</p>}
-          <fieldset disabled={commands.busy} style={{ border: 0, padding: 0, minWidth: 0 }}>
-            {typeof dialog === "number" && <RegularFighters fight={dialog} match={match} onSubmit={submit} />}
-            {dialog === "setup" && <MatchSetup match={match} onSubmit={submit} />}
-            {dialog === "extra" && <ExtraFighters match={match} onSubmit={submit} />}
-          </fieldset>
+          <div ref={formHostRef}>
+            <fieldset disabled={commands.busy} style={{ border: 0, padding: 0, minWidth: 0 }}>
+              {typeof dialog === "number" && <RegularFighters fight={dialog} match={match} onSubmit={submit} />}
+              {dialog === "setup" && <MatchSetup match={match} onSubmit={submit} />}
+              {dialog === "extra" && <ExtraFighters match={match} onSubmit={submit} />}
+            </fieldset>
+          </div>
         </Dialog>
       )}
     </section>

@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import type ruCopy from "../locales/judge-ru.json";
 import {
   setAttendance,
@@ -282,14 +282,29 @@ export function BracketModal({
   onClose: () => void;
 }) {
   const [selected, setSelected] = useState<SelectedAthlete | null>(null);
+  const prevAthletesRef = useRef(athletes);
+
+  useEffect(() => {
+    if (prevAthletesRef.current === athletes) return;
+    prevAthletesRef.current = athletes;
+    setSelected((cur) =>
+      cur && !athletes.some((a) => a.key === cur.athlete.key) ? null : cur,
+    );
+  }, [athletes]);
+
   if (!open) return null;
 
+  const handleClose = () => {
+    setSelected(null);
+    onClose();
+  };
+
   return (
-    <SheetDialog label={copy.callSheetV2.tabBracket} onClose={onClose}>
+    <SheetDialog label={copy.callSheetV2.tabBracket} onClose={handleClose}>
       <div className="jg-cs-modal" onClick={(e) => e.stopPropagation()}>
         <div className="jg-cs-modal-head">
           <h2>{copy.callSheetV2.tabBracket}</h2>
-          <button type="button" className="jg-small-btn" onClick={onClose}>
+          <button type="button" className="jg-small-btn" onClick={handleClose}>
             {copy.callSheetV2.close}
           </button>
         </div>
@@ -321,6 +336,7 @@ export function CallSheetView({
   online,
   copy,
   onNotice,
+  onUnauthorized,
 }: {
   readOnly?: boolean;
   token: string;
@@ -330,24 +346,58 @@ export function CallSheetView({
   attendance: Record<string, AttendanceStatus>;
   online: boolean;
   copy: Copy;
-  onNotice: (msg: string) => void;
+  onNotice: (msg: string | null) => void;
+  onUnauthorized?: () => void;
 }) {
   const [tab, setTab] = useState<"call" | "bracket">("call");
   const [selected, setSelected] = useState<SelectedAthlete | null>(null);
-  const [busyKey, setBusyKey] = useState<string | null>(null);
+  const [busyKeys, setBusyKeys] = useState<Set<string>>(() => new Set());
+  const prevAthletesRef = useRef(athletes);
+  const activeToken = useRef<string | null>(null);
+
+  useLayoutEffect(() => {
+    activeToken.current = token;
+    return () => { activeToken.current = null; };
+  }, [token]);
+
+  useEffect(() => {
+    if (prevAthletesRef.current === athletes) return;
+    prevAthletesRef.current = athletes;
+    setSelected((cur) =>
+      cur && !athletes.some((a) => a.key === cur.athlete.key) ? null : cur,
+    );
+  }, [athletes]);
 
   const athleteMap = new Map(athletes.map((a) => [a.key, a]));
 
   const mark = async (key: string, status: AttendanceStatus | null) => {
-    onNotice("");
-    setBusyKey(key);
+    onNotice(null);
+    setBusyKeys((cur) => {
+      const next = new Set(cur);
+      next.add(key);
+      return next;
+    });
     try {
       await setAttendance(token, key, status);
     } catch (error) {
-      onNotice(error instanceof PressRejectedError && error.code === "unknown_athlete"
-        ? copy.rosterChanged : copy.errors.network);
+      // A late response from a previous login must not affect its replacement.
+      if (activeToken.current !== token) return;
+      if (error instanceof PressRejectedError && error.code === "unauthorized") {
+        onUnauthorized?.();
+      } else {
+        onNotice(
+          error instanceof PressRejectedError && error.code === "unknown_athlete"
+            ? copy.rosterChanged
+            : copy.errors.network,
+        );
+      }
     } finally {
-      setBusyKey((cur) => (cur === key ? null : cur));
+      setBusyKeys((cur) => {
+        if (!cur.has(key)) return cur;
+        const next = new Set(cur);
+        next.delete(key);
+        return next;
+      });
     }
   };
 
@@ -446,7 +496,7 @@ export function CallSheetView({
                     const club = corner === "red" ? entry.redClub : entry.blueClub;
                     const key = corner === "red" ? entry.redKey : entry.blueKey;
                     const st = key ? attendance[key] : undefined;
-                    const disabled = !online || !key || busyKey === key;
+                    const disabled = !online || !key || busyKeys.has(key);
                     return (
                       <div
                         key={corner}

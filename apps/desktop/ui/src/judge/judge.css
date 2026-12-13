@@ -20,6 +20,7 @@ body,
 .jg-app {
   display: flex;
   flex-direction: column;
+  height: 100%;
   height: 100dvh;
   padding: env(safe-area-inset-top, 0px) env(safe-area-inset-right, 0px) env(safe-area-inset-bottom, 0px) env(safe-area-inset-left, 0px);
   overflow: hidden;
@@ -27,7 +28,7 @@ body,
 
 .jg-delivery {
   display: grid;
-  flex: none;
+  grid-column: 1 / -1;
   min-height: 1.4em;
   text-align: center;
   font-size: 14px;
@@ -66,6 +67,13 @@ body,
   flex: none;
 }
 
+.jg-connected {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  row-gap: 2px;
+  padding-block: 4px;
+}
+
 .jg-title-group {
   display: flex;
   align-items: center;
@@ -94,6 +102,7 @@ body,
   white-space: normal;
   border-radius: 12px;
   overflow-wrap: anywhere;
+  line-height: 1.2;
 }
 
 .jg-dot {
@@ -102,10 +111,6 @@ body,
   border-radius: 50%;
   background: #2ec26b;
   flex: none;
-}
-
-.jg-dot-warn {
-  background: #f5b335;
 }
 
 .jg-dot-off {
@@ -117,6 +122,11 @@ body,
   align-items: center;
   gap: 8px;
   flex: none;
+}
+
+.jg-topbar .jg-small-btn {
+  min-height: 44px;
+  min-width: 44px;
 }
 
 .jg-small-btn {
@@ -370,23 +380,27 @@ body,
   flex: 1;
   min-height: 0;
   display: flex;
-  flex-direction: column;
+  flex-direction: row;
   gap: 8px;
 }
 
 .jg-btn {
   flex: 1;
-  min-height: 52px;
+  min-width: 0;
+  min-height: 54px;
+  padding: 0 4px;
   border: 0;
   border-radius: 12px;
-  font-size: 28px;
+  font-size: 24px;
   font-weight: 900;
   color: #fff;
   cursor: pointer;
   transition: transform 60ms ease, filter 60ms ease;
 }
 
-.jg-btn:active:not(:disabled) {
+.jg-btn:active:not(:disabled),
+.jg-btn[data-flash="true"],
+.jg-btn-undo[data-flash="true"] {
   transform: scale(0.95);
   filter: brightness(1.18);
 }
@@ -405,10 +419,6 @@ body,
 .jg-btn-blue {
   background: linear-gradient(180deg, #2563eb 0%, #1749b8 100%);
   box-shadow: 0 3px 0 #0e2e78;
-}
-
-.jg-btn-tul {
-  font-size: 20px;
 }
 
 .jg-btn-undo {
@@ -515,6 +525,26 @@ body,
   gap: 6px;
 }
 
+.jg-pen-row .jg-btn-undo {
+  min-width: 44px;
+  min-height: 44px;
+}
+
+@media (max-width: 470px) {
+  .jg-tk-penalties {
+    grid-template-columns: 1fr;
+  }
+
+  .jg-topbar {
+    padding-inline: 6px;
+    column-gap: 5px;
+  }
+
+  .jg-topbar-actions { gap: 5px; }
+  .jg-small-btn { padding-inline: 7px; }
+  .jg-role-badge { padding-inline: 6px; }
+}
+
 .jg-pen-btn {
   min-height: 46px;
   padding: 8px 10px;
@@ -572,11 +602,6 @@ body,
 
 .jg-call-corner-blue {
   border-left-color: #2563eb;
-}
-
-.jg-call-name {
-  font-size: 15px;
-  font-weight: 700;
 }
 
 .jg-call-club {
@@ -679,14 +704,7 @@ body,
     border-radius: 10px;
   }
 
-  .jg-btn-tul {
-    font-size: 15px;
-    padding: 0 4px;
-  }
-
   .jg-btn-undo {
-    flex: 0 0 36px;
-    min-height: 36px;
     font-size: 14px;
   }
 
@@ -706,7 +724,7 @@ body,
   }
 
   .jg-tk-sec {
-    min-height: 36px;
+    min-height: 44px;
     font-size: 13px;
   }
 
@@ -716,15 +734,13 @@ body,
   }
 
   .jg-pen-btn {
-    min-height: 36px;
+    min-height: 44px;
     padding: 4px 8px;
     font-size: 13px;
   }
 }
 
 /* ---- unified pad (pad*) ---- */
-.jg-pad { flex-direction: row; flex: 1; }
-.jg-pad .jg-btn { min-width: 0; min-height: 54px; font-size: 24px; }
 .jg-pad-hint {
   flex: none;
   padding: 2px 6px;
@@ -734,15 +750,65 @@ body,
   color: #ffe295;
   background: #31291d;
 }
-.jg-pad[data-pad="tul"] .jg-btn { font-size: 18px; padding: 0 2px; }
+.jg-wake-hint {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 2px 8px;
+}
+.jg-hint-dismiss {
+  flex: none;
+  min-width: 44px;
+  min-height: 44px;
+  padding: 2px 8px;
+  border: 1px solid rgba(255, 226, 149, 0.35);
+  border-radius: 6px;
+  background: rgba(0, 0, 0, 0.25);
+  color: #ffe295;
+  font-size: 16px;
+  line-height: 1;
+  font-weight: 700;
+  cursor: pointer;
+}
+.jg-pad[data-pad="tul"] .jg-btn { font-size: 18px; padding: 0 4px; }
 .jg-pad[data-pad="tul"] .jg-btn:last-child { font-size: 16px; }
 .jg-undo-row .jg-btn-undo { padding-inline: 2px; }
 .jg-split .jg-side { min-height: min-content; }
 .jg-split .jg-pad { min-height: min-content; }
-@media (max-width: 620px) {
-  .jg-pad[data-pad="tul"] { flex-direction: column; }
-  .jg-pad[data-pad="tul"] + .jg-undo-row { gap: 3px; }
+@media (max-width: 680px) and (orientation: portrait) {
+  .jg-pad { flex-direction: column; }
+  .jg-split { padding: 6px; gap: 6px; }
+  .jg-side { padding: 6px; }
+
+  /* Place each Tul undo next to its deduction, with the same row heights. */
+  .jg-split[data-mode="tul"] .jg-side {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(50px, 35%);
+    grid-template-rows: auto auto 1fr;
+    column-gap: 5px;
+  }
+  .jg-split[data-mode="tul"] :is(.jg-side-head, .jg-score-box) { grid-column: 1 / -1; }
+  .jg-split[data-mode="tul"] :is(.jg-pad, .jg-undo-row) {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: repeat(3, minmax(54px, 1fr));
+    gap: 8px;
+  }
+  .jg-pad[data-pad="tul"] .jg-btn:last-child { padding: 0; font-size: 15px; }
   .jg-pad[data-pad="tul"] + .jg-undo-row .jg-btn-undo { font-size: 14px; }
+}
+@media (max-height: 600px) and (orientation: portrait) {
+  .jg-score-box { font-size: 30px; padding-block: 3px; }
+  .jg-clock { font-size: 22px; }
+  .jg-bout-bar { padding-block: 3px; }
+  .jg-side { gap: 4px; }
+  .jg-pad { gap: 4px; }
+  .jg-pad .jg-btn { min-height: 44px; }
+  .jg-split[data-mode="tul"] :is(.jg-pad, .jg-undo-row) {
+    grid-template-rows: repeat(3, minmax(44px, 1fr));
+    row-gap: 5px;
+  }
 }
 .jg-pad .jg-btn:disabled[data-pad-off],
 .jg-undo-row .jg-btn-undo:disabled[data-pad-off] {
@@ -753,12 +819,32 @@ body,
 .jg-undo-row .jg-btn-undo { min-height: 44px; flex: initial; }
 .jg-pad-undo-wide { grid-column: 1 / -1; }
 @media (orientation: landscape) and (max-height: 560px) {
-  .jg-pad .jg-btn { min-height: 46px; font-size: 22px; }
+  .jg-pad .jg-btn { min-height: 44px; font-size: 22px; }
   /* Keep the reset label inside its button and each undo under its score. */
   .jg-pad[data-pad="tul"],
   .jg-pad[data-pad="tul"] + .jg-undo-row {
     grid-template-columns: repeat(2, minmax(0, 1fr)) minmax(96px, 1fr);
+    column-gap: 6px;
   }
   .jg-pad-hint { font-size: 13px; }
-  .jg-undo-row .jg-btn-undo { min-height: 38px; flex-basis: initial; }
+}
+
+/* Preserve the scoring area when browser bars reduce the landscape viewport. */
+@media (orientation: landscape) and (max-height: 390px) {
+  .jg-connected { padding-block: 1px; row-gap: 0; }
+  .jg-connected .jg-topbar-actions { grid-area: 1 / 2 / span 2; }
+  .jg-delivery { grid-column: 1; text-align: left; font-size: 13px; }
+  .jg-wake-hint, .jg-bout-bar { padding-block: 0; }
+  .jg-clock { font-size: 19px; }
+  .jg-split { padding: 3px 6px; gap: 6px; }
+  .jg-side {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-rows: auto 1fr auto;
+    padding: 3px 5px;
+    gap: 4px;
+  }
+  .jg-side-head { align-items: center; justify-content: flex-start; }
+  .jg-score-box { font-size: 22px; line-height: 1.3; padding: 0 6px; }
+  .jg-pad, .jg-undo-row { grid-column: 1 / -1; }
 }

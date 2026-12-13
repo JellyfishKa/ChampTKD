@@ -1,5 +1,6 @@
+import { useState } from "react";
 import { fireEvent, render, screen } from "@testing-library/react";
-import type { SecretaryDivision } from "../../api";
+import { type SecretaryDayPlan, type SecretaryDivision } from "../../api";
 import { initI18n } from "../../i18n";
 import { DayEstimate, defaultDayPlan } from "../DayEstimate";
 import { changedRoster } from "../roster";
@@ -95,4 +96,59 @@ test("edited codes override persisted days, and roster replacement drops obsolet
   ]} assignments={undefined} codes={{ "1": "30101" }} plan={defaultDayPlan} busy={false} onChange={vi.fn()} />);
   expect(screen.getByText("Day 3, mat 1: 25 min")).toBeInTheDocument();
   expect(changedRoster({ name: "Cup", signups: "", categoryCodes: { "1": "30101" } }, { signupRows: [] }).categoryCodes).toBeUndefined();
+});
+
+test("clearing a numeric day field keeps a string draft without unmounting ETA, wraps times past midnight, and omits empty pace", () => {
+  function Harness() {
+    const [plan, setPlan] = useState<SecretaryDayPlan>({
+      ...defaultDayPlan, start: "23:30", end: "23:55", breakMinutes: 0, adjustPace: false,
+    });
+    return (
+      <DayEstimate
+        divisions={[{ ...tulDivision, liveTiming: { completedAt: [1], onBoard: false } }]}
+        assignments={undefined}
+        plan={plan}
+        busy={false}
+        onChange={setPlan}
+      />
+    );
+  }
+  const { container } = render(<Harness />);
+  expect(screen.getByText("Mat 1 · all events complete")).toBeInTheDocument();
+  expect(container.querySelector(".secretary-pace")).toBeNull();
+
+  const perBout = screen.getByLabelText("Per bout, min") as HTMLInputElement;
+  fireEvent.change(perBout, { target: { value: "" } });
+  expect(perBout.value).toBe("");
+  expect(screen.getByText("Mat 1 · all events complete")).toBeInTheDocument();
+  fireEvent.blur(perBout);
+  expect(perBout.value).toBe("5");
+});
+
+test("a fractional draft cannot be exported as a different integer and clears on blur", () => {
+  const change = vi.fn();
+  render(<DayEstimate divisions={[tulDivision]} assignments={undefined} plan={defaultDayPlan}
+    live busy={false} onChange={change} />);
+  const perBout = screen.getByLabelText("Per bout, min");
+  const download = screen.getByText("Download eta.json");
+  fireEvent.change(perBout, { target: { value: "2.5" } });
+  expect(perBout).toHaveValue(2.5);
+  expect(change).not.toHaveBeenCalled();
+  expect(download).toBeDisabled();
+  fireEvent.blur(perBout);
+  expect(perBout).toHaveValue(defaultDayPlan.minutesPerBout);
+  expect(download).toBeEnabled();
+});
+
+test("planned finish past 23:59 wraps with (+1 d.)", () => {
+  render(
+    <DayEstimate
+      divisions={[tulWith([{ tuls: 1, programs: [["Мун-Му"]] }])]}
+      assignments={undefined}
+      plan={{ ...defaultDayPlan, start: "23:58", end: "23:59", breakMinutes: 0, tulOverheadSeconds: 120 }}
+      busy={false}
+      onChange={vi.fn()}
+    />,
+  );
+  expect(screen.getByText(/\(\+1 d\.\)/)).toBeInTheDocument();
 });

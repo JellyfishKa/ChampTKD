@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { exportDiagnosticsLogs } from "../api";
 
@@ -6,20 +6,37 @@ export default function ExportLogsButton({ className = "shell-nav-button" }: { c
   const { t } = useTranslation();
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState<string | null>(null);
+  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const mountedRef = useRef(false);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      if (timerRef.current !== null) clearTimeout(timerRef.current);
+    };
+  }, []);
 
   const handleExport = async () => {
     setBusy(true);
     setStatus(null);
+    if (timerRef.current !== null) {
+      clearTimeout(timerRef.current);
+      timerRef.current = null;
+    }
     try {
       const saved = await exportDiagnosticsLogs();
-      if (saved) {
+      if (saved && mountedRef.current) {
         setStatus(t("diagnostics.saved"));
-        setTimeout(() => setStatus(null), 3500);
+        timerRef.current = setTimeout(() => {
+          timerRef.current = null;
+          if (mountedRef.current) setStatus(null);
+        }, 3500);
       }
     } catch {
-      setStatus(t("diagnostics.failed"));
+      if (mountedRef.current) setStatus(t("diagnostics.failed"));
     } finally {
-      setBusy(false);
+      if (mountedRef.current) setBusy(false);
     }
   };
 

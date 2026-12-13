@@ -3,6 +3,8 @@ import JudgeApp from "../JudgeApp";
 
 let es: FakeES[] = [];
 class FakeES {
+  static CLOSED = 2;
+  readyState = 1;
   onopen: (() => void) | null = null;
   onmessage: ((ev: MessageEvent) => void) | null = null;
   onerror: (() => void) | null = null;
@@ -31,8 +33,8 @@ function boardFor(kind: "sparring" | "tul" | "team" | "result" | "paused") {
   };
 }
 
-async function setup(kind: Parameters<typeof boardFor>[0]) {
-  const fetchMock = vi.fn(async (url: string) => {
+async function setup(kind: Parameters<typeof boardFor>[0], fakeClock = false) {
+  const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
     if (url === "/api/info") {
       return new Response(JSON.stringify({ mat: 2, tournament: "Open Cup", locked: false, allowTimekeeper: true,
         deviceKind: "Manual", occupiedJudges: [], timekeeperOccupied: false,
@@ -44,7 +46,7 @@ async function setup(kind: Parameters<typeof boardFor>[0]) {
         hybridJudges: ["Default", "Default", "Phone", "Default", "Default"],
         attempt: 11, boutOnBoard: true, callSheet: [], board: boardFor(kind) } }), { status: 200 });
     }
-    if (url === "/api/press") return new Response(JSON.stringify({ ok: true, seq: 1, duplicate: false }), { status: 200 });
+    if (url === "/api/press") return Response.json({ ok: true, seq: JSON.parse(String(init?.body)).seq, duplicate: false });
     return new Response(JSON.stringify({ ok: true }), { status: 200 });
   });
   vi.stubGlobal("fetch", fetchMock);
@@ -52,10 +54,11 @@ async function setup(kind: Parameters<typeof boardFor>[0]) {
   await screen.findByText("Open Cup");
   fireEvent.click(screen.getByRole("button", { name: /Судья 3/ }));
   fireEvent.change(screen.getByLabelText(/PIN-код/), { target: { value: "4821" } });
+  if (fakeClock) vi.useFakeTimers();
   await act(async () => {
     fireEvent.click(screen.getByRole("button", { name: "Подключиться" }));
   });
-  await screen.findByText("Ivanov");
+  expect(screen.getByText("Ivanov")).toBeVisible();
   return fetchMock;
 }
 
@@ -74,8 +77,97 @@ beforeEach(() => {
   vi.stubGlobal("EventSource", FakeES);
 });
 afterEach(() => {
+  vi.useRealTimers();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
+});
+
+function updateBoard(attempt: number, board: ReturnType<typeof boardFor>, boutId?: string) {
+  act(() => es.at(-1)?.onmessage?.(new MessageEvent("message", { data: JSON.stringify({
+    role: { kind: "judge", judge: 3 }, allowTimekeeper: true,
+    state: {
+      mat: 2, tournament: "Open Cup", deviceKind: "Manual", hybridJudges: [],
+      attempt, boutId, boutOnBoard: true, callSheet: [], board,
+    },
+  }) })));
+}
+
+test("pause preserves outstanding confirmations and drops unsent inputs without blocking resume", async () => {
+  const f = await setup("sparring");
+  let resolveFirst!: (reply: Response) => void;
+  f.mockImplementationOnce(() => new Promise(resolve => { resolveFirst = resolve; }));
+  vi.useFakeTimers();
+  const plus = screen.getByRole("button", { name: "+1 · КРАСНЫЙ" });
+  await act(async () => {
+    fireEvent.click(plus);
+    fireEvent.click(plus);
+  });
+  updateBoard(12, boardFor("paused"));
+  await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+  expect(screen.getByText(/Ожидают подтверждения/)).toBeVisible();
+  updateBoard(13, boardFor("sparring"));
+  await act(async () => { fireEvent.click(plus); });
+  await act(async () => { resolveFirst(Response.json({ ok: true, seq: 1, duplicate: true })); });
+  expect(f.mock.calls.filter(([url]) => url === "/api/press").map(([, init]) => {
+    const { attempt, seq } = JSON.parse(String(init?.body));
+    return [attempt, seq];
+  })).toEqual([[11, 1], [13, 3]]);
+  expect(screen.getByText(/Нажатие отклонено/)).toBeVisible();
+  expect(screen.queryByText(/Ожидают подтверждения|Без подтверждения/)).toBeNull();
+  expect(plus).toBeEnabled();
+});
+
+test("tul at 0:00 and 0:01 shares a delivery counter even when the stage label changes", async () => {
+  const f = await setup("tul");
+  const board = boardFor("tul");
+  if (!board.stage) throw new Error("Missing Tul stage");
+  updateBoard(11, { ...board, stage: { ...board.stage, stage: "ready" } });
+  let resolveFirst!: (reply: Response) => void;
+  f.mockImplementationOnce(() => new Promise(resolve => { resolveFirst = resolve; }));
+  vi.useFakeTimers();
+  const deduct = screen.getByRole("button", { name: "−0,2 · КРАСНЫЙ" });
+  await act(async () => { fireEvent.click(deduct); });
+  updateBoard(11, board);
+  await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+  expect(screen.getByText(/Ожидают подтверждения · 1/)).toBeVisible();
+  await act(async () => { resolveFirst(Response.json({ ok: true, seq: 1 })); });
+  expect(screen.queryByText(/Ожидают подтверждения/)).toBeNull();
+});
+
+test("a closed event stream is replaced and heartbeat alone cannot unlock an outdated board", async () => {
+  await setup("sparring", true);
+  const plus = screen.getByRole("button", { name: "+1 · КРАСНЫЙ" });
+  es[0].readyState = FakeES.CLOSED;
+  act(() => es[0].onerror?.());
+  await act(async () => { await vi.advanceTimersByTimeAsync(4100); });
+  expect(plus).toBeDisabled();
+  expect(es).toHaveLength(2);
+  updateBoard(12, boardFor("sparring"));
+  expect(plus).toBeEnabled();
+  act(() => es[0].onerror?.());
+  expect(plus).toBeEnabled();
+});
+
+test("wrong acknowledgements stay unconfirmed across the break, but not a namesake bout", async () => {
+  const f = await setup("sparring", true);
+  const board = boardFor("sparring");
+  if (!board.round) throw new Error("Missing round");
+  updateBoard(11, board, "5:1");
+  f.mockImplementation(async () => Response.json({ ok: true, seq: 99 }));
+  fireEvent.click(screen.getByRole("button", { name: "+1 · КРАСНЫЙ" }));
+  await act(async () => { await vi.advanceTimersByTimeAsync(200); });
+  updateBoard(12, { ...board, inBreak: true }, "5:1");
+  await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+  expect(screen.getByText(/Без подтверждения · 1/)).toBeVisible();
+  const nextRound = { ...board, round: { ...board.round, index: 2 } };
+  updateBoard(13, nextRound, "5:1");
+  expect(screen.getByText(/Без подтверждения · 1/)).toBeVisible();
+  expect(f.mock.calls.filter(([url]) => url === "/api/press").map(([, init]) => {
+    const { attempt, seq } = JSON.parse(String(init?.body));
+    return [attempt, seq];
+  })).toEqual([[11, 1], [11, 1], [11, 1]]);
+  updateBoard(14, nextRound, "5:2");
+  expect(screen.queryByText(/Без подтверждения/)).toBeNull();
 });
 
 test("tul and sparring share the same pad structure", async () => {

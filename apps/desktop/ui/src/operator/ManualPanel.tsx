@@ -20,11 +20,9 @@ export const EDIT_REFUSALS = [
 function ManualFields({
   board,
   commands,
-  notice,
 }: {
   board: HandsetBoard;
   commands: HandsetCommands;
-  notice: Notice | null;
 }) {
   const { t } = useTranslation();
   const [side, setSide] = useState<Side>("Red");
@@ -171,30 +169,32 @@ function ManualFields({
       ) : (
         <p className="op-handset-help">{t("operator.bout.notice.TimerIsTheStage")}</p>
       )}
-      {notice && (
-        <div className={`op-notice op-notice-${notice.tone}`} role="alert" data-testid="handsets-notice">
-          {notice.text}
-        </div>
-      )}
     </fieldset>
   );
 }
 
 export function ManualPanel({
   board,
+  boardKey,
   commands,
   notice,
 }: {
   board: HandsetBoard | null;
+  boardKey?: string;
   commands: HandsetCommands;
   notice: Notice | null;
 }) {
   const { t } = useTranslation();
   return (
     <>
+      {notice && (
+        <div className={`op-notice op-notice-${notice.tone}`} role="alert" data-testid="handsets-notice">
+          {notice.text}
+        </div>
+      )}
       {board && <details className="op-handset-more op-all-keys">
         <summary>{t("operator.handsets.manual.title")}</summary>
-        <ManualFields board={board} commands={commands} notice={notice} />
+        <ManualFields key={boardKey} board={board} commands={commands} />
       </details>}
       <EmulatorPanel board={board} commands={commands} />
     </>

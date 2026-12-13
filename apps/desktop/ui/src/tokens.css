@@ -113,17 +113,17 @@
 }
 
 :root[data-compact="true"] .op-divisions {
-  width: 196px !important;
+  width: var(--op-left-w, 196px);
 }
 
 :root[data-compact="true"] .op-right {
-  width: 324px !important;
+  width: var(--op-right-w, 324px);
   overflow: auto;
   overscroll-behavior: contain;
 }
 
 :root[data-compact="true"] .op-mini-board {
-  max-block-size: 165px !important;
+  max-block-size: var(--op-board-h, 165px);
 }
 
 :root[data-compact="true"] .op-banner {
@@ -218,7 +218,7 @@ body {
 
 [data-theme="dark"] .home-button:not(.home-button-primary),
 [data-theme="dark"] .shell-nav-button,
-[data-theme="dark"] .secretary-button:not(.secretary-primary):not([aria-current]),
+[data-theme="dark"] .secretary-button:not(.secretary-primary):not([aria-current]):not([data-current="true"]),
 [data-theme="dark"] .equipment-screen header a,
 [data-theme="dark"] .equipment-card button,
 [data-theme="dark"] .op-equipment-link {
@@ -229,7 +229,7 @@ body {
 
 [data-theme="dark"] .home-button:not(.home-button-primary):hover,
 [data-theme="dark"] .shell-nav-button:hover,
-[data-theme="dark"] .secretary-button:not(.secretary-primary):hover,
+[data-theme="dark"] .secretary-button:not(.secretary-primary):not([aria-current]):not([data-current="true"]):hover,
 [data-theme="dark"] .equipment-screen header a:hover,
 [data-theme="dark"] .equipment-card button:not(:disabled):hover,
 [data-theme="dark"] .op-equipment-link[href]:hover {
@@ -239,7 +239,8 @@ body {
 
 [data-theme="dark"] .home-button-primary,
 [data-theme="dark"] .secretary-primary,
-[data-theme="dark"] .secretary-tabs .secretary-button[aria-current] {
+[data-theme="dark"] .secretary-tabs .secretary-button[aria-current],
+[data-theme="dark"] .secretary-more > summary[data-current="true"] {
   background: var(--accent-primary) !important;
   border-color: var(--accent-primary) !important;
   color: #ffffff !important;
@@ -295,10 +296,21 @@ body {
   color: var(--ink-primary) !important;
 }
 
-[data-theme="dark"] .ph-btn:not(.ph-btn-primary) {
+[data-theme="dark"] .ph-btn:not(.ph-btn-primary):not(.ph-btn-danger) {
   background: var(--surface-panel) !important;
   border-color: var(--border-default) !important;
   color: var(--ink-primary) !important;
+}
+
+[data-theme="dark"] .ph-btn-danger {
+  background: var(--status-danger-bg) !important;
+  border-color: var(--status-danger) !important;
+  color: var(--status-danger) !important;
+}
+
+[data-theme="dark"] .ph-btn-danger:hover:not(:disabled) {
+  background: #542026 !important;
+  border-color: var(--status-danger-hover) !important;
 }
 
 [data-theme="dark"] .ph-badge {
@@ -311,17 +323,24 @@ body {
   color: #93c5fd;
 }
 
-[data-theme="dark"] .lang-switch {
-  background: var(--surface-subtle);
-  border-color: var(--border-default);
+[data-theme="dark"] .language-switch {
+  color: var(--ink-muted);
 }
 
-[data-theme="dark"] .lang-switch button {
+[data-theme="dark"] .language-switch button {
+  background: var(--surface-subtle);
+  border-color: var(--border-default);
   color: var(--ink-secondary);
 }
 
-[data-theme="dark"] .lang-switch button[aria-pressed="true"] {
+[data-theme="dark"] .language-switch button:hover {
+  background: var(--surface-hover);
+  border-color: var(--accent-primary);
+}
+
+[data-theme="dark"] .language-switch button[aria-pressed="true"] {
   background: var(--accent-primary);
+  border-color: var(--accent-primary);
   color: #fff;
 }
 
@@ -342,6 +361,7 @@ body {
   --op-chosen-pair: #1c2d4a;
   --op-live: #34d399;
   --op-live-bg: #123326;
+  --op-live-hover: #194735;
   --op-danger: #dc2626;
   --op-danger-dark: #b91c1c;
   --op-alert-bg: #3f181c;
@@ -349,6 +369,8 @@ body {
   --op-warn-bg: #36290e;
   --op-warn-ink: #fcd34d;
   --op-warn-line: #785917;
+  --op-place-bg: #1d293c;
+  --op-btn-hover: #253650;
 }
 
 [data-theme="dark"] .op-handset button.op-tk-pause {
@@ -357,10 +379,18 @@ body {
   color: #fde68a;
 }
 
+[data-theme="dark"] .op-handset button.op-tk-pause:not(:disabled):hover {
+  background: #574013;
+}
+
 [data-theme="dark"] .op-handset button.op-tk-stop {
   background: #451a1f;
   border-color: #99353c;
   color: #fecaca;
+}
+
+[data-theme="dark"] .op-handset button.op-tk-stop:not(:disabled):hover {
+  background: #5c2229;
 }
 
 [data-theme="dark"] .op-handset button.op-key-red {
@@ -369,14 +399,26 @@ body {
   color: #fca5a5;
 }
 
+[data-theme="dark"] .op-handset button.op-key-red:not(:disabled):hover {
+  background: #522026;
+}
+
 [data-theme="dark"] .op-handset button.op-key-blue {
   background: #172c4d;
   border-color: #2f5aa0;
   color: #93c5fd;
 }
 
+[data-theme="dark"] .op-handset button.op-key-blue:not(:disabled):hover {
+  background: #1e3a66;
+}
+
 [data-theme="dark"] .op-device-switch {
   background: rgba(15, 22, 34, 0.7);
+}
+
+[data-theme="dark"] .op-device-switch:not(:disabled):hover {
+  background: var(--surface-hover);
 }
 
 /* Polished unified inputs on StartScreen / LanJoin */

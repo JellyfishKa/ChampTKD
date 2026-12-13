@@ -239,6 +239,7 @@
   max-height: 88vh;
   max-height: 88dvh;
   overflow-y: auto;
+  overscroll-behavior: contain;
   background: #141d2c;
   border: 1px solid #30425f;
   border-radius: 14px;
@@ -249,6 +250,12 @@
 }
 
 .jg-cs-modal-head {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  background: #141d2c;
+  margin: -16px -16px 0;
+  padding: 14px 16px 10px;
   display: flex;
   align-items: center;
   justify-content: space-between;

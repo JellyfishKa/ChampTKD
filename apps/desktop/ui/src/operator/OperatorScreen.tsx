@@ -1,5 +1,6 @@
 import {
-  useCallback, useEffect, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent, type ReactNode,
+  useCallback, useEffect, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent,
+  type PointerEvent as ReactPointerEvent, type ReactNode,
 } from "react";
 import { useTranslation } from "react-i18next";
 import {
@@ -75,6 +76,13 @@ const DEFAULT_PANE_SIZES: PaneSizes = { left: null, right: null, board: null };
 function clampPane(key: PaneKey, value: number): number {
   const [min, max] = PANE_BOUNDS[key];
   return Math.round(Math.min(max, Math.max(min, value)));
+}
+
+function visiblePaneSize(container: HTMLElement | null, which: PaneKey, saved: PaneSizes) {
+  const selector = which === "left" ? ".op-divisions" : which === "right" ? ".op-right" : ".op-mini-board";
+  const rect = container?.querySelector<HTMLElement>(selector)?.getBoundingClientRect();
+  const visible = which === "board" ? rect?.height : rect?.width;
+  return visible || saved[which] || (which === "right" ? 380 : 220);
 }
 
 function loadPaneSizes(): PaneSizes {
@@ -193,11 +201,7 @@ export function OperatorPanels({
     if (event.button !== 0) return;
     event.preventDefault();
     dragCleanupRef.current?.();
-    const container = columnsRef.current;
-    const selector = which === "left" ? ".op-divisions" : which === "right" ? ".op-right" : ".op-mini-board";
-    const rect = container?.querySelector<HTMLElement>(selector)?.getBoundingClientRect();
-    const fallback = which === "left" ? 220 : which === "right" ? 380 : 220;
-    const startSize = paneSizesRef.current[which] ?? (rect ? (which === "board" ? rect.height : rect.width) : fallback);
+    const startSize = visiblePaneSize(columnsRef.current, which, paneSizesRef.current);
     const startCoord = which === "board" ? event.clientY : event.clientX;
     setActiveResizer(which);
 
@@ -225,11 +229,34 @@ export function OperatorPanels({
     window.addEventListener("pointercancel", onStop);
   }, []);
 
+  const stepResize = useCallback((which: PaneKey, event: ReactKeyboardEvent<HTMLDivElement>) => {
+    const step = event.shiftKey ? 40 : 16;
+    const [min, max] = PANE_BOUNDS[which];
+    const current = visiblePaneSize(columnsRef.current, which, paneSizesRef.current);
+    let nextValue: number | null = null;
+    if (which === "board") {
+      if (event.key === "ArrowDown") nextValue = current + step;
+      else if (event.key === "ArrowUp") nextValue = current - step;
+    } else {
+      if (event.key === "ArrowLeft") nextValue = which === "right" ? current + step : current - step;
+      else if (event.key === "ArrowRight") nextValue = which === "right" ? current - step : current + step;
+    }
+    if (event.key === "Home") nextValue = min;
+    else if (event.key === "End") nextValue = max;
+    if (nextValue === null) return;
+    event.preventDefault();
+    const next = { ...paneSizesRef.current, [which]: clampPane(which, nextValue) };
+    paneSizesRef.current = next;
+    setPaneSizes(next);
+    savePaneSizes(next);
+  }, []);
+
   const hasCustomPanes = paneSizes.left !== null || paneSizes.right !== null || paneSizes.board !== null;
   const columnsStyle: CSSProperties = {
     ...(paneSizes.left !== null ? { "--op-left-w": `${paneSizes.left}px` } : {}),
     ...(paneSizes.right !== null ? { "--op-right-w": `${paneSizes.right}px` } : {}),
-    ...(paneSizes.board !== null ? { "--op-board-h": `${paneSizes.board}px` } : {}),
+    // Keep clock controls reachable after moving a large layout to a smaller window.
+    ...(paneSizes.board !== null ? { "--op-board-h": `min(${paneSizes.board}px, max(50%, 100% - 15rem))` } : {}),
   } as CSSProperties;
 
   /** Clicks right after a dialog closed, or while a command is on its way, are dropped. */
@@ -294,7 +321,7 @@ export function OperatorPanels({
   const bracket = division?.bracket ?? null;
   const scored = division?.scored ?? null;
   const openBracket = (initialTarget?: BracketTarget) => {
-    if (!bracket || !division || !ready() || editor) return;
+    if (inProgress || !bracket || !division || !ready() || editor) return;
     const request = { division: division.id, initialTarget };
     setEditor(request);
     void loadMatBracketEditor(request.division).then(
@@ -302,6 +329,29 @@ export function OperatorPanels({
       (error: unknown) => setEditor((current) => current === request ? { ...request, error } : current),
     );
   };
+  const runPhoneCommand = useCallback(
+    async (label: string, work: () => Promise<void>) => {
+      if (inFlight.current || !ready()) return;
+      inFlight.current = true;
+      setBusy(true);
+      try {
+        await work();
+      } catch (e) {
+        if (isCommandError(e) && e.kind === "JournalBehind") {
+          setNotice({ where: "bout", tone: "warning", text: t("operator.bout.notice.JournalBehind") });
+          return;
+        }
+        console.error(label, e);
+        logUiError(`${label}: ${isCommandError(e) ? `${e.kind}: ${e.message}` : String(e)}`);
+        const kind = isCommandError(e) && TOLD.includes(e.kind) ? e.kind : null;
+        throw Object.assign(new Error(kind ? t(`operator.bout.notice.${kind}`) : t("operator.failed")), { cause: e });
+      } finally {
+        inFlight.current = false;
+        setBusy(false);
+      }
+    },
+    [ready, t],
+  );
   const switchDevice = useCallback(
     (choice: "Hardware" | "Manual") => {
       if (!onSwitchDevice || inFlight.current || !ready()) return;
@@ -464,11 +514,15 @@ export function OperatorPanels({
           role="separator"
           aria-orientation="vertical"
           aria-label={t("operator.layout.resizeHint")}
+          aria-valuemin={PANE_BOUNDS.left[0]}
+          aria-valuemax={PANE_BOUNDS.left[1]}
+          aria-valuenow={paneSizes.left ?? undefined}
           title={t("operator.layout.resizeHint")}
           tabIndex={0}
           className={`op-resizer-x${activeResizer === "left" ? " op-resizer-active" : ""}`}
           data-testid="resizer-left"
           onPointerDown={(event) => startResize("left", event)}
+          onKeyDown={(event) => stepResize("left", event)}
           onDoubleClick={resetPaneSizes}
         />
 
@@ -571,11 +625,15 @@ export function OperatorPanels({
           role="separator"
           aria-orientation="vertical"
           aria-label={t("operator.layout.resizeHint")}
+          aria-valuemin={PANE_BOUNDS.right[0]}
+          aria-valuemax={PANE_BOUNDS.right[1]}
+          aria-valuenow={paneSizes.right ?? undefined}
           title={t("operator.layout.resizeHint")}
           tabIndex={0}
           className={`op-resizer-x${activeResizer === "right" ? " op-resizer-active" : ""}`}
           data-testid="resizer-right"
           onPointerDown={(event) => startResize("right", event)}
+          onKeyDown={(event) => stepResize("right", event)}
           onDoubleClick={resetPaneSizes}
         />
 
@@ -601,11 +659,15 @@ export function OperatorPanels({
             role="separator"
             aria-orientation="horizontal"
             aria-label={t("operator.layout.resizeHint")}
+            aria-valuemin={PANE_BOUNDS.board[0]}
+            aria-valuemax={PANE_BOUNDS.board[1]}
+            aria-valuenow={paneSizes.board ?? undefined}
             title={t("operator.layout.resizeHint")}
             tabIndex={0}
             className={`op-resizer-y${activeResizer === "board" ? " op-resizer-active" : ""}`}
             data-testid="resizer-board"
             onPointerDown={(event) => startResize("board", event)}
+            onKeyDown={(event) => stepResize("board", event)}
             onDoubleClick={resetPaneSizes}
           />
           {handsets && handsetBoard && !scored && <ClockControls commands={commands} />}
@@ -634,7 +696,7 @@ export function OperatorPanels({
               {view.device.kind === "Emulator" && <EmulatorPanel board={handsetBoard} commands={commands} />}
               {view.device.kind === "Manual" && (
                 <ManualPanel
-                  key={JSON.stringify([bout?.division, bout?.key, handsetBoard?.screen])}
+                  boardKey={JSON.stringify([bout?.division, bout?.key, handsetBoard?.screen])}
                   board={handsetBoard}
                   commands={{ ...commands, run: (cmd) => run(cmd, undefined, "handsets") }}
                   notice={notice?.where === "handsets" ? notice : null}
@@ -667,10 +729,16 @@ export function OperatorPanels({
             deviceKind={view.device.kind}
             hybridJudges={view.hybridJudges}
             onSetJudgeSource={(judge, source) =>
-              void run({ SetJudgeSource: { judge, source } }, undefined, "bout")
+              runPhoneCommand("The mat refused SetJudgeSource", () => send({ SetJudgeSource: { judge, source } }))
             }
-            onClearHybrid={() => void run("ClearHybridOverrides", undefined, "bout")}
-            onSwitchToSoftware={() => void run({ SwitchDevice: "Manual" }, undefined, "bout")}
+            onClearHybrid={() =>
+              runPhoneCommand("The mat refused ClearHybridOverrides", () => send("ClearHybridOverrides"))
+            }
+            onSwitchToSoftware={
+              onSwitchDevice
+                ? () => runPhoneCommand("Failed to switch judging device to Manual", () => onSwitchDevice("Manual"))
+                : undefined
+            }
             switchDisabled={inProgress || busy}
           />
         </Dialog>

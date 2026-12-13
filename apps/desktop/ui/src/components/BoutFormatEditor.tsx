@@ -19,11 +19,33 @@ export function useBoutFormat(formats: Format[]) {
   const initial = source && initially(source);
   const draft = changes ?? initial;
   const reset = () => { setChanges(null); setConfirmed(false); };
+  const keepDraftFor = (next: Format[]) => {
+    setConfirmed(false);
+    if (!changes || source?.kind !== "sparring" || !next.length) return;
+    const solo = next.filter(f => f.kind === "sparring" && !f.fixedRounds);
+    if (editable.length && solo.length) return;
+    // A team's fixed rounds are never a default for newly selected solo bouts.
+    const candidates = solo.length ? solo : next;
+    const base = initially(candidates.find(f => f.later) ?? candidates[0]);
+    setChanges({ ...changes,
+      first: { ...changes.first, rounds: base.first.rounds },
+      later: changes.later.map(rule => {
+        const sameStage = base.later.find(r => (r.stage === "after") === (rule.stage === "after") && r.count === rule.count);
+        const rounds = sameStage?.fields.rounds ?? base.first.rounds;
+        return { ...rule, fields: { ...rule.fields, rounds } };
+      }),
+    });
+  };
   const mixed = mixedFormats(formats, initial);
   const active = draft?.enabled ? draft.later : [];
   const duplicates = duplicateIds(active);
   return {
     reset,
+    keepDraftFor,
+    mixed,
+    dirty: changes !== null || confirmed,
+    changed: (mixed && confirmed) || (changes !== null && (!source ||
+      JSON.stringify(applied(source, changes)) !== JSON.stringify(applied(source, initial)))),
     blocked: !source || (mixed && !confirmed) || duplicates.size > 0 || !active.every(validCount),
     valueFor: (format: Format) => applied(format, draft),
     fields: source && <BoutFormatEditor kind={source.kind} draft={draft} setDraft={setChanges}
@@ -115,7 +137,11 @@ function BoutFormatEditor({ kind, draft, setDraft, fixed, hasTeams, hasStages, m
   const fromStart = sorted.filter(r => r.stage === "after");
   const fromFinal = sorted.filter(r => r.stage !== "after");
   const bothDirections = fromStart.length > 0 && fromFinal.length > 0;
-  const summaryLine = (rule: Stage) => <p key={rule.id}>{stageName(rule)} · {describe(rule.fields)}</p>;
+  const summaryLine = (rule: Stage) => <p key={rule.id}>
+    <button type="button" className="bout-stage-jump" onClick={() => stageControls.current.get(rule.id)?.focus()}>
+      {stageName(rule)} · {describe(rule.fields)}
+    </button>
+  </p>;
   return <div className="bout-format">
     {mixed && <p role="status">{t(stages + "mixed")}</p>}
     {enabled && <strong>{t(stages + "initial")}</strong>}
@@ -163,6 +189,9 @@ function BoutFormatEditor({ kind, draft, setDraft, fixed, hasTeams, hasStages, m
       </div>;
     })}
     {enabled && <>
+      {rules.every(({ fields }) => kind === "tul" ? fields.tuls === draft.first.tuls
+        : fields.rounds === draft.first.rounds && fields.seconds === draft.first.seconds) &&
+        <p role="status">{t(stages + "unchanged")}</p>}
       <button type="button" className="bout-stage-action" disabled={later.length >= 62}
         onClick={add}>{t(stages + "add")}</button>
       {duplicates.size === 0 && rules.every(validCount) && <div className="bout-summary">

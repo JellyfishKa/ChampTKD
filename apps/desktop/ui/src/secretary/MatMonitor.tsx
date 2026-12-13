@@ -38,7 +38,7 @@ interface MatStatus {
 interface MatEvent extends Pick<MatLive, "division" | "number" | "phase" | "problem" | "votes" | "winner" | "syncFailed" | "resultsBehind"> {
   atMs: number;
   mat: number;
-  kind: "connected" | "disconnected" | "bout" | "phase" | "score" | "problem" | "recovered" | "result" | "verdict";
+  kind: "connected" | "disconnected" | "bout" | "offBoard" | "phase" | "score" | "problem" | "recovered" | "result" | "verdict";
   link?: MatLive["link"];
   screen?: BoardScreen | null;
   redCells?: (number | null)[] | null;
@@ -99,9 +99,11 @@ function Score({ live }: { live: MatLive }) {
     <p className="mat-status">
       {live.phase && <strong>{t("operator.bout.phase." + live.phase)}</strong>}
       {live.number != null && <span>{t("monitor.bout")} №{live.number}</span>}
-      {live.round && <span>{live.round.index != null
-        ? t("monitor.round") + " " + live.round.index + "/" + live.round.count
-        : t("monitor.extra")}</span>}
+      {live.round && <span>{live.round.kind === "FirstTechnical"
+        ? t("monitor.firstTechnical")
+        : live.round.kind === "Extra" || live.round.index == null
+          ? t("monitor.extra")
+          : t("monitor.round") + " " + live.round.index + "/" + live.round.count}</span>}
       {live.time && <b>{live.time}</b>}
       {live.tulName && <b>{live.tulName}</b>}
     </p>
@@ -120,7 +122,7 @@ function Score({ live }: { live: MatLive }) {
   </>;
 }
 
-function EventLine({ event }: { event: MatEvent }) {
+function EventLine({ event, divisionName }: { event: MatEvent; divisionName?: string }) {
   const { t } = useTranslation();
   const { votes } = event;
   const tul = event.screen === "tul" || event.screen === "traditional";
@@ -128,10 +130,10 @@ function EventLine({ event }: { event: MatEvent }) {
     v == null ? "—" : tul ? (v / 10).toFixed(1) : v).join(" / ");
   return <li>
     <time title={new Date(event.atMs).toLocaleString()}>{clock(event.atMs)}</time>
-    <b>{t("monitor.mat")} {event.mat}</b>
+    <b>{event.mat === 0 ? t("monitor.host") : t("monitor.mat") + " " + event.mat}</b>
     <span>
       {t("monitor.events." + event.kind)}
-      {event.division != null && " · " + t("monitor.division") + " ID " + event.division}
+      {event.division != null && " · " + (divisionName ?? `${t("monitor.division")} #${event.division}`)}
       {event.link && event.link !== "Connected" && " · " + t("monitor." + event.link)}
       {event.resultsBehind > 0 && " · " + t("monitor.pending") + " " + event.resultsBehind}
       {event.number != null && " · №" + event.number}
@@ -169,6 +171,7 @@ export default function MatMonitor({ input, preview }: Plan) {
     let disposed = false;
     let timer: ReturnType<typeof setTimeout>;
     async function poll() {
+      let delay = 1500;
       try {
         const next = await invoke<Overview>("host_mat_monitor");
         if (!next?.mats || !next.events) throw new Error();
@@ -179,11 +182,16 @@ export default function MatMonitor({ input, preview }: Plan) {
         }
       } catch (reason) {
         if (!disposed) {
-          setError(reason === "operator.assignment.hostOnly" ? "operator.assignment.hostOnly" : "monitor.unavailable");
-          setData(null);
+          if (reason === "operator.assignment.hostOnly") {
+            delay = 5000;
+            setError("operator.assignment.hostOnly");
+            setData(null);
+          } else {
+            setError("monitor.unavailable");
+          }
         }
       }
-      if (!disposed) timer = setTimeout(poll, 1500);
+      if (!disposed) timer = setTimeout(poll, delay);
     }
     void poll();
     return () => { disposed = true; clearTimeout(timer); };
@@ -213,6 +221,14 @@ export default function MatMonitor({ input, preview }: Plan) {
       plan.input.categoryCodes, plan.input.dayPlan ?? defaultDayPlan, undefined,
       tournamentDay(plan.input.date, now));
   }, [plan, minute]);
+  const divisionLabels = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const div of plan.preview?.divisions ?? []) {
+      const code = plan.input.categoryCodes?.[div.id] ?? div.code;
+      map.set(div.id, code ? `${code} · ${div.name}` : div.name);
+    }
+    return map;
+  }, [plan]);
   async function saveLog() {
     setExporting(true);
     setNotice("");
@@ -221,7 +237,7 @@ export default function MatMonitor({ input, preview }: Plan) {
     } catch { setNotice("monitor.failed"); }
     finally { setExporting(false); }
   }
-  if (error) return <p role="alert" className="secretary-panel">{t(error)}</p>;
+  if (error && !data) return <p role="alert" className="secretary-panel">{t(error)}</p>;
   if (!data) return <p role="status">{t("monitor.loading")}</p>;
   const ids = [...new Set([...data.mats.map(m => m.mat), ...estimates.map(e => e.mat)])].sort((a,b) => a-b);
   const historyIds = [...new Set([...ids, ...data.events.map(e => e.mat)])].sort((a,b) => a-b);
@@ -232,6 +248,7 @@ export default function MatMonitor({ input, preview }: Plan) {
       <h2 id="monitor-heading">{t("monitor.title")}</h2>
       <span role="status">{t("monitor.connected", { count: connected, total: ids.length })}</span>
     </div>
+    {error && <p role="alert">{t("monitor.stale")}</p>}
     {planError && <p role="alert">{t("monitor.oldPlan")}</p>}
     {data.journalError && <p role="alert">{t("monitor.journalError")}</p>}
     {!ids.length && <p>{t("monitor.empty")}</p>}
@@ -243,7 +260,7 @@ export default function MatMonitor({ input, preview }: Plan) {
         const finishing = estimates.filter(e => e.mat === id);
         return <article className="mat-card" key={id} data-offline={!mat?.online}>
           <div className="mat-status">
-            <h3>{t("monitor.mat")} {id}{mat?.local && " · " + t("monitor.local")}</h3>
+            <h3>{id === 0 ? t("monitor.host") : t("monitor.mat") + " " + id}{id !== 0 && mat?.local && " · " + t("monitor.local")}</h3>
             <span className="mat-link">{t(mat?.online ? "monitor.online" : mat ? "monitor.offline" : "monitor.notJoined")}</span>
           </div>
           {mat?.lastSeenMs != null && !mat.online && <p>{t("monitor.last")} {clock(mat.lastSeenMs)}</p>}
@@ -265,7 +282,15 @@ export default function MatMonitor({ input, preview }: Plan) {
             {eta.finished ? t("monitor.finished") : <>
               <span>{t("monitor.finish")} <b>{eta.etaFinish}</b></span>
               <span>{eta.remainingMinutes} {t("monitor.minutes")}</span>
-              {eta.paceSamples >= 3 && plan.input.dayPlan?.adjustPace !== false && <span>{t("monitor.duration")} {Math.round(eta.paceFactor * 100)}%</span>}
+              {eta.paceSamples >= 3 && plan.input.dayPlan?.adjustPace !== false && (() => {
+                const delta = Math.round((eta.paceFactor - 1) * 100);
+                const paceText = delta > 0
+                  ? t("monitor.paceSlower", { percent: delta })
+                  : delta < 0
+                    ? t("monitor.paceFaster", { percent: Math.abs(delta) })
+                    : t("monitor.paceOnPace");
+                return <span>{t("monitor.duration")}: {paceText}</span>;
+              })()}
             </>}
           </div>)}
         </article>;
@@ -276,13 +301,19 @@ export default function MatMonitor({ input, preview }: Plan) {
       <div className="mat-monitor-head">
         <label>{t("monitor.mat")} <select value={filter} onChange={(e) => setFilter(e.target.value)}>
           <option value="">{t("monitor.all")}</option>
-          {historyIds.map(id => <option value={id} key={id}>{id}</option>)}
+          {historyIds.map(id => <option value={id} key={id}>{id === 0 ? t("monitor.host") : id}</option>)}
         </select></label>
         <button className="secretary-button" type="button" disabled={exporting}
           onClick={() => void saveLog()}>{t("monitor.export")}</button>
         {notice && <span role="status">{t(notice)}</span>}
       </div>
-      <ol>{events.map((event, n) => <EventLine key={[event.atMs, event.mat, event.kind, events.length - n].join("/")} event={event} />)}</ol>
+      <ol>{events.map((event, n) => (
+        <EventLine
+          key={[event.atMs, event.mat, event.kind, events.length - n].join("/")}
+          event={event}
+          divisionName={event.division != null ? divisionLabels.get(String(event.division)) : undefined}
+        />
+      ))}</ol>
     </details>
   </section>;
 }

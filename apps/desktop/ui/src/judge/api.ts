@@ -50,6 +50,7 @@ export interface PhoneCallEntry {
 }
 
 export interface PhoneSnapshot {
+  boutId?: string;
   attempt?: number | null;
   judgeLocked?: boolean;
   mat: number | null;
@@ -140,7 +141,11 @@ export async function sendPressWithRetry(token: string, seq: number, input: Inpu
         body: JSON.stringify({ token, seq, input, attempt: boardAttempt }),
         signal: controller.signal,
       });
-      if (res.ok) return;
+      if (res.ok) {
+        const reply = (await res.json()) as { ok?: boolean; seq?: number };
+        if (reply.ok && (reply.seq === undefined || reply.seq === seq)) return;
+        throw new Error("invalid_confirmation");
+      }
       // 4xx is a definitive refusal from the mat (401/403/409/400) — never retry.
       if (res.status >= 400 && res.status < 500) {
         const body = (await res.json().catch(() => ({}))) as { error?: string };
@@ -156,7 +161,9 @@ export async function sendPressWithRetry(token: string, seq: number, input: Inpu
     } finally {
       clearTimeout(timer);
     }
-    await new Promise((r) => setTimeout(r, 150 * (attempt + 1)));
+    if (attempt < 2) {
+      await new Promise((r) => setTimeout(r, 150 * (attempt + 1)));
+    }
   }
   throw lastErr ?? new Error("network");
 }
@@ -202,6 +209,7 @@ export async function sendHeartbeat(token: string): Promise<HeartbeatStatus> {
   const started = performance.now();
   const res = await fetch("/api/heartbeat", {
     method: "POST",
+    signal: AbortSignal.timeout?.(3000),
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
       token,

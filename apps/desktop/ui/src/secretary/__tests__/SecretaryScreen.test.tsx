@@ -1,3 +1,4 @@
+import { StrictMode } from "react";
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import * as api from "../../api";
 import bracket32 from "../../fixtures/print/bracket-32.json";
@@ -58,6 +59,19 @@ test("one navigation path and a keyboard-accessible settings dialog", async () =
   fireEvent.keyDown(window, { key: "Escape" });
   expect(screen.queryByRole("dialog")).toBeNull();
   expect(settings).toHaveFocus();
+});
+
+test("saving logs in Strict Mode unlocks the button after success and failure", async () => {
+  vi.mocked(api.exportDiagnosticsLogs).mockResolvedValueOnce("sample.log").mockRejectedValueOnce(new Error());
+  render(<StrictMode><SecretaryScreen onOpened={vi.fn()} /></StrictMode>);
+  fireEvent.click(await screen.findByRole("button", { name: "Settings and tools" }));
+  const button = screen.getByRole("button", { name: "Save logs" });
+  await act(async () => fireEvent.click(button));
+  expect(button).toBeEnabled();
+  expect(button).toHaveTextContent("Logs saved");
+  await act(async () => fireEvent.click(button));
+  expect(button).toBeEnabled();
+  expect(button).toHaveTextContent("Failed to save logs");
 });
 
 test("prints selected brackets across mats in one job with complete sets in tournament order", async () => {
@@ -251,6 +265,66 @@ test("describes the last swap and sends its revision when it is undone", async (
   await act(async () => { fireEvent.click(editor.getByRole("button", { name: "Undo last swap" })); });
   expect(api.editSecretaryBracket).toHaveBeenLastCalledWith({ kind: "undoSwap", group: division.id, revision: 3 }, true);
   expect(editor.queryByRole("button", { name: "Undo last swap" })).not.toBeInTheDocument();
+});
+
+test("Esc and Close protect changed format stages and skip confirmation for unchanged settings", async () => {
+  vi.mocked(api.loadSecretaryTournament).mockResolvedValue({
+    input: { name: "Saved", signups: "" },
+    preview: { ...summary, divisions: [{ ...summary.divisions[0], boutFormat: { kind: "tul", tuls: 1 } }] },
+  });
+  render(<SecretaryScreen onOpened={vi.fn()} />);
+  const open = await screen.findByRole("button", { name: "Bout settings" });
+  const escape = () => fireEvent.keyDown(window, { key: "Escape" });
+  fireEvent.click(open);
+  fireEvent.click(screen.getByRole("checkbox", { name: /Junior boys/ }));
+  escape();
+  expect(screen.queryByRole("dialog")).toBeNull();
+  fireEvent.click(open);
+  const settings = within(screen.getByRole("dialog", { name: "Bout settings" }));
+  fireEvent.click(settings.getByRole("checkbox", { name: /Junior boys/ }));
+  fireEvent.click(settings.getByLabelText("Change format at a later stage"));
+  const field = settings.getByLabelText("Tuls per meeting from this stage");
+  fireEvent.change(field, { target: { value: "2" } });
+  field.focus();
+  escape();
+  expect(screen.getByRole("button", { name: "Keep editing" })).toHaveFocus();
+  escape();
+  expect(field).toHaveFocus();
+  expect(field).toHaveValue("2");
+  fireEvent.click(settings.getByRole("button", { name: "Close" }));
+  fireEvent.click(screen.getByRole("button", { name: "Discard and continue" }));
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(api.saveSecretaryBoutFormats).not.toHaveBeenCalled();
+  fireEvent.click(open);
+  fireEvent.click(screen.getByRole("checkbox", { name: /Junior boys/ }));
+  const tuls = screen.getByLabelText("Tuls per meeting");
+  fireEvent.change(tuls, { target: { value: "2" } });
+  fireEvent.change(tuls, { target: { value: "1" } });
+  fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Close" }));
+  expect(screen.queryByRole("dialog")).toBeNull();
+});
+
+test("Esc protects explicit consent to unify mixed formats without editing the suggested template", async () => {
+  vi.mocked(api.loadSecretaryTournament).mockResolvedValue({
+    input: { name: "Saved", signups: "" },
+    preview: { ...summary, divisions: [
+      { ...summary.divisions[0], boutFormat: { kind: "tul", tuls: 1 } },
+      { ...summary.divisions[1], boutFormat: { kind: "tul", tuls: 2 } },
+    ] },
+  });
+  render(<SecretaryScreen onOpened={vi.fn()} />);
+  fireEvent.click(await screen.findByRole("button", { name: "Bout settings" }));
+  const settings = within(screen.getByRole("dialog", { name: "Bout settings" }));
+  fireEvent.click(settings.getByRole("button", { name: "Select all shown" }));
+  const consent = settings.getByLabelText("Replace all selected formats, including stage rules");
+  fireEvent.click(consent);
+  fireEvent.keyDown(window, { key: "Escape" });
+  fireEvent.click(screen.getByRole("button", { name: "Keep editing" }));
+  expect(consent).toBeChecked();
+  fireEvent.click(consent);
+  fireEvent.keyDown(window, { key: "Escape" });
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(api.saveSecretaryBoutFormats).not.toHaveBeenCalled();
 });
 
 test("secretary saves sparring timing and Tul counts by category from the bout settings dialog", async () => {
@@ -475,6 +549,29 @@ test("the day plan polls offline results without replacing a manual start time, 
     await act(async () => vi.advanceTimersByTimeAsync(30_000));
     expect(load).toHaveBeenCalledTimes(calls);
   } finally { vi.useRealTimers(); }
+});
+
+test("saving a plan and refreshing LAN brackets keep the chosen mat, training mode and plan tab", async () => {
+  const preview = { ...summary, divisions: [summary.divisions[0], { ...summary.divisions[1], mat: 2 }] };
+  const workspace = { input: { name: "Saved", signups: "demo" }, preview };
+  vi.mocked(api.loadSecretaryTournament).mockResolvedValue(workspace);
+  vi.mocked(api.saveSecretaryPlan).mockImplementation(async (input) => ({ input, preview }));
+  vi.mocked(api.startLanHost).mockResolvedValue({ address: "192.168.1.10:47831", code: "test-code" });
+  render(<SecretaryScreen onOpened={vi.fn()} />);
+  const plan = await screen.findByRole("button", { name: "Mats and day plan" });
+  fireEvent.click(screen.getByText("How to connect another laptop", { selector: "summary" }));
+  await act(async () => fireEvent.click(screen.getByRole("button", { name: "Enable network and show details" })));
+  await act(async () => fireEvent.click(plan));
+  fireEvent.change(screen.getByRole("combobox", { name: "Mat" }), { target: { value: "2" } });
+  fireEvent.click(screen.getByRole("checkbox", { name: "Training handsets" }));
+  await act(async () => fireEvent.change(screen.getByLabelText("Opening, min"), { target: { value: "20" } }));
+  await act(async () => fireEvent.click(screen.getByRole("button", { name: "Save day plan" })));
+  expect(screen.getByText("192.168.1.10:47831")).toBeVisible();
+  await act(async () => fireEvent.click(screen.getByRole("button", { name: "Refresh brackets" })));
+  expect(plan).toHaveAttribute("aria-current", "step");
+  expect(screen.getByRole("combobox", { name: "Mat" })).toHaveValue("2");
+  await act(async () => fireEvent.click(screen.getByRole("button", { name: "Open the training mat" })));
+  expect(api.openSecretaryMat).toHaveBeenCalledWith(2, true);
 });
 
 test("an existing tournament saves day and reporting changes without drawing again", async () => {

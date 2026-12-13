@@ -561,3 +561,89 @@ test("F4 opens the selected category's bracket and saves a color swap in the win
   fireEvent.click(dialog.getByRole("button", { name: "Закрыть" }));
   expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
 });
+
+test("undo button is directly visible when canUndo is true and F4 is locked while a bout runs", () => {
+  const { rerender, send } = renderPanels(afterConfirm);
+  const undo = within(panel()).getByRole("button", { name: /Отменить/ });
+  expect(undo).toBeVisible();
+  expect(undo.closest("details")).toBeNull();
+  fireEvent.click(undo);
+  expect(screen.getByRole("dialog")).toHaveTextContent("Отменить последнее подтверждение?");
+  fireEvent.keyDown(window, { key: "Escape" });
+
+  rerender(<OperatorPanels view={running} send={send} />);
+  expect(screen.getByRole("button", { name: /Правка сетки/ })).toBeDisabled();
+  fireEvent.keyDown(window, { key: "F4" });
+  expect(loadMatBracketEditor).not.toHaveBeenCalled();
+  expect(screen.queryByRole("dialog")).toBeNull();
+});
+
+function oneTulLead(red = 3, attempt = 1): OperatorView {
+  const board = tul.bout!.board;
+  if (board.screen !== "tul") throw new Error("Expected a tul fixture");
+  return {
+    ...tul,
+    primaryAction: { action: "none" },
+    bout: {
+      ...tul.bout!,
+      onBoard: true,
+      board: {
+        ...board,
+        stage: { stage: "firstTul", attempt, tieBreak: attempt > 1, tuls: 1 },
+        votes: { red, draw: 4 - red, blue: 1 },
+      },
+    },
+  };
+}
+
+test("award-by-score in 1-tul asks for confirmation before ending the bout", async () => {
+  const { send } = renderPanels(oneTulLead());
+  fireEvent.click(screen.getByTestId("award-by-score"));
+  expect(send).not.toHaveBeenCalled();
+  const dialog = screen.getByRole("dialog");
+  expect(dialog).toHaveTextContent("Присудить победу по баллам?");
+  expect(within(dialog).getByRole("button", { name: /^Закрыть/ })).toHaveFocus();
+  await act(async () => {
+    fireEvent.click(within(dialog).getByRole("button", { name: /^Победа:/ }));
+  });
+  expect(send).toHaveBeenCalledWith({ ConfirmResult: { winner: "Red", by: "Operator" } });
+});
+
+test.each([oneTulLead(4), oneTulLead(3, 2), oneTulLead(1)])(
+  "a different score or attempt dismisses the confirmation permanently %#", (next) => {
+    const { send, rerender } = renderPanels(oneTulLead());
+    fireEvent.click(screen.getByTestId("award-by-score"));
+    expect(screen.getByRole("dialog")).toHaveTextContent("3–1");
+    rerender(<OperatorPanels view={next} send={send} />);
+    expect(screen.queryByRole("dialog")).toBeNull();
+    rerender(<OperatorPanels view={oneTulLead()} send={send} />);
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(send).not.toHaveBeenCalled();
+  },
+);
+
+test("pane resizer separators support keyboard navigation", () => {
+  window.localStorage.clear();
+  renderPanels(selected);
+  const left = screen.getByTestId("resizer-left");
+  fireEvent.keyDown(left, { key: "ArrowRight" });
+  expect(JSON.parse(window.localStorage.getItem("champtkd.opPaneSizes")!).left).toBeGreaterThanOrEqual(170);
+  fireEvent.keyDown(left, { key: "Home" });
+  expect(JSON.parse(window.localStorage.getItem("champtkd.opPaneSizes")!)).toMatchObject({ left: 170 });
+  const board = screen.getByTestId("resizer-board");
+  fireEvent.keyDown(board, { key: "End" });
+  expect(JSON.parse(window.localStorage.getItem("champtkd.opPaneSizes")!)).toMatchObject({ board: 460 });
+  window.localStorage.clear();
+});
+
+test("resizing on a small screen starts from the visible board, not the saved desktop height", () => {
+  const storage = "champtkd.opPaneSizes";
+  window.localStorage.setItem(storage, JSON.stringify({ left: 460, right: 620, board: 460 }));
+  try {
+    const { container } = renderPanels(selected);
+    const board = container.querySelector<HTMLElement>(".op-mini-board")!;
+    vi.spyOn(board, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 313, 233));
+    fireEvent.keyDown(screen.getByTestId("resizer-board"), { key: "ArrowUp" });
+    expect(JSON.parse(window.localStorage.getItem(storage)!)).toMatchObject({ board: 217 });
+  } finally { window.localStorage.removeItem(storage); }
+});

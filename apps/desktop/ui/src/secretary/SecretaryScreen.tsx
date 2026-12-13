@@ -128,8 +128,9 @@ export default function SecretaryScreen({ onOpened, matOpen = false }: { onOpene
   const [draftDirty, setDraftDirty] = useState(false);
   const [editorDirty, setEditorDirty] = useState(false);
   const [weightDirty, setWeightDirty] = useState(false);
+  const [formatsDirty, setFormatsDirty] = useState(false);
   const [draftRevision, setDraftRevision] = useState(0);
-  const unsaved = draftDirty || planDirty || editorDirty || weightDirty;
+  const unsaved = draftDirty || planDirty || editorDirty || weightDirty || formatsDirty;
   useEffect(() => {
     if (typeof isTauri !== "function" || !isTauri()) return;
     void invoke("set_secretary_unsaved", { dirty: unsaved }).catch(console.error);
@@ -223,9 +224,13 @@ export default function SecretaryScreen({ onOpened, matOpen = false }: { onOpene
     return () => { active = false; };
   }, []);
 
-  function startWorkspace(workspace: SecretaryWorkspace, preservePlan = false) {
+  function startWorkspace(
+    workspace: SecretaryWorkspace,
+    options: { preservePlan?: boolean; sameTournament?: boolean } = {},
+  ) {
+    const { preservePlan = false, sameTournament = false } = options;
     setWorkspaceRevision((revision) => revision + 1);
-    if (!preservePlan) {
+    if (!sameTournament) {
       setPractice(false);
       setLanHost(null);
       setJournalReport(null);
@@ -243,8 +248,10 @@ export default function SecretaryScreen({ onOpened, matOpen = false }: { onOpene
     setEditorDirty(false);
     setWeightDirty(false);
     if (!keepPlan) setMatDrafts({});
-    setTab("groups");
-    setMat(workspace.preview.divisions[0]?.mat ?? 1);
+    if (!sameTournament) {
+      setTab("groups");
+      setMat(workspace.preview.divisions[0]?.mat ?? 1);
+    }
   }
 
   function editDraft(next: SecretaryInput) {
@@ -279,6 +286,15 @@ export default function SecretaryScreen({ onOpened, matOpen = false }: { onOpene
     if (inFlight.current) return;
     if (dirty) setPendingTransition(() => action);
     else action();
+  }
+
+  function closeBoutFormats() {
+    setFormatsDirty(false);
+    setShowBoutFormats(false);
+  }
+
+  function requestCloseBoutFormats() {
+    transition(closeBoutFormats, formatsDirty);
   }
 
   function changeTab(next: Tab) {
@@ -436,7 +452,7 @@ export default function SecretaryScreen({ onOpened, matOpen = false }: { onOpene
 
   function changeBracket(edit: SecretaryBracketEdit, confirmed: boolean) {
     void run(async () => {
-      if (saved) startWorkspace(await editSecretaryBracket(edit, confirmed), true);
+      if (saved) startWorkspace(await editSecretaryBracket(edit, confirmed), { preservePlan: true, sameTournament: true });
       else {
         const next = { ...input, bracketEdits: [...(input.bracketEdits ?? []), edit] };
         setSummary(await previewSecretaryTournament(next));
@@ -467,10 +483,11 @@ export default function SecretaryScreen({ onOpened, matOpen = false }: { onOpene
     if (step === "results" || step === "statistics") return t(`${step}.title`);
     return step === "protests" ? t("secretary.protests.title") : t(`secretary.tabs.${step}`);
   }
-  function sectionButton(step: Tab, index: number) {
+  function sectionButton(step: Tab) {
+    const stepNumber = draftSteps.indexOf(step as typeof draftSteps[number]) + 1;
     return <button type="button" key={step} className="secretary-button" disabled={busy}
       aria-current={tab === step ? "step" : undefined} onClick={() => changeTab(step)}>
-      {!saved && step !== "mandate" && <span className="secretary-step-num" aria-hidden="true">{index + 1}</span>}
+      {!saved && stepNumber > 0 && <span className="secretary-step-num" aria-hidden="true">{stepNumber}</span>}
       {tabLabel(step)}
     </button>;
   }
@@ -496,14 +513,14 @@ export default function SecretaryScreen({ onOpened, matOpen = false }: { onOpene
       {matOpen && <LiveMatStatus saved={saved} workspaceRevision={workspaceRevision} />}
       {saved && unsaved && <p className="secretary-panel" role="status">{t("secretary.unsavedBanner")}</p>}
       <nav className="secretary-tabs" data-start={firstStep} aria-label={t("route.secretary")}>
-        {primaryTabs.map(sectionButton)}
+        {primaryTabs.map((step) => sectionButton(step))}
         {firstStep && <p className="secretary-remaining">{t("secretaryFlow.stages")}</p>}
         {saved || firstStep ? <details className="secretary-more" ref={extraNav}>
           <summary className="secretary-button" data-current={moreTabs.includes(tab)}>
             {moreTabs.includes(tab) ? tabLabel(tab) : t("secretaryFlow.more")}
           </summary>
-          <div className="secretary-actions">{moreTabs.map(sectionButton)}</div>
-        </details> : moreTabs.map(sectionButton)}
+          <div className="secretary-actions">{moreTabs.map((step) => sectionButton(step))}</div>
+        </details> : moreTabs.map((step) => sectionButton(step))}
       </nav>
       <div className="secretary-tool-groups">
       <details className="secretary-panel secretary-lan" open={backupMissing != null || journalReport != null}>
@@ -587,7 +604,6 @@ export default function SecretaryScreen({ onOpened, matOpen = false }: { onOpene
           if (workspace) {
             setInput(workspace.input);
             setSummary(workspace.preview);
-            setTab("groups");
           }
         })}>{t("lan.refresh")}</button>}
       </details>
@@ -689,14 +705,14 @@ export default function SecretaryScreen({ onOpened, matOpen = false }: { onOpene
         </>}
         {!saved && tab === "entries" && ((input.signupRows?.length ?? 0) > 0 || ldjFiles.length > 0) && <ApplicantEditor input={input} busy={busy} onChange={reviewRosterEdit} />}
         {saved && tab === "entries" && <SavedEntryEditor key={JSON.stringify(input.correctionLog)} busy={busy} onDirtyChange={setEditorDirty} onSave={(payload) => run(async () => {
-          startWorkspace(await correctSecretaryEntry(payload), true);
+          startWorkspace(await correctSecretaryEntry(payload), { preservePlan: true, sameTournament: true });
           setTab("mandate");
           setNotice(t("secretary.mandate.applied"));
         })} />}
         {saved && tab === "entries" && <RegisteredForms key={JSON.stringify(input.correctionLog)} busy={busy} onExport={(form) => setPrivateExport(form)} />}
         {tab === "mandate" && <Mandate key={input.name} corrections={input.correctionLog} athletes={saved ? summary?.athletes ?? [] : []} busy={busy} onDirtyChange={setEditorDirty}
           onApply={(rows) => run(async () => {
-            startWorkspace(await applySecretaryMandate(rows), true);
+            startWorkspace(await applySecretaryMandate(rows), { preservePlan: true, sameTournament: true });
             setTab("mandate");
             setNotice(t("secretary.mandate.applied"));
           })}
@@ -723,9 +739,8 @@ export default function SecretaryScreen({ onOpened, matOpen = false }: { onOpene
                 {saved ? (
                   <>
                     {planDirty ? <button type="button" className="secretary-button secretary-primary" disabled={busy || codeErrors.length > 0 || invalidMats.length > 0} onClick={() => void run(async () => {
-                      startWorkspace(await saveSecretaryPlan(input));
+                      startWorkspace(await saveSecretaryPlan(input), { sameTournament: true });
                       if (tab === "plan") setPaceStale(true);
-                      setTab(tab);
                     })}>{t("secretary.savePlan")}</button> : <>
                       <p role="status">{t("secretary.saved")}</p>
                       {!mats.length && <span>{t("secretaryFlow.emptyMat")}</span>}
@@ -776,7 +791,7 @@ export default function SecretaryScreen({ onOpened, matOpen = false }: { onOpene
                 <div><dt>{t("secretary.bouts")}</dt><dd>{summary.boutCount}</dd></div>
               </dl>
               {tab === "groups" && <GroupEditor summary={summary} saved={saved} busy={busy}
-                onRegister={(group, row) => void run(async () => startWorkspace(await registerSecretaryLateEntry(group, row, true), true))}
+                onRegister={(group, row) => void run(async () => startWorkspace(await registerSecretaryLateEntry(group, row, true), { preservePlan: true, sameTournament: true }))}
                 onGroup={(edit) => void run(async () => {
                   const next = { ...input, groupEdits: [...(input.groupEdits ?? []), edit], bracketEdits: [], categoryCodes: undefined };
                   setSummary(await previewSecretaryTournament(next)); setInput(next);
@@ -897,12 +912,12 @@ export default function SecretaryScreen({ onOpened, matOpen = false }: { onOpene
       </div>
       {saved && showBracketPrint && <BracketPrintDialog divisions={sortedDivisions} onClose={() => setShowBracketPrint(false)} />}
       {saved && showBoutFormats && <Dialog title={t("secretary.boutFormats.title")} wide
-        onClose={() => { if (!busy) setShowBoutFormats(false); }}
-        actions={[{ label: t("operator.details.close"), disabled: busy, onClick: () => setShowBoutFormats(false) }]}>
+        onClose={requestCloseBoutFormats}
+        actions={[{ label: t("operator.details.close"), disabled: busy, onClick: requestCloseBoutFormats }]}>
         {error && <p className="secretary-error" role="alert">{error}</p>}
-        <BoutFormats divisions={sortedDivisions} busy={busy} onSave={(formats) => void run(async () => {
-          startWorkspace(await saveSecretaryBoutFormats(formats), true);
-          setShowBoutFormats(false);
+        <BoutFormats divisions={sortedDivisions} busy={busy} onDirtyChange={setFormatsDirty} onSave={(formats) => void run(async () => {
+          startWorkspace(await saveSecretaryBoutFormats(formats), { preservePlan: true, sameTournament: true });
+          closeBoutFormats();
           setNotice(t("secretary.boutFormats.saved"));
         })} />
       </Dialog>}

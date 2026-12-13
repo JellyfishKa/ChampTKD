@@ -222,3 +222,17 @@ it("lets the operator cancel an undo that awaits LAN release", async () => {
   fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
   await waitFor(() => expect(cancelHostCategoryAssignment).toHaveBeenCalledWith(1));
 });
+
+it("formats unassign notice cleanly and refreshes overview while waiting", async () => {
+  const unassigned = structuredClone(overview);
+  unassigned.divisions[0].mat = null;
+  unassigned.divisions[0].assignmentRevision = "unassigned-move";
+  vi.mocked(assignHostCategory).mockResolvedValueOnce(unassigned);
+  view();
+  fireEvent.click(await screen.findByRole("button", { name: "Actions for category First tul" }));
+  selectAction("Unassign from mat…");
+  fireEvent.click(screen.getByRole("button", { name: "Apply / retry" }));
+  const status = await screen.findByRole("status");
+  expect(status).toHaveTextContent('Unassigned "First tul"');
+  expect(status).not.toHaveTextContent("mat Unassigned");
+});

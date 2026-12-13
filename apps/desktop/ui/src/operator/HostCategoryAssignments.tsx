@@ -10,7 +10,7 @@ import { Dialog } from "./Dialog";
 import { DivisionList } from "./DivisionList";
 import { HostCategoryFormat } from "./HostCategoryFormat";
 
-type Selection = { id: number; label: string; anchor: HTMLElement; undoRevision?: string };
+type Selection = { id: number; label: string; undoRevision?: string };
 type Menu = { id: number; label: string; target: ContextTarget };
 
 export function HostCategoryAssignments({ rows, onPick }: {
@@ -68,8 +68,8 @@ export function HostCategoryAssignments({ rows, onPick }: {
     setLastMove(revision ? { id, label, fromMat, toMat, revision } : null);
   }
 
-  function openAssignment(id: number, label: string, anchor: HTMLElement, destination: number | null, undoRevision?: string) {
-    setSelection({ id, label, anchor, undoRevision });
+  function openAssignment(id: number, label: string, destination: number | null, undoRevision?: string) {
+    setSelection({ id, label, undoRevision });
     setTarget(String(destination ?? 0));
     setConfirmed(false);
     setError("");
@@ -82,7 +82,6 @@ export function HostCategoryAssignments({ rows, onPick }: {
     try {
       if (pending) await cancelHostCategoryAssignment(selection.id);
       setPendingSource(null);
-      selection.anchor.focus({ preventScroll: true });
       setSelection(null);
       setError("");
     } catch {
@@ -95,6 +94,13 @@ export function HostCategoryAssignments({ rows, onPick }: {
   const category = overview?.divisions.find((row) => row.id === selection?.id);
   const onBoardHere = rows.some((row) => row.id === category?.id && row.onBoard);
   const onBoard = category?.onBoard || onBoardHere;
+  useEffect(() => {
+    if (!selection || (!pending && !onBoard)) return;
+    const timer = setInterval(() => {
+      void refreshOverview().catch(() => {});
+    }, 2000);
+    return () => clearInterval(timer);
+  }, [selection, pending, onBoard, refreshOverview]);
   const canApply = !!category && !onBoard && (!category.started || confirmed)
     && (pending || Number(target) !== (category.mat ?? 0));
   async function apply() {
@@ -117,11 +123,11 @@ export function HostCategoryAssignments({ rows, onPick }: {
     }
   }
 
-  async function quickMove(cat: HostCategory, destinationMat: number, anchor: HTMLElement) {
+  async function quickMove(cat: HostCategory, destinationMat: number) {
     if (busy) return;
     const catOnBoard = cat.onBoard || rows.some((row) => row.id === cat.id && row.onBoard);
     if (catOnBoard || cat.started) {
-      openAssignment(cat.id, cat.label, anchor, destinationMat);
+      openAssignment(cat.id, cat.label, destinationMat);
       return;
     }
     setBusy(true);
@@ -130,7 +136,7 @@ export function HostCategoryAssignments({ rows, onPick }: {
       const value = await assignHostCategory(cat.id, destinationMat, false, cat.mat);
       rememberMove(value, cat.id, cat.label, cat.mat, destinationMat);
     } catch (reason) {
-      openAssignment(cat.id, cat.label, anchor, destinationMat);
+      openAssignment(cat.id, cat.label, destinationMat);
       showMoveError(reason, cat.mat);
     } finally {
       setBusy(false);
@@ -146,7 +152,7 @@ export function HostCategoryAssignments({ rows, onPick }: {
 
   const moved = overview?.divisions.find((row) => row.id === lastMove?.id);
   const stale = lastMove && (lastMove.invalidated || moved?.mat !== lastMove.toMat || moved.assignmentRevision !== lastMove.revision);
-  async function undoLastMove(anchor: HTMLElement) {
+  async function undoLastMove() {
     if (!lastMove || busy || stale) return;
     setBusy(true);
     setError("");
@@ -158,7 +164,7 @@ export function HostCategoryAssignments({ rows, onPick }: {
         setLastMove({ ...lastMove, invalidated: true });
         void refreshOverview().catch(() => {});
       } else {
-        openAssignment(lastMove.id, lastMove.label, anchor, lastMove.fromMat, lastMove.revision);
+        openAssignment(lastMove.id, lastMove.label, lastMove.fromMat, lastMove.revision);
         showMoveError(reason, lastMove.toMat);
       }
     } finally {
@@ -173,7 +179,7 @@ export function HostCategoryAssignments({ rows, onPick }: {
       .filter((m) => m.mat !== menuCategory.mat)
       .map((m) => ({
         label: t("operator.assignment.quickMove", { mat: m.mat }),
-        run: () => { void quickMove(menuCategory, m.mat, menu.target.anchor); },
+        run: () => { void quickMove(menuCategory, m.mat); },
       }))
     : [];
   const menuActions = menu && menuCategory ? [
@@ -193,11 +199,11 @@ export function HostCategoryAssignments({ rows, onPick }: {
     ...quickMoveActions,
     {
       label: t(menuCategory.mat === null ? "operator.assignment.assign" : "operator.assignment.move"),
-      run: () => openAssignment(menu.id, menu.label, menu.target.anchor, menuCategory.mat),
+      run: () => openAssignment(menu.id, menu.label, menuCategory.mat),
     },
     ...(menuCategory.mat === null ? [] : [{
       label: t("operator.assignment.remove"),
-      run: () => openAssignment(menu.id, menu.label, menu.target.anchor, null),
+      run: () => openAssignment(menu.id, menu.label, null),
     }]),
   ] : [];
 
@@ -207,13 +213,12 @@ export function HostCategoryAssignments({ rows, onPick }: {
         {stale ? <>
           {lastMove.label} · {moved ? t("operator.assignment.stale") : t("operator.assignment.missing")}
           {moved && moved.mat !== lastMove.toMat && <> {moved.mat === null ? t("operator.assignment.unassigned") : t("operator.assignment.matNumber", { mat: moved.mat })}</>}
-        </> : t("operator.assignment.movedNotice", {
-          category: lastMove.label,
-          mat: lastMove.toMat ?? t("operator.assignment.unassigned"),
-        })}
+        </> : lastMove.toMat === null
+          ? t("operator.assignment.movedUnassigned", { category: lastMove.label })
+          : t("operator.assignment.movedNotice", { category: lastMove.label, mat: lastMove.toMat })}
       </span>
       <div className="op-undo-move-actions">
-        {!stale && <button type="button" className="op-button" disabled={busy} onClick={(event) => { void undoLastMove(event.currentTarget); }}>
+        {!stale && <button type="button" className="op-button" disabled={busy} onClick={() => { void undoLastMove(); }}>
           {t("operator.assignment.undoMoveBtn")}
         </button>}
         <button type="button" className="op-button" aria-label={t("operator.events.close")} onClick={() => setLastMove(null)}>
@@ -230,9 +235,9 @@ export function HostCategoryAssignments({ rows, onPick }: {
         void refreshOverview().catch(() => {});
       } : undefined}
       onOpenMat={overview ? () => { void refreshOverview().catch(() => {}); } : undefined}
-      onOverview={overview ? (anchor) => {
+      onOverview={overview ? () => {
         const first = overview.divisions[0];
-        openAssignment(first?.id ?? 0, first?.label ?? "", anchor, first?.mat ?? null);
+        openAssignment(first?.id ?? 0, first?.label ?? "", first?.mat ?? null);
       } : undefined} />
     {menu && menuCategory && <ContextActions target={menu.target} label={menu.label}
       actions={menuActions} onClose={() => setMenu(null)} />}
@@ -290,7 +295,7 @@ export function HostCategoryAssignments({ rows, onPick }: {
           <ul>{overview.divisions.map((row) => <li key={row.id}>
             <button type="button" disabled={busy || pending} aria-pressed={row.id === selection.id}
               onClick={() => {
-                setSelection({ id: row.id, label: row.label, anchor: selection.anchor });
+                setSelection({ id: row.id, label: row.label });
                 setTarget(String(row.mat ?? 0));
                 setConfirmed(false);
                 setError("");

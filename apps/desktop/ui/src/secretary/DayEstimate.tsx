@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { pushSecretaryEtaWebhook, type SecretaryDayPlan, type SecretaryInput, type SecretarySummary } from "../api";
-import { buildVkEtaPayload, computeLiveMatSchedule, tournamentDay } from "./liveEta";
+import { buildVkEtaPayload, computeLiveMatSchedule, formatClockMinutes, tournamentDay } from "./liveEta";
 import { defaultTulOverheadSeconds, estimateDivisionTime, tulTimings, tulTimeVariation, type TimeEstimate } from "./tulTiming";
 
 const VK_WEBHOOK_STORAGE = "champtkd.vkEtaWebhookUrl";
@@ -11,13 +11,11 @@ export const defaultDayPlan: SecretaryDayPlan = {
   tulOverheadSeconds: defaultTulOverheadSeconds,
 };
 
+type NumericKey = "openingMinutes" | "breakMinutes" | "minutesPerBout" | "minutesPerTul" | "tulOverheadSeconds";
+
 function minutesOf(time: string): number {
   const [hours, minutes] = time.split(":").map(Number);
   return 60 * hours + minutes;
-}
-
-function clockAt(minutes: number): string {
-  return `${String(Math.floor(minutes / 60)).padStart(2, "0")}:${String(minutes % 60).padStart(2, "0")}`;
 }
 
 export function DayEstimate({ tournamentName = "", divisions, assignments, codes, plan, onChange, busy, live, stale, planDirty, date }: {
@@ -43,8 +41,27 @@ export function DayEstimate({ tournamentName = "", divisions, assignments, codes
   });
   const [vkStatus, setVkStatus] = useState<string | null>(null);
   const [vkSending, setVkSending] = useState(false);
+  const [draftNumbers, setDraftNumbers] = useState<Partial<Record<NumericKey, string>>>({});
   const needsSave = !live || planDirty;
-  const exportBlocked = busy || needsSave || stale;
+  const exportBlocked = busy || needsSave || stale || Object.keys(draftNumbers).length > 0;
+
+  const clearDraft = (key: NumericKey) => {
+    setDraftNumbers((prev) => {
+      if (!(key in prev)) return prev;
+      const next = { ...prev };
+      delete next[key];
+      return next;
+    });
+  };
+  const updateNumberField = (key: NumericKey, raw: string) => {
+    const parsed = Number(raw);
+    if (raw === "" || !Number.isInteger(parsed) || parsed < 0 || parsed > 65535) {
+      setDraftNumbers((prev) => ({ ...prev, [key]: raw }));
+      return;
+    }
+    clearDraft(key);
+    onChange({ ...plan, [key]: parsed });
+  };
 
   const byDayMat = new Map<string, { day: number; mat: number } & TimeEstimate>();
   for (const division of divisions) {
@@ -70,7 +87,8 @@ export function DayEstimate({ tournamentName = "", divisions, assignments, codes
   const validBreak = !plan.breakStart || !plan.breakMinutes || (
     minutesOf(plan.breakStart) >= minutesOf(plan.start) + plan.openingMinutes
     && minutesOf(plan.breakStart) + plan.breakMinutes <= minutesOf(plan.end));
-  const valid = validBreak && Number.isInteger(plan.breakMinutes) && plan.breakMinutes >= 0
+  const valid = validBreak && minutesOf(plan.start) < minutesOf(plan.end)
+    && Number.isInteger(plan.breakMinutes) && plan.breakMinutes >= 0
     && Number.isInteger(plan.openingMinutes) && plan.openingMinutes >= 0
     && Number.isInteger(plan.minutesPerBout) && Number.isInteger(plan.minutesPerTul)
     && plan.minutesPerBout > 0 && plan.minutesPerTul > 0 && Number.isInteger(overhead)
@@ -78,6 +96,11 @@ export function DayEstimate({ tournamentName = "", divisions, assignments, codes
 
   const today = tournamentDay(date);
   const liveSchedule = valid ? computeLiveMatSchedule(divisions, assignments, codes, plan, undefined, today) : [];
+  const clockAt = (minutes: number): string => {
+    const formatted = formatClockMinutes(minutes);
+    const extraDays = Math.floor(minutes / 1440);
+    return extraDays > 0 ? `${formatted} ${t("secretary.day.nextDay", { count: extraDays })}` : formatted;
+  };
   const plannedFinish = (work: number) => {
     const beforeBreak = minutesOf(plan.start) + plan.openingMinutes + work;
     return clockAt(plan.breakStart && beforeBreak <= minutesOf(plan.breakStart) ? beforeBreak : workStart + work);
@@ -142,14 +165,17 @@ export function DayEstimate({ tournamentName = "", divisions, assignments, codes
         <label>{t("secretary.day.end")}<input type="time" disabled={busy} value={plan.end} onChange={(e) => onChange({ ...plan, end: e.target.value })} /></label>
         {numberFields.map(([label, key, min]) => (
           <label key={key}>{t(`secretary.day.${label}`)}
-            <input type="number" min={min} step={1} disabled={busy} value={plan[key]} onChange={(e) => onChange({
-              ...plan, [key]: Number(e.target.value),
-            })} />
+            <input type="number" min={min} max={65535} step={1} disabled={busy}
+              value={draftNumbers[key] ?? plan[key]}
+              onChange={(e) => updateNumberField(key, e.target.value)}
+              onBlur={() => clearDraft(key)} />
           </label>
         ))}
         <label>{t("secretary.day.tulOverhead")}
-          <input type="number" min={0} max={3600} step={1} disabled={busy} value={overhead}
-            onChange={(e) => onChange({ ...plan, tulOverheadSeconds: Number(e.target.value) })} />
+          <input type="number" min={0} max={3600} step={1} disabled={busy}
+            value={draftNumbers.tulOverheadSeconds ?? overhead}
+            onChange={(e) => updateNumberField("tulOverheadSeconds", e.target.value)}
+            onBlur={() => clearDraft("tulOverheadSeconds")} />
         </label>
         <label>{t("secretary.eta.breakStart")}
           <input type="time" disabled={busy || !plan.breakMinutes} value={plan.breakStart ?? ""}
@@ -229,11 +255,18 @@ export function DayEstimate({ tournamentName = "", divisions, assignments, codes
           </div>
           {!exportBlocked && vkStatus && <p role="status">{vkStatus}</p>}
           </details>
-          {liveSchedule.map((matSummary) => (
+          {liveSchedule.map((matSummary) => {
+            const showPace = matSummary.day === today && plan.adjustPace !== false;
+            const showIdle = matSummary.idleMinutes >= 10;
+            const showOverrun = matSummary.overrunMinutes > 0;
+            const headerKey = matSummary.finished
+              ? (multipleDays ? "secretary.eta.done" : "secretary.eta.doneMat")
+              : (multipleDays ? "secretary.eta.matDayHeader" : "secretary.eta.matHeader");
+            return (
             <div key={`${matSummary.day}:${matSummary.mat}`}>
               <p>
                 <strong id={`pace-${matSummary.day}-${matSummary.mat}`}>
-                  {t(matSummary.finished ? "secretary.eta.done" : multipleDays ? "secretary.eta.matDayHeader" : "secretary.eta.matHeader", {
+                  {t(headerKey, {
                     day: matSummary.day,
                     mat: matSummary.mat,
                     minutes: matSummary.remainingMinutes,
@@ -248,14 +281,14 @@ export function DayEstimate({ tournamentName = "", divisions, assignments, codes
                   </span>
                 )}
               </p>
-              {!matSummary.finished && <p className="secretary-pace">
-                {matSummary.day === today && plan.adjustPace !== false && (
+              {!matSummary.finished && (showPace || showIdle || showOverrun) && <p className="secretary-pace">
+                {showPace && (
                   matSummary.paceSamples < 3 ? t("secretary.eta.waitingPace", { samples: matSummary.paceSamples })
                     : t(matSummary.paceFactor > 1 ? "secretary.eta.slower" : matSummary.paceFactor < 1 ? "secretary.eta.faster" : "secretary.eta.onPace", {
                       percent: Math.round(Math.abs(matSummary.paceFactor - 1) * 100), samples: matSummary.paceSamples,
                     }))}
-                {matSummary.idleMinutes >= 10 && <span>{t("secretary.eta.idle", { minutes: matSummary.idleMinutes })}</span>}
-                {matSummary.overrunMinutes > 0 && <strong>{t("secretary.eta.overrun", { minutes: matSummary.overrunMinutes })}</strong>}
+                {showIdle && <span>{t("secretary.eta.idle", { minutes: matSummary.idleMinutes })}</span>}
+                {showOverrun && <strong>{t("secretary.eta.overrun", { minutes: matSummary.overrunMinutes })}</strong>}
               </p>}
               <div className="secretary-table-wrap secretary-pace-table" role="region" tabIndex={0}
                 aria-labelledby={`pace-${matSummary.day}-${matSummary.mat}`}>
@@ -293,7 +326,8 @@ export function DayEstimate({ tournamentName = "", divisions, assignments, codes
                 </table>
               </div>
             </div>
-          ))}
+            );
+          })}
         </details>
       )}
 

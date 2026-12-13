@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
   clearPhoneAttendance,
@@ -26,9 +26,9 @@ export function PhoneRemotesPanel({
 }: {
   deviceKind?: DeviceKind;
   hybridJudges?: JudgeSource[];
-  onSetJudgeSource?: (judge: JudgeId, source: JudgeSource) => void;
-  onClearHybrid?: () => void;
-  onSwitchToSoftware?: () => void;
+  onSetJudgeSource?: (judge: JudgeId, source: JudgeSource) => Promise<void> | void;
+  onClearHybrid?: () => Promise<void> | void;
+  onSwitchToSoftware?: () => Promise<void> | void;
   switchDisabled?: boolean;
 }) {
   const { t } = useTranslation();
@@ -36,32 +36,66 @@ export function PhoneRemotesPanel({
   const [selectedIp, setSelectedIp] = useState<string>("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [confirming, setConfirming] = useState<{ action: string; pin: string; label?: string } | null>(null);
+  const actionSeqRef = useRef(0);
+  const inActionRef = useRef(false);
+
+  const formatError = (err: unknown) => {
+    const msg = err instanceof Error ? err.message : String(err);
+    return msg === "phones.attendanceChanged" ? t("phones.attendanceChanged") : msg;
+  };
 
   useEffect(() => {
     let active = true;
-    const poll = () => {
-      void getPhoneServerStatus()
-        .then((next) => {
-          if (active) setStatus(next);
-        })
-        .catch(() => {});
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const poll = async () => {
+      if (!inActionRef.current) {
+        const seenAction = actionSeqRef.current;
+        try {
+          const next = await getPhoneServerStatus();
+          if (active && !inActionRef.current && seenAction === actionSeqRef.current) {
+            setStatus(next);
+          }
+        } catch {
+          // Keep existing status on transient poll errors.
+        }
+      }
+      if (active) {
+        timer = setTimeout(() => void poll(), 1500);
+      }
     };
-    poll();
-    const timer = setInterval(poll, 1500);
+    void poll();
     return () => {
       active = false;
-      clearInterval(timer);
+      if (timer !== undefined) clearTimeout(timer);
     };
   }, []);
 
   const runAction = async (work: () => Promise<PhoneServerStatus | null>) => {
+    const myAction = ++actionSeqRef.current;
+    inActionRef.current = true;
     setBusy(true);
     setError(null);
+    setConfirming(null);
     try {
       const next = await work();
-      setStatus(next);
+      if (myAction === actionSeqRef.current) setStatus(next);
     } catch (err) {
-      setError(String(err) === "phones.attendanceChanged" ? t("phones.attendanceChanged") : String(err));
+      setError(formatError(err));
+    } finally {
+      if (myAction === actionSeqRef.current) inActionRef.current = false;
+      setBusy(false);
+    }
+  };
+
+  const runCallback = async (work: () => Promise<void> | void) => {
+    setBusy(true);
+    setError(null);
+    setConfirming(null);
+    try {
+      await work();
+    } catch (err) {
+      setError(formatError(err));
     } finally {
       setBusy(false);
     }
@@ -84,19 +118,50 @@ export function PhoneRemotesPanel({
         ? s.role.kind === "judge" && s.role.judge === role.judge
         : s.role.kind === role.kind,
     );
+  const activeConfirming = (() => {
+    if (!confirming || !status?.running || confirming.pin !== status.pin) return null;
+    const { action, label } = confirming;
+    if (action === "stop" || action === "newPin") return action;
+    const seat = action === "kick:timekeeper"
+      ? seatFor({ kind: "timekeeper" })
+      : seatFor({ kind: "judge", judge: Number(action.split(":")[2]) });
+    return seat && seat.label === label ? action : null;
+  })();
+  if (confirming && !activeConfirming) setConfirming(null);
 
   return (
     <div className="ph-panel">
       <div className="ph-pin-row">
         {status?.running ? (
-          <button
-            type="button"
-            className="ph-btn ph-btn-danger"
-            disabled={busy}
-            onClick={() => void runAction(async () => { await stopPhoneServer(); return null; })}
-          >
-            {t("phones.stop")}
-          </button>
+          activeConfirming === "stop" ? (
+            <>
+              <button
+                type="button"
+                className="ph-btn ph-btn-danger"
+                disabled={busy}
+                onClick={() => void runAction(async () => { await stopPhoneServer(); return null; })}
+              >
+                {t("phones.confirmStop")}
+              </button>
+              <button
+                type="button"
+                className="ph-btn"
+                disabled={busy}
+                onClick={() => setConfirming(null)}
+              >
+                {t("phones.cancelConfirm")}
+              </button>
+            </>
+          ) : (
+            <button
+              type="button"
+              className="ph-btn ph-btn-danger"
+              disabled={busy}
+              onClick={() => setConfirming({ action: "stop", pin: status.pin })}
+            >
+              {t("phones.stop")}
+            </button>
+          )
         ) : (
           <button
             type="button"
@@ -112,13 +177,13 @@ export function PhoneRemotesPanel({
             type="button"
             className="ph-btn"
             disabled={busy || switchDisabled}
-            onClick={onSwitchToSoftware}
+            onClick={() => void runCallback(onSwitchToSoftware)}
           >
             {t("operator.device.useWithoutRachok")}
           </button>
         )}
         {isHardware && hasAnyHybrid && onClearHybrid && (
-          <button type="button" className="ph-btn" disabled={busy} onClick={onClearHybrid}>
+          <button type="button" className="ph-btn" disabled={busy} onClick={() => void runCallback(onClearHybrid)}>
             {t("phones.clearHybrid")}
           </button>
         )}
@@ -143,7 +208,7 @@ export function PhoneRemotesPanel({
               />
             )}
             <div className="ph-connect-meta">
-              <div className="ph-seat-title">{t("phones.scanHint")}</div>
+              <div className="ph-seat-title">{t(showQr ? "phones.scanHint" : "phones.manualHint")}</div>
               {addresses.length > 1 && (
                 <label className="ph-ip-row">
                   <span className="ph-seat-meta">{t("phones.selectIp")}:</span>
@@ -165,14 +230,35 @@ export function PhoneRemotesPanel({
               <div className="ph-pin-row">
                 <span className="ph-seat-meta">{t("phones.pinLabel")}:</span>
                 <span className="ph-pin">{status.pin}</span>
-                <button
-                  type="button"
-                  className="ph-btn"
-                  disabled={busy}
-                  onClick={() => void runAction(regeneratePhonePin)}
-                >
-                  {t("phones.newPin")}
-                </button>
+                {activeConfirming === "newPin" ? (
+                  <>
+                    <button
+                      type="button"
+                      className="ph-btn ph-btn-danger"
+                      disabled={busy}
+                      onClick={() => void runAction(regeneratePhonePin)}
+                    >
+                      {t("phones.confirmNewPin")}
+                    </button>
+                    <button
+                      type="button"
+                      className="ph-btn"
+                      disabled={busy}
+                      onClick={() => setConfirming(null)}
+                    >
+                      {t("phones.cancelConfirm")}
+                    </button>
+                  </>
+                ) : (
+                  <button
+                    type="button"
+                    className="ph-btn"
+                    disabled={busy}
+                    onClick={() => setConfirming({ action: "newPin", pin: status.pin })}
+                  >
+                    {t("phones.newPin")}
+                  </button>
+                )}
               </div>
               <div className="ph-seat-meta">
                 {t("phones.callSheetCount", { count: status.callSheetViewers })}
@@ -257,21 +343,40 @@ export function PhoneRemotesPanel({
                         type="button"
                         className="ph-btn"
                         disabled={busy}
-                        onClick={() => onSetJudgeSource(judge, source === "Phone" ? "Default" : "Phone")}
+                        onClick={() => void runCallback(() => onSetJudgeSource(judge, source === "Phone" ? "Default" : "Phone"))}
                       >
                         {t(source === "Phone" ? "phones.useRachok" : "phones.usePhone")}
                       </button>
                     )}
-                    {seat && (
+                    {seat && (activeConfirming === `kick:judge:${judge}` ? (
+                      <>
+                        <button
+                          type="button"
+                          className="ph-btn ph-btn-danger"
+                          disabled={busy}
+                          onClick={() => void runAction(() => kickPhoneRole(role))}
+                        >
+                          {t("phones.confirmKick")}
+                        </button>
+                        <button
+                          type="button"
+                          className="ph-btn"
+                          disabled={busy}
+                          onClick={() => setConfirming(null)}
+                        >
+                          {t("phones.cancelConfirm")}
+                        </button>
+                      </>
+                    ) : (
                       <button
                         type="button"
                         className="ph-btn ph-btn-danger"
                         disabled={busy}
-                        onClick={() => void runAction(() => kickPhoneRole(role))}
+                        onClick={() => setConfirming({ action: `kick:judge:${judge}`, pin: status.pin, label: seat.label })}
                       >
                         {t("phones.kick")}
                       </button>
-                    )}
+                    ))}
                   </div>
                 </div>
               );
@@ -301,16 +406,35 @@ export function PhoneRemotesPanel({
                     </div>
                   </div>
                   <div className="ph-seat-actions">
-                    {tk && (
+                    {tk && (activeConfirming === "kick:timekeeper" ? (
+                      <>
+                        <button
+                          type="button"
+                          className="ph-btn ph-btn-danger"
+                          disabled={busy}
+                          onClick={() => void runAction(() => kickPhoneRole({ kind: "timekeeper" }))}
+                        >
+                          {t("phones.confirmKick")}
+                        </button>
+                        <button
+                          type="button"
+                          className="ph-btn"
+                          disabled={busy}
+                          onClick={() => setConfirming(null)}
+                        >
+                          {t("phones.cancelConfirm")}
+                        </button>
+                      </>
+                    ) : (
                       <button
                         type="button"
                         className="ph-btn ph-btn-danger"
                         disabled={busy}
-                        onClick={() => void runAction(() => kickPhoneRole({ kind: "timekeeper" }))}
+                        onClick={() => setConfirming({ action: "kick:timekeeper", pin: status.pin, label: tk.label })}
                       >
                         {t("phones.kick")}
                       </button>
-                    )}
+                    ))}
                   </div>
                 </div>
               );
@@ -333,6 +457,7 @@ export function PhoneRemotesPanel({
                     )} · {new Date(row.changedMs).toLocaleTimeString()}</span>
                     <button type="button" className="ph-btn" disabled={busy}
                       aria-label={t("phones.clearMark") + " · " + row.name}
+                      // eslint-disable-next-line react-hooks/refs -- runAction only touches refs inside the click handler
                       onClick={() => void runAction(() => clearPhoneAttendance(row.key, row.revision))}
                     >{t("phones.clearMark")}</button>
                   </div>

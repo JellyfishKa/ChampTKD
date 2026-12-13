@@ -47,7 +47,7 @@
   padding: 5px 10px;
   min-height: 32px;
   border-radius: 6px;
-  border: 1px solid #b5c3d6;
+  border: 1px solid var(--border-default, #b5c3d6);
   background: var(--surface-panel, #fff);
   color: var(--ink-primary, #16181d);
   font-family: ui-monospace, Consolas, monospace;
@@ -180,7 +180,7 @@
 .ph-btn {
   padding: 6px 12px;
   min-height: 36px;
-  border: 1px solid #b5c3d6;
+  border: 1px solid var(--border-default, #b5c3d6);
   border-radius: 6px;
   background: var(--surface-panel, #fff);
   color: var(--ink-primary, #16181d);
@@ -190,8 +190,8 @@
 }
 
 .ph-btn:hover:not(:disabled) {
-  background: #eaf0fa;
-  border-color: #1f5fbf;
+  background: var(--surface-hover, #eaf0fa);
+  border-color: var(--accent-primary, #1f5fbf);
 }
 
 .ph-btn-primary {
@@ -241,5 +241,5 @@
 .ph-attendance .ph-pin-row {
   justify-content: space-between;
   padding: 8px 0;
-  border-top: 1px solid var(--border, #b5c3d6);
+  border-top: 1px solid var(--border-default, #b5c3d6);
 }

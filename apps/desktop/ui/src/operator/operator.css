@@ -91,7 +91,7 @@
   padding: 6px 16px;
   border: 1px solid currentColor;
   border-radius: 6px;
-  background: #ffffff;
+  background: var(--op-panel, #ffffff);
   cursor: pointer;
 }
 
@@ -103,6 +103,15 @@
   gap: 16px;
   font-size: 13px;
   color: var(--op-muted);
+}
+
+.op-footer .shell-nav-button {
+  box-sizing: border-box;
+  min-height: 36px;
+  padding: 6px 12px;
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.3;
 }
 
 .op-footer .app-version {
@@ -152,7 +161,7 @@
 
 .op-equipment-link[href]:hover {
   border-color: var(--op-blue-ui);
-  background: #eaf0fa;
+  background: var(--op-hover, #eaf0fa);
 }
 
 .op-equipment-link[href]:focus-visible {
@@ -638,7 +647,7 @@ button.op-pair {
 .op-place .op-entrant {
   flex: 1;
   border-left-color: transparent;
-  background: #f6f6f2;
+  background: var(--op-place-bg, #f6f6f2);
 }
 
 .op-place .op-entrant-name {
@@ -914,6 +923,10 @@ button.op-pair {
   gap: 6px;
 }
 
+:root[data-compact="true"] .op-timers {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
 .op-timer-stop {
   grid-column: 1 / -1;
 }
@@ -1072,7 +1085,7 @@ button.op-pair {
 }
 
 .op-screen .op-main:disabled {
-  background: #e4e4de;
+  background: var(--op-cell, #e4e4de);
   color: var(--op-muted);
   cursor: default;
 }
@@ -1151,7 +1164,7 @@ button.op-pair {
 }
 
 .op-screen .op-award-score:not(:disabled):hover {
-  background: #d3ebda;
+  background: var(--op-live-hover, #d3ebda);
   border-color: var(--op-live);
 }
 
@@ -1399,7 +1412,7 @@ button.op-pair {
 }
 
 .op-button:hover {
-  background: #dfdfd8;
+  background: var(--op-btn-hover, #dfdfd8);
 }
 
 .op-screen .op-button-main {
@@ -1467,7 +1480,7 @@ button.op-pair {
   .op-screen { padding: 8px; gap: 6px; }
   .op-right { overflow: auto; overscroll-behavior: contain; }
   .op-right > .op-actions { flex: 0 0 auto; }
-  .op-mini-board { max-block-size: 180px; }
+  .op-mini-board { max-block-size: var(--op-board-h, 180px); }
   .op-banner { min-height: 50px; padding-block: 6px; }
 }
 @media (max-width: 950px) {
@@ -1488,7 +1501,26 @@ button.op-pair {
   .op-centre-title, .op-centre-sub { white-space: normal; overflow-wrap: anywhere; }
 }
 .op-assignment-content select { max-inline-size: 100%; margin-inline-start: 8px; padding: 6px; font: inherit; }
-.op-assignment-content li button { text-align: start; padding: 8px; margin-block: 3px; }
+.op-assignment-content li button {
+  text-align: start;
+  padding: 8px;
+  margin-block: 3px;
+  border: 1px solid var(--op-line);
+  border-radius: 6px;
+  background: var(--op-panel);
+  color: var(--op-ink);
+  cursor: pointer;
+}
+.op-assignment-content li button:not(:disabled):hover {
+  background: var(--op-hover);
+  border-color: var(--op-blue-ui);
+}
+.op-assignment-content li button[aria-pressed="true"] {
+  background: var(--op-chosen);
+  border-color: var(--op-blue-ui);
+  color: var(--op-ink);
+  font-weight: 600;
+}
 .op-undo-move {
   display: flex;
   flex-wrap: wrap;

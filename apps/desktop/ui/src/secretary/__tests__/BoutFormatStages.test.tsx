@@ -160,6 +160,9 @@ test("mixed boundaries are legal and removing them restores the old single-rule 
   const save = bulk([{ ...tul, later: [first, final] }, { ...tul, later: [final, first] }]);
   expect(screen.getByText("Counting from the start of the bracket").nextElementSibling).toHaveTextContent("From bracket round 2 · 2 tuls");
   expect(screen.getByText("Counting back from the final").nextElementSibling).toHaveTextContent("From the final · 1 tul");
+  click("From the final · 1 tul");
+  expect(stage(2).getByLabelText("When to change format")).toHaveFocus();
+  expect(save).not.toHaveBeenCalled();
   expect(screen.queryByText(/different formats/)).not.toBeInTheDocument();
   expect(stage(1).getByLabelText("Tuls per meeting from this stage")).toHaveValue("2");
   expect(stage(2).getByLabelText("Tuls per meeting from this stage")).toHaveValue("1");
