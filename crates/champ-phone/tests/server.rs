@@ -87,15 +87,16 @@ fn join_idempotent_press_seat_isolation_and_hybrid_auto_override() {
     let pin = server.pin();
 
     // Bad PIN rejected
+    let bad_pin = if pin == "0000" { "0001" } else { "0000" };
     let (code, _) = http_call(
         server.port(),
         "POST",
         "/api/join",
-        Some(r#"{"pin":"0000","role":{"kind":"judge","judge":3}}"#),
+        Some(&format!(
+            r#"{{"pin":"{bad_pin}","role":{{"kind":"judge","judge":3}}}}"#
+        )),
     );
-    if pin != "0000" {
-        assert_eq!(code, 403);
-    }
+    assert_eq!(code, 403);
 
     // Valid join for Judge 3 in Hardware mode auto-enables Hybrid override for Judge 3!
     let join_body =
@@ -172,6 +173,19 @@ fn join_idempotent_press_seat_isolation_and_hybrid_auto_override() {
         serde_json::from_str::<serde_json::Value>(&body2).unwrap()["duplicate"],
         true
     );
+
+    // A duplicated browser tab can reuse a sequence number for a different action.
+    // Never return success for a point that was not actually delivered.
+    let mut conflicting = valid.clone();
+    conflicting["input"]["Judge"]["button"]["Point"]["side"] = "Red".into();
+    let (code, body) = http_call(
+        server.port(),
+        "POST",
+        "/api/press",
+        Some(&conflicting.to_string()),
+    );
+    assert_eq!(code, 409);
+    assert!(body.contains("press_conflict"));
 
     server.publish_snapshot(PhoneSnapshot {
         attempt: Some(12),
@@ -255,6 +269,29 @@ fn timekeeper_works_without_rachok_and_call_sheet_is_read_only() {
             input: Input::Timekeeper(TkButton::Start)
         })
     ));
+
+    // A lost reply can reach the phone after the operator has disabled the timer.
+    // Only the exact committed action can still be acknowledged.
+    server.set_allow_timekeeper(false);
+    let press = |body: &serde_json::Value| {
+        http_call(server.port(), "POST", "/api/press", Some(&body.to_string()))
+    };
+    let (code, body) = press(&start_cmd);
+    assert_eq!(code, 200);
+    assert!(body.contains(r#""duplicate":true"#));
+    let mut next = start_cmd.clone();
+    next["seq"] = 2.into();
+    assert_eq!(press(&next).0, 403);
+    server.set_allow_timekeeper(true);
+    server.publish_snapshot(PhoneSnapshot {
+        attempt: Some(12),
+        device_kind: Some(DeviceKind::Hardware),
+        ..Default::default()
+    });
+    assert_eq!(press(&start_cmd).0, 200);
+    next["attempt"] = 12.into();
+    assert_eq!(press(&next).0, 403);
+    assert_eq!(sent.lock().unwrap().len(), 1);
 
     // CallSheet phone joins freely and can read state, but cannot press.
     let (code, cs_reply) = http_call(
@@ -544,32 +581,219 @@ fn retry_after_65_commands_and_rollback_are_scoped_to_attempt() {
     reg.snapshot.attempt = Some(11);
     for seq in 1..=65 {
         assert_eq!(
-            reg.authorize_press(&token, seq, &input, now),
+            reg.authorize_press(&token, 11, seq, &input, now),
             PressCheck::Accepted { role }
         );
         reg.finish_press(&token, 11, seq, true);
     }
     assert_eq!(
-        reg.authorize_press(&token, 1, &input, now),
+        reg.authorize_press(&token, 11, 1, &input, now),
         PressCheck::Duplicate
     );
     reg.snapshot.attempt = Some(12);
     assert_eq!(
-        reg.authorize_press(&token, 1, &input, now),
+        reg.authorize_press(&token, 11, 1, &input, now),
+        PressCheck::Duplicate
+    );
+    assert_eq!(
+        reg.authorize_press(&token, 11, 66, &input, now),
+        PressCheck::StaleAttempt
+    );
+    assert_eq!(
+        reg.authorize_press(&token, 12, 1, &input, now),
         PressCheck::Accepted { role }
     );
     assert_eq!(
-        reg.authorize_press(&token, 1, &input, now),
+        reg.authorize_press(&token, 12, 1, &input, now),
         PressCheck::Forbidden("press_pending")
     );
+    reg.snapshot.attempt = Some(13);
+    assert_eq!(
+        reg.authorize_press(&token, 12, 1, &input, now),
+        PressCheck::Forbidden("press_pending")
+    );
+    reg.snapshot.attempt = Some(12);
     reg.finish_press(&token, 12, 1, false);
     assert_eq!(
-        reg.authorize_press(&token, 1, &input, now),
+        reg.authorize_press(&token, 12, 1, &input, now),
         PressCheck::Accepted { role }
     );
     reg.snapshot.attempt = Some(11);
     assert_eq!(
-        reg.authorize_press(&token, 1, &input, now),
+        reg.authorize_press(&token, 11, 1, &input, now),
         PressCheck::Duplicate
     );
+}
+
+#[test]
+fn retry_after_attempt_rotation_returns_duplicate_not_stale_attempt() {
+    let (server, sent) = test_server();
+    server.publish_snapshot(PhoneSnapshot {
+        attempt: Some(11),
+        mat: Some(1),
+        tournament: "Cup".into(),
+        device_kind: Some(DeviceKind::Manual),
+        ..Default::default()
+    });
+    let pin = server.pin();
+    let (code, join_reply) = http_call(
+        server.port(),
+        "POST",
+        "/api/join",
+        Some(&format!(
+            r#"{{"pin":"{pin}","role":{{"kind":"judge","judge":2}}}}"#
+        )),
+    );
+    assert_eq!(code, 200);
+    let token = serde_json::from_str::<serde_json::Value>(&join_reply).unwrap()["token"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    let press_body = |attempt: u64, seq: u64| {
+        serde_json::json!({
+            "token": token,
+            "attempt": attempt,
+            "seq": seq,
+            "input": Input::Judge {
+                judge: JudgeId::new(2).unwrap(),
+                button: JudgeButton::Point { side: Side::Red, value: 2 },
+            }
+        })
+        .to_string()
+    };
+
+    let (code, body) = http_call(
+        server.port(),
+        "POST",
+        "/api/press",
+        Some(&press_body(11, 1)),
+    );
+    assert_eq!(code, 200);
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&body).unwrap()["duplicate"],
+        false
+    );
+
+    // Rotate attempt forward (and even clear attempt) before the phone's retry arrives.
+    server.publish_snapshot(PhoneSnapshot {
+        attempt: Some(12),
+        mat: Some(1),
+        tournament: "Cup".into(),
+        device_kind: Some(DeviceKind::Manual),
+        ..Default::default()
+    });
+    let (code, retry_body) = http_call(
+        server.port(),
+        "POST",
+        "/api/press",
+        Some(&press_body(11, 1)),
+    );
+    assert_eq!(code, 200);
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&retry_body).unwrap()["duplicate"],
+        true
+    );
+
+    // Unseen seq for the rotated attempt is still rejected as stale_attempt.
+    let (code, stale_body) = http_call(
+        server.port(),
+        "POST",
+        "/api/press",
+        Some(&press_body(11, 2)),
+    );
+    assert_eq!(code, 409);
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&stale_body).unwrap()["error"],
+        "stale_attempt"
+    );
+
+    let press_count = sent
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|c| matches!(c, MatCommand::PhonePress { .. }))
+        .count();
+    assert_eq!(press_count, 1);
+}
+
+#[test]
+fn coach_viewer_limit_does_not_block_official_call_sheet_and_call_sheet_never_expires() {
+    use champ_phone::state::{PhoneAthleteInfo, PhoneRole, PressCheck, Registry};
+
+    let (server, _) = test_server();
+    let status = server.status();
+    let staff_pin = status.pin;
+    let viewer_pin = status.viewer_pin;
+
+    for i in 0..64 {
+        if i > 0 && i % 8 == 0 {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        let body = serde_json::json!({"pin": viewer_pin, "role": {"kind": "viewer"}}).to_string();
+        let (code, _) = http_call(server.port(), "POST", "/api/join", Some(&body));
+        assert_eq!(code, 200, "viewer {i} should join");
+    }
+
+    // 65th coach viewer is rejected with viewer_limit_reached.
+    let extra_viewer =
+        serde_json::json!({"pin": viewer_pin, "role": {"kind": "viewer"}}).to_string();
+    let (code, err_body) = http_call(server.port(), "POST", "/api/join", Some(&extra_viewer));
+    assert_eq!(code, 409);
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&err_body).unwrap()["error"],
+        "viewer_limit_reached"
+    );
+
+    // Official CallSheet still joins even when 64 coach viewers are connected.
+    let call_sheet_join =
+        serde_json::json!({"pin": staff_pin, "role": {"kind": "callSheet"}}).to_string();
+    let (code, cs_body) = http_call(server.port(), "POST", "/api/join", Some(&call_sheet_join));
+    assert_eq!(code, 200);
+    let cs_token = serde_json::from_str::<serde_json::Value>(&cs_body).unwrap()["token"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(!cs_token.is_empty());
+    assert_eq!(server.status().call_sheet_viewers, 65);
+
+    // Also verify 120s pruning expires idle Viewer sessions while preserving CallSheet sessions.
+    let start = std::time::Instant::now();
+    let mut reg = Registry::new().unwrap();
+    let r_staff = reg.pin.clone();
+    let r_viewer = reg.viewer_pin.clone();
+    reg.snapshot.athletes = vec![PhoneAthleteInfo {
+        key: "1:1".into(),
+        name: "Athlete".into(),
+        club: String::new(),
+        region: String::new(),
+        coach: String::new(),
+        draw_number: Some(1),
+        team: false,
+    }];
+    let (cs_tok, _) = reg
+        .join(&r_staff, PhoneRole::CallSheet, None, None, start)
+        .unwrap();
+    for _ in 0..64 {
+        reg.join(&r_viewer, PhoneRole::Viewer, None, None, start)
+            .unwrap();
+    }
+    assert_eq!(reg.call_viewer_count(start), 65);
+    let after_expiry = start + Duration::from_secs(125);
+    assert!(matches!(
+        reg.set_attendance(
+            &cs_tok,
+            "1:1".into(),
+            Some(champ_phone::AttendanceStatus::Present),
+            after_expiry
+        ),
+        PressCheck::Accepted {
+            role: PhoneRole::CallSheet
+        }
+    ));
+    // All 64 idle viewers were pruned, so a new viewer can join again.
+    assert!(reg
+        .join(&r_viewer, PhoneRole::Viewer, None, None, after_expiry)
+        .is_ok());
+    assert_eq!(reg.call_viewer_count(after_expiry), 2);
 }

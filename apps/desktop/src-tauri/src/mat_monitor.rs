@@ -19,6 +19,35 @@ const MAX_EVENTS: usize = 2000;
 const MAX_FILE_BYTES: u64 = 4 * 1024 * 1024;
 const DISPLAY_EVENTS: usize = 200;
 const TIMEOUT: Duration = Duration::from_secs(8);
+const INITIAL_RETRY_BACKOFF: Duration = Duration::from_secs(1);
+const MAX_RETRY_BACKOFF: Duration = Duration::from_secs(30);
+
+pub(crate) fn canonical_path(path: &Path) -> PathBuf {
+    if let Ok(canonical) = path.canonicalize() {
+        return canonical;
+    }
+    if let (Some(parent), Some(name)) = (path.parent(), path.file_name()) {
+        let dir = if parent.as_os_str().is_empty() {
+            Path::new(".")
+        } else {
+            parent
+        };
+        if let Ok(canonical_dir) = dir.canonicalize() {
+            return canonical_dir.join(name);
+        }
+    }
+    path.to_path_buf()
+}
+
+fn is_transient_io_error(error: &std::io::Error) -> bool {
+    matches!(
+        error.kind(),
+        std::io::ErrorKind::PermissionDenied
+            | std::io::ErrorKind::WouldBlock
+            | std::io::ErrorKind::TimedOut
+            | std::io::ErrorKind::Interrupted
+    )
+}
 fn now_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -234,6 +263,7 @@ enum Kind {
     Connected,
     Disconnected,
     Bout,
+    OffBoard,
     Phase,
     Score,
     Problem,
@@ -312,18 +342,25 @@ impl Journal {
             file.persist(path).map_err(|error| error.error)?;
             Ok(())
         };
-        save().map_err(|_| "Could not save mat journal".to_owned())
+        save().map_err(|error| {
+            tracing::warn!(%error, path = %path.display(), "Could not save mat journal");
+            "Could not save mat journal".to_owned()
+        })
     }
 }
 
 #[derive(Default)]
 pub(crate) struct Monitor {
     path: PathBuf,
+    canonical_path: PathBuf,
     mats: BTreeMap<u16, Status>,
     journal: Journal,
     dirty: bool,
     journal_error: bool,
     unreadable: bool,
+    load_pending: bool,
+    retry_at: Option<Instant>,
+    retry_backoff: Option<Duration>,
 }
 
 impl Monitor {
@@ -331,35 +368,110 @@ impl Monitor {
         self.path.with_extension("champ.events.json")
     }
     pub(crate) fn select(&mut self, path: &Path) {
-        if self.path == path {
+        let canonical = canonical_path(path);
+        let id_for = |p: &Path| format!("{:x}", Sha256::digest(p.as_os_str().as_encoded_bytes()));
+        let retrying = self.canonical_path == canonical && self.load_pending;
+        if self.canonical_path == canonical && !retrying {
             return;
         }
-        self.flush();
-        *self = Self {
-            path: path.to_owned(),
-            ..Self::default()
-        };
-        let id = format!("{:x}", Sha256::digest(path.as_os_str().as_encoded_bytes()));
-        self.journal.tournament = id.clone();
-        let file = self.file();
-        match fs::metadata(&file) {
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return,
-            Ok(meta) if meta.len() <= MAX_FILE_BYTES => {
-                if let Some(log) = fs::read(file)
-                    .ok()
-                    .and_then(|bytes| serde_json::from_slice::<Journal>(&bytes).ok())
-                {
-                    if log.tournament == id && log.events.len() <= MAX_EVENTS {
-                        self.journal = log;
-                        return;
-                    }
-                }
-            }
-            _ => {}
+        if !retrying {
+            // Switching tournaments is the last chance to persist the previous events.
+            self.retry_at = None;
+            self.flush();
+            *self = Self {
+                path: path.to_owned(),
+                canonical_path: canonical,
+                ..Self::default()
+            };
+            self.journal.tournament = id_for(&self.canonical_path);
         }
-        // Never overwrite an unreadable or unrelated journal.
-        self.unreadable = true;
-        self.journal_error = true;
+        let file = self.file();
+        let meta = match fs::metadata(&file) {
+            Ok(meta) => meta,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                self.load_pending = false;
+                self.journal_error = false;
+                return;
+            }
+            Err(e) if is_transient_io_error(&e) => {
+                tracing::warn!(error = %e, path = %file.display(), "Transient error accessing mat journal");
+                self.load_pending = true;
+                self.journal_error = true;
+                return;
+            }
+            Err(e) => {
+                tracing::warn!(error = %e, path = %file.display(), "Could not inspect mat journal");
+                self.load_pending = false;
+                self.unreadable = true;
+                self.journal_error = true;
+                return;
+            }
+        };
+        if meta.len() > MAX_FILE_BYTES {
+            tracing::warn!(
+                bytes = meta.len(),
+                path = %file.display(),
+                "Mat journal exceeds size limit"
+            );
+            self.load_pending = false;
+            self.unreadable = true;
+            self.journal_error = true;
+            return;
+        }
+        let bytes = match fs::read(&file) {
+            Ok(bytes) => bytes,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                self.load_pending = false;
+                self.journal_error = false;
+                return;
+            }
+            Err(e) if is_transient_io_error(&e) => {
+                tracing::warn!(error = %e, path = %file.display(), "Transient error reading mat journal");
+                self.load_pending = true;
+                self.journal_error = true;
+                return;
+            }
+            Err(e) => {
+                tracing::warn!(error = %e, path = %file.display(), "Could not read mat journal");
+                self.load_pending = false;
+                self.unreadable = true;
+                self.journal_error = true;
+                return;
+            }
+        };
+        let log = match serde_json::from_slice::<Journal>(&bytes) {
+            Ok(log) => log,
+            Err(e) => {
+                tracing::warn!(error = %e, path = %file.display(), "Could not parse mat journal");
+                self.load_pending = false;
+                self.unreadable = true;
+                self.journal_error = true;
+                return;
+            }
+        };
+        // Before 1.2.2 the digest used the original user-selected path. Windows
+        // canonicalization adds a verbatim prefix even for an absolute path.
+        let matches =
+            log.tournament == self.journal.tournament || log.tournament == id_for(&self.path);
+        if !matches || log.events.len() > MAX_EVENTS {
+            tracing::warn!(
+                path = %file.display(),
+                tournament_match = matches,
+                events = log.events.len(),
+                "Mat journal belongs to another tournament or exceeds event limit"
+            );
+            self.load_pending = false;
+            self.unreadable = true;
+            self.journal_error = true;
+            return;
+        }
+        self.load_pending = false;
+        self.journal_error = false;
+        // Preserve the new digest and any events collected while the file was busy.
+        let remaining = MAX_EVENTS.saturating_sub(self.journal.events.len());
+        self.journal
+            .events
+            .extend(log.events.into_iter().take(remaining));
     }
 
     fn record(&mut self, mat: u16, kind: Kind, live: Option<&Live>) {
@@ -417,7 +529,9 @@ impl Monitor {
                 let changed = before.is_none_or(|o| {
                     (o.division, o.number, o.on_board) != (v.division, v.number, v.on_board)
                 });
-                if changed && v.division.is_some() {
+                if before.is_some_and(|o| o.on_board) && !v.on_board {
+                    self.record(mat, Kind::OffBoard, before);
+                } else if changed && v.division.is_some() {
                     self.record(mat, Kind::Bout, Some(v));
                 }
                 if let Some(o) = before.filter(|_| !changed) {
@@ -470,11 +584,27 @@ impl Monitor {
     }
 
     pub(crate) fn flush(&mut self) {
-        if !self.dirty || self.unreadable {
+        if !self.dirty || self.unreadable || self.load_pending {
             return;
         }
-        self.journal_error = self.journal.save(&self.file()).is_err();
-        self.dirty = self.journal_error;
+        let now = Instant::now();
+        if self.retry_at.is_some_and(|at| now < at) {
+            return;
+        }
+        if self.journal.save(&self.file()).is_ok() {
+            self.journal_error = false;
+            self.dirty = false;
+            self.retry_at = None;
+            self.retry_backoff = None;
+        } else {
+            self.journal_error = true;
+            self.dirty = true;
+            let next_backoff = self.retry_backoff.map_or(INITIAL_RETRY_BACKOFF, |prev| {
+                prev.saturating_mul(2).min(MAX_RETRY_BACKOFF)
+            });
+            self.retry_backoff = Some(next_backoff);
+            self.retry_at = Some(now + next_backoff);
+        }
     }
 
     pub(crate) fn overview(&self) -> Overview {
@@ -494,7 +624,12 @@ impl Monitor {
         if path
             .extension()
             .is_none_or(|ext| !ext.eq_ignore_ascii_case("json"))
-            || path == self.file()
+            || canonical_path(path) == canonical_path(&self.file())
+            || path.file_name().is_some_and(|name| {
+                name.to_string_lossy()
+                    .to_ascii_lowercase()
+                    .ends_with(".champ.events.json")
+            })
         {
             return Err("Invalid journal destination".into());
         }
@@ -602,6 +737,7 @@ mod tests {
         live.on_board = false;
         monitor.sample(BTreeMap::new(), Some((1, live.clone())));
         monitor.sample(BTreeMap::new(), Some((1, live)));
+        assert!(monitor.journal.events[0].kind == Kind::OffBoard);
         assert_eq!(
             monitor
                 .journal
@@ -659,5 +795,70 @@ mod tests {
         assert!(resumed.overview().journal_error);
         assert_eq!(resumed.overview().mats[0].mat, 4);
         assert_eq!(fs::read(&file).unwrap(), b"broken");
+    }
+
+    #[test]
+    fn pre_upgrade_journal_survives_windows_path_normalization_and_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir(dir.path().join("nested")).unwrap();
+        let db = dir.path().join("nested").join("..").join("cup.champ");
+        fs::write(&db, b"").unwrap();
+        let mut previous = Monitor::default();
+        previous.select(&db);
+        previous.journal.tournament =
+            format!("{:x}", Sha256::digest(db.as_os_str().as_encoded_bytes()));
+        previous.record(1, Kind::Connected, None);
+        previous.flush();
+
+        let mut upgraded = Monitor::default();
+        upgraded.select(&db);
+        assert!(!upgraded.journal_error);
+        assert_eq!(upgraded.journal.events.len(), 1);
+        upgraded.record(2, Kind::Connected, None);
+        upgraded.flush();
+        let mut restarted = Monitor::default();
+        restarted.select(&db.canonicalize().unwrap());
+        assert_eq!(restarted.journal.events.len(), 2);
+        let other = dir.path().join("other.CHAMP.EVENTS.JSON");
+        fs::write(&other, b"preserved").unwrap();
+        assert!(restarted.export(&other).is_err());
+        assert_eq!(fs::read(&other).unwrap(), b"preserved");
+    }
+
+    #[test]
+    fn export_rejects_canonical_self_overwrite_and_flush_backs_off() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("cup.champ");
+        fs::write(&db, b"").unwrap();
+        let mut monitor = Monitor::default();
+        monitor.select(&db);
+        monitor.record(1, Kind::Connected, Some(&sample()));
+        monitor.flush();
+        assert!(!monitor.journal_error);
+
+        // Self-overwrite via non-canonical path must fail.
+        let alias = dir.path().join(".").join("cup.champ.events.json");
+        assert!(monitor.export(&alias).is_err());
+
+        // Persistent save failure enters exponential backoff without spinning.
+        let missing = dir.path().join("nonexistent-dir").join("cup.champ");
+        let mut failing = Monitor::default();
+        failing.select(&missing);
+        failing.record(1, Kind::Connected, Some(&sample()));
+        failing.flush();
+        assert!(failing.journal_error);
+        assert_eq!(failing.retry_backoff, Some(INITIAL_RETRY_BACKOFF));
+        let first_retry = failing.retry_at.unwrap();
+        failing.flush();
+        assert_eq!(failing.retry_at, Some(first_retry));
+        failing.retry_at = Some(Instant::now() - Duration::from_millis(1));
+        failing.flush();
+        assert_eq!(failing.retry_backoff, Some(Duration::from_secs(2)));
+        fs::create_dir(missing.parent().unwrap()).unwrap();
+        failing.select(&db);
+        let mut previous = Monitor::default();
+        previous.select(&missing);
+        assert_eq!(previous.journal.events.len(), 1);
+        assert!(previous.journal.events[0].kind == Kind::Connected);
     }
 }

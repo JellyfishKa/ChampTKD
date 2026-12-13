@@ -756,6 +756,8 @@ impl MatSession {
                 Some(FightPair { fight, red, blue })
             })
             .collect();
+        let saved = setup.filter(|_| journal.is_none());
+        let extra_due = extra_due || saved.is_some_and(|team| !team.extra.is_empty());
         let extra_names = |members: &[TeamFighter]| {
             if extra_due {
                 members.iter().map(|e| e.name.clone()).collect()
@@ -763,8 +765,6 @@ impl MatSession {
                 Vec::new()
             }
         };
-        let saved = setup.filter(|_| journal.is_none());
-        let extra_due = extra_due || saved.is_some_and(|team| !team.extra.is_empty());
         let tally = result.map_or_else(
             || {
                 let score = setup.map(TeamMatch::score).unwrap_or_default();
@@ -895,11 +895,15 @@ impl MatSession {
                 in_break: s.flags.in_break,
                 red: sparring_side(setup, s, Side::Red),
                 blue: sparring_side(setup, s, Side::Blue),
-                tally: s.team.unwrap_or(TeamTally {
-                    red: 0,
-                    blue: 0,
-                    draws: 0,
-                }),
+                tally: r
+                    .journal
+                    .and_then(hybrid_team_tally)
+                    .or(s.team)
+                    .unwrap_or(TeamTally {
+                        red: 0,
+                        blue: 0,
+                        draws: 0,
+                    }),
                 fights: r.journal.map(fight_lines).unwrap_or_default(),
                 winner,
                 winner_hidden: false,
@@ -1259,56 +1263,12 @@ impl ViewData {
         self.division(id).is_some_and(|d| d.list.is_some())
     }
 
-    pub(crate) fn team_members<'a>(
-        &'a self,
-        d: &Division,
-        id: DivisionEntryId,
-    ) -> impl Iterator<Item = &'a AthleteEntry> {
-        let team = d
-            .entrants
-            .iter()
-            .find(|e| e.id == id)
-            .and_then(|e| match e.participant {
-                Participant::Team(id) => self.teams.iter().find(|t| t.id == id),
-                Participant::Athlete(_) => None,
-            });
-        team.into_iter()
-            .flat_map(|t| &t.members)
-            .filter_map(|m| self.entries.iter().find(|e| e.id == m.entry_id))
-    }
-
     pub(crate) fn team_roster(&self, d: &Division, id: DivisionEntryId) -> Vec<TeamFighter> {
-        let members: Vec<_> = self.team_members(d, id).collect();
-        members
-            .iter()
-            .map(|member| TeamFighter {
-                id: member.id,
-                name: if members
-                    .iter()
-                    .any(|e| e.id != member.id && e.full_name == member.full_name)
-                {
-                    format!("{} #{}", member.full_name, member.id.0)
-                } else {
-                    member.full_name.clone()
-                },
-            })
-            .collect()
+        team_roster_in(d, id, &self.entries, &self.teams)
     }
 
     fn fighter_name(&self, id: Option<EntryId>) -> Option<String> {
-        let id = id?;
-        let member = self.entries.iter().find(|e| e.id == id)?;
-        Some(
-            if self
-                .entries
-                .iter()
-                .any(|e| e.id != id && e.full_name == member.full_name)
-            {
-                format!("{} #{}", member.full_name, id.0)
-            } else {
-                member.full_name.clone()
-            },
-        )
+        fighter_name_in(&self.entries, id?)
     }
 
     // The .champ file travels to the secretary without the mat's per-press journal.
@@ -1361,6 +1321,55 @@ impl ViewData {
     fn roster(&self, d: &Division) -> Roster {
         Roster::build(d, &self.entries, &self.teams, &self.delegations)
     }
+}
+
+pub(crate) fn team_members_in<'a>(
+    d: &Division,
+    id: DivisionEntryId,
+    entries: &'a [AthleteEntry],
+    teams: &'a [Team],
+) -> impl Iterator<Item = &'a AthleteEntry> {
+    let team = d
+        .entrants
+        .iter()
+        .find(|e| e.id == id)
+        .and_then(|e| match e.participant {
+            Participant::Team(id) => teams.iter().find(|t| t.id == id),
+            Participant::Athlete(_) => None,
+        });
+    team.into_iter()
+        .flat_map(|t| &t.members)
+        .filter_map(move |m| entries.iter().find(|e| e.id == m.entry_id))
+}
+
+pub(crate) fn team_roster_in(
+    d: &Division,
+    id: DivisionEntryId,
+    entries: &[AthleteEntry],
+    teams: &[Team],
+) -> Vec<TeamFighter> {
+    team_members_in(d, id, entries, teams)
+        .filter_map(|member| {
+            fighter_name_in(entries, member.id).map(|name| TeamFighter {
+                id: member.id,
+                name,
+            })
+        })
+        .collect()
+}
+
+fn fighter_name_in(entries: &[AthleteEntry], id: EntryId) -> Option<String> {
+    let member = entries.iter().find(|e| e.id == id)?;
+    Some(
+        if entries
+            .iter()
+            .any(|e| e.id != id && e.full_name == member.full_name)
+        {
+            format!("{} #{}", member.full_name, id.0)
+        } else {
+            member.full_name.clone()
+        },
+    )
 }
 
 /// Qualification used by the operator's tul picker and by the secretary before the draw.
@@ -1868,6 +1877,25 @@ fn tul_side(
         remarks: s.remarks,
         warnings: s.warnings,
         total: Some(i16::try_from(total).unwrap_or(i16::MAX)),
+    }
+}
+
+/// A panel cannot include phone votes in its fifth cell. Once a judge has
+/// scored separately, keep showing the journal tally even after takeover.
+fn hybrid_team_tally(journal: &Journal) -> Option<TeamTally> {
+    use champ_bout::{Input, ManualAction, OperatorAction, RecordBody};
+    let separate_judge = journal.records().iter().any(|r| {
+        matches!(
+            r.body,
+            RecordBody::Operator(OperatorAction::Manual(ManualAction::Press(
+                Input::Judge { .. }
+            )))
+        )
+    });
+    if separate_judge {
+        journal.derived_team_match().map(|m| m.tally)
+    } else {
+        None
     }
 }
 
@@ -2454,14 +2482,12 @@ impl MatSession {
             let champ_core::AttemptOutcome::Winner { side, method } = attempt.outcome else {
                 return None;
             };
-            let by = match method {
-                champ_core::WinMethod::ProtestDecision => WinBy::ProtestDecision,
-                champ_core::WinMethod::TeamVotes | champ_core::WinMethod::TeamExtraBout
-                    if team.is_some() && protocol.as_ref().and_then(|p| p.outcome).is_none() =>
-                {
-                    WinBy::MatchScore
-                }
-                _ => return None,
+            let by = if method == champ_core::WinMethod::ProtestDecision {
+                WinBy::ProtestDecision
+            } else if team.is_some() && protocol.as_ref().and_then(|p| p.outcome).is_none() {
+                win_by(method)
+            } else {
+                return None;
             };
             let winner = bout_side(side);
             let who = side_line(winner, if winner == Side::Red { red } else { blue })?;
@@ -2503,6 +2529,32 @@ impl MatSession {
                 .and_then(|(j, setup)| rules_winner(setup.mode, j))
                 .map(|o| o.winner),
         })
+    }
+}
+
+/// Inverse of [`crate::bridge::win_method`].
+fn win_by(method: champ_core::WinMethod) -> WinBy {
+    use champ_core::WinMethod as W;
+    match method {
+        W::JudgesVotes => WinBy::Votes,
+        W::ExtraRound => WinBy::ExtraRound,
+        W::FirstTechnique => WinBy::FirstTechnical,
+        W::OpponentAccumulatedPenalties => WinBy::Warnings,
+        W::OpponentDisqualified => WinBy::Disqualification,
+        W::OpponentNoShow => WinBy::NoShow,
+        W::OpponentEquipmentNotReplaced => WinBy::EquipmentNotReplaced,
+        W::OpponentCoachNotReplaced => WinBy::CoachNotReplaced,
+        W::OpponentMedicalTimeExceeded => WinBy::MedicalTimeExceeded,
+        W::InjuredByOpponentFault => WinBy::CannotContinueOpponentAtFault,
+        W::OpponentUnableToContinue => WinBy::CannotContinueOwnFault,
+        W::BothInjuredPointsAtStop => WinBy::BothInjuredOnPoints,
+        W::OpponentRefusedMedicalOrders => WinBy::RefusedOfficials,
+        W::ProtestDecision => WinBy::ProtestDecision,
+        W::TeamVotes | W::TeamExtraBout => WinBy::MatchScore,
+        W::BothInjuredBrigadeDecision
+        | W::OpponentWithdrew
+        | W::OpponentRemovedAtWeighIn
+        | W::ManualEntry => WinBy::Operator,
     }
 }
 
@@ -2929,5 +2981,132 @@ mod tests {
         let attempts = attempts_of(&states);
         assert_eq!(attempts.first(), Some(&1));
         assert_eq!(attempts.last(), Some(&2));
+    }
+
+    #[test]
+    fn win_by_inverts_bridge_win_method() {
+        for by in [
+            WinBy::Votes,
+            WinBy::ExtraRound,
+            WinBy::FirstTechnical,
+            WinBy::Warnings,
+            WinBy::Disqualification,
+            WinBy::NoShow,
+            WinBy::EquipmentNotReplaced,
+            WinBy::CoachNotReplaced,
+            WinBy::MedicalTimeExceeded,
+            WinBy::CannotContinueOpponentAtFault,
+            WinBy::CannotContinueOwnFault,
+            WinBy::BothInjuredOnPoints,
+            WinBy::RefusedOfficials,
+            WinBy::ProtestDecision,
+            WinBy::MatchScore,
+            WinBy::Operator,
+        ] {
+            assert_eq!(win_by(crate::bridge::win_method(by)), by);
+        }
+        assert_eq!(
+            win_by(crate::bridge::win_method(WinBy::PenaltySum)),
+            WinBy::Warnings
+        );
+    }
+
+    #[test]
+    fn team_roster_and_fighter_name_share_tournament_wide_disambiguation() {
+        let entry = |id: i64, name: &str| AthleteEntry {
+            id: EntryId(id),
+            delegation_id: champ_core::DelegationId(1),
+            full_name: name.into(),
+            sex: champ_core::Sex::Male,
+            birth_date: None,
+            sport_rank: None,
+            tech_qual: None,
+            tul_qual: None,
+            weight: None,
+            weight_text: String::new(),
+            affiliation: champ_core::Affiliation::default(),
+            is_judge: false,
+            document: None,
+            source_file: None,
+            disciplines: std::collections::BTreeSet::new(),
+        };
+        let team = |id: i64, members: &[i64]| Team {
+            id: champ_core::TeamId(id),
+            delegation_id: champ_core::DelegationId(1),
+            mode: champ_core::Mode::Team,
+            name: format!("Team {id}"),
+            sex: None,
+            age: None,
+            qual: None,
+            disciplines: std::collections::BTreeSet::new(),
+            members: members
+                .iter()
+                .map(|&entry_id| champ_core::TeamMember {
+                    entry_id: EntryId(entry_id),
+                    is_captain: false,
+                    is_reserve: false,
+                })
+                .collect(),
+            affiliation: champ_core::Affiliation::default(),
+        };
+        let d = Division {
+            id: DivisionId(1),
+            code: None,
+            name: Some("Team Sparring".into()),
+            source_category: None,
+            mode: champ_core::Mode::Team,
+            discipline: Discipline::Sparring(champ_core::SparringVariant::Standard),
+            sex: Some(champ_core::Sex::Male),
+            age: None,
+            qual: None,
+            weight: None,
+            round_rules: None,
+            format: champ_core::DivisionFormat::Bracket,
+            reporting: champ_core::Reporting::NonReporting,
+            stage_format: None,
+            tuls_per_meeting: champ_core::TulsPerMeeting::One,
+            tul_format: champ_core::TulFormat::Standard,
+            scored_format: None,
+            third_place_match: false,
+            entrants: vec![
+                champ_core::DivisionEntry {
+                    id: DivisionEntryId(1),
+                    participant: Participant::Team(champ_core::TeamId(1)),
+                    draw_number: None,
+                },
+                champ_core::DivisionEntry {
+                    id: DivisionEntryId(2),
+                    participant: Participant::Team(champ_core::TeamId(2)),
+                    draw_number: None,
+                },
+            ],
+            seq: 1,
+        };
+        let data = ViewData {
+            name: String::new(),
+            divisions: vec![CachedDivision {
+                division: d.clone(),
+                bracket: None,
+                list: None,
+            }],
+            entries: vec![
+                entry(11, "Ivan Ivanov"),
+                entry(21, "Ivan Ivanov"),
+                entry(22, "Petr Petrov"),
+            ],
+            teams: vec![team(1, &[11]), team(2, &[21, 22])],
+            delegations: Vec::new(),
+        };
+        let roster = data.team_roster(&d, DivisionEntryId(1));
+        assert_eq!(roster.len(), 1);
+        assert_eq!(roster[0].name, "Ivan Ivanov #11");
+        assert_eq!(
+            data.fighter_name(Some(EntryId(11))),
+            Some("Ivan Ivanov #11".into())
+        );
+        assert_eq!(
+            data.fighter_name(Some(EntryId(22))),
+            Some("Petr Petrov".into())
+        );
     }
 }

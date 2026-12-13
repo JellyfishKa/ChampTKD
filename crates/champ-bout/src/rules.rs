@@ -499,7 +499,13 @@ fn lost_first_action(
 /// a break that closes the match level shows the extra bout's number already; it counts for the fight
 /// it closed.
 fn team_frames(setup: &BoutSetup, states: &[BoutState]) -> Vec<BoutState> {
-    let is_idle = |state: &BoutState| is_idle_frame(state, setup);
+    // At the last gong the panel clears the cards and can still show the
+    // starting tally when only phones have scored. Keep the preceding
+    // fights in this journal. Restoring a standalone clear remains idle.
+    let is_idle = |state: &BoutState| {
+        !(state.round >= TEAM_FIGHTS && state.timer == ClockTime::ZERO)
+            && is_idle_frame(state, setup)
+    };
     let from = states.iter().rposition(is_idle).unwrap_or(0);
     let idle_number = states.get(from).map_or(0, |state| state.round);
     let mut in_idle = false;

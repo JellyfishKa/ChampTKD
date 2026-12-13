@@ -12,8 +12,9 @@ use champ_bout::{
     TulCards, TulChoice, UnixMillis, WinBy, ROUND_PRESETS, TUL_RESULT_STAGE, TUL_START_TENTHS,
 };
 use champ_core::{
-    BoutKey, Bracket, BracketError, Discipline, Division, DivisionEntryId, DivisionId, EntryId,
-    FlRemarkDeduction, PlannedTul, ReroundBasis, RevertCause, StrikeResult, TulName, TulSelection,
+    AthleteEntry, BoutKey, Bracket, BracketError, Discipline, Division, DivisionEntryId,
+    DivisionId, EntryId, FlRemarkDeduction, PlannedTul, ReroundBasis, RevertCause, StrikeResult,
+    Team, TulName, TulSelection,
 };
 use champ_store::bout_journal::{self, journal_file_name, JournalWriter};
 use champ_store::{MatState, OutboxItem, Store, StoreError};
@@ -1547,13 +1548,24 @@ impl MatSession {
         self.rule_paused_at = None;
         let _ = self.store.save_rule_clock(None);
         self.board = Some(board);
+        // The tracker does not repeat unchanged ready frames. Reuse an
+        // idle hybrid board from the raw panel, never the merged phone cards.
+        let initial = if self.slot.kind() == DeviceKind::Hardware && self.hybrid.any_overridden() {
+            self.hybrid.last_base().filter(|base| {
+                self.frame
+                    .as_ref()
+                    .is_some_and(|shown| shown.mode == base.mode && board_idle(shown))
+            })
+        } else {
+            self.frame.as_ref()
+        }
+        .cloned();
         self.hybrid.reset_bout();
         self.finished_board = None;
         self.leaders_on_board = None;
         self.hints.clear();
         self.send_setup(&setup);
-        // A box that is idle already shows the new bout's start: it opens the gate at once.
-        if let Some(frame) = self.frame.clone() {
+        if let Some(frame) = initial {
             self.on_frame(frame, now);
         } else {
             self.refresh_hints();
@@ -1951,6 +1963,23 @@ impl MatSession {
 
     fn on_frame(&mut self, state: BoutState, now: UnixMillis) {
         let state = if self.slot.kind() == DeviceKind::Hardware {
+            if let Some(board) = self.board.as_mut().filter(|b| b.setup.mode != state.mode) {
+                // A mode selector can pass through several disciplines.
+                // Keep those frames out of the bout and the phone overlay.
+                if !board.started_sparring() {
+                    board.gate_open = false;
+                }
+                if self
+                    .frame
+                    .as_ref()
+                    .is_some_and(|prev| prev.mode != state.mode)
+                {
+                    board.phone_attempt = next_phone_attempt();
+                }
+                self.frame = Some(state);
+                self.refresh_hints();
+                return;
+            }
             // The box cannot see the agreeing phone vote. Its lone physical
             // cell times out even though the combined cards decided the bout.
             // A real clear leaves FirstTechnical and still passes through.
@@ -2029,17 +2058,21 @@ impl MatSession {
         }
         let verify_setup = self.must_verify_hardware_settings();
         if let Some(board) = &mut self.board {
+            let stale_zero = matches!(state.mode, Mode::Sparring | Mode::TeamSparring)
+                && state.timer == ClockTime::ZERO;
             let starts = board_idle(&state)
+                && !stale_zero
                 && state.round_kind == RoundKind::Regular
-                && !state.flags.main_timer_running;
+                && !state.flags.main_timer_running
+                && !state.flags.extra_timer_running
+                && !state.flags.in_break
+                && state.mode == board.setup.mode;
             if starts {
                 if verify_setup && !board.started_sparring() {
                     // Discard frames from a bout started with the wrong settings, even if a
                     // preceding idle frame did agree before the operator changed the box again.
-                    board.gate_open = !state.flags.extra_timer_running
-                        && !state.flags.in_break
-                        && state.mode == board.setup.mode
-                        && champ_bout::setup_differences(&board.setup, &state).is_empty();
+                    board.gate_open =
+                        champ_bout::setup_differences(&board.setup, &state).is_empty();
                 } else {
                     board.gate_open = true;
                 }
@@ -2266,6 +2299,7 @@ impl MatSession {
         let (stage, cards) = available_tul_capture(board).ok_or(MatError::TulCaptureUnavailable)?;
         board.record_operator(now, OperatorAction::TulCaptured { stage, cards });
         board.phone_attempt = next_phone_attempt();
+        self.hybrid.mark_tul_captured();
         if board.writer.is_none() {
             return Err(MatError::JournalNotWriting);
         }
@@ -2366,9 +2400,17 @@ impl MatSession {
         // A recovered journal may refer to a roster edited since it was written.
         // Only completed fights produced by results() are part of the decision.
         if let Some(team) = &bracket.bout(key)?.team {
-            for bout in &team.bouts {
-                if let (Some(red), Some(blue)) = (bout.red_fighter, bout.blue_fighter) {
-                    self.check_team_pair(&d, &bracket, key, red, blue)?;
+            if team
+                .bouts
+                .iter()
+                .any(|bout| bout.red_fighter.is_some() && bout.blue_fighter.is_some())
+            {
+                let entries = self.store.load_entries()?;
+                let teams = self.store.load_teams()?;
+                for bout in &team.bouts {
+                    if let (Some(red), Some(blue)) = (bout.red_fighter, bout.blue_fighter) {
+                        check_team_pair_in(&d, &bracket, key, &entries, &teams, red, blue)?;
+                    }
                 }
             }
         }
@@ -2518,19 +2560,9 @@ impl MatSession {
         red: EntryId,
         blue: EntryId,
     ) -> Result<(), MatError> {
-        let (upper, lower) = bracket.bout_entrants(key)?;
-        for (entrant, fighter) in [(upper, red), (lower, blue)] {
-            let entrant = entrant.ok_or(MatError::TeamSetupUnavailable)?;
-            if red == blue
-                || !self
-                    .view_data
-                    .team_members(division, entrant)
-                    .any(|e| e.id == fighter)
-            {
-                return Err(MatError::UnknownFighter(fighter.0.to_string()));
-            }
-        }
-        Ok(())
+        let entries = self.store.load_entries()?;
+        let teams = self.store.load_teams()?;
+        check_team_pair_in(division, bracket, key, &entries, &teams, red, blue)
     }
 
     /// Old journals contain names. The current roster disambiguates namesakes with their IDs.
@@ -2542,18 +2574,22 @@ impl MatSession {
         red: &str,
         blue: &str,
     ) -> Result<(EntryId, EntryId), MatError> {
+        let entries = self.store.load_entries()?;
+        let teams = self.store.load_teams()?;
         let (red_entrant, blue_entrant) = b.bout_entrants(key)?;
         let member = |entrant: Option<DivisionEntryId>, name: &str| -> Result<EntryId, MatError> {
             let entrant = entrant.ok_or(MatError::TeamSetupUnavailable)?;
-            self.view_data
-                .team_roster(d, entrant)
-                .into_iter()
-                .find(|e| e.name == name)
-                .map(|e| e.id)
-                .ok_or_else(|| MatError::UnknownFighter(name.to_string()))
+            // Older journals added the ID only for namesakes on the
+            // same team. A bare name still has to identify one teammate.
+            let mut candidates = crate::views::team_members_in(d, entrant, &entries, &teams)
+                .filter(|e| e.full_name == name || format!("{} #{}", e.full_name, e.id.0) == name);
+            match (candidates.next(), candidates.next()) {
+                (Some(member), None) => Ok(member.id),
+                _ => Err(MatError::UnknownFighter(name.to_string())),
+            }
         };
         let pair = (member(red_entrant, red)?, member(blue_entrant, blue)?);
-        self.check_team_pair(d, b, key, pair.0, pair.1)?;
+        check_team_pair_in(d, b, key, &entries, &teams, pair.0, pair.1)?;
         Ok(pair)
     }
 
@@ -2873,6 +2909,28 @@ fn drain(device: &mut dyn JudgingDevice) -> Vec<DeviceEvent> {
     std::iter::from_fn(|| device.poll()).collect()
 }
 
+fn check_team_pair_in(
+    division: &Division,
+    bracket: &Bracket,
+    key: BoutKey,
+    entries: &[AthleteEntry],
+    teams: &[Team],
+    red: EntryId,
+    blue: EntryId,
+) -> Result<(), MatError> {
+    let (upper, lower) = bracket.bout_entrants(key)?;
+    for (entrant, fighter) in [(upper, red), (lower, blue)] {
+        let entrant = entrant.ok_or(MatError::TeamSetupUnavailable)?;
+        if red == blue
+            || !crate::views::team_members_in(division, entrant, entries, teams)
+                .any(|e| e.id == fighter)
+        {
+            return Err(MatError::UnknownFighter(fighter.0.to_string()));
+        }
+    }
+    Ok(())
+}
+
 /// The fighters of the extra bout last named in a journal.
 fn named_extra_fighters(journal: &Journal) -> Option<(String, String)> {
     journal.records().iter().rev().find_map(|r| match &r.body {
@@ -2886,6 +2944,12 @@ fn named_extra_fighters(journal: &Journal) -> Option<(String, String)> {
 /// Idle or the start of a bout: every point cell zero and no penalties. A team sparring's judge-5
 /// cell is the match tally, and a tul-like idle shows 100 tenths (`64h`) on every cell.
 pub(crate) fn board_idle(state: &BoutState) -> bool {
+    if matches!(state.mode, Mode::Tul | Mode::TeamTul)
+        && state.timer.minutes == 0
+        && state.timer.seconds == TUL_RESULT_STAGE
+    {
+        return false;
+    }
     let cells = |points: &[u8]| -> Vec<u8> {
         if state.mode == Mode::TeamSparring {
             points[..4].to_vec()
@@ -3288,5 +3352,329 @@ mod tests {
             recovery::last_word(&file_of(&path)),
             Some(Some((Side::Red, WinBy::NoShow)))
         );
+    }
+
+    struct FakeHw(std::sync::Arc<std::sync::Mutex<std::collections::VecDeque<DeviceEvent>>>);
+
+    impl JudgingDevice for FakeHw {
+        fn info(&self) -> champ_bout::DeviceInfo {
+            champ_bout::DeviceInfo {
+                kind: DeviceKind::Hardware,
+                description: "fake".into(),
+            }
+        }
+        fn capabilities(&self) -> champ_bout::Capabilities {
+            champ_bout::Capabilities {
+                accepts_setup: true,
+                accepts_restore: false,
+            }
+        }
+        fn command(&mut self, _: DeviceCommand) -> Result<(), DeviceError> {
+            Ok(())
+        }
+        fn poll(&mut self) -> Option<DeviceEvent> {
+            self.0.lock().unwrap().pop_front()
+        }
+    }
+
+    impl HardwareDevice for FakeHw {
+        fn link_line(&self) -> crate::device_slot::LinkLine {
+            crate::device_slot::LinkLine::Connected {
+                port: "COM3".into(),
+            }
+        }
+    }
+
+    fn open_hw_session(
+        dir: &Path,
+        discipline: Discipline,
+        entrants_count: i64,
+        tuls_per_meeting: TulsPerMeeting,
+    ) -> (
+        MatSession,
+        std::sync::Arc<std::sync::Mutex<std::collections::VecDeque<DeviceEvent>>>,
+    ) {
+        use std::collections::VecDeque;
+        use std::sync::{Arc, Mutex};
+
+        let mut store = Store::open_in_memory().unwrap();
+        let ids: Vec<DivisionEntryId> = (1..=entrants_count).map(DivisionEntryId).collect();
+        let division = Division {
+            id: DivisionId(1),
+            code: None,
+            name: Some("Div 1".into()),
+            source_category: None,
+            mode: champ_core::Mode::Individual,
+            discipline,
+            sex: Some(Sex::Male),
+            age: None,
+            qual: None,
+            weight: None,
+            round_rules: None,
+            format: DivisionFormat::Bracket,
+            reporting: Reporting::NonReporting,
+            stage_format: None,
+            tuls_per_meeting,
+            tul_format: TulFormat::Standard,
+            scored_format: None,
+            third_place_match: false,
+            entrants: ids
+                .iter()
+                .map(|&id| DivisionEntry {
+                    id,
+                    participant: Participant::Athlete(EntryId(id.0)),
+                    draw_number: None,
+                })
+                .collect(),
+            seq: 1,
+        };
+        let entrants: Vec<DrawEntrant> = ids
+            .iter()
+            .map(|&id| DrawEntrant {
+                id,
+                key: None,
+                seed: None,
+            })
+            .collect();
+        let bracket = draw(&entrants, DrawMode::Spread, 1).unwrap().0;
+        store
+            .save_division(&division, Some(&bracket), None)
+            .unwrap();
+        let queue = Arc::new(Mutex::new(VecDeque::new()));
+        let q = Arc::clone(&queue);
+        let no_box: HardwareFactory = Box::new(move |_: Option<&Journal>| {
+            Box::new(FakeHw(Arc::clone(&q))) as Box<dyn HardwareDevice>
+        });
+        let session = MatSession::open(
+            store,
+            dir.to_path_buf(),
+            DeviceSlot::Hardware(Box::new(FakeHw(Arc::clone(&queue)))),
+            no_box,
+            ms(0),
+        )
+        .unwrap();
+        (session, queue)
+    }
+
+    #[test]
+    fn stale_zero_sparring_and_result_tul_frames_do_not_open_gate() {
+        // 1) Sparring ended at 0:00 (0:0) must not open gate on next ShowOnBoard or repeat 0:00.
+        let dir = tempfile::tempdir().unwrap();
+        let (mut s, queue) = open_hw_session(
+            dir.path(),
+            Discipline::Sparring(SparringVariant::Standard),
+            4,
+            TulsPerMeeting::One,
+        );
+        s.handle(MatCommand::ShowOnBoard, ms(10)).unwrap();
+        s.handle(
+            MatCommand::SetJudgeSource {
+                judge: JudgeId::ALL[0],
+                source: JudgeSource::Phone,
+            },
+            ms(11),
+        )
+        .unwrap();
+        // The panel may already be parked at the last gong on first connection.
+        queue
+            .lock()
+            .unwrap()
+            .push_back(DeviceEvent::State(BoutState::blank(Mode::Sparring)));
+        s.pump(ms(12));
+        assert!(!s.gate_open());
+        assert!(s.journal().unwrap().last_state().is_none());
+        let mut ready = BoutState::blank(Mode::Sparring);
+        ready.round = 2;
+        ready.timer = ClockTime::from_seconds(120);
+        queue
+            .lock()
+            .unwrap()
+            .push_back(DeviceEvent::State(ready.clone()));
+        s.pump(ms(20));
+        assert!(s.gate_open());
+        let mut running = ready.clone();
+        running.round = 1;
+        running.flags.main_timer_running = true;
+        queue.lock().unwrap().push_back(DeviceEvent::State(running));
+        s.pump(ms(22));
+        s.handle(
+            MatCommand::PhonePress {
+                attempt: s.phone_attempt().unwrap(),
+                input: Input::Judge {
+                    judge: JudgeId::ALL[0],
+                    button: JudgeButton::Point {
+                        side: Side::Red,
+                        value: 2,
+                    },
+                },
+            },
+            ms(25),
+        )
+        .unwrap();
+        let mut ended = BoutState::blank(Mode::Sparring);
+        ended.round = 1;
+        ended.timer = ClockTime::ZERO;
+        queue
+            .lock()
+            .unwrap()
+            .push_back(DeviceEvent::State(ended.clone()));
+        s.pump(ms(30));
+        assert_eq!(s.frame().unwrap().red.points[0], 2);
+        s.handle(
+            MatCommand::AwardVictory {
+                winner: Side::Red,
+                by: WinBy::Operator,
+            },
+            ms(40),
+        )
+        .unwrap();
+        s.handle(MatCommand::ShowOnBoard, ms(50)).unwrap();
+        assert!(!s.gate_open());
+        queue.lock().unwrap().push_back(DeviceEvent::State(ended));
+        s.pump(ms(60));
+        assert!(!s.gate_open());
+        queue.lock().unwrap().push_back(DeviceEvent::State(ready));
+        s.pump(ms(70));
+        assert!(s.gate_open());
+
+        // 2) Tul ended at 0:03 (TUL_RESULT_STAGE) must not open gate on next ShowOnBoard or repeat 0:03.
+        let dir2 = tempfile::tempdir().unwrap();
+        let (mut tul_s, tul_q) =
+            open_hw_session(dir2.path(), Discipline::Tul, 4, TulsPerMeeting::Two);
+        tul_s.handle(MatCommand::ShowOnBoard, ms(10)).unwrap();
+        let tul_ready = BoutState::blank(Mode::Tul);
+        tul_q
+            .lock()
+            .unwrap()
+            .push_back(DeviceEvent::State(tul_ready.clone()));
+        tul_s.pump(ms(20));
+        assert!(tul_s.gate_open());
+        let mut tul_result = BoutState::blank(Mode::Tul);
+        tul_result.timer = ClockTime::from_seconds(u16::from(TUL_RESULT_STAGE));
+        tul_result.red.points = [TUL_START_TENTHS; 5];
+        tul_result.blue.points = [TUL_START_TENTHS; 5];
+        tul_q
+            .lock()
+            .unwrap()
+            .push_back(DeviceEvent::State(tul_result.clone()));
+        tul_s.pump(ms(30));
+        tul_s
+            .handle(
+                MatCommand::AwardVictory {
+                    winner: Side::Red,
+                    by: WinBy::Operator,
+                },
+                ms(40),
+            )
+            .unwrap();
+        tul_s.handle(MatCommand::ShowOnBoard, ms(50)).unwrap();
+        assert!(!tul_s.gate_open());
+        tul_q
+            .lock()
+            .unwrap()
+            .push_back(DeviceEvent::State(tul_result));
+        tul_s.pump(ms(60));
+        assert!(!tul_s.gate_open());
+        tul_q
+            .lock()
+            .unwrap()
+            .push_back(DeviceEvent::State(tul_ready));
+        tul_s.pump(ms(70));
+        assert!(tul_s.gate_open());
+    }
+
+    #[test]
+    fn explicit_two_tul_capture_resets_phone_pass_without_blank_frame() {
+        let dir = tempfile::tempdir().unwrap();
+        let (s, queue) = open_hw_session(dir.path(), Discipline::Tul, 2, TulsPerMeeting::Two);
+        let mut s = s.with_explicit_hardware_tul();
+
+        let j5 = JudgeId::ALL[4];
+        s.handle(MatCommand::ShowOnBoard, ms(10)).unwrap();
+        s.handle(
+            MatCommand::SetJudgeSource {
+                judge: j5,
+                source: JudgeSource::Phone,
+            },
+            ms(15),
+        )
+        .unwrap();
+
+        let mut pass1 = BoutState::blank(Mode::Tul);
+        pass1.timer = ClockTime::from_seconds(1);
+        pass1.red.points = [100, 100, 100, 100, 0];
+        pass1.blue.points = [100, 100, 100, 100, 0];
+        queue
+            .lock()
+            .unwrap()
+            .push_back(DeviceEvent::State(pass1.clone()));
+        s.pump(ms(20));
+
+        // Phone Judge 5 deducts 0.2 from Blue in Pass 1.
+        let attempt1 = s.phone_attempt().unwrap();
+        s.handle(
+            MatCommand::PhonePress {
+                attempt: attempt1,
+                input: Input::Judge {
+                    judge: j5,
+                    button: JudgeButton::Tul {
+                        performer: Side::Blue,
+                        button: champ_bout::TulButton::B1,
+                    },
+                },
+            },
+            ms(25),
+        )
+        .unwrap();
+        s.handle(MatCommand::CaptureTul, ms(30)).unwrap();
+
+        // A repeated frame has no information about the phone deduction.
+        // It must not be interpreted as a fresh performance.
+        queue
+            .lock()
+            .unwrap()
+            .push_back(DeviceEvent::State(pass1.clone()));
+        s.pump(ms(35));
+        assert!(s.judge_locked());
+        assert_eq!(s.frame().unwrap().blue.points[4], 98);
+
+        // Hardware starts Pass 2 at 0:02 directly at 10.0 without sending a blank [0; 5] frame.
+        let mut pass2 = pass1.clone();
+        pass2.timer = ClockTime::from_seconds(2);
+        queue.lock().unwrap().push_back(DeviceEvent::State(pass2));
+        s.pump(ms(40));
+        assert_eq!(s.frame().unwrap().red.points, [100; 5]);
+        assert_eq!(s.frame().unwrap().blue.points, [100; 5]);
+        assert!(!s.judge_locked());
+        let attempt2 = s.phone_attempt().unwrap();
+        for at in [45, 46] {
+            s.handle(
+                MatCommand::PhonePress {
+                    attempt: attempt2,
+                    input: Input::Judge {
+                        judge: j5,
+                        button: JudgeButton::Tul {
+                            performer: Side::Red,
+                            button: champ_bout::TulButton::B1,
+                        },
+                    },
+                },
+                ms(at),
+            )
+            .unwrap();
+        }
+        s.handle(MatCommand::CaptureTul, ms(50)).unwrap();
+        let captured: Vec<_> = s.journal().unwrap().captured_tuls().collect();
+        assert_eq!(captured.len(), 2);
+        assert_eq!(captured[0].blue[4], 98);
+        assert_eq!(captured[1].red[4], 96);
+        let mut result = pass1;
+        result.timer = ClockTime::from_seconds(3);
+        result.red.points[..4].fill(200);
+        result.blue.points[..4].fill(200);
+        queue.lock().unwrap().push_back(DeviceEvent::State(result));
+        s.pump(ms(60));
+        assert_eq!(s.frame().unwrap().red.points[4], 196);
+        assert_eq!(s.frame().unwrap().blue.points[4], 198);
     }
 }

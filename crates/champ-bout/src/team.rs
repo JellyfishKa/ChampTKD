@@ -179,7 +179,7 @@ fn shows_extra_bout_wait(state: &BoutState) -> bool {
 }
 
 /// No votes, cards or penalties. The fifth cells show the tally and say nothing of the fighters.
-pub(crate) fn fighters_clear(state: &BoutState) -> bool {
+pub fn fighters_clear(state: &BoutState) -> bool {
     let blank = BoutState::blank(state.mode);
     let clear = |side: &SideState| {
         side.points[..JUDGE_COUNT - 1] == blank.red.points[..JUDGE_COUNT - 1]

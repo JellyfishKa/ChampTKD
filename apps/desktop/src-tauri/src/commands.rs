@@ -3,7 +3,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, TryLockError};
 use std::time::Duration;
 
 use champ_bout::{DeviceKind, JudgeId, SoundCue};
@@ -160,6 +160,14 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+fn try_lock<T>(m: &Mutex<T>) -> Option<MutexGuard<'_, T>> {
+    match m.try_lock() {
+        Ok(guard) => Some(guard),
+        Err(TryLockError::Poisoned(poisoned)) => Some(poisoned.into_inner()),
+        Err(TryLockError::WouldBlock) => None,
+    }
+}
+
 /// What the start screen asks of the shell.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -232,14 +240,16 @@ impl AppState {
             while !stopping.load(Ordering::Acquire) {
                 let state = app.state::<AppState>();
                 // Skip a sample instead of competing with a result or tournament change.
-                if let Ok(guard) = state.mat_actions.try_lock() {
+                if let Some(guard) = try_lock(&state.mat_actions) {
                     let sample = state.monitor_sample();
                     drop(guard);
                     if let Ok((path, remote, local)) = sample {
                         let mut monitor = lock(&state.monitor);
-                        monitor.select(&path);
-                        monitor.sample(remote, local);
-                        monitor.flush();
+                        if state.monitor_path().as_ref() == Ok(&path) {
+                            monitor.select(&path);
+                            monitor.sample(remote, local);
+                            monitor.flush();
+                        }
                     }
                 }
                 std::thread::sleep(Duration::from_secs(1));
@@ -379,28 +389,40 @@ impl AppState {
             let app = app.clone();
             let observer = client.clone();
             let sync_failed = sync_failed.clone();
-            std::thread::spawn(move || loop {
-                let state = app.state::<AppState>();
-                let active = || {
-                    !state.shutting_down.load(Ordering::Acquire)
-                        && state.lan_epoch.load(Ordering::Acquire) == epoch
-                };
-                if !active() {
-                    return;
-                }
-                if observer.monitor_supported() {
-                    if let Some(view) = state.mat_handle().ok().and_then(|h| h.operator_view()) {
-                        if !active() {
-                            return;
-                        }
-                        let snapshot = crate::mat_monitor::Live::capture(
-                            &view,
-                            sync_failed.load(Ordering::Acquire),
-                        );
-                        let _ = observer.publish_live(snapshot);
+            std::thread::spawn(move || {
+                let mut last_error = None;
+                loop {
+                    let state = app.state::<AppState>();
+                    let active = || {
+                        !state.shutting_down.load(Ordering::Acquire)
+                            && state.lan_epoch.load(Ordering::Acquire) == epoch
+                    };
+                    if !active() {
+                        return;
                     }
+                    if observer.monitor_supported() {
+                        if let Some(view) = state.mat_handle().ok().and_then(|h| h.operator_view())
+                        {
+                            if !active() {
+                                return;
+                            }
+                            let snapshot = crate::mat_monitor::Live::capture(
+                                &view,
+                                sync_failed.load(Ordering::Acquire),
+                            );
+                            match observer.publish_live(snapshot) {
+                                Ok(()) => last_error = None,
+                                Err(error) => {
+                                    if last_error.as_ref() != Some(&error) {
+                                        tracing::warn!(%error, "LAN live mat update failed");
+                                        last_error = Some(error);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    std::thread::sleep(Duration::from_secs(1));
                 }
-                std::thread::sleep(Duration::from_secs(1));
             });
         }
         let _ = app.emit_to(MAIN_LABEL, lan::BRACKET_STATUS_EVENT, None::<&str>);
@@ -625,23 +647,33 @@ impl AppState {
     fn monitor_sample(&self) -> Result<MonitorSample, String> {
         let path = self.monitor_path()?;
         let settings = self.current();
+        let canonical = crate::mat_monitor::canonical_path(&path);
+        let same_tournament =
+            |p: &Path| p == path || crate::mat_monitor::canonical_path(p) == canonical;
         let remote = lock(&self.lan_host)
             .as_ref()
-            .filter(|host| host.path == path)
+            .filter(|host| same_tournament(&host.path))
             .map(lan::Host::observed_mats)
             .unwrap_or_default();
-        let local = settings
-            .last_mat
-            .filter(|_| {
-                settings.last_tournament.as_ref() == Some(&path)
-                    && settings.last_mat_practice == Some(false)
-            })
-            .and_then(|mat| {
-                self.mat_handle()
-                    .ok()?
-                    .operator_view()
-                    .map(|view| (mat, crate::mat_monitor::Live::capture(&view, false)))
-            });
+        let local = if settings.last_mat_practice == Some(false)
+            && settings
+                .last_tournament
+                .as_deref()
+                .is_some_and(same_tournament)
+        {
+            // Zero represents the unnumbered local "all categories" view only.
+            self.mat_handle()
+                .ok()
+                .and_then(|h| h.operator_view())
+                .map(|view| {
+                    (
+                        settings.last_mat.unwrap_or(0),
+                        crate::mat_monitor::Live::capture(&view, false),
+                    )
+                })
+        } else {
+            None
+        };
         Ok((path, remote, local))
     }
 
@@ -1183,6 +1215,11 @@ pub fn export_mat_monitor(app: AppHandle, state: tauri::State<AppState>) -> Resu
     else {
         return Ok(false);
     };
+    let path = if path.extension().is_none() {
+        path.with_extension("json")
+    } else {
+        path
+    };
     if state.monitor_path()? != tournament {
         return Err("operator.assignment.hostOnly".into());
     }
@@ -1241,7 +1278,7 @@ pub fn host_assign_category(
         expected_revision.as_deref(),
     )?;
     result.current_mat = state.current().last_mat;
-    state.refresh_received_bracket_checked(&path)?;
+    state.refresh_received_bracket(&path);
     Ok(result)
 }
 

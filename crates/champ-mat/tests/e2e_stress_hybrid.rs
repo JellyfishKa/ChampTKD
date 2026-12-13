@@ -286,6 +286,7 @@ fn hybrid_stress_concurrent_phone_threads_under_rachok_frames_and_hot_takeover()
     // The setup preview is already a Sparring view. Open the frame gate with
     // an idle frame and wait for the real running frame before starting judges.
     let mut base = BoutState::blank(Mode::Sparring);
+    base.timer = ClockTime::from_seconds(120);
     rachok.push(base.clone());
     base.round = 1;
     base.timer = ClockTime::from_seconds(110);

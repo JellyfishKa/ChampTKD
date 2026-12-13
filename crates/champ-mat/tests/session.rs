@@ -353,7 +353,7 @@ fn configured_hardware_sparring_waits_for_the_correct_preset() {
     correct.round = 1;
     let mut wrong_mode = correct.clone();
     wrong_mode.mode = champ_bout::Mode::TeamSparring;
-    mat.frame(wrong_mode);
+    mat.frame(wrong_mode.clone());
     assert!(snapshots(&mat.session).is_empty());
     assert!(matches!(
         mat.session.hints().iter().find(|hint| matches!(hint, Hint::SetUpTheBox(_))),
@@ -364,6 +364,12 @@ fn configured_hardware_sparring_waits_for_the_correct_preset() {
     mat.frame(correct.clone());
     assert_eq!(snapshots(&mat.session), [correct.clone()]);
     assert!(!mat.session.hints().contains(&mismatch));
+
+    // A mode change after a matching idle frame closes the gate again.
+    mat.frame(wrong_mode);
+    mat.frame(board([1, 1, 0, 0], [0; 4], true));
+    assert_eq!(snapshots(&mat.session), [correct.clone()]);
+    assert!(mat.session.hints().contains(&Hint::StaleBoard));
 
     mat.frame(wrong);
     mat.frame(board([1, 1, 0, 0], [0; 4], true));
@@ -412,6 +418,22 @@ fn show_on_board_writes_setup_first() {
         files[0].strip_prefix(mat.dir.path()).unwrap()
     );
     assert_eq!(mat.session.journal_path(), Some(files[0].as_path()));
+}
+
+#[test]
+fn hybrid_ready_before_show_does_not_need_a_duplicate_panel_frame() {
+    let mut mat = open(two_divisions());
+    mat.cmd(MatCommand::SetJudgeSource {
+        judge: JudgeId::ALL[0],
+        source: JudgeSource::Phone,
+    })
+    .unwrap();
+    mat.frame(idle());
+    mat.cmd(MatCommand::ShowOnBoard).unwrap();
+    // The tracker emits only changed frames. Start is the next one.
+    mat.frame(board([0, 1, 0, 0], [0; 4], true));
+    assert!(!mat.session.hints().contains(&Hint::StaleBoard));
+    assert_eq!(snapshots(&mat.session).last().unwrap().red.points[1], 1);
 }
 
 #[test]
@@ -1173,6 +1195,11 @@ fn team(id: i64, name: &str, members: &[i64]) -> Team {
 
 fn team_store() -> Store {
     let mut store = Store::open_in_memory().unwrap();
+    fill_teams(&mut store);
+    store
+}
+
+fn fill_teams(store: &mut Store) {
     store
         .save_delegations(&[Delegation {
             id: DelegationId(1),
@@ -1200,8 +1227,7 @@ fn team_store() -> Store {
     for (entry, team) in d.entrants.iter_mut().zip([1, 2]) {
         entry.participant = Participant::Team(TeamId(team));
     }
-    save(&mut store, &d, &drawn(&entrants));
-    store
+    save(store, &d, &drawn(&entrants));
 }
 
 fn fight(round: u8, red: [u8; 4], blue: [u8; 4]) -> BoutState {
@@ -1210,6 +1236,12 @@ fn fight(round: u8, red: [u8; 4], blue: [u8; 4]) -> BoutState {
     s.blue.points[..4].copy_from_slice(&blue);
     s.round = round;
     s
+}
+
+fn ready_team() -> BoutState {
+    let mut state = fight(5, [0; 4], [0; 4]);
+    state.timer = ClockTime::from_seconds(60);
+    state
 }
 
 #[test]
@@ -1227,9 +1259,7 @@ fn namesakes_are_distinguishable_in_the_extra_fight_and_printed_protocol() {
         .unwrap();
     let mut mat = open(store);
     mat.cmd(MatCommand::ShowOnBoard).unwrap();
-    let mut idle = BoutState::blank(champ_bout::Mode::TeamSparring);
-    idle.round = 5;
-    mat.frame(idle);
+    mat.frame(ready_team());
     for round in 1..=5 {
         mat.frame(fight(round, [1, 1, 0, 0], [0, 0, 1, 1]));
     }
@@ -1249,15 +1279,115 @@ fn namesakes_are_distinguishable_in_the_extra_fight_and_printed_protocol() {
     let last = protocol.team_fights.last().unwrap();
     assert_eq!(last.red.as_ref(), Some(&red));
     assert_eq!(last.blue.as_ref(), Some(&blue));
+    mat.cmd(MatCommand::SelectBout {
+        division: DivisionId(6),
+        key: FINAL,
+        confirmed: false,
+    })
+    .unwrap();
+    let saved = mat.session.operator_view().team_match.unwrap();
+    assert!(saved.extra_due);
+    assert!(saved.red_fighters.contains(&red));
+    assert!(saved.blue_fighters.contains(&blue));
+    assert_eq!(saved.extra_fighters, Some((red, blue)));
+}
+
+#[test]
+fn legacy_extra_fighter_name_must_be_unambiguous_within_its_own_team() {
+    for duplicate_within_team in [false, true] {
+        let mut store = team_store();
+        store
+            .save_entries(&[
+                member_entry(11, "Иван Тестов"),
+                member_entry(12, "Иван Тестов"),
+                member_entry(21, "Иван Тестов"),
+            ])
+            .unwrap();
+        if duplicate_within_team {
+            store
+                .save_teams(&[team(1, "Первые", &[11, 12]), team(2, "Вторые", &[21])])
+                .unwrap();
+        }
+        let mut mat = open(store);
+        mat.cmd(MatCommand::ShowOnBoard).unwrap();
+        mat.frame(ready_team());
+        for round in 1..=5 {
+            mat.frame(fight(round, [1, 1, 0, 0], [0, 0, 1, 1]));
+        }
+        mat.frame(fight(6, [0; 4], [1, 1, 1, 0]));
+        mat.cmd(MatCommand::ExtraBoutFighters {
+            red: "Иван Тестов".into(),
+            blue: "Иван Тестов".into(),
+        })
+        .unwrap();
+        let result = mat.cmd(confirm(Side::Blue, WinBy::MatchScore));
+        if duplicate_within_team {
+            assert!(matches!(result, Err(MatError::UnknownFighter(_))));
+            assert!(session_outbox_seqs(&mat.session).is_empty());
+        } else {
+            result.unwrap();
+            let bracket = bracket_of(&mat.session, 6);
+            let extra = &bracket.bout(FINAL).unwrap().team.as_ref().unwrap().extra[0];
+            assert_eq!(
+                BTreeSet::from([extra.red_fighter, extra.blue_fighter]),
+                BTreeSet::from([EntryId(11), EntryId(21)])
+            );
+        }
+    }
+}
+
+#[test]
+fn roster_change_between_selection_and_confirmation_refuses_the_removed_fighter() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("roster.champ");
+    let mut secretary = Store::open(&path).unwrap();
+    fill_teams(&mut secretary);
+    let mut mat = open(Store::open(&path).unwrap());
+    mat.cmd(MatCommand::ShowOnBoard).unwrap();
+    mat.frame(ready_team());
+    let roster = mat.session.operator_view().team_match.unwrap();
+    let selected = MatCommand::TeamBoutFighters {
+        fight: 1,
+        red: roster.red_roster[0].id,
+        blue: roster.blue_roster[0].id,
+    };
+    mat.cmd(selected.clone()).unwrap();
+    mat.frame(fight(1, [1, 1, 1, 0], [0, 0, 0, 1]));
+    let original = secretary.load_teams().unwrap();
+    let mut changed = original.clone();
+    changed[0].members.clear();
+    secretary.save_teams(&changed).unwrap();
+    assert!(matches!(
+        mat.cmd(selected),
+        Err(MatError::UnknownFighter(_))
+    ));
+    let decision = confirm(Side::Red, WinBy::Disqualification);
+    assert!(matches!(
+        mat.cmd(decision.clone()),
+        Err(MatError::UnknownFighter(_))
+    ));
+    assert!(secretary.load_outbox().unwrap().is_empty());
+    assert_eq!(mat.session.on_board(), Some((DivisionId(6), FINAL)));
+
+    secretary.save_teams(&original).unwrap();
+    mat.cmd(decision).unwrap();
+    // The secretary has the tournament, without the mat's journal files.
+    let host = open(secretary);
+    let protocol = host.session.bout_protocol(DivisionId(6), FINAL).unwrap();
+    assert_eq!(protocol.status, champ_mat::views::ProtocolStatus::Missing);
+    let outcome = protocol.outcome.unwrap();
+    assert_eq!(
+        (outcome.winner, outcome.by),
+        (Side::Red, WinBy::Disqualification)
+    );
+    assert_eq!(protocol.team_fights.len(), 1);
 }
 
 #[test]
 fn team_match_with_an_extra_bout_reaches_the_bracket() {
     let mut mat = open(team_store());
     mat.cmd(MatCommand::ShowOnBoard).unwrap();
-    let mut idle_team = BoutState::blank(champ_bout::Mode::TeamSparring);
-    idle_team.round = 5;
-    mat.frame(idle_team);
+    mat.frame(ready_team());
     for round in 1..=5 {
         mat.frame(fight(round, [1, 1, 0, 0], [0, 0, 1, 1]));
     }
@@ -1337,9 +1467,7 @@ fn early_team_decision_includes_only_completed_fights_and_allows_unnamed_pairs()
     mat.cmd(MatCommand::ShowOnBoard).unwrap();
     mat.cmd(pair(1)).unwrap();
     mat.cmd(pair(5)).unwrap();
-    let mut idle = BoutState::blank(champ_bout::Mode::TeamSparring);
-    idle.round = 5;
-    mat.frame(idle);
+    mat.frame(ready_team());
     mat.frame(fight(1, [1, 1, 1, 0], [0, 0, 0, 1]));
     mat.frame(fight(2, [1, 0, 0, 0], [0, 1, 1, 1]));
     mat.cmd(confirm(Side::Blue, WinBy::Operator)).unwrap();
@@ -2878,14 +3006,12 @@ fn a_power_cut_not_taken_over_is_offered_again_after_a_restart() {
 fn a_team_match_is_asked_the_time_too() {
     let mut mat = open(team_store());
     mat.cmd(MatCommand::ShowOnBoard).unwrap();
-    let mut idle_team = BoutState::blank(champ_bout::Mode::TeamSparring);
-    idle_team.round = 5;
-    mat.frame(idle_team.clone());
+    mat.frame(ready_team());
     let mut mid = fight(1, [1, 1, 0, 0], [0, 0, 0, 0]);
     mid.timer = ClockTime::from_seconds(50);
     mat.frame(mid.clone());
     mat.fake.push_event(DeviceEvent::Link(LinkEvent::Restarted));
-    mat.fake.push(idle_team);
+    mat.fake.push(ready_team());
     mat.session.pump(at(30));
     mat.cmd(MatCommand::TakeOverManually).unwrap();
     assert!(mat

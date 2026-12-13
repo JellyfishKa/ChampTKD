@@ -96,6 +96,16 @@ impl StageSchedule {
             if std::mem::discriminant(stage) != std::mem::discriminant(first) {
                 return Err("mixed disciplines in stage schedule");
             }
+            if let StageFormat::Sparring {
+                rounds,
+                round_seconds,
+                ..
+            } = *stage
+            {
+                if rounds == 0 || round_seconds == 0 {
+                    return Err("invalid sparring stage rules");
+                }
+            }
             let (from, count) = stage.boundary();
             if !(1..=31).contains(&count) {
                 return Err("invalid stage boundary");
@@ -904,6 +914,18 @@ mod tests {
             vec![tul_stage(AfterRounds, 32, One)],
             vec![tul_stage(LastRounds, 1, One), tul_stage(LastRounds, 1, Two)],
             vec![tul_stage(LastRounds, 1, One), sparring],
+            vec![StageFormat::Sparring {
+                from: AfterRounds,
+                count: 2,
+                rounds: 0,
+                round_seconds: 90,
+            }],
+            vec![StageFormat::Sparring {
+                from: AfterRounds,
+                count: 2,
+                rounds: 1,
+                round_seconds: 0,
+            }],
         ] {
             let json = serde_json::to_value(&invalid).unwrap();
             assert!(StageSchedule::new(invalid).is_err());

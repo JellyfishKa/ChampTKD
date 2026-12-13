@@ -739,6 +739,15 @@ fn handle_connection(mut stream: TcpStream, shared: Arc<Shared>, peer_ip: IpAddr
                         },
                     );
                 }
+                Err(JoinError::ViewerLimitReached) => {
+                    write_json(
+                        &mut stream,
+                        "409 Conflict",
+                        &ErrorReply {
+                            error: "viewer_limit_reached",
+                        },
+                    );
+                }
                 Err(JoinError::TimekeeperDisabled) => {
                     write_json(
                         &mut stream,
@@ -828,21 +837,13 @@ fn handle_connection(mut stream: TcpStream, shared: Arc<Shared>, peer_ip: IpAddr
                 );
                 return;
             };
-            let check = {
-                let mut registry = shared.lock_registry();
-                if registry.snapshot.attempt != Some(attempt) {
-                    drop(registry);
-                    write_json(
-                        &mut stream,
-                        "409 Conflict",
-                        &ErrorReply {
-                            error: "stale_attempt",
-                        },
-                    );
-                    return;
-                }
-                registry.authorize_press(&body.token, body.seq, &body.input, Instant::now())
-            };
+            let check = shared.lock_registry().authorize_press(
+                &body.token,
+                attempt,
+                body.seq,
+                &body.input,
+                Instant::now(),
+            );
             match check {
                 PressCheck::Accepted { .. } => {
                     if let Err(err) = (shared.commands)(MatCommand::PhonePress {
@@ -875,6 +876,15 @@ fn handle_connection(mut stream: TcpStream, shared: Arc<Shared>, peer_ip: IpAddr
                         },
                     );
                 }
+                PressCheck::Forbidden("press_conflict") => {
+                    write_json(
+                        &mut stream,
+                        "409 Conflict",
+                        &ErrorReply {
+                            error: "press_conflict",
+                        },
+                    );
+                }
                 PressCheck::Forbidden("press_pending") => {
                     write_json(
                         &mut stream,
@@ -901,6 +911,15 @@ fn handle_connection(mut stream: TcpStream, shared: Arc<Shared>, peer_ip: IpAddr
                         "401 Unauthorized",
                         &ErrorReply {
                             error: "unauthorized",
+                        },
+                    );
+                }
+                PressCheck::StaleAttempt => {
+                    write_json(
+                        &mut stream,
+                        "409 Conflict",
+                        &ErrorReply {
+                            error: "stale_attempt",
                         },
                     );
                 }
@@ -937,6 +956,15 @@ fn handle_connection(mut stream: TcpStream, shared: Arc<Shared>, peer_ip: IpAddr
                         "401 Unauthorized",
                         &ErrorReply {
                             error: "unauthorized",
+                        },
+                    );
+                }
+                PressCheck::StaleAttempt => {
+                    write_json(
+                        &mut stream,
+                        "409 Conflict",
+                        &ErrorReply {
+                            error: "stale_attempt",
                         },
                     );
                 }

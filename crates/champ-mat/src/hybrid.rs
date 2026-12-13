@@ -10,7 +10,7 @@
 
 use champ_bout::{
     votes as sparring_votes, BoutState, JudgeButton, JudgeId, JudgeTulScore, RoundKind, Side,
-    Ticks, TulButton, Votes, JUDGE_COUNT, TUL_START_TENTHS,
+    Ticks, TulButton, Votes, JUDGE_COUNT, TUL_START_TENTHS, VOTING_JUDGES,
 };
 use serde::{Deserialize, Serialize};
 
@@ -66,11 +66,17 @@ pub struct HybridOverlay {
     /// Saved first-tul scores `[Red, Blue][judge_idx]` when a 2-tul meeting advances `0:01 -> 0:02`,
     /// summed with `tul_cards` on the `0:03` Result stage.
     tul_first_pass: Option<[[u8; JUDGE_COUNT]; 2]>,
+    /// A capture freezes the current phone cards until the panel actually advances.
+    tul_captured: bool,
 }
 
 impl HybridOverlay {
     pub fn config(&self) -> HybridConfig {
         self.config
+    }
+
+    pub(crate) fn last_base(&self) -> Option<&BoutState> {
+        self.last_base.as_ref()
     }
 
     pub fn is_overridden(&self, judge: JudgeId) -> bool {
@@ -105,6 +111,16 @@ impl HybridOverlay {
         self.sparring_points = [[0; JUDGE_COUNT]; 2];
         self.tul_cards = [[JudgeTulScore::default(); JUDGE_COUNT]; 2];
         self.tul_first_pass = None;
+        self.tul_captured = false;
+    }
+
+    pub(crate) fn mark_tul_captured(&mut self) {
+        self.tul_captured = true;
+    }
+
+    fn reset_current_tul_pass(&mut self) {
+        self.tul_cards = [[JudgeTulScore::default(); JUDGE_COUNT]; 2];
+        self.tul_captured = false;
     }
 
     /// A positive press re-arms just its cell. Repeated frames and partial
@@ -186,9 +202,22 @@ impl HybridOverlay {
                 }
                 self.tul_first_pass = Some(first);
             }
-            if should_reset_cards(prev, &base, &self.config) {
+            // Some panels start the next performance at 0:00 without a blank
+            // frame. A retransmission of the captured pass is not a restart.
+            let fresh_tul = self.tul_captured
+                && base.mode == champ_bout::Mode::Tul
+                && base.timer.minutes == 0
+                && base.timer.seconds <= 1
+                && (prev.timer != base.timer || prev.red != base.red || prev.blue != base.blue)
+                && JudgeId::ALL.into_iter().all(|judge| {
+                    self.is_overridden(judge)
+                        || Side::BOTH
+                            .into_iter()
+                            .all(|side| base.side(side).points[judge.index()] == TUL_START_TENTHS)
+                });
+            if fresh_tul || should_reset_cards(prev, &base, &self.config) {
                 self.sparring_points = [[0; JUDGE_COUNT]; 2];
-                self.tul_cards = [[JudgeTulScore::default(); JUDGE_COUNT]; 2];
+                self.reset_current_tul_pass();
                 if !tul_advance_to_second {
                     self.tul_first_pass = None;
                 }
@@ -298,6 +327,18 @@ impl HybridOverlay {
         if !self.config.any_overridden() {
             return Some(base.clone());
         }
+        // The last team fight closes with a blank 0:00 frame. The rules
+        // read its votes from the previous complete board. A phone-only
+        // frame here would erase all of the other judges' final votes.
+        if base.mode == champ_bout::Mode::TeamSparring
+            && base.round_kind == RoundKind::Regular
+            && base.timer == champ_bout::ClockTime::ZERO
+            && !base.flags.in_break
+            && !base.flags.main_timer_running
+            && champ_bout::fighters_clear(base)
+        {
+            return Some(base.clone());
+        }
         let mut merged = base.clone();
         let blank_tul = merged.mode.is_tul_like()
             && merged.red.points == [0; JUDGE_COUNT]
@@ -333,13 +374,16 @@ impl HybridOverlay {
                         merged.blue.points[idx] = cur_blue;
                     }
                 }
-            } else {
+            } else if VOTING_JUDGES.contains(&judge) {
                 merged.red.points[idx] = self.sparring_points[0][idx];
                 merged.blue.points[idx] = self.sparring_points[1][idx];
             }
         }
 
-        merged.votes = recompute_votes(&merged, base, base.votes, &self.config);
+        // The 0-0-0 marker distinguishes a fresh team match from four draws.
+        if merged.mode != champ_bout::Mode::TeamSparring || !champ_bout::fighters_clear(&merged) {
+            merged.votes = recompute_votes(&merged, base, base.votes, &self.config);
+        }
         Some(merged)
     }
 
@@ -472,6 +516,15 @@ fn should_reset_cards(prev: &BoutState, next: &BoutState, config: &HybridConfig)
     if next.mode == champ_bout::Mode::Sparring && next.timer == champ_bout::ClockTime::ZERO {
         return false;
     }
+    // In team sparring each regular fight (1..=5) is its own bout: advancing to another
+    // fight or starting directly out of the break resets Fight 1's phone scores even when
+    // Start skips the idle ready frame.
+    if next.mode == champ_bout::Mode::TeamSparring
+        && next.round_kind == RoundKind::Regular
+        && (prev.round != next.round || (prev.flags.in_break && !next.flags.in_break))
+    {
+        return true;
+    }
     if next.round_kind == RoundKind::Regular
         && !next.flags.main_timer_running
         && !next.flags.in_break
@@ -481,12 +534,8 @@ fn should_reset_cards(prev: &BoutState, next: &BoutState, config: &HybridConfig)
         && next.red.warnings == 0
         && next.blue.warnings == 0
     {
-        let judges_to_check = |j: JudgeId| {
-            !config.is_overridden(j)
-                && !(next.mode == champ_bout::Mode::TeamSparring && j == JudgeId::ALL[4])
-        };
-        let non_overridden_zero = JudgeId::ALL.into_iter().all(|j| {
-            !judges_to_check(j)
+        let non_overridden_zero = VOTING_JUDGES.into_iter().all(|j| {
+            config.is_overridden(j)
                 || (next.red.points[j.index()] == 0 && next.blue.points[j.index()] == 0)
         });
         // A regular individual round carries the cards forward. With only phone
@@ -495,35 +544,16 @@ fn should_reset_cards(prev: &BoutState, next: &BoutState, config: &HybridConfig)
         if next.mode == champ_bout::Mode::Sparring
             && prev.flags.in_break
             && prev.round.checked_add(1) == Some(next.round)
-            && Side::BOTH.into_iter().all(|side| {
-                let old = prev.side(side);
-                old.remarks == 0
-                    && old.warnings == 0
-                    && old.points[..4] == next.side(side).points[..4]
-            })
         {
             return false;
         }
-        let prev_timer_secs = u16::from(prev.timer.minutes) * 60 + u16::from(prev.timer.seconds);
-        let next_timer_secs = u16::from(next.timer.minutes) * 60 + u16::from(next.timer.seconds);
-        // Only treat as a full bout reset when the board actually cleared back to an idle start
-        // (timer jumped upward to round duration, round number changed, or non-zero penalties/scores
-        // cleared). Pausing a running clock or hitting 0:00 must NEVER wipe phone judges' scores!
-        let prev_was_cleared_from_active = prev.flags.in_break
-            || prev.flags.extra_timer_running
-            || prev.round != next.round
-            || next_timer_secs > prev_timer_secs
-            || prev.red.remarks > 0
-            || prev.blue.remarks > 0
-            || prev.red.warnings > 0
-            || prev.blue.warnings > 0
-            || JudgeId::ALL.into_iter().any(|j| {
-                judges_to_check(j)
-                    && (prev.red.points[j.index()] > 0 || prev.blue.points[j.index()] > 0)
-            });
-        if non_overridden_zero && prev_was_cleared_from_active {
-            return true;
-        }
+        // Cancelling the last physical point or penalty at a pause clears
+        // those cells too. Require evidence that the clock/round was reset.
+        return non_overridden_zero
+            && (prev.flags.in_break
+                || prev.round != next.round
+                || (!prev.flags.extra_timer_running
+                    && next.timer.total_seconds() > prev.timer.total_seconds()));
     }
     false
 }
@@ -785,6 +815,69 @@ mod tests {
             }
             assert_eq!(hybrid.apply_base(idle).red.points[0], 0);
         }
+    }
+
+    #[test]
+    fn cancelling_the_last_panel_penalty_or_point_on_pause_preserves_phone_scores() {
+        for penalty in [false, true] {
+            let mut hybrid = HybridOverlay::default();
+            let judge = JudgeId::ALL[0];
+            hybrid.set_source(judge, JudgeSource::Phone);
+            let mut frame = sparring_frame([0; 5], [0; 5]);
+            if penalty {
+                frame.blue.remarks = 1;
+            } else {
+                frame.blue.points[1] = 2;
+            }
+            hybrid.apply_base(frame.clone());
+            hybrid
+                .press(
+                    judge,
+                    JudgeButton::Point {
+                        side: Side::Red,
+                        value: 3,
+                    },
+                )
+                .unwrap();
+            frame.flags.main_timer_running = false;
+            hybrid.apply_base(frame.clone());
+            frame.blue.remarks = 0;
+            frame.blue.points[1] = 0;
+            let paused = hybrid.apply_base(frame);
+            assert_eq!(paused.red.points[0], 3);
+            assert_eq!(paused.votes.red, 1);
+        }
+    }
+
+    #[test]
+    fn team_tally_and_clear_are_not_phone_cards() {
+        let mut hybrid = HybridOverlay::default();
+        let judge = JudgeId::ALL[0];
+        hybrid.set_source(judge, JudgeSource::Phone);
+        hybrid.set_source(JudgeId::ALL[4], JudgeSource::Phone);
+        let mut frame = BoutState::blank(Mode::TeamSparring);
+        frame.round = 5;
+        frame.timer = ClockTime::from_seconds(60);
+        assert_eq!(hybrid.apply_base(frame.clone()), frame);
+        frame.flags.main_timer_running = true;
+        frame.red.points[4] = 7;
+        frame.team.as_mut().unwrap().red = 7;
+        assert_eq!(hybrid.apply_base(frame.clone()).red.points[4], 7);
+        hybrid
+            .press(
+                judge,
+                JudgeButton::Point {
+                    side: Side::Blue,
+                    value: 1,
+                },
+            )
+            .unwrap();
+
+        // The panel clears the last fight's cards at the gong. Mixing in
+        // only the phone would replace the four final cards in the journal.
+        frame.timer = ClockTime::ZERO;
+        frame.flags.main_timer_running = false;
+        assert_eq!(hybrid.apply_base(frame.clone()), frame);
     }
 
     #[test]
@@ -1089,6 +1182,122 @@ mod tests {
             [200, 200, 200, 200, 200],
             3,
         ));
+        assert_eq!(result.red.points[0], 198);
+        assert_eq!(result.blue.points[0], 200);
+    }
+
+    #[test]
+    fn team_sparring_start_skipping_break_resets_phone_scores() {
+        let mut hybrid = HybridOverlay::default();
+        let j1 = JudgeId::new(1).unwrap();
+        hybrid.set_source(j1, JudgeSource::Phone);
+
+        let mut fight1 = sparring_frame([0; 5], [0; 5]);
+        fight1.mode = Mode::TeamSparring;
+        fight1.team = Some(champ_bout::TeamTally {
+            red: 0,
+            blue: 0,
+            draws: 0,
+        });
+        hybrid.apply_base(fight1.clone());
+        let scored = hybrid
+            .press(
+                j1,
+                JudgeButton::Point {
+                    side: Side::Red,
+                    value: 2,
+                },
+            )
+            .unwrap();
+        assert_eq!(scored.red.points[0], 2);
+
+        // Fight 1 ends into the break: Fight 1 scores stay visible during the break.
+        let mut in_break = fight1.clone();
+        in_break.timer = ClockTime::ZERO;
+        in_break.flags.main_timer_running = false;
+        in_break.flags.in_break = true;
+        assert_eq!(hybrid.apply_base(in_break).red.points[0], 2);
+
+        // Operator presses Start to skip the break straight into running Fight 2.
+        let mut fight2_running = fight1;
+        fight2_running.round = 2;
+        fight2_running.timer = ClockTime::from_seconds(119);
+        fight2_running.flags.main_timer_running = true;
+        fight2_running.flags.in_break = false;
+        let reset = hybrid.apply_base(fight2_running);
+        assert_eq!(reset.red.points[0], 0);
+        assert_eq!(reset.blue.points[0], 0);
+    }
+
+    #[test]
+    fn extra_timer_expiring_preserves_phone_sparring_points_mid_round() {
+        let mut hybrid = HybridOverlay::default();
+        for judge in &JudgeId::ALL[..4] {
+            hybrid.set_source(*judge, JudgeSource::Phone);
+        }
+
+        let mut frame = sparring_frame([0; 5], [0; 5]);
+        frame.timer = ClockTime::from_seconds(90);
+        hybrid.apply_base(frame.clone());
+        let scored = hybrid
+            .press(
+                JudgeId::ALL[0],
+                JudgeButton::Point {
+                    side: Side::Red,
+                    value: 2,
+                },
+            )
+            .unwrap();
+        assert_eq!(scored.red.points[0], 2);
+
+        // Medical/equipment extra timer starts with Judge 5 cell non-zero noise.
+        frame.flags.main_timer_running = false;
+        frame.flags.extra_timer_running = true;
+        frame.timer = ClockTime::from_seconds(85);
+        frame.red.points[4] = 9;
+        assert_eq!(hybrid.apply_base(frame.clone()).red.points[0], 2);
+
+        // Extra timer expires (back to paused mid-round): phone points must stay intact.
+        frame.flags.extra_timer_running = false;
+        frame.red.points[4] = 0;
+        let resumed = hybrid.apply_base(frame);
+        assert_eq!(resumed.red.points[0], 2);
+        assert_eq!(resumed.votes.red, 1);
+    }
+
+    #[test]
+    fn reset_current_tul_pass_keeps_first_pass_and_resets_cards_to_ten() {
+        let mut hybrid = HybridOverlay::default();
+        let j1 = JudgeId::new(1).unwrap();
+        hybrid.set_source(j1, JudgeSource::Phone);
+
+        hybrid.apply_base(tul_frame([100; 5], [100; 5], 1));
+        hybrid
+            .press(
+                j1,
+                JudgeButton::Tul {
+                    performer: Side::Red,
+                    button: TulButton::B1,
+                },
+            )
+            .unwrap();
+        // Advance 0:01 -> 0:02: pass 1 score (9.8) is saved into tul_first_pass.
+        hybrid.apply_base(tul_frame([100; 5], [100; 5], 2));
+        let deduct = JudgeButton::Tul {
+            performer: Side::Blue,
+            button: TulButton::B1,
+        };
+        hybrid.press(j1, deduct.clone()).unwrap();
+        let pass2_scored = hybrid.press(j1, deduct).unwrap();
+        assert_eq!(pass2_scored.blue.points[0], 96);
+
+        // Reset current pass: pass 2 returns to 10.0, while tul_first_pass (9.8) is kept.
+        hybrid.reset_current_tul_pass();
+        let pass2_reset = hybrid.apply_base(tul_frame([100; 5], [100; 5], 2));
+        assert_eq!(pass2_reset.red.points[0], 100);
+        assert_eq!(pass2_reset.blue.points[0], 100);
+
+        let result = hybrid.apply_base(tul_frame([200; 5], [200; 5], 3));
         assert_eq!(result.red.points[0], 198);
         assert_eq!(result.blue.points[0], 200);
     }

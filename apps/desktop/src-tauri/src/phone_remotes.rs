@@ -137,13 +137,11 @@ impl PhoneRemotes {
             snap.tournament = view.tournament_name.clone();
             snap.device_kind = Some(view.device.kind);
             snap.hybrid_judges = view.hybrid_judges;
-            snap.bout_on_board = view.bout.as_ref().is_some_and(|b| b.on_board);
+            snap.observe_bout(view);
             snap.call_sheet = extract_call_sheet(view);
             let (bracket, athletes) = extract_bracket_and_athletes(view);
             snap.bracket = bracket;
             snap.athletes = athletes;
-            snap.attempt = view.phone_attempt;
-            snap.judge_locked = view.judge_locked;
             snap.mat = board_mat(board).or(snap.mat);
             snap.board = Some(board.clone());
             snap.clone()

@@ -139,6 +139,57 @@ fn second_hardware_tul_at_zero_stage_displays_changing_cards_without_capturing()
 }
 
 #[test]
+fn hybrid_two_tuls_show_live_votes_below_four_after_a_direct_return_to_ten() {
+    use champ_bout::{Input, JudgeButton, JudgeId, TulButton};
+    let mut mat = Mat::open(tul_store(TulsPerMeeting::Two));
+    mat.session = mat.session.with_explicit_hardware_tul();
+    mat.cmd(MatCommand::ShowOnBoard);
+    let judge = JudgeId::ALL[4];
+    mat.cmd(MatCommand::SetJudgeSource {
+        judge,
+        source: champ_mat::JudgeSource::Phone,
+    });
+    let full = [100, 100, 100, 100, 0];
+    mat.frame(tul_board(1, full, full));
+    let phone_deduction = |mat: &mut Mat| {
+        let attempt = mat.session.operator_view().phone_attempt.unwrap();
+        mat.cmd(MatCommand::PhonePress {
+            attempt,
+            input: Input::Judge {
+                judge,
+                button: JudgeButton::Tul {
+                    performer: Side::Blue,
+                    button: TulButton::B1,
+                },
+            },
+        });
+    };
+    phone_deduction(&mut mat);
+    mat.cmd(MatCommand::CaptureTul);
+    mat.frame(tul_board(0, full, full));
+    assert!(!mat.session.operator_view().judge_locked);
+    assert_eq!(mat.board_json()["blue"]["cells"][4], 100);
+    phone_deduction(&mut mat);
+    for score in [42, 40, 38, 2, 0] {
+        mat.frame(tul_board(0, [score, 100, 100, 100, 0], full));
+        let board = mat.board_json();
+        assert_eq!(board["red"]["cells"][0], score);
+        assert_eq!(board["blue"]["cells"][4], 98);
+        assert_eq!(
+            board["votes"],
+            serde_json::json!({"red": 1, "draw": 3, "blue": 1})
+        );
+        assert_eq!(board["stage"]["stage"], "secondTul");
+    }
+    mat.frame(tul_board(1, [0, 100, 100, 100, 0], full));
+    mat.cmd(MatCommand::CaptureTul);
+    let cards: Vec<_> = mat.session.journal().unwrap().captured_tuls().collect();
+    assert_eq!(cards.len(), 2);
+    assert_eq!((cards[0].blue[4], cards[1].blue[4]), (98, 98));
+    assert_eq!(cards[1].red[0], 0);
+}
+
+#[test]
 fn exhausted_tul_pool_does_not_offer_or_accept_a_repeat() {
     let mut mat = Mat::open(tul_store(TulsPerMeeting::One));
     mat.cmd(MatCommand::DrawTul {
@@ -328,9 +379,7 @@ fn tally_runs_through_fights() {
     let mut mat = Mat::open(team_store());
     mat.cmd(team_setup(1));
     mat.cmd(MatCommand::ShowOnBoard);
-    let mut idle_team = BoutState::blank(champ_bout::Mode::TeamSparring);
-    idle_team.round = 5;
-    mat.frame(idle_team);
+    mat.frame(team_fight(5, [0; 4], [0; 4], (0, 0)));
     mat.frame(team_fight(1, [2, 1, 0, 2], [0, 0, 1, 1], (15, 0)));
     mat.frame(team_fight(2, [0; 4], [0; 4], (15, 0)));
     let team = &mat.operator_json()["teamMatch"];
@@ -1249,12 +1298,57 @@ fn board_has_no_bout_number_or_discipline() {
 }
 
 #[test]
+fn hybrid_team_board_counts_phone_votes_through_the_last_panel_clear() {
+    use champ_bout::{Input, JudgeButton, JudgeId};
+    let mut mat = Mat::open(team_store());
+    mat.cmd(MatCommand::ShowOnBoard);
+    let judge = JudgeId::ALL[0];
+    mat.cmd(MatCommand::SetJudgeSource {
+        judge,
+        source: champ_mat::JudgeSource::Phone,
+    });
+    mat.frame(team_fight(5, [0; 4], [0; 4], (0, 0)));
+    for fight in 1..=5 {
+        let mut frame = team_fight(fight, [0; 4], [0; 4], (0, 0));
+        frame.flags.main_timer_running = true;
+        frame.votes.draw = 4;
+        mat.frame(frame.clone());
+        assert_eq!(mat.session.frame().unwrap().red.points[0], 0);
+        mat.cmd(MatCommand::PhonePress {
+            attempt: mat.session.operator_view().phone_attempt.unwrap(),
+            input: Input::Judge {
+                judge,
+                button: JudgeButton::Point {
+                    side: Side::Red,
+                    value: 1,
+                },
+            },
+        });
+        frame.flags.main_timer_running = false;
+        frame.timer = ClockTime::ZERO;
+        if fight < 5 {
+            frame.flags.in_break = true;
+        } else {
+            frame.votes.draw = 0;
+        }
+        mat.frame(frame);
+        let team = mat.session.operator_view().team_match.unwrap();
+        assert_eq!(team.tally.red, fight);
+        assert_eq!(team.fights.len(), usize::from(fight));
+        assert_eq!(mat.board_json()["tally"]["red"], fight);
+    }
+    mat.cmd(MatCommand::ConfirmResult {
+        winner: Side::Red,
+        by: WinBy::MatchScore,
+    });
+    assert_eq!(mat.session.store().load_outbox().unwrap().len(), 5);
+}
+
+#[test]
 fn tally_hold_reaches_the_board() {
     let mut mat = Mat::open(team_store());
     mat.cmd(MatCommand::ShowOnBoard);
-    let mut idle_team = BoutState::blank(champ_bout::Mode::TeamSparring);
-    idle_team.round = 5;
-    mat.frame(idle_team);
+    mat.frame(team_fight(5, [0; 4], [0; 4], (0, 0)));
     // Fight 1 closed 3 votes to 1 for red, fight 2 running. The box holds 9 : 4 in its judge-5
     // cell (the absent penalty pressed on the box), which the board shows as it is.
     mat.frame(team_fight(1, [2, 2, 2, 0], [1, 1, 1, 1], (0, 0)));
@@ -1276,9 +1370,7 @@ fn tally_hold_reaches_the_board() {
 fn team_after_fight_shows_judge_differences() {
     let mut mat = Mat::open(team_store());
     mat.cmd(MatCommand::ShowOnBoard);
-    let mut idle_team = BoutState::blank(champ_bout::Mode::TeamSparring);
-    idle_team.round = 5;
-    mat.frame(idle_team);
+    mat.frame(team_fight(5, [0; 4], [0; 4], (0, 0)));
     let mut closing = team_fight(1, [4, 1, 3, 0], [1, 1, 0, 2], (0, 0));
     closing.blue.warnings = 1;
     mat.frame(closing.clone());
@@ -1968,9 +2060,7 @@ fn fixtures() -> Vec<(&'static str, Value)> {
 
     let mut mat = Mat::open(team_store());
     mat.cmd(MatCommand::ShowOnBoard);
-    let mut idle_team = BoutState::blank(champ_bout::Mode::TeamSparring);
-    idle_team.round = 5;
-    mat.frame(idle_team);
+    mat.frame(team_fight(5, [0; 4], [0; 4], (0, 0)));
     mat.frame(team_fight(1, [3, 2, 2, 1], [1, 2, 1, 1], (0, 0)));
     mat.frame(team_fight(2, [1, 2, 0, 3], [2, 2, 2, 2], (3, 0)));
     let mut third = team_fight(3, [1, 0, 0, 0], [0, 1, 0, 0], (4, 2));

@@ -6,7 +6,7 @@ use std::fmt::Write as _;
 use std::time::{Duration, Instant};
 
 use champ_bout::{DeviceKind, Input, JudgeId, Side};
-use champ_mat::{BoardView, JudgeSource};
+use champ_mat::{BoardView, JudgeSource, OperatorView};
 use serde::{Deserialize, Serialize};
 
 // A seat may stay connected all day and a suspended bout can return to the board.
@@ -118,6 +118,9 @@ pub struct PhoneCallEntry {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PhoneSnapshot {
+    /// Stable through pauses, round changes and multiple performances of a bout.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bout_id: Option<String>,
     pub attempt: Option<u64>,
     /// Mat-side scoring gate. Timekeeper controls have their own rules.
     pub judge_locked: bool,
@@ -131,6 +134,19 @@ pub struct PhoneSnapshot {
     pub bracket: Option<PhoneBracket>,
     pub athletes: Vec<PhoneAthleteInfo>,
     pub attendance: BTreeMap<String, AttendanceStatus>,
+}
+
+impl PhoneSnapshot {
+    pub fn observe_bout(&mut self, view: &OperatorView) {
+        self.bout_id = view
+            .bout
+            .as_ref()
+            .filter(|bout| bout.on_board)
+            .map(|bout| format!("{}:{}", bout.division.0, bout.number));
+        self.bout_on_board = self.bout_id.is_some();
+        self.attempt = view.phone_attempt;
+        self.judge_locked = view.judge_locked;
+    }
 }
 
 /// Connection health of one active phone seat, displayed on the operator's screen.
@@ -188,8 +204,14 @@ struct ActiveSeat {
     rtt_ms: Option<u32>,
     battery_pct: Option<u8>,
     last_press: Option<Instant>,
-    // (attempt, seq) -> committed. A pending press is not a successful duplicate yet.
-    presses: BTreeMap<(u64, u64), bool>,
+    // A replay must match the original action, even after the clock changes attempt.
+    presses: BTreeMap<(u64, u64), RecordedPress>,
+}
+
+#[derive(Debug)]
+struct RecordedPress {
+    input: Input,
+    committed: bool,
 }
 
 impl ActiveSeat {
@@ -247,7 +269,8 @@ pub struct Registry {
     pub snapshot: PhoneSnapshot,
     pub version: u64,
     seats: BTreeMap<PhoneRole, ActiveSeat>,
-    call_viewers: BTreeMap<String, (PhoneRole, Instant)>,
+    call_sheet_sessions: BTreeMap<String, Instant>,
+    call_viewers: BTreeMap<String, Instant>,
     pub(crate) book: AttendanceBook,
 }
 
@@ -256,6 +279,7 @@ pub enum JoinError {
     BadPin,
     Locked,
     SeatOccupied,
+    ViewerLimitReached,
     TimekeeperDisabled,
 }
 
@@ -264,6 +288,7 @@ pub enum PressCheck {
     Accepted { role: PhoneRole },
     Duplicate,
     Unauthorized,
+    StaleAttempt,
     Forbidden(&'static str),
 }
 
@@ -280,6 +305,7 @@ impl Registry {
             snapshot: PhoneSnapshot::default(),
             version: 1,
             seats: BTreeMap::new(),
+            call_sheet_sessions: BTreeMap::new(),
             call_viewers: BTreeMap::new(),
         })
     }
@@ -292,7 +318,7 @@ impl Registry {
 
     pub fn prune_expired(&mut self, now: Instant) {
         self.call_viewers
-            .retain(|_, (_, seen)| now.saturating_duration_since(*seen) < SEAT_EXPIRE_AFTER);
+            .retain(|_, seen| now.saturating_duration_since(*seen) < SEAT_EXPIRE_AFTER);
     }
 
     pub fn public_info(&self, now: Instant) -> PublicMatInfo {
@@ -332,14 +358,16 @@ impl Registry {
         if role == PhoneRole::Timekeeper && !self.allow_timekeeper {
             return Some(Err(JoinError::TimekeeperDisabled));
         }
-        if matches!(role, PhoneRole::CallSheet | PhoneRole::Viewer) {
-            if self
-                .call_viewers
-                .get(existing_token)
-                .is_some_and(|(r, _)| *r == role)
-            {
-                self.call_viewers
-                    .insert(existing_token.to_string(), (role, now));
+        if role == PhoneRole::CallSheet {
+            if let Some(seen) = self.call_sheet_sessions.get_mut(existing_token) {
+                *seen = now;
+                return Some(Ok((existing_token.to_string(), false)));
+            }
+            return None;
+        }
+        if role == PhoneRole::Viewer {
+            if let Some(seen) = self.call_viewers.get_mut(existing_token) {
+                *seen = now;
                 return Some(Ok((existing_token.to_string(), false)));
             }
             return None;
@@ -373,21 +401,33 @@ impl Registry {
         if role == PhoneRole::Timekeeper && !self.allow_timekeeper {
             return Err(JoinError::TimekeeperDisabled);
         }
-        if matches!(role, PhoneRole::CallSheet | PhoneRole::Viewer) {
-            if let Some(tok) = existing_token
-                .filter(|t| self.call_viewers.get(*t).is_some_and(|(r, _)| *r == role))
+        if role == PhoneRole::CallSheet {
+            if let Some(tok) = existing_token.filter(|t| self.call_sheet_sessions.contains_key(*t))
             {
-                self.call_viewers.insert(tok.to_string(), (role, now));
+                self.call_sheet_sessions.insert(tok.to_string(), now);
+                return Ok((tok.to_string(), false));
+            }
+            if self.locked {
+                return Err(JoinError::Locked);
+            }
+            let tok = generate_token().unwrap_or_else(|_| format!("callsheet-{}", self.version));
+            self.call_sheet_sessions.insert(tok.clone(), now);
+            self.version += 1;
+            return Ok((tok, false));
+        }
+        if role == PhoneRole::Viewer {
+            if let Some(tok) = existing_token.filter(|t| self.call_viewers.contains_key(*t)) {
+                self.call_viewers.insert(tok.to_string(), now);
                 return Ok((tok.to_string(), false));
             }
             if self.locked {
                 return Err(JoinError::Locked);
             }
             if self.call_viewers.len() >= MAX_CALL_VIEWERS {
-                return Err(JoinError::SeatOccupied);
+                return Err(JoinError::ViewerLimitReached);
             }
             let tok = generate_token().unwrap_or_else(|_| format!("viewer-{}", self.version));
-            self.call_viewers.insert(tok.clone(), (role, now));
+            self.call_viewers.insert(tok.clone(), now);
             self.version += 1;
             return Ok((tok, false));
         }
@@ -422,9 +462,13 @@ impl Registry {
     }
 
     pub fn leave(&mut self, token: &str) -> Option<PhoneRole> {
-        if let Some((role, _)) = self.call_viewers.remove(token) {
+        if self.call_sheet_sessions.remove(token).is_some() {
             self.version += 1;
-            return Some(role);
+            return Some(PhoneRole::CallSheet);
+        }
+        if self.call_viewers.remove(token).is_some() {
+            self.version += 1;
+            return Some(PhoneRole::Viewer);
         }
         let role = self
             .seats
@@ -437,12 +481,18 @@ impl Registry {
     }
 
     pub fn kick(&mut self, role: PhoneRole) -> bool {
-        let removed = if matches!(role, PhoneRole::CallSheet | PhoneRole::Viewer) {
-            let before = self.call_viewers.len();
-            self.call_viewers.retain(|_, (r, _)| *r != role);
-            self.call_viewers.len() < before
-        } else {
-            self.seats.remove(&role).is_some()
+        let removed = match role {
+            PhoneRole::CallSheet => {
+                let had = !self.call_sheet_sessions.is_empty();
+                self.call_sheet_sessions.clear();
+                had
+            }
+            PhoneRole::Viewer => {
+                let had = !self.call_viewers.is_empty();
+                self.call_viewers.clear();
+                had
+            }
+            _ => self.seats.remove(&role).is_some(),
         };
         if removed {
             self.version += 1;
@@ -457,7 +507,11 @@ impl Registry {
         battery_pct: Option<u8>,
         now: Instant,
     ) -> bool {
-        if let Some((_, seen)) = self.call_viewers.get_mut(token) {
+        if let Some(seen) = self.call_sheet_sessions.get_mut(token) {
+            *seen = now;
+            return true;
+        }
+        if let Some(seen) = self.call_viewers.get_mut(token) {
             *seen = now;
             return true;
         }
@@ -475,8 +529,11 @@ impl Registry {
     }
 
     pub fn role_of(&self, token: &str) -> Option<PhoneRole> {
-        if let Some((role, _)) = self.call_viewers.get(token) {
-            return Some(*role);
+        if self.call_sheet_sessions.contains_key(token) {
+            return Some(PhoneRole::CallSheet);
+        }
+        if self.call_viewers.contains_key(token) {
+            return Some(PhoneRole::Viewer);
         }
         self.seats
             .iter()
@@ -487,12 +544,14 @@ impl Registry {
     pub fn authorize_press(
         &mut self,
         token: &str,
+        attempt: u64,
         seq: u64,
         input: &Input,
         now: Instant,
     ) -> PressCheck {
         let allow_tk = self.allow_timekeeper;
         let device_kind = self.snapshot.device_kind;
+        let current_attempt = self.snapshot.attempt;
         let Some((&role, seat)) = self.seats.iter_mut().find(|(_, s)| ct_eq(&s.token, token))
         else {
             return PressCheck::Unauthorized;
@@ -503,36 +562,47 @@ impl Registry {
                 Input::Judge { judge: target, .. } if *target == judge => {}
                 _ => return PressCheck::Forbidden("judge_seat_mismatch"),
             },
-            PhoneRole::Timekeeper => {
-                if !allow_tk {
-                    return PressCheck::Forbidden("timekeeper_disabled");
-                }
-                if device_kind == Some(DeviceKind::Hardware) {
-                    return PressCheck::Forbidden("rachok_controls_timer");
-                }
-                match input {
-                    Input::Timekeeper(_) | Input::Penalty { .. } => {}
-                    _ => return PressCheck::Forbidden("timekeeper_input_only"),
-                }
-            }
+            PhoneRole::Timekeeper => match input {
+                Input::Timekeeper(_) | Input::Penalty { .. } => {}
+                _ => return PressCheck::Forbidden("timekeeper_input_only"),
+            },
             PhoneRole::CallSheet | PhoneRole::Viewer => {
                 return PressCheck::Forbidden("read_only_role")
             }
         }
-        let Some(attempt) = self.snapshot.attempt else {
-            return PressCheck::Forbidden("stale_attempt");
-        };
         let key = (attempt, seq);
-        match seat.presses.get(&key) {
-            Some(true) => return PressCheck::Duplicate,
-            Some(false) => return PressCheck::Forbidden("press_pending"),
-            None if seat.presses.len() >= MAX_SESSION_PRESSES => {
-                return PressCheck::Forbidden("session_full")
+        if let Some(record) = seat.presses.get(&key) {
+            return if record.input != *input {
+                PressCheck::Forbidden("press_conflict")
+            } else if record.committed {
+                PressCheck::Duplicate
+            } else {
+                PressCheck::Forbidden("press_pending")
+            };
+        }
+        // Acknowledge earlier commands even if the operator has since changed the clock source.
+        // New commands still require the current permission and a software clock.
+        if role == PhoneRole::Timekeeper {
+            if !allow_tk {
+                return PressCheck::Forbidden("timekeeper_disabled");
             }
-            None => {
-                seat.presses.insert(key, false);
+            if device_kind == Some(DeviceKind::Hardware) {
+                return PressCheck::Forbidden("rachok_controls_timer");
             }
         }
+        if current_attempt != Some(attempt) {
+            return PressCheck::StaleAttempt;
+        }
+        if seat.presses.len() >= MAX_SESSION_PRESSES {
+            return PressCheck::Forbidden("session_full");
+        }
+        seat.presses.insert(
+            key,
+            RecordedPress {
+                input: input.clone(),
+                committed: false,
+            },
+        );
         seat.last_press = Some(now);
         PressCheck::Accepted { role }
     }
@@ -541,7 +611,9 @@ impl Registry {
         if let Some(seat) = self.seats.values_mut().find(|s| ct_eq(&s.token, token)) {
             let key = (attempt, seq);
             if committed {
-                seat.presses.insert(key, true);
+                if let Some(record) = seat.presses.get_mut(&key) {
+                    record.committed = true;
+                }
             } else {
                 seat.presses.remove(&key);
             }
@@ -556,15 +628,14 @@ impl Registry {
         now: Instant,
     ) -> PressCheck {
         self.prune_expired(now);
-        let Some((role, seen)) = self.call_viewers.get_mut(token) else {
-            if self.seats.values().any(|s| ct_eq(&s.token, token)) {
+        let Some(seen) = self.call_sheet_sessions.get_mut(token) else {
+            if self.call_viewers.contains_key(token)
+                || self.seats.values().any(|s| ct_eq(&s.token, token))
+            {
                 return PressCheck::Forbidden("read_only_role");
             }
             return PressCheck::Unauthorized;
         };
-        if *role != PhoneRole::CallSheet {
-            return PressCheck::Forbidden("read_only_role");
-        }
         *seen = now;
         let trimmed = key.trim();
         if trimmed.is_empty() || trimmed.len() > MAX_KEY_BYTES {
@@ -623,9 +694,10 @@ impl Registry {
     }
 
     pub fn call_viewer_count(&self, now: Instant) -> usize {
-        self.call_viewers
+        self.call_sheet_sessions
             .values()
-            .filter(|&&(_, seen)| now.saturating_duration_since(seen) < SEAT_STALE_AFTER)
+            .chain(self.call_viewers.values())
+            .filter(|&&seen| now.saturating_duration_since(seen) < SEAT_STALE_AFTER)
             .count()
     }
 }

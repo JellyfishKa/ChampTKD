@@ -140,7 +140,7 @@ impl Ports for Recorded {
 }
 
 /// The box as the desktop shell wraps it.
-struct Rachok(RachokDevice);
+struct Rachok(RachokDevice, Option<champ_bout::BoutState>);
 
 impl JudgingDevice for Rachok {
     fn info(&self) -> DeviceInfo {
@@ -153,7 +153,10 @@ impl JudgingDevice for Rachok {
         self.0.command(cmd)
     }
     fn poll(&mut self) -> Option<DeviceEvent> {
-        self.0.poll()
+        self.1
+            .take()
+            .map(DeviceEvent::State)
+            .or_else(|| self.0.poll())
     }
 }
 
@@ -315,7 +318,19 @@ fn replayed(
         line: line.clone(),
     };
     let clock: Arc<dyn LineClock> = line.clock.clone();
-    let device = Rachok(RachokDevice::start_with_clock(Box::new(ports), None, clock));
+    // 03-sparring-4 starts in the middle of an ongoing fight. Supply
+    // the missing setup frame: its first 0:00 is a tied final round,
+    // never a ready signal for a newly opened bout.
+    let ready = (name == "03-sparring-4").then(|| {
+        let mut state = champ_bout::BoutState::blank(champ_bout::Mode::Sparring);
+        state.round = 2;
+        state.timer = champ_bout::ClockTime::from_seconds(120);
+        state
+    });
+    let device = Rachok(
+        RachokDevice::start_with_clock(Box::new(ports), None, clock),
+        ready,
+    );
     let no_reopen: HardwareFactory = Box::new(|_: Option<&Journal>| -> Box<dyn HardwareDevice> {
         unreachable!("the box is opened once")
     });

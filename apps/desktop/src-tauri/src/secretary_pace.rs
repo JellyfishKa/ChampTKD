@@ -35,9 +35,13 @@ pub(super) fn timestamps(path: &Path, revision: i64) -> rusqlite::Result<Timesta
     while let Some(row) = rows.next()? {
         let id = row.get::<_, i64>(0)?;
         let at = row.get::<_, i64>(2)?;
-        let Ok(payload) = serde_json::from_str::<serde_json::Value>(&row.get::<_, String>(3)?)
-        else {
-            continue;
+        let raw = row.get::<_, String>(3)?;
+        let payload = match serde_json::from_str::<serde_json::Value>(&raw) {
+            Ok(payload) => payload,
+            Err(error) => {
+                tracing::warn!(%error, division_id = id, "Ignoring invalid outbox payload JSON in live pace");
+                continue;
+            }
         };
         match payload["kind"].as_str() {
             Some("strike") => {
@@ -47,10 +51,28 @@ pub(super) fn timestamps(path: &Path, revision: i64) -> rusqlite::Result<Timesta
                     stamps.strikes.insert((id, entrant, round), at);
                 }
             }
-            Some(
-                "attempt" | "tul_pass" | "short_tul_pass" | "team_bout" | "team_extra" | "decided",
-            ) => {
+            Some("attempt" | "tul_pass" | "short_tul_pass" | "team_bout" | "team_extra") => {
                 stamps.bouts.insert((id, row.get(1)?), at);
+            }
+            Some("decided") => {
+                let is_admin = payload
+                    .get("protest_id")
+                    .is_some_and(|value| !value.is_null())
+                    || matches!(
+                        payload["method"].as_str(),
+                        Some(
+                            "ProtestDecision"
+                                | "ManualEntry"
+                                | "OpponentNoShow"
+                                | "OpponentWithdrew"
+                                | "OpponentRemovedAtWeighIn"
+                        )
+                    );
+                if is_admin {
+                    stamps.bouts.remove(&(id, row.get(1)?));
+                } else {
+                    stamps.bouts.insert((id, row.get(1)?), at);
+                }
             }
             Some("cancelled") => {
                 stamps.bouts.remove(&(id, row.get(1)?));

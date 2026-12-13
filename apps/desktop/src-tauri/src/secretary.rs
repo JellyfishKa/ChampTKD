@@ -2334,17 +2334,21 @@ fn validate_plan_with_retained_codes(
         let duration = minutes(&plan.start)
             .zip(minutes(&plan.end))
             .and_then(|(start, end)| end.checked_sub(start));
-        if duration.is_none_or(|duration| duration == 0)
-            || plan.break_start.as_deref().is_some_and(|at| {
-                plan.break_minutes > 0
-                    && minutes(at).is_none_or(|at| {
-                        at < minutes(&plan.start)
-                            .unwrap_or_default()
-                            .saturating_add(plan.opening_minutes)
-                            || at.saturating_add(plan.break_minutes)
-                                > minutes(&plan.end).unwrap_or_default()
-                    })
-            })
+        let invalid_break = plan.break_start.as_deref().is_some_and(|at| {
+            let Some(at) = minutes(at) else {
+                return true;
+            };
+            plan.break_minutes > 0
+                && (at
+                    < minutes(&plan.start)
+                        .unwrap_or_default()
+                        .saturating_add(plan.opening_minutes)
+                    || at.saturating_add(plan.break_minutes)
+                        > minutes(&plan.end).unwrap_or_default())
+        });
+        if duration.is_none_or(|duration| {
+            duration == 0 || plan.opening_minutes.saturating_add(plan.break_minutes) > duration
+        }) || invalid_break
             || plan.minutes_per_bout == 0
             || plan.minutes_per_tul == 0
             || plan
@@ -3391,6 +3395,92 @@ mod tests {
             .save_bout_result(&division, &played, &[event(4, "decided")])
             .unwrap();
         assert_eq!(timing(), serde_json::json!([240000]));
+
+        // Administrative / protest decisions are treated as non-played (0).
+        let admin = champ_store::OutboxItem {
+            id: "sample-admin".into(),
+            at: UnixMillis(300_000),
+            division: division.id,
+            bout: key,
+            attempt_seq: 1,
+            journal: String::new(),
+            payload_json: serde_json::json!({
+                "kind": "decided",
+                "method": "ManualEntry"
+            })
+            .to_string(),
+        };
+        store
+            .save_bout_result(&division, &played, &[admin])
+            .unwrap();
+        assert_eq!(timing(), serde_json::json!([0]));
+
+        let protest = champ_store::OutboxItem {
+            id: "sample-protest".into(),
+            at: UnixMillis(360_000),
+            division: division.id,
+            bout: key,
+            attempt_seq: 2,
+            journal: String::new(),
+            payload_json: serde_json::json!({
+                "kind": "decided",
+                "protest_id": 7
+            })
+            .to_string(),
+        };
+        store
+            .save_bout_result(&division, &played, &[protest])
+            .unwrap();
+        assert_eq!(timing(), serde_json::json!([0]));
+    }
+
+    #[test]
+    fn day_plan_validation_checks_opening_plus_break_and_break_start_format() {
+        let mut plan_input = input(SIGNUPS);
+        plan_input.day_plan = Some(DayPlan {
+            start: "09:00".into(),
+            end: "10:00".into(),
+            opening_minutes: 40,
+            break_minutes: 25,
+            break_start: None,
+            adjust_pace: None,
+            minutes_per_bout: 5,
+            minutes_per_tul: 4,
+            tul_overhead_seconds: None,
+        });
+        assert_eq!(
+            validate_plan(&plan_input).unwrap_err(),
+            "secretary.errors.invalidPlan"
+        );
+
+        plan_input.day_plan = Some(DayPlan {
+            start: "09:00".into(),
+            end: "15:00".into(),
+            opening_minutes: 15,
+            break_minutes: 0,
+            break_start: Some("invalid".into()),
+            adjust_pace: None,
+            minutes_per_bout: 5,
+            minutes_per_tul: 4,
+            tul_overhead_seconds: None,
+        });
+        assert_eq!(
+            validate_plan(&plan_input).unwrap_err(),
+            "secretary.errors.invalidPlan"
+        );
+
+        plan_input.day_plan = Some(DayPlan {
+            start: "09:00".into(),
+            end: "15:00".into(),
+            opening_minutes: 15,
+            break_minutes: 0,
+            break_start: Some("12:00".into()),
+            adjust_pace: None,
+            minutes_per_bout: 5,
+            minutes_per_tul: 4,
+            tul_overhead_seconds: None,
+        });
+        assert!(validate_plan(&plan_input).is_ok());
     }
 
     #[test]

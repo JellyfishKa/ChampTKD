@@ -100,17 +100,16 @@ enum Request {
 
 fn publish(mat: &MatSession, server: &PhoneServer) {
     let v = mat.operator_view();
-    server.publish_snapshot(PhoneSnapshot {
-        attempt: v.phone_attempt,
-        judge_locked: v.judge_locked,
+    let mut snapshot = PhoneSnapshot {
         mat: Some(2),
         tournament: "ChampTKD QA".into(),
         device_kind: Some(v.device.kind),
         hybrid_judges: v.hybrid_judges,
         board: Some(mat.board_view()),
-        bout_on_board: v.bout.is_some_and(|b| b.on_board),
         ..Default::default()
-    });
+    };
+    snapshot.observe_bout(&v);
+    server.publish_snapshot(snapshot);
 }
 fn dispatch(mat: &mut MatSession, cmd: MatCommand) -> Result<(), String> {
     mat.handle(cmd, SystemClock.now())

@@ -145,17 +145,19 @@ fn five_phones_rejoin_across_a_full_tul_bracket_and_rachok_frames() {
     )
     .unwrap();
     let port = server.port();
-    let publish = |attempt| {
-        server.publish_snapshot(PhoneSnapshot {
-            attempt,
+    let publish = || {
+        let mut snapshot = PhoneSnapshot {
             mat: Some(2),
             tournament: "Fixture".into(),
             device_kind: Some(DeviceKind::Hardware),
-            bout_on_board: attempt.is_some(),
             ..Default::default()
-        })
+        };
+        snapshot.observe_bout(&mat.lock().unwrap().operator_view());
+        let id = snapshot.bout_id.clone();
+        server.publish_snapshot(snapshot);
+        id
     };
-    publish(None);
+    assert!(publish().is_none());
     let join = |judge: JudgeId, old: Option<&str>| {
         let reply = post(
             port,
@@ -167,6 +169,7 @@ fn five_phones_rejoin_across_a_full_tul_bracket_and_rachok_frames() {
     };
     let mut tokens = JudgeId::ALL.map(|judge| join(judge, None));
     let mut previous = None;
+    let mut bout_ids = std::collections::BTreeSet::new();
     let mut played = 0;
     for round in 0..5usize {
         let attempt = {
@@ -207,7 +210,8 @@ fn five_phones_rejoin_across_a_full_tul_bracket_and_rachok_frames() {
                 "mat_refused"
             );
         }
-        publish(Some(attempt));
+        let bout_id = publish().unwrap();
+        assert!(bout_ids.insert(bout_id.clone()));
         if let Some(old) = previous {
             assert_eq!(
                 post(
@@ -276,6 +280,7 @@ fn five_phones_rejoin_across_a_full_tul_bracket_and_rachok_frames() {
         session.pump(now());
         let final_frame = session.frame().unwrap().clone();
         drop(session);
+        assert_eq!(publish(), Some(bout_id));
         assert_eq!(
             post(
                 port,

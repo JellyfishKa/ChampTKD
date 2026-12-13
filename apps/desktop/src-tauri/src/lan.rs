@@ -98,7 +98,7 @@ pub(crate) struct Pairing {
 
 /// What a secretary keeps between restarts: the code to show the mats and the session of each
 /// connected mat, so a restart does not send every mat back to the pairing screen.
-#[derive(Default, Serialize, Deserialize)]
+#[derive(Default, Clone, Serialize, Deserialize)]
 struct HostPairing {
     #[serde(skip)]
     seen: BTreeMap<u16, Seen>,
@@ -413,7 +413,14 @@ pub(crate) fn change_assignment<T>(
         }
     }
     if let Some(old) = old.filter(|mat| was_shared(path, *mat)) {
-        c.execute("INSERT OR IGNORE INTO lan_assignment_release(division_id,old_mat,new_mat,request_id) VALUES(?1,?2,?3,?4)", (division.0,old,new_mat,token()?)).map_err(message)?;
+        c.execute(
+            "INSERT INTO lan_assignment_release(division_id,old_mat,new_mat,request_id)
+             VALUES(?1,?2,?3,?4)
+             ON CONFLICT(division_id) DO UPDATE SET new_mat=excluded.new_mat
+             WHERE lan_assignment_release.old_mat=excluded.old_mat",
+            (division.0, old, new_mat, token()?),
+        )
+        .map_err(message)?;
         let (target, released): (Option<u16>, bool) = c
             .query_row(
                 "SELECT new_mat,released FROM lan_assignment_release WHERE division_id=?1",
@@ -1176,6 +1183,21 @@ fn acquire_actions<'a>(
     }
 }
 
+fn try_lock_available<T>(mutex: &Mutex<T>) -> Option<MutexGuard<'_, T>> {
+    match mutex.try_lock() {
+        Ok(guard) => Some(guard),
+        Err(std::sync::TryLockError::Poisoned(poisoned)) => Some(poisoned.into_inner()),
+        Err(std::sync::TryLockError::WouldBlock) => None,
+    }
+}
+
+fn try_lock_or_busy<'a, T>(
+    mutex: &'a Mutex<T>,
+    busy: &'static str,
+) -> Result<MutexGuard<'a, T>, String> {
+    try_lock_available(mutex).ok_or_else(|| busy.to_owned())
+}
+
 fn handle(
     stream: &mut TcpStream,
     peer_ip: IpAddr,
@@ -1452,10 +1474,12 @@ fn handle(
             let session = token()?;
             {
                 let mut guard = pairing_lock(pairing);
-                guard.mats.insert(mat, session.clone());
-                guard.stage_support.insert(mat, stages);
-                guard.seen.insert(mat, Seen::now(None));
-                write_json(&host_file(path), &*guard)?;
+                let mut next = guard.clone();
+                next.mats.insert(mat, session.clone());
+                next.stage_support.insert(mat, stages);
+                next.seen.insert(mat, Seen::now(None));
+                write_json(&host_file(path), &next)?;
+                *guard = next;
             }
             // Release the secretary lock before streaming the multi-MB snapshot over hall Wi-Fi.
             drop(_actions);
@@ -1485,9 +1509,11 @@ fn handle(
                 if !guard.mats.contains_key(&mat) {
                     return Err("This mat has not paired with the secretary".into());
                 }
-                guard.mats.insert(mat, session.clone());
-                guard.seen.insert(mat, Seen::now(None));
-                write_json(&host_file(path), &*guard)?;
+                let mut next = guard.clone();
+                next.mats.insert(mat, session.clone());
+                next.seen.insert(mat, Seen::now(None));
+                write_json(&host_file(path), &next)?;
+                *guard = next;
             }
             write_response(stream, true, session.as_bytes()).map_err(message)?;
         }
@@ -1748,7 +1774,7 @@ pub(crate) fn ensure_join_preserves_results(
     };
 
     let mut sent = saved_result_receipts(path);
-    if let Some(cached) = current.and_then(|client| client.sent.try_lock().ok()) {
+    if let Some(cached) = current.and_then(|client| try_lock_available(&client.sent)) {
         sent.extend(cached.iter().cloned());
     }
     let store = Store::open_read_only(path).map_err(message)?;
@@ -1840,7 +1866,7 @@ impl Client {
         confirm_current: impl FnOnce() -> Result<T, String>,
     ) -> Result<(), String> {
         let server = server_addr(address).map_err(|_| "lan.rebindInvalidAddress")?;
-        let _sync = self.sync_gate.try_lock().map_err(|_| "lan.rebindBusy")?;
+        let _sync = try_lock_or_busy(&self.sync_gate, "lan.rebindBusy")?;
         let token = self
             .token
             .lock()
@@ -2161,7 +2187,7 @@ impl Client {
         let snapshot: AssignmentSnapshot = serde_json::from_slice(&bytes).map_err(message)?;
         self.monitor_supported
             .store(snapshot.monitor, Ordering::Release);
-        let _actions = actions.try_lock().map_err(|_| BRACKET_WAITING.to_owned())?;
+        let _actions = try_lock_or_busy(actions, BRACKET_WAITING)?;
         if let Some(officials) = snapshot.report_officials.as_ref() {
             if local.load_report_officials().map_err(message)? != *officials {
                 local.save_report_officials(officials).map_err(message)?;
@@ -2384,7 +2410,7 @@ impl Client {
         {
             return Err(HISTORY_HEAD_UPGRADE_REQUIRED.into());
         }
-        let _actions = actions.try_lock().map_err(|_| BRACKET_WAITING.to_owned())?;
+        let _actions = try_lock_or_busy(actions, BRACKET_WAITING)?;
         if local
             .load_mat_state()
             .map_err(message)?
@@ -4356,6 +4382,25 @@ pub(super) mod tests {
             Store::open(&head).unwrap().load_division(id).unwrap().1
         );
         assert_eq!(local.load_outbox().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn changing_destination_while_waiting_does_not_require_a_second_release() {
+        let (_dir, head, _host, client, id, _) = swap_fixture();
+        for destination in [Some(3), None] {
+            assert_eq!(
+                change_assignment::<()>(&head, id, destination, || panic!("still in use"))
+                    .unwrap_err(),
+                ASSIGNMENT_WAITING
+            );
+        }
+        client.synchronize(&Mutex::new(()), || Ok(())).unwrap();
+        change_assignment(&head, id, Some(4), || assign_sql(&head, id, Some(4))).unwrap();
+        assert!(Store::open(&head)
+            .unwrap()
+            .list_divisions_on_mat(4)
+            .unwrap()
+            .contains(&id));
     }
 
     #[test]
