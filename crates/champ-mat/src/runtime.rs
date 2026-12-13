@@ -32,6 +32,8 @@ pub const FACTORY_RETRY_MS: u64 = 1_000;
 /// the worker's thread: it must not block and must not panic. A panic is caught and logged, and
 /// that one view or sound is lost.
 pub trait ViewSink: Send {
+    /// One coherent update for clients which require both the board and its attempt.
+    fn paired_views(&self, _operator: &OperatorView, _board: &BoardView) {}
     fn operator(&self, v: &OperatorView);
     fn board(&self, v: &BoardView);
     fn sound(&self, c: SoundCue);
@@ -358,7 +360,13 @@ impl Worker {
         };
         self.dirty = false;
         self.emitted_at = Some(Instant::now());
-        if self.sent_operator.as_ref() != Some(&operator) {
+        let operator_changed = self.sent_operator.as_ref() != Some(&operator);
+        if operator_changed || self.sent_board.as_ref() != Some(&board) {
+            tell(self.sink.as_ref(), "paired views", |s| {
+                s.paired_views(&operator, &board)
+            });
+        }
+        if operator_changed {
             tell(self.sink.as_ref(), "operator view", |s| {
                 s.operator(&operator)
             });

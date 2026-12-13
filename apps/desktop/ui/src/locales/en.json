@@ -461,13 +461,6 @@
       "plan": "Mats and day plan",
       "mandate": "Accreditation"
     },
-    "workflow": {
-      "label": "Secretary workflow",
-      "step1": "Entries",
-      "step2": "Groups & draws",
-      "step3": "Mats & plan",
-      "step4": "Share / Run"
-    },
     "new": "New tournament",
     "savedEntryHint": "This tournament is saved. Use entry corrections or accreditation to edit athletes, and the Groups tab to add late entrants to a bracket.",
     "newDraftReady": "New draft opened. Enter the tournament name and add entries.",
@@ -943,7 +936,14 @@
     "scanHint": "Point a phone camera at the QR code or open this address in the browser:",
     "pinLabel": "PIN code",
     "newPin": "New PIN",
-    "callSheetCount": "Call-sheet viewers (marshalling): {{count}}",
+    "viewerPin": "Give coaches only {{url}} and code {{pin}}. Choose Coach · view only. Keep the QR and officials’ code private.",
+    "attendanceHint": "Marks for this category survive phone server restarts until you close the app or change tournaments.",
+    "attendanceChanged": "Attendance has changed. Check the refreshed list.",
+    "clearMark": "Clear mark",
+    "markedCalled": "Called",
+    "markedAbsent": "Absent",
+    "markedPresent": "Present",
+    "callSheetCount": "Call sheet and viewers: {{count}}",
     "autoHybrid": "Auto-hybrid: automatically replace a Rachok handset when a phone joins that judge number",
     "allowTimekeeper": "Allow timekeeper / referee console from phone (in no-Rachok mode)",
     "lockNew": "Lock new connections (already connected phones stay active)",
@@ -1313,6 +1313,7 @@
         "TraditionalSparring": "traditional sparring",
         "TeamSparring": "team sparring"
       },
+      "moreActions": "Bout actions",
       "undo": "Undo",
       "showWinner": "Show winner on scoreboard",
       "hideWinner": "Hide winner from scoreboard",
@@ -1492,6 +1493,8 @@
       "unassignedPlan": "Some categories have no mat. Their time is not included in the plan.",
       "quickMove": "Move to mat {{mat}}",
       "movedNotice": "Moved \"{{category}}\" → mat {{mat}}",
+      "stale": "The assignment has changed. Check the current mat before moving the category again.",
+      "waiting": "Waiting for the previous mat to release this category. Finish the bout, sync the mat and retry, or cancel the move.",
       "undoMoveBtn": "Undo move"
     }
   },
@@ -1654,6 +1657,7 @@
     },
     "or": "{{a}} or {{b}}"
   },
+  "serviceSettings": "Settings and tools",
   "diagnostics": {
     "exportLogs": "Save logs",
     "saved": "Logs saved",

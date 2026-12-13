@@ -33,8 +33,16 @@ const journalFailed = fixture(journalFailedJson);
 const traditional = fixture(traditionalJson);
 const tul = fixture(tulJson);
 
+function openBoutActions() {
+  const summary = within(panel()).getByText("Действия с боем");
+  expect(summary.closest("details")).not.toHaveAttribute("open");
+  fireEvent.click(summary);
+  expect(summary.closest("details")).toHaveAttribute("open");
+}
+
 test("an operator can award victory before putting the bout on the board", () => {
   const { send } = renderPanels(selected);
+  openBoutActions();
   fireEvent.click(screen.getByRole("button", { name: "Присудить победу" }));
   const dialog = screen.getByRole("dialog");
   fireEvent.change(within(dialog).getByRole("combobox"), { target: { value: "NoShow" } });
@@ -147,6 +155,7 @@ test("enter_in_a_field_does_nothing", () => {
   field.remove();
 
   // With a dialog open, Enter is the dialog's, never the main button's.
+  openBoutActions();
   fireEvent.click(within(panel()).getByRole("button", { name: /Отменить/ }));
   expect(screen.getByRole("dialog")).toBeInTheDocument();
   enter();
@@ -388,6 +397,7 @@ test("the_equipment_timer_counts_up", () => {
 
 test("undo_asks_first", () => {
   const { send } = renderPanels(afterConfirm);
+  openBoutActions();
   const undo = within(panel()).getByRole("button", { name: /Отменить/ });
   expect(undo).toHaveTextContent("Ctrl+Z");
   fireEvent.click(undo);
@@ -408,6 +418,7 @@ test("ctrl_z_asks_too_and_only_when_there_is_something_to_undo", () => {
   unmount();
 
   renderPanels(selected);
+  openBoutActions();
   expect(within(panel()).getByRole("button", { name: /Отменить/ })).toBeDisabled();
   fireEvent.keyDown(window, { key: "z", ctrlKey: true });
   expect(screen.queryByRole("dialog")).toBeNull();
@@ -415,12 +426,14 @@ test("ctrl_z_asks_too_and_only_when_there_is_something_to_undo", () => {
 
 test("undo_of_a_running_bout_says_it_leaves_the_board", () => {
   renderPanels(running);
+  openBoutActions();
   fireEvent.click(within(panel()).getByRole("button", { name: /Отменить/ }));
   expect(screen.getByRole("dialog")).toHaveTextContent("Снять бой 1 с табло?");
 });
 
 test("undo_of_an_unplayed_bout_explains_both_effects", () => {
   renderPanels({ ...running, bout: { ...running.bout!, phase: "ready" } });
+  openBoutActions();
   fireEvent.click(within(panel()).getByRole("button", { name: /Отменить/ }));
   const dialog = screen.getByRole("dialog");
   expect(dialog).toHaveTextContent("Если есть подтверждённый результат");

@@ -37,10 +37,7 @@ import {
 } from "../api";
 import { useOperatorView } from "../lib/useView";
 import { JournalBackup } from "./JournalBackup";
-import LanguageSwitch from "../components/LanguageSwitch";
-import CompactSwitch from "../components/CompactSwitch";
-import ThemeSwitch from "../components/ThemeSwitch";
-import ExportLogsButton from "../components/ExportLogsButton";
+import ServiceSettings from "../components/ServiceSettings";
 import { Dialog } from "../operator/Dialog";
 import { CallSheetButton } from "../print/CallSheet";
 import { DayEstimate, defaultDayPlan } from "./DayEstimate";
@@ -448,43 +445,17 @@ export default function SecretaryScreen({ onOpened, matOpen = false }: { onOpene
     <main className="secretary" data-route="secretary" aria-busy={busy}>
       <header className="secretary-header">
         <div className="secretary-identity"><h1>{t("route.secretary")}</h1>{input.name && <p>{input.name}</p>}</div>
-        <CompactSwitch />
-        <ThemeSwitch />
-        <LanguageSwitch />
-        <ExportLogsButton className="secretary-button" />
+        <ServiceSettings className="secretary-button" />
         <button type="button" className="secretary-button" disabled={busy} onClick={() => back("#/home")}>{t("route.home")}</button>
         {matOpen && <button type="button" className="secretary-button" disabled={busy} onClick={() => back()}>{t("secretary.back")}</button>}
       </header>
       {matOpen && <LiveMatStatus saved={saved} workspaceRevision={workspaceRevision} />}
       {saved && unsaved && <p className="secretary-panel" role="status">{t("secretary.unsavedBanner")}</p>}
-      <nav className="secretary-workflow" aria-label={t("secretary.workflow.label")}>
-        <button type="button" className="secretary-step" data-active={tab === "entries"} data-done={Boolean(summary)}
-          disabled={busy} onClick={() => changeTab("entries")}>
-          <span className="secretary-step-num">1</span>
-          <span>{t("secretary.workflow.step1")}</span>
-        </button>
-        <span className="secretary-step-arrow" aria-hidden="true">→</span>
-        <button type="button" className="secretary-step" data-active={tab === "groups"} data-done={saved}
-          disabled={busy} onClick={() => changeTab("groups")}>
-          <span className="secretary-step-num">2</span>
-          <span>{t("secretary.workflow.step2")}</span>
-        </button>
-        <span className="secretary-step-arrow" aria-hidden="true">→</span>
-        <button type="button" className="secretary-step" data-active={tab === "plan"} data-done={saved && mats.length > 0}
-          disabled={busy} onClick={() => changeTab("plan")}>
-          <span className="secretary-step-num">3</span>
-          <span>{t("secretary.workflow.step3")}</span>
-        </button>
-        <span className="secretary-step-arrow" aria-hidden="true">→</span>
-        <button type="button" className="secretary-step" data-active={tab === "results" || Boolean(lanHost)} data-done={matOpen || Boolean(lanHost)}
-          disabled={busy || !saved} onClick={() => changeTab(saved ? "results" : "plan")}>
-          <span className="secretary-step-num">4</span>
-          <span>{t("secretary.workflow.step4")}</span>
-        </button>
-      </nav>
       <nav className="secretary-tabs" aria-label={t("route.secretary")}>
-        {tabs.filter((step) => !["results", "statistics", "protests"].includes(step) || saved).map((step) => <button type="button" key={step} className="secretary-button" disabled={busy}
-          aria-current={tab === step ? "step" : undefined} onClick={() => changeTab(step)}>{t(step === "results" || step === "statistics" ? `${step}.title` : step === "protests" ? "secretary.protests.title" : `secretary.tabs.${step}`)}</button>)}
+        {tabs.filter((step) => !["results", "statistics", "protests"].includes(step) || saved).map((step, index) => <button type="button" key={step} className="secretary-button" disabled={busy}
+          aria-current={tab === step ? "step" : undefined} onClick={() => changeTab(step)}>
+          {index < 3 && <span className="secretary-step-num" aria-hidden="true">{index + 1}</span>}
+          {t(step === "results" || step === "statistics" ? `${step}.title` : step === "protests" ? "secretary.protests.title" : `secretary.tabs.${step}`)}</button>)}
       </nav>
       <div className="secretary-tool-groups">
       <details className="secretary-panel secretary-lan">

@@ -234,6 +234,7 @@ fn main() {
             commands::stop_phone_server,
             commands::set_phone_server_options,
             commands::kick_phone_role,
+            commands::clear_phone_attendance,
             commands::regenerate_phone_pin
         ])
         .build(context);

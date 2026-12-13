@@ -13,11 +13,14 @@
 import http from "node:http";
 import fs from "node:fs";
 import path from "node:path";
-import { execFileSync } from "node:child_process";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
 
 const REPO_ROOT = path.resolve(import.meta.dirname, "..");
 const DIST_DIR = path.join(REPO_ROOT, "apps", "desktop", "ui", "dist");
 const OUT_DIR = path.join(REPO_ROOT, "docs", "guide", "images");
+
+const APP_VERSION = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, "apps/desktop/ui/package.json"), "utf8")).version;
 
 const MIME = {
   ".html": "text/html; charset=utf-8",
@@ -188,7 +191,11 @@ const CALL_SHEET = [
     blueClub: "СК «Олимп»",
     onBoard: false,
   },
-];
+].map((entry) => ({
+  ...entry,
+  redKey: "red-" + entry.boutNumber,
+  blueKey: "blue-" + entry.boutNumber,
+}));
 
 const OPERATOR_VIEW = {
   device: { kind: "Emulator", link: null },
@@ -301,7 +308,7 @@ const OPERATOR_VIEW = {
   ruleTimers: { active: null, medicalLeft: { red: 120, blue: 120 } },
   primaryAction: { action: "none" },
   canUndo: false,
-  hybridJudges: ["default", "phone", "default", "default", "phone"],
+  hybridJudges: ["Default", "Phone", "Default", "Default", "Phone"],
 };
 
 const PHONE_SERVER_STATUS = {
@@ -311,6 +318,12 @@ const PHONE_SERVER_STATUS = {
   addresses: ["192.168.1.42"],
   qrSvg: DEMO_QR_SVG,
   pin: "4829",
+  viewerPin: "3105",
+  attendance: { "red-13": "called" },
+  attendanceDetails: [{
+    key: CALL_SHEET[1].redKey, name: CALL_SHEET[1].redName, category: CALL_SHEET[1].category,
+    status: "called", changedMs: Date.now() - 15000,
+  }],
   locked: false,
   allowTimekeeper: true,
   autoHybrid: true,
@@ -410,7 +423,7 @@ const SECRETARY_WORKSPACE = {
     ],
   },
   lanHost: { address: "192.168.1.42:47831", code: "7391" },
-  reportOfficials: { chiefReferee: "Соколов В. Н.", chiefSecretary: "Белова Е. А." },
+  reportOfficials: { chiefJudge: "Соколов В. Н.", chiefSecretary: "Белова Е. А." },
 };
 
 function buildMockTauriScript(scene) {
@@ -494,7 +507,7 @@ function buildMockTauriScript(scene) {
         return null;
       }
       switch (cmd) {
-        case "app_version": return "1.0.0";
+        case "app_version": return ${JSON.stringify(APP_VERSION)};
         case "get_settings": return SETTINGS;
         case "get_board_settings": return { language: "ru", animations: true };
         case "tournament_open": return STATUS;
@@ -506,6 +519,23 @@ function buildMockTauriScript(scene) {
         case "start_phone_server": return PHONE_STATUS;
         case "equipment_status": return EQUIP_STATUS;
         case "secretary_load": return SEC_DOC;
+        case "secretary_save_report_officials": return SEC_DOC.reportOfficials = args.officials;
+        case "secretary_results": return {
+          tournament: SEC_DOC.input.name,
+          provisional: true,
+          officials: SEC_DOC.reportOfficials,
+          divisions: SEC_DOC.preview.divisions.map(({ id, name, code }) => ({
+            id, label: name, code, state: id === "1" ? "Running" : "Drawn",
+            canExportBrackets: false,
+            rows: SEC_DOC.preview.athletes
+              .filter((athlete) => (athlete.id <= 4 ? "1" : "2") === id)
+              .map(({ id, name, club, region }) => ({
+                id: String(id), name, club, region, team: false, place: null, festivalMedals: 0,
+              })),
+          })),
+          standings: [],
+          standingsSettings: { order: "Medals", level: "Club", medalMinEntrants: 3, countFestivalMedals: false, points: [] },
+        };
         case "secretary_live_mat_context": return { sameWorkspace: true, mat: 1 };
         case "host_category_overview": return null;
         case "log_ui_error": return null;
@@ -514,6 +544,20 @@ function buildMockTauriScript(scene) {
     },
   };
 
+  if (SCENE === "quick-diagnostics" || SCENE === "quick-operator") {
+    window.addEventListener("load", () => {
+      let retries = 25;
+      const open = () => {
+        const tools = document.querySelector(".op-bout-tools summary");
+        const target = SCENE === "quick-operator"
+          ? tools
+          : tools && [...document.querySelectorAll("button")].find((b) => b.textContent === "Настройки и сервис");
+        if (target) target.click();
+        else if (--retries > 0) setTimeout(open, 80);
+      };
+      open();
+    });
+  }
   if (SCENE === "operator-phones") {
     window.addEventListener("load", () => {
       setTimeout(() => {
@@ -528,47 +572,27 @@ function buildMockTauriScript(scene) {
 }
 
 function buildPhoneState(scene) {
-  if (scene === "phone-tul") {
-    return {
-      role: { kind: "judge", judge: 5 },
-      allowTimekeeper: true,
-      state: {
-        mat: 1,
-        tournament: "Кубок Содружества 2026",
-        deviceKind: "Hardware",
-        hybridJudges: ["default", "default", "default", "default", "phone"],
-        board: TUL_BOARD,
-        boutOnBoard: true,
-        callSheet: CALL_SHEET,
-      },
-    };
-  }
-  if (scene === "phone-callsheet") {
-    return {
-      role: { kind: "callSheet" },
-      allowTimekeeper: true,
-      state: {
-        mat: 1,
-        tournament: "Кубок Содружества 2026",
-        deviceKind: "Hardware",
-        hybridJudges: ["default", "phone", "default", "default", "phone"],
-        board: SPARRING_BOARD,
-        boutOnBoard: true,
-        callSheet: CALL_SHEET,
-      },
-    };
-  }
+  const tul = scene === "phone-tul";
+  const role = scene === "phone-viewer" ? { kind: "viewer" }
+    : scene === "phone-callsheet" ? { kind: "callSheet" }
+    : { kind: "judge", judge: tul ? 5 : 2 };
   return {
-    role: { kind: "judge", judge: 2 },
+    role,
     allowTimekeeper: true,
     state: {
       mat: 1,
-      tournament: "Кубок Содружества 2026",
+      attempt: tul ? 14 : 12,
+      tournament: SECRETARY_WORKSPACE.input.name,
       deviceKind: "Hardware",
-      hybridJudges: ["default", "phone", "default", "default", "phone"],
-      board: SPARRING_BOARD,
+      hybridJudges: tul ? ["Default", "Default", "Default", "Default", "Phone"] : OPERATOR_VIEW.hybridJudges,
+      board: tul ? TUL_BOARD : SPARRING_BOARD,
       boutOnBoard: true,
       callSheet: CALL_SHEET,
+      attendance: PHONE_SERVER_STATUS.attendance,
+      athletes: SECRETARY_WORKSPACE.preview.athletes.map(({ id, name, club, region, coach }) => {
+        const pair = CALL_SHEET[Math.floor((id - 1) / 2)];
+        return { key: id % 2 ? pair.redKey : pair.blueKey, name, club, region, coach, drawNumber: id };
+      }),
     },
   };
 }
@@ -598,7 +622,7 @@ function createServer() {
           deviceKind: "Hardware",
           occupiedJudges: [2, 5],
           timekeeperOccupied: true,
-          hybridJudges: ["default", "phone", "default", "default", "phone"],
+          hybridJudges: OPERATOR_VIEW.hybridJudges,
         }),
       );
       return;
@@ -649,7 +673,7 @@ function createServer() {
         try {
           sessionStorage.setItem("champtkd.phone.token", "demo-token");
           sessionStorage.setItem("champtkd.phone.role", ${JSON.stringify(JSON.stringify(st.role))});
-          sessionStorage.setItem("champtkd.phone.pin", "4829");
+          sessionStorage.setItem("champtkd.phone.pin", ${JSON.stringify(st.role.kind === "viewer" ? PHONE_SERVER_STATUS.viewerPin : PHONE_SERVER_STATUS.pin)});
           localStorage.setItem("champtkd.phone.lang", "ru");
         } catch {}
       </script>`;
@@ -676,6 +700,9 @@ function createServer() {
 }
 
 export const SCENES = [
+  { file: "quick-secretary.png", url: "/?scene=secretary#/secretary", width: 1024, height: 600 },
+  { file: "quick-operator.png", url: "/?scene=quick-operator", width: 1024, height: 600 },
+  { file: "quick-diagnostics.png", url: "/?scene=quick-diagnostics", width: 1024, height: 600 },
   { file: "01-start-light.png", url: "/?scene=start-light", width: 1280, height: 820 },
   { file: "02-start-dark.png", url: "/?scene=start-dark", width: 1280, height: 820 },
   { file: "03-secretary.png", url: "/?scene=secretary#/secretary", width: 1360, height: 860 },
@@ -732,7 +759,7 @@ async function main() {
 
   for (const s of SCENES) {
     const outPath = path.join(OUT_DIR, s.file);
-    execFileSync(
+    await promisify(execFile)(
       browser,
       [
         "--headless=new",
@@ -746,7 +773,7 @@ async function main() {
         `--screenshot=${outPath}`,
         `${base}${s.url}`,
       ],
-      { stdio: "inherit" },
+      { windowsHide: true },
     );
     console.log(`Captured ${path.relative(REPO_ROOT, outPath)}`);
   }

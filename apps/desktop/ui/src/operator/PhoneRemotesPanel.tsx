@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
+  clearPhoneAttendance,
   getPhoneServerStatus,
   kickPhoneRole,
   regeneratePhonePin,
@@ -60,7 +61,7 @@ export function PhoneRemotesPanel({
       const next = await work();
       setStatus(next);
     } catch (err) {
-      setError(String(err));
+      setError(String(err) === "phones.attendanceChanged" ? t("phones.attendanceChanged") : String(err));
     } finally {
       setBusy(false);
     }
@@ -175,6 +176,10 @@ export function PhoneRemotesPanel({
               </div>
               <div className="ph-seat-meta">
                 {t("phones.callSheetCount", { count: status.callSheetViewers })}
+                {status.viewerPin && <p>{t("phones.viewerPin", {
+                  url: displayUrl.split("?")[0],
+                  pin: status.viewerPin,
+                })}</p>}
               </div>
             </div>
           </div>
@@ -311,15 +316,28 @@ export function PhoneRemotesPanel({
               );
             })()}
           </div>
+          <p className="ph-seat-meta">{t("phones.attendanceHint")}</p>
           {status.attendance && Object.keys(status.attendance).length > 0 && (() => {
             const vals = Object.values(status.attendance);
             const called = vals.filter((v) => v === "called").length;
             const present = vals.filter((v) => v === "present").length;
             const absent = vals.filter((v) => v === "absent").length;
             return (
-              <div className="ph-seat-meta" data-testid="phone-attendance-summary">
-                {t("phones.attendanceSummary", { called, present, absent })}
-              </div>
+              <details className="ph-attendance" data-testid="phone-attendance-summary">
+                <summary>{t("phones.attendanceSummary", { called, present, absent })}</summary>
+                {status.attendanceDetails?.map((row) => (
+                  <div className="ph-pin-row" key={row.key}>
+                    <span>{row.category} · <strong>{row.name}</strong> · {t(
+                      row.status === "called" ? "phones.markedCalled" :
+                      row.status === "present" ? "phones.markedPresent" : "phones.markedAbsent"
+                    )} · {new Date(row.changedMs).toLocaleTimeString()}</span>
+                    <button type="button" className="ph-btn" disabled={busy}
+                      aria-label={t("phones.clearMark") + " · " + row.name}
+                      onClick={() => void runAction(() => clearPhoneAttendance(row.key, row.revision))}
+                    >{t("phones.clearMark")}</button>
+                  </div>
+                ))}
+              </details>
             );
           })()}
         </>

@@ -68,7 +68,8 @@ test("a power sheet prints the performance queue and a separate tie-break", asyn
   expect(paper.getByText("Главный судья соревнований")).toBeInTheDocument();
   expect(paper.getByText("Главный секретарь соревнований")).toBeInTheDocument();
   expect(paper.getByText(officials.chiefSecretary)).toBeInTheDocument();
-  expect(print).toHaveBeenCalledTimes(1);
+  // The portal is visible before Printout's passive effect runs under load.
+  await waitFor(() => expect(print).toHaveBeenCalledTimes(1));
   act(() => window.dispatchEvent(new Event("afterprint")));
   expect(screen.queryByTestId("print-sheet")).not.toBeInTheDocument();
 });

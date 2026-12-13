@@ -13,6 +13,7 @@ import {
   type TournamentStatus,
 } from "./api";
 import i18n, { initI18n } from "./i18n";
+import ServiceSettings from "./components/ServiceSettings";
 import LanguageSwitch from "./components/LanguageSwitch";
 import CompactSwitch from "./components/CompactSwitch";
 import ThemeSwitch from "./components/ThemeSwitch";
@@ -199,13 +200,11 @@ export default function App() {
           notices={matNotices}
           footer={
             <>
-              <CompactSwitch />
-            <ThemeSwitch />
-              <LanguageSwitch />
-              <ExportLogsButton />
+              <ServiceSettings>
+                <a className="shell-nav-button" href="#/lan">{t("lan.join")}</a>
+              </ServiceSettings>
               <a className="shell-nav-button" href="#/home">{t("route.home")}</a>
               <a className="shell-nav-button" href="#/secretary">{t("route.secretary")}</a>
-              <a className="shell-nav-button" href="#/lan">{t("lan.join")}</a>
               {versionLine}
             </>
           }

@@ -17,6 +17,7 @@ pub struct Overview {
 #[serde(rename_all = "camelCase")]
 pub struct Category {
     pub id: i64,
+    pub assignment_revision: Option<String>,
     pub label: String,
     pub mat: Option<u16>,
     pub participants: usize,
@@ -36,6 +37,21 @@ pub struct MatCount {
 pub fn overview(path: &Path) -> Result<Overview, String> {
     let document = crate::secretary::load(path)?;
     let store = Store::open(path).map_err(failure)?;
+    let db = rusqlite::Connection::open(path).map_err(failure)?;
+    let mut revisions: BTreeMap<i64, String> = if db
+        .table_exists(None, "host_assignment_revision")
+        .map_err(failure)?
+    {
+        let mut stmt = db
+            .prepare("SELECT division_id, revision FROM host_assignment_revision")
+            .map_err(failure)?;
+        let rows = stmt
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .map_err(failure)?;
+        rows.collect::<Result<_, _>>().map_err(failure)?
+    } else {
+        BTreeMap::new()
+    };
     let active = store.load_mat_state().map_err(failure)?;
     let snapshot = store.load_results_snapshot().map_err(failure)?;
     let mut mats: BTreeMap<u16, (usize, usize)> = store
@@ -88,6 +104,7 @@ pub fn overview(path: &Path) -> Result<Overview, String> {
             let state = crate::secretary_reports::division_state(&item);
             Category {
                 id: item.division.id.0,
+                assignment_revision: revisions.remove(&item.division.id.0),
                 label,
                 mat: item.mat,
                 participants: item.division.entrants.len(),
@@ -134,11 +151,13 @@ pub fn save_format(path: &Path, id: DivisionId, format: SecretaryBoutFormat) -> 
     Ok(())
 }
 
-pub fn validate_assignment(
+fn validate_assignment(
     path: &Path,
     id: DivisionId,
     mat: Option<u16>,
     confirmed: bool,
+    expected: Option<u16>,
+    revision: Option<&str>,
 ) -> Result<(), String> {
     if mat.is_some_and(|value| !(1..=50).contains(&value)) {
         return Err("operator.assignment.invalidMat".into());
@@ -149,6 +168,11 @@ pub fn validate_assignment(
         .iter()
         .find(|d| d.id == id.0)
         .ok_or("operator.assignment.missing")?;
+    if category.mat != expected
+        || revision.is_some_and(|r| category.assignment_revision.as_deref() != Some(r))
+    {
+        return Err("operator.assignment.stale".into());
+    }
     if category.on_board {
         return Err("operator.assignment.onBoard".into());
     }
@@ -158,13 +182,44 @@ pub fn validate_assignment(
     Ok(())
 }
 
+/// The caller holds mat_actions. Check before requesting a LAN release, then
+/// compare again in the write transaction before changing the secretary data.
+pub fn move_from(
+    path: &Path,
+    id: DivisionId,
+    mat: Option<u16>,
+    confirmed: bool,
+    expected: Option<u16>,
+    revision: Option<&str>,
+) -> Result<Overview, String> {
+    validate_assignment(path, id, mat, confirmed, expected, revision)?;
+    crate::lan::change_assignment(path, id, mat, || {
+        write_assignment(path, id, mat, expected, revision)
+    })
+}
+
+#[cfg(test)]
 pub fn assign(
     path: &Path,
     id: DivisionId,
     mat: Option<u16>,
     confirmed: bool,
 ) -> Result<Overview, String> {
-    validate_assignment(path, id, mat, confirmed)?;
+    let expected = Store::open(path)
+        .map_err(failure)?
+        .division_mat(id)
+        .map_err(failure)?;
+    validate_assignment(path, id, mat, confirmed, expected, None)?;
+    write_assignment(path, id, mat, expected, None)
+}
+
+fn write_assignment(
+    path: &Path,
+    id: DivisionId,
+    mat: Option<u16>,
+    expected: Option<u16>,
+    revision: Option<&str>,
+) -> Result<Overview, String> {
     let mut db = rusqlite::Connection::open(path).map_err(failure)?;
     let tx = db
         .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
@@ -193,8 +248,33 @@ pub fn assign(
         )
         .map_err(failure)?;
     }
-    tx.execute("UPDATE division SET mat_id=?1 WHERE id=?2", (mat, id.0))
-        .map_err(failure)?;
+    // Install only on the first actual move. The trigger also catches moves by
+    // the secretary's day planner, even an unseen B -> C -> B round trip.
+    tx.execute_batch(
+        "CREATE TABLE IF NOT EXISTS host_assignment_revision(
+            division_id INTEGER PRIMARY KEY REFERENCES division(id) ON DELETE CASCADE,
+            revision TEXT NOT NULL
+         );
+         CREATE TRIGGER IF NOT EXISTS host_track_mat_change
+         AFTER UPDATE OF mat_id ON division WHEN OLD.mat_id IS NOT NEW.mat_id
+         BEGIN
+           INSERT INTO host_assignment_revision(division_id, revision)
+           VALUES(NEW.id, hex(randomblob(16)))
+           ON CONFLICT(division_id) DO UPDATE SET revision=excluded.revision;
+         END;",
+    )
+    .map_err(failure)?;
+    if tx
+        .execute(
+            "UPDATE division SET mat_id=?1 WHERE id=?2 AND mat_id IS ?3
+             AND (?4 IS NULL OR ?4=(SELECT revision FROM host_assignment_revision WHERE division_id=?2))",
+            (mat, id.0, expected, revision),
+        )
+        .map_err(failure)?
+        != 1
+    {
+        return Err("operator.assignment.stale".into());
+    }
     let mut document: (
         crate::secretary::SecretaryInput,
         crate::secretary::SecretaryPreview,
@@ -257,6 +337,76 @@ mod tests {
         crate::secretary::prepare(path, input).unwrap();
         Store::open(path).unwrap().list_divisions().unwrap()[0]
     }
+    #[test]
+    fn stale_move_cannot_undo_a_later_reassignment_or_unassignment() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("cup.champ");
+        let id = tournament(&path);
+        let mat = || Store::open(&path).unwrap().division_mat(id).unwrap();
+        let start = mat();
+        move_from(&path, id, Some(2), false, start, None).unwrap();
+        move_from(&path, id, Some(3), false, Some(2), None).unwrap();
+        assert_eq!(
+            move_from(&path, id, start, true, Some(2), None)
+                .err()
+                .unwrap(),
+            "operator.assignment.stale"
+        );
+        assert_eq!(mat(), Some(3));
+        move_from(&path, id, None, false, Some(3), None).unwrap();
+        assert_eq!(
+            write_assignment(&path, id, Some(3), Some(2), None)
+                .err()
+                .unwrap(),
+            "operator.assignment.stale"
+        );
+        assert_eq!(mat(), None);
+        move_from(&path, id, Some(3), false, None, None).unwrap();
+        assert_eq!(mat(), Some(3));
+    }
+
+    #[test]
+    fn undo_rejects_an_unseen_round_trip_through_another_mat() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("cup.champ");
+        let id = tournament(&path);
+        let start = Store::open(&path).unwrap().division_mat(id).unwrap();
+        let result = move_from(&path, id, Some(2), false, start, None).unwrap();
+        let revision = result
+            .divisions
+            .iter()
+            .find(|row| row.id == id.0)
+            .unwrap()
+            .assignment_revision
+            .as_deref()
+            .unwrap();
+        let db = rusqlite::Connection::open(&path).unwrap();
+        db.execute("INSERT OR IGNORE INTO mat(id,name,seq) VALUES(3,'C',3)", [])
+            .unwrap();
+        for next in [3, 2] {
+            db.execute("UPDATE division SET mat_id=?1 WHERE id=?2", (next, id.0))
+                .unwrap();
+        }
+        assert_eq!(
+            move_from(&path, id, start, true, Some(2), Some(revision))
+                .err()
+                .unwrap(),
+            "operator.assignment.stale"
+        );
+        assert_eq!(
+            write_assignment(&path, id, start, Some(2), Some(revision))
+                .err()
+                .unwrap(),
+            "operator.assignment.stale"
+        );
+        let now = overview(&path).unwrap();
+        let current = now.divisions.iter().find(|row| row.id == id.0).unwrap();
+        assert_eq!(current.mat, Some(2));
+        let fresh = current.assignment_revision.as_deref().unwrap();
+        assert_ne!(fresh, revision);
+        move_from(&path, id, start, false, Some(2), Some(fresh)).unwrap();
+    }
+
     #[test]
     fn authority_requires_own_existing_tournament_and_real_host_mat() {
         let dir = tempfile::tempdir().unwrap();

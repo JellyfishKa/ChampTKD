@@ -78,6 +78,7 @@ const COMMANDS: &[&str] = &[
     "stop_phone_server",
     "set_phone_server_options",
     "kick_phone_role",
+    "clear_phone_attendance",
     "regenerate_phone_pin",
 ];
 

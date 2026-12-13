@@ -393,15 +393,26 @@ export function BoutPanel({ view, commands, notice }: { view: OperatorView; comm
         </button>
       )}
 
-      <div className="op-actions-row">
-        {canAward && <button type="button" className="op-button" disabled={busy} onClick={() => {
-          if (ready()) setAward({ bout, by: "Operator" });
-        }}>{t("operator.award.open")}</button>}
-        <button type="button" className="op-button op-undo" disabled={busy || !view.canUndo} onClick={askToUndo}>
-          {t("operator.bout.undo")}
-          <span className="op-key">Ctrl+Z</span>
-        </button>
-      </div>
+      {(canAward || view.canUndo) && (
+        <details
+          className="op-bout-tools"
+          key={JSON.stringify([bout?.division, bout?.key])}
+          onToggle={({ currentTarget }) => {
+            if (currentTarget.open) currentTarget.scrollIntoView?.({ block: "nearest" });
+          }}
+        >
+          <summary>{t("operator.bout.moreActions")}</summary>
+          <div className="op-actions-row">
+            {canAward && <button type="button" className="op-button" disabled={busy} onClick={() => {
+              if (ready()) setAward({ bout, by: "Operator" });
+            }}>{t("operator.award.open")}</button>}
+            <button type="button" className="op-button op-undo" disabled={busy || !view.canUndo} onClick={askToUndo}>
+              {t("operator.bout.undo")}
+              <span className="op-key">Ctrl+Z</span>
+            </button>
+          </div>
+        </details>
+      )}
 
       {awardOpen && (
         <Dialog title={t("operator.award.open")} onClose={closeAward} actions={[

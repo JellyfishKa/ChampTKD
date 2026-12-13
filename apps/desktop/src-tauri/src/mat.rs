@@ -316,12 +316,14 @@ pub struct ShellSink {
 }
 
 impl ViewSink for ShellSink {
+    fn paired_views(&self, operator: &OperatorView, board: &BoardView) {
+        self.phone_remotes.observe_views(operator, board);
+    }
     fn operator(&self, v: &OperatorView) {
         *self
             .last_unavailable
             .lock()
             .unwrap_or_else(PoisonError::into_inner) = None;
-        self.phone_remotes.observe_operator(v);
         {
             let mut equipment = equipment::lock(&self.equipment);
             if v.device.kind != DeviceKind::Hardware {
@@ -336,7 +338,6 @@ impl ViewSink for ShellSink {
         }
     }
     fn board(&self, v: &BoardView) {
-        self.phone_remotes.observe_board(v);
         let mut equipment = equipment::lock(&self.equipment);
         equipment.set_live_board(v);
         if !equipment.has_picture() {

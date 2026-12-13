@@ -81,6 +81,7 @@
     "allow-stop-phone-server",
     "allow-set-phone-server-options",
     "allow-kick-phone-role",
+    "allow-clear-phone-attendance",
     "allow-regenerate-phone-pin"
   ]
 }

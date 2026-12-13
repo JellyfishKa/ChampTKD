@@ -420,7 +420,7 @@ fn hybrid_tul_fifth_judge_on_phone_combines_with_four_rachok_judges() {
     tul_frame.flags.main_timer_running = true;
     tul_frame.red.points = [94, 96, 92, 94, 0];
     tul_frame.blue.points = [92, 94, 94, 92, 0];
-    rachok.push(tul_frame);
+    rachok.push(tul_frame.clone());
     session.pump(UnixMillis(1_762_300_004_000));
 
     // Judge 5 on phone deducts -0.2 (B1) from Red (100 -> 98) and -0.4 (2x B1) from Blue (100 -> 96).
@@ -497,6 +497,60 @@ fn hybrid_tul_fifth_judge_on_phone_combines_with_four_rachok_judges() {
         }
         other => panic!("expected BoardView::Tul, got {other:?}"),
     }
+
+    // Both hardware corners return to 10.0. Phone scores survive until an actual replay.
+    let first = session.operator_view().phone_attempt.unwrap();
+    tul_frame.red.points = [100, 100, 100, 100, 0];
+    tul_frame.blue.points = [100, 100, 100, 100, 0];
+    rachok.push(tul_frame.clone());
+    session.pump(UnixMillis(1_762_300_009_000));
+    let BoardView::Tul { red, blue, .. } = session.board_view() else {
+        panic!("lost Tul after cancellation")
+    };
+    assert_eq!((red.cells[4], blue.cells[4]), (Some(98), Some(96)));
+    session
+        .handle(
+            MatCommand::UndoResult { confirmed: true },
+            UnixMillis(1_762_300_010_000),
+        )
+        .unwrap();
+    session
+        .handle(MatCommand::ShowOnBoard, UnixMillis(1_762_300_011_000))
+        .unwrap();
+    rachok.push(BoutState::blank(Mode::Tul));
+    rachok.push(tul_frame);
+    session.pump(UnixMillis(1_762_300_012_000));
+    let second = session.operator_view().phone_attempt.unwrap();
+    assert_ne!(first, second);
+    let press = |attempt| MatCommand::PhonePress {
+        attempt,
+        input: Input::Judge {
+            judge: JudgeId::ALL[4],
+            button: JudgeButton::Tul {
+                performer: Side::Red,
+                button: TulButton::B1,
+            },
+        },
+    };
+    assert!(session
+        .handle(press(first), UnixMillis(1_762_300_013_000))
+        .is_err());
+    session
+        .handle(press(second), UnixMillis(1_762_300_014_000))
+        .unwrap();
+    let BoardView::Tul { red, blue, .. } = session.board_view() else {
+        panic!("lost Tul after replay")
+    };
+    assert_eq!((red.cells[4], blue.cells[4]), (Some(98), Some(100)));
+    session
+        .handle(
+            MatCommand::ClearHybridOverrides,
+            UnixMillis(1_762_300_015_000),
+        )
+        .unwrap();
+    assert!(session
+        .handle(press(second), UnixMillis(1_762_300_016_000))
+        .is_err());
 }
 
 /// 4. Crash recovery when a power cut leaves a torn half-written JSON line in the active `.jnl`.

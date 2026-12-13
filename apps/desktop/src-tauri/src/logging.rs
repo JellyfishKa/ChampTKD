@@ -224,6 +224,15 @@ pub fn read_diagnostics_snapshot(dir: &Path) -> String {
             };
             let take = bytes.len().min(remaining);
             let slice = &bytes[bytes.len() - take..];
+            // A truncated URL can otherwise leave digits without the pin= prefix.
+            let slice = if take < bytes.len() {
+                slice
+                    .iter()
+                    .position(|&b| b == b'\n')
+                    .map_or(&[][..], |n| &slice[n + 1..])
+            } else {
+                slice
+            };
             let text = String::from_utf8_lossy(slice);
             let name = path
                 .file_name()
@@ -236,13 +245,43 @@ pub fn read_diagnostics_snapshot(dir: &Path) -> String {
             out.push_str(&chunk);
         }
     }
-    out
+    redact_phone_pins(&out)
+}
+
+// Older versions logged the complete pairing URL. Scrub previous files too.
+fn redact_phone_pins(text: &str) -> String {
+    let mut result = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some((before, after)) = rest.split_once("pin=") {
+        result.push_str(before);
+        result.push_str("pin=[redacted]");
+        rest = after.trim_start_matches(|c: char| c.is_ascii_digit());
+    }
+    result.push_str(rest);
+    result
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::io::Write;
+
+    #[test]
+    fn diagnostics_remove_pairing_pins_from_legacy_and_panic_logs() {
+        let dir = tempfile::tempdir().unwrap();
+        append_panic(dir.path(), "http://localhost/?pin=0012").unwrap();
+        fs::write(
+            dir.path().join("champtkd.000000.log"),
+            "?pin=9876&mat=2\n?pin=4321",
+        )
+        .unwrap();
+        let log = read_diagnostics_snapshot(dir.path());
+        assert_eq!(log.matches("[redacted]").count(), 3);
+        assert!(log.contains("&mat=2"));
+        assert!(
+            !log.contains("pin=0012") && !log.contains("pin=9876") && !log.contains("pin=4321")
+        );
+    }
 
     #[test]
     fn append_panic_appends_to_file() {

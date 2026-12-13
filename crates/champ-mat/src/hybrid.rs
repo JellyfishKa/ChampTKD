@@ -397,35 +397,14 @@ fn should_reset_cards(prev: &BoutState, next: &BoutState, config: &HybridConfig)
         {
             return true;
         }
-        // Hardware cleared the board to blank (all zeros) or cleared multiple distinct cells
-        // back to 10.0 in a single frame. Never reset when a single hardware judge cancels
-        // their own deduction (1 cell returning to 10.0).
+        // Several hardware deductions can be cancelled in one frame. A return to 10.0,
+        // even on every card, is not a phase boundary. Only a blank frame indicates a
+        // device clear within a phase; new bouts also reset explicitly via reset_bout.
         let next_all_zero =
             next.red.points == [0; JUDGE_COUNT] && next.blue.points == [0; JUDGE_COUNT];
         let prev_non_zero =
             prev.red.points != [0; JUDGE_COUNT] || prev.blue.points != [0; JUDGE_COUNT];
-        if prev_non_zero && next_all_zero {
-            return true;
-        }
-        let mut cleared_cells = 0usize;
-        let mut next_all_start = true;
-        for j in JudgeId::ALL {
-            if config.is_overridden(j) {
-                continue;
-            }
-            let i = j.index();
-            if next.red.points[i] != TUL_START_TENTHS || next.blue.points[i] != TUL_START_TENTHS {
-                next_all_start = false;
-                break;
-            }
-            if prev.red.points[i] < TUL_START_TENTHS {
-                cleared_cells += 1;
-            }
-            if prev.blue.points[i] < TUL_START_TENTHS {
-                cleared_cells += 1;
-            }
-        }
-        return next_all_start && cleared_cells >= 2;
+        return prev_non_zero && next_all_zero;
     }
     // Sparring / TeamSparring: round-kind transition (Regular -> Extra -> FirstTechnical) or full clear.
     if prev.round_kind != next.round_kind {
@@ -815,6 +794,60 @@ mod tests {
                 blue: 0
             }
         );
+    }
+
+    #[test]
+    fn hardware_cancellations_preserve_phone_until_a_real_tul_boundary() {
+        for stage in [0, 1, 2] {
+            for other in 0..4 {
+                let mut hybrid = HybridOverlay::default();
+                let mut blue = [100; 5];
+                blue[other] = 98;
+                hybrid.apply_base(tul_frame([98, 100, 100, 100, 100], blue, stage));
+                let phone = JudgeId::ALL[4];
+                hybrid.set_source(phone, JudgeSource::Phone);
+                hybrid
+                    .press(
+                        phone,
+                        JudgeButton::Tul {
+                            performer: Side::Blue,
+                            button: TulButton::B1,
+                        },
+                    )
+                    .unwrap();
+
+                // Both corners of one judge or two different judges returned to 10.0.
+                let restored = hybrid.apply_base(tul_frame([100; 5], [100; 5], stage));
+                assert_eq!(restored.blue.points[4], 98);
+                assert_eq!(
+                    restored.votes,
+                    Votes {
+                        red: 1,
+                        draw: 4,
+                        blue: 0
+                    }
+                );
+
+                // The next complex starts with clean cards even when the phone stays connected.
+                let next_stage = if stage == 2 { 1 } else { 2 };
+                let next = hybrid.apply_base(tul_frame([100; 5], [100; 5], next_stage));
+                assert_eq!(next.blue.points, [100; 5]);
+                assert_eq!(next.votes.draw, 5);
+            }
+        }
+    }
+
+    #[test]
+    fn hardware_clear_resets_a_phone_seeded_from_an_existing_tul_card() {
+        let mut hybrid = HybridOverlay::default();
+        hybrid.apply_base(tul_frame([100; 5], [100, 100, 100, 100, 94], 1));
+        let switched = hybrid
+            .set_source(JudgeId::ALL[4], JudgeSource::Phone)
+            .unwrap();
+        assert_eq!(switched.blue.points[4], 94);
+        hybrid.apply_base(tul_frame([0; 5], [0; 5], 0));
+        let restarted = hybrid.apply_base(tul_frame([100; 5], [100; 5], 1));
+        assert_eq!(restarted.blue.points[4], 100);
     }
 
     #[test]

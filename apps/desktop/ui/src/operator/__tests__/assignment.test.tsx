@@ -97,7 +97,7 @@ it("assigns a category from the unassigned folder to a chosen mat", async () => 
   selectAction("Assign to a mat…");
   fireEvent.change(screen.getByRole("combobox"), { target: { value: "2" } });
   fireEvent.click(screen.getByRole("button", { name: "Apply / retry" }));
-  await waitFor(() => expect(assignHostCategory).toHaveBeenCalledWith(3, 2, false));
+  await waitFor(() => expect(assignHostCategory).toHaveBeenCalledWith(3, 2, false, null, undefined));
 });
 
 it("requires confirmation for a started category and cancels a pending release", async () => {
@@ -109,10 +109,10 @@ it("requires confirmation for a started category and cancels a pending release",
   fireEvent.change(screen.getByRole("combobox"), { target: { value: "0" } });
   expect(screen.getByRole("button", { name: "Apply / retry" })).toBeDisabled();
   fireEvent.click(screen.getByRole("checkbox"));
-  vi.mocked(assignHostCategory).mockRejectedValue("Waiting for mat");
+  vi.mocked(assignHostCategory).mockRejectedValue("operator.assignment.waiting");
   fireEvent.click(screen.getByRole("button", { name: "Apply / retry" }));
-  await screen.findByText("Waiting for mat");
-  expect(assignHostCategory).toHaveBeenCalledWith(2, null, true);
+  await screen.findByText(/Waiting for the previous mat/);
+  expect(assignHostCategory).toHaveBeenCalledWith(2, null, true, 2, undefined);
   expect(screen.getByRole("combobox")).toBeDisabled();
   fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
   await waitFor(() => expect(cancelHostCategoryAssignment).toHaveBeenCalledWith(2));
@@ -158,4 +158,67 @@ it("blocks editing a category already on the board", async () => {
   expect(within(dialog).getByRole("alert")).toHaveTextContent("Finish or clear the bout on the board first.");
   expect(within(dialog).queryByRole("button", { name: /Save/ })).toBeNull();
   expect(saveHostCategoryFormat).not.toHaveBeenCalled();
+});
+
+it("keeps a short menu and shows the load of all 50 destinations in the picker", async () => {
+  const many = structuredClone(overview);
+  many.mats = Array.from({ length: 50 }, (_, i) => ({ mat: i + 1, categories: i, participants: i * 2 }));
+  vi.mocked(getHostCategoryOverview).mockResolvedValue(many);
+  view();
+  fireEvent.click(await screen.findByRole("button", { name: "Actions for category First tul" }));
+  expect(screen.queryByRole("menuitem", { name: /^Move to mat / })).toBeNull();
+  selectAction("Move to another mat…");
+  expect(screen.getByRole("option", { name: /Mat 50 · Categories 49 · Participants 98/ })).toHaveValue("50");
+  fireEvent.change(screen.getByRole("combobox"), { target: { value: "50" } });
+  fireEvent.click(screen.getByRole("button", { name: "Apply / retry" }));
+  await waitFor(() => expect(assignHostCategory).toHaveBeenCalledWith(1, 50, false, 1, undefined));
+});
+
+async function moveToSecondMat() {
+  const moved = structuredClone(overview);
+  moved.divisions[0].mat = 2;
+  moved.divisions[0].assignmentRevision = "first-move";
+  vi.mocked(assignHostCategory).mockResolvedValueOnce(moved);
+  view();
+  fireEvent.click(await screen.findByRole("button", { name: "Actions for category First tul" }));
+  selectAction("Move to mat 2");
+  const button = await screen.findByRole("button", { name: "Undo move" });
+  expect(assignHostCategory).toHaveBeenCalledWith(1, 2, false, 1);
+  return button;
+}
+
+it("checks the expected mat and shows conflicts even outside the dialog", async () => {
+  const button = await moveToSecondMat();
+  vi.mocked(assignHostCategory).mockRejectedValueOnce("operator.assignment.stale");
+  fireEvent.click(button);
+  expect(await screen.findByRole("alert")).toHaveTextContent("The assignment has changed");
+  await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent("Mat 1"));
+  expect(assignHostCategory).toHaveBeenLastCalledWith(1, 1, false, 2, "first-move");
+  expect(screen.queryByRole("button", { name: "Undo move" })).toBeNull();
+});
+
+it("invalidates the undo if a fresh overview has the same mat but a different revision", async () => {
+  await moveToSecondMat();
+  const updated = structuredClone(overview);
+  updated.divisions[0].mat = 2;
+  updated.divisions[0].assignmentRevision = "later-move";
+  vi.mocked(getHostCategoryOverview).mockResolvedValue(updated);
+  openFolder("Mat 2");
+  expect(await screen.findByRole("alert")).toHaveTextContent("The assignment has changed");
+  expect(screen.queryByRole("button", { name: "Undo move" })).toBeNull();
+  expect(assignHostCategory).toHaveBeenCalledTimes(1);
+});
+
+it("lets the operator cancel an undo that awaits LAN release", async () => {
+  const button = await moveToSecondMat();
+  const moved = structuredClone(overview);
+  moved.divisions[0].mat = 2;
+  moved.divisions[0].assignmentRevision = "first-move";
+  vi.mocked(getHostCategoryOverview).mockResolvedValue(moved);
+  vi.mocked(assignHostCategory).mockRejectedValueOnce("operator.assignment.waiting");
+  fireEvent.click(button);
+  expect(await screen.findByRole("alert")).toHaveTextContent("Waiting for the previous mat");
+  expect(screen.getByRole("combobox")).toBeDisabled();
+  fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+  await waitFor(() => expect(cancelHostCategoryAssignment).toHaveBeenCalledWith(1));
 });

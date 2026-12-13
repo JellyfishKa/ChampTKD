@@ -299,7 +299,7 @@ struct AssignmentSnapshot {
     report_officials: Option<champ_store::ReportOfficials>,
 }
 
-const ASSIGNMENT_WAITING: &str = "Перенос ожидает освобождения категории старым доянгом. Завершите бой и синхронизацию; затем повторите перенос. Для отмены верните прежнее назначение.";
+const ASSIGNMENT_WAITING: &str = "operator.assignment.waiting";
 
 fn assignment_connection(path: &Path) -> Result<rusqlite::Connection, String> {
     let c = rusqlite::Connection::open(path).map_err(message)?;
@@ -927,14 +927,43 @@ fn result_batch(
     Ok(batch)
 }
 
-fn snapshot_bytes(path: &Path) -> Result<Vec<u8>, String> {
+fn snapshot_bytes(path: &Path, mat: u16) -> Result<Vec<u8>, String> {
     let dir = tempfile::tempdir().map_err(message)?;
     let copy = dir.path().join("mat.champ");
     crate::commands::copy_tournament(path, &copy)?;
-    // The mat needs names and category rules, not the source workbooks or documents.
+    // Work only on the temporary snapshot. Cascades remove other brackets, attempts,
+    // score sheets and their children. Entries can also belong to a team on this mat.
     let db = rusqlite::Connection::open(&copy).map_err(message)?;
+    db.execute_batch("PRAGMA foreign_keys = ON; PRAGMA secure_delete = ON; BEGIN;")
+        .map_err(message)?;
+    db.execute("DELETE FROM division WHERE mat_id IS NOT ?1", [mat])
+        .map_err(message)?;
+    db.execute("DELETE FROM brigade WHERE mat_id IS NOT ?1", [mat])
+        .map_err(message)?;
+    db.execute("DELETE FROM mat WHERE id <> ?1", [mat])
+        .map_err(message)?;
     db.execute_batch(
-        "PRAGMA secure_delete = ON;
+        "DELETE FROM judge WHERE id NOT IN (SELECT judge_id FROM brigade_member);
+        DELETE FROM weigh_in;
+        DELETE FROM unassigned;
+        DELETE FROM auto_placement;
+        DELETE FROM team WHERE id NOT IN
+            (SELECT participant_id FROM division_entry WHERE participant_kind = 'team');
+        DELETE FROM athlete_entry WHERE id NOT IN
+            (SELECT participant_id FROM division_entry WHERE participant_kind = 'athlete'
+             UNION SELECT entry_id FROM team_member);
+        DELETE FROM delegation WHERE id NOT IN
+            (SELECT delegation_id FROM athlete_entry UNION SELECT delegation_id FROM team);
+        DELETE FROM disqualification WHERE entry_id NOT IN (SELECT id FROM athlete_entry)
+            OR (origin_division_id IS NOT NULL AND origin_division_id NOT IN (SELECT id FROM division));
+        DROP TABLE IF EXISTS secretary_protest_audit;
+        DELETE FROM protest;
+        DELETE FROM mat_state;
+        DROP TABLE IF EXISTS mat_rule_clock;
+        DROP TABLE IF EXISTS lan_assignment_release;
+        DROP TRIGGER IF EXISTS host_track_mat_change;
+        DROP TABLE IF EXISTS host_assignment_revision;
+        DELETE FROM mat_outbox WHERE division_id NOT IN (SELECT id FROM division);
         DROP TABLE IF EXISTS secretary_document;
         UPDATE athlete_entry SET document_kind = NULL, document_number = NULL, source_file_id = NULL;
         DELETE FROM ldj_row;
@@ -943,8 +972,10 @@ fn snapshot_bytes(path: &Path) -> Result<Vec<u8>, String> {
         DELETE FROM entry_correction_change;
         DELETE FROM entry_correction;
         CREATE TABLE IF NOT EXISTS lan_result_receipt(id TEXT PRIMARY KEY);
+        DELETE FROM lan_result_receipt;
         INSERT OR IGNORE INTO lan_result_receipt(id) SELECT id FROM mat_outbox;
         DROP TABLE IF EXISTS lan_local_result_receipt;
+        COMMIT;
         VACUUM;",
     )
     .map_err(message)?;
@@ -1222,7 +1253,7 @@ fn handle(
                 return Err(HISTORY_UPGRADE_REQUIRED.into());
             }
             drop(store);
-            let bytes = snapshot_bytes(path)?;
+            let bytes = snapshot_bytes(path, mat)?;
             let session = token()?;
             {
                 let mut guard = pairing_lock(pairing);
@@ -3508,6 +3539,77 @@ pub(super) mod tests {
         c.execute("UPDATE division SET mat_id=?1 WHERE id=?2", (mat, id.0))
             .map_err(message)?;
         Ok(())
+    }
+
+    #[test]
+    fn join_only_sends_its_mat_then_receives_a_new_roster_on_transfer() {
+        let dir = tempfile::tempdir().unwrap();
+        let head = prepared(
+            dir.path(),
+            "secretary.champ",
+            2,
+            json!({
+                "signups": "Red One\tRed Club\t2010\tМ\t60\nBlue One\tBlue Club\t2010\tМ\t60\nRed Two\tRed Club\t2010\tЖ\t60\nBlue Two\tBlue Club\t2010\tЖ\t60"
+            }),
+        );
+        let store = Store::open(&head).unwrap();
+        let own = store.list_divisions_on_mat(2).unwrap()[0];
+        let other = store
+            .list_divisions()
+            .unwrap()
+            .into_iter()
+            .find(|&id| id != own)
+            .unwrap();
+        assign_sql(&head, other, Some(1)).unwrap();
+        let host = Host::serve(
+            head.clone(),
+            TcpListener::bind("127.0.0.1:0").unwrap(),
+            "127.0.0.1".parse().unwrap(),
+        )
+        .unwrap();
+        let client = join(
+            &host.info.address,
+            &host.info.code,
+            2,
+            dir.path().join("mat.champ"),
+        )
+        .unwrap();
+        let local = Store::open(&client.path).unwrap();
+        let snapshot = local.load_results_snapshot().unwrap();
+        assert_eq!(local.list_divisions().unwrap(), vec![own]);
+        assert_eq!(snapshot.entries.len(), 2);
+        assert_eq!(store.load_entries().unwrap().len(), 4);
+        assert_eq!(store.list_divisions().unwrap().len(), 2);
+        let db = rusqlite::Connection::open(&client.path).unwrap();
+        let violations: i64 = db
+            .query_row("SELECT COUNT(*) FROM pragma_foreign_key_check", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(violations, 0);
+        drop(db);
+
+        assign_sql(&head, other, Some(2)).unwrap();
+        let actions = Mutex::new(());
+        client.synchronize(&actions, || Ok(())).unwrap();
+        assert_eq!(local.list_divisions_on_mat(2).unwrap().len(), 2);
+        assert_eq!(local.load_entries().unwrap().len(), 4);
+        let bout = local
+            .load_division(other)
+            .unwrap()
+            .1
+            .unwrap()
+            .pending_bouts()[0];
+        finish_fixture_bout(&client, other, bout);
+        assert_eq!(client.synchronize(&actions, || Ok(())).unwrap(), 1);
+        assert_eq!(client.synchronize(&actions, || Ok(())).unwrap(), 0);
+        assert_eq!(store.load_outbox().unwrap().len(), 1);
+        let second = dir.path().join("other.champ");
+        fs::write(&second, snapshot_bytes(&head, 1).unwrap()).unwrap();
+        let empty = Store::open(&second).unwrap();
+        assert!(empty.load_outbox().unwrap().is_empty());
+        assert!(empty.load_entries().unwrap().is_empty());
+        assert!(empty.list_divisions().unwrap().is_empty());
     }
 
     #[test]

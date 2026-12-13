@@ -114,6 +114,7 @@ pub const COMMANDS: &[&str] = &[
     "stop_phone_server",
     "set_phone_server_options",
     "kick_phone_role",
+    "clear_phone_attendance",
     "regenerate_phone_pin",
 ];
 
@@ -458,6 +459,7 @@ impl AppState {
             .map(|mat| (place.db.clone(), mat));
         // The old mat goes first: it holds the box's port.
         drop(slot.take());
+        self.phone_remotes.set_tournament(&place.db);
         {
             let mut equipment = equipment::lock(&self.equipment);
             if equipment.opening_mat() {
@@ -1098,6 +1100,8 @@ pub fn host_assign_category(
     division: i64,
     mat: Option<u16>,
     confirmed: bool,
+    expected_mat: u16,
+    expected_revision: Option<String>,
 ) -> Result<crate::category_assignment::Overview, String> {
     state.wait_started();
     let _actions = lock(&state.mat_actions);
@@ -1105,10 +1109,14 @@ pub fn host_assign_category(
         return Err("operator.assignment.hostOnly".into());
     }
     let path = state.secretary_path()?;
-    crate::category_assignment::validate_assignment(&path, DivisionId(division), mat, confirmed)?;
-    let mut result = lan::change_assignment(&path, DivisionId(division), mat, || {
-        crate::category_assignment::assign(&path, DivisionId(division), mat, confirmed)
-    })?;
+    let mut result = crate::category_assignment::move_from(
+        &path,
+        DivisionId(division),
+        mat,
+        confirmed,
+        (expected_mat != 0).then_some(expected_mat),
+        expected_revision.as_deref(),
+    )?;
     result.current_mat = state.current().last_mat;
     state.refresh_received_bracket_checked(&path)?;
     Ok(result)
@@ -1620,8 +1628,8 @@ pub fn export_diagnostics_logs(
     report.push_str(&format!("Detected LAN IPs: {}\n", ips.join(", ")));
     if let Some(p) = phone {
         report.push_str(&format!(
-            "Phone server: running={} url={} addresses={:?} viewers={}\n",
-            p.running, p.url, p.addresses, p.call_sheet_viewers
+            "Phone server: running={} port={} addresses={:?} viewers={}\n",
+            p.running, p.port, p.addresses, p.call_sheet_viewers
         ));
     } else {
         report.push_str("Phone server: stopped\n");
@@ -2271,14 +2279,6 @@ pub fn start_phone_server(
         let handle = app_for_cmd.state::<AppState>().mat_handle()?;
         handle.command(cmd).map_err(|e| e.to_string())
     });
-    if let Ok(handle) = state.mat_handle() {
-        if let Some(view) = handle.operator_view() {
-            state.phone_remotes.observe_operator(&view);
-        }
-        if let Some(board) = handle.board_view() {
-            state.phone_remotes.observe_board(&board);
-        }
-    }
     state.phone_remotes.start(app, sink)
 }
 
@@ -2308,6 +2308,15 @@ pub fn kick_phone_role(
     role: champ_phone::PhoneRole,
 ) -> Result<champ_phone::PhoneServerStatus, String> {
     state.phone_remotes.kick_role(role)
+}
+
+#[tauri::command(async)]
+pub fn clear_phone_attendance(
+    state: tauri::State<AppState>,
+    key: String,
+    revision: u64,
+) -> Result<champ_phone::PhoneServerStatus, String> {
+    state.phone_remotes.clear_attendance(&key, revision)
 }
 
 #[tauri::command(async)]

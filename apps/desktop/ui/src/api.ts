@@ -55,7 +55,8 @@ export function setDeviceMode(device: DeviceChoice): Promise<void> {
 export type PhoneRole =
   | { kind: "judge"; judge: JudgeId }
   | { kind: "timekeeper" }
-  | { kind: "callSheet" };
+  | { kind: "callSheet" }
+  | { kind: "viewer" };
 
 export interface PhoneSeatInfo {
   role: PhoneRole;
@@ -79,6 +80,15 @@ export interface PhoneServerStatus {
   autoHybrid: boolean;
   seats: PhoneSeatInfo[];
   callSheetViewers: number;
+  viewerPin?: string;
+  attendanceDetails?: {
+    key: string;
+    name: string;
+    category: string;
+    status: "called" | "present" | "absent";
+    changedMs: number;
+    revision: number;
+  }[];
   attendance?: Record<string, "called" | "present" | "absent">;
 }
 
@@ -104,6 +114,10 @@ export function setPhoneServerOptions(options: {
 
 export function kickPhoneRole(role: PhoneRole): Promise<PhoneServerStatus> {
   return invoke<PhoneServerStatus>("kick_phone_role", { role });
+}
+
+export function clearPhoneAttendance(key: string, revision: number): Promise<PhoneServerStatus> {
+  return invoke("clear_phone_attendance", { key, revision });
 }
 
 export function regeneratePhonePin(): Promise<PhoneServerStatus> {
@@ -140,6 +154,7 @@ export function exportDiagnosticsLogs(): Promise<string | null> {
 
 export interface HostCategory {
   id: number;
+  assignmentRevision?: string | null;
   label: string;
   mat: number | null;
   participants: number;
@@ -156,8 +171,8 @@ export interface HostCategoryOverview {
   mats: { mat: number; categories: number; participants: number }[];
 }
 export function getHostCategoryOverview(): Promise<HostCategoryOverview | null> { return invoke("host_category_overview"); }
-export function assignHostCategory(division: number, mat: number | null, confirmed: boolean): Promise<HostCategoryOverview> {
-  return invoke("host_assign_category", { division, mat, confirmed });
+export function assignHostCategory(division: number, mat: number | null, confirmed: boolean, source: number | null, expectedRevision?: string): Promise<HostCategoryOverview> {
+  return invoke("host_assign_category", { division, mat, confirmed, expectedMat: source ?? 0, expectedRevision });
 }
 export function cancelHostCategoryAssignment(division: number): Promise<void> { return invoke("host_cancel_category_assignment", { division }); }
 export function saveHostCategoryFormat(division: number, format: SecretaryBoutFormat): Promise<HostCategoryOverview> {

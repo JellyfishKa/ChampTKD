@@ -45,6 +45,21 @@ beforeEach(async () => {
   vi.mocked(api.registeredSecretaryWorkbooks).mockResolvedValue([]);
 });
 
+test("one navigation path and a keyboard-accessible settings dialog", async () => {
+  render(<SecretaryScreen onOpened={vi.fn()} />);
+  const nav = await screen.findByRole("navigation");
+  expect(within(nav).getByRole("button", { name: "Entries" })).toHaveAttribute("aria-current", "step");
+  expect(screen.queryByRole("button", { name: "Save logs" })).toBeNull();
+  const settings = screen.getByRole("button", { name: "Settings and tools" });
+  settings.focus();
+  fireEvent.click(settings);
+  const dialog = screen.getByRole("dialog", { name: "Settings and tools" });
+  expect(within(dialog).getByRole("button", { name: "Save logs" })).toBeEnabled();
+  fireEvent.keyDown(window, { key: "Escape" });
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(settings).toHaveFocus();
+});
+
 test("prints selected brackets across mats in one job with complete sets in tournament order", async () => {
   const bracket = bracket32.bracket as unknown as BracketView;
   const entrant = bracket.rounds[0][0].red!;

@@ -68,6 +68,11 @@ pub enum MatCommand {
     },
     /// The screen's handsets: the emulator and manual entry; the box refuses it.
     Press(Input),
+    /// Checked on the worker, after any earlier queued bout changes.
+    PhonePress {
+        attempt: u64,
+        input: Input,
+    },
     /// Manual entry only: the box and the emulator model a device with no such thing and refuse
     /// it with `Device(Unsupported)`. The same holds for `SetTime`.
     ManualEdit(Edit),
@@ -243,8 +248,17 @@ pub struct Pumped {
     pub more: bool,
 }
 
+// A process restart also invalidates all phone sessions. Within a process a new
+// board, including a replay or a restored session, must never reuse an identifier.
+fn next_phone_attempt() -> u64 {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    NEXT.fetch_add(1, Ordering::Relaxed)
+}
+
 /// The bout on the board, with its journal.
 struct OnBoard {
+    phone_attempt: u64,
     division: DivisionId,
     key: BoutKey,
     setup: BoutSetup,
@@ -689,6 +703,10 @@ impl MatSession {
         self.behind.len()
     }
 
+    pub(crate) fn phone_attempt(&self) -> Option<u64> {
+        self.board.as_ref().map(|board| board.phone_attempt)
+    }
+
     // ---- commands ----
 
     pub fn handle(&mut self, cmd: MatCommand, now: UnixMillis) -> Result<(), MatError> {
@@ -789,6 +807,12 @@ impl MatSession {
                 self.reopen(key, now)?;
                 self.finished_board = None;
                 Ok(())
+            }
+            MatCommand::PhonePress { attempt, input } => {
+                if self.phone_attempt() != Some(attempt) {
+                    return Err(MatError::NotOnBoard);
+                }
+                self.apply(MatCommand::Press(input), now)
             }
             MatCommand::Press(input) => {
                 if self.slot.kind() == DeviceKind::Hardware {
@@ -1469,6 +1493,7 @@ impl MatSession {
         );
         let failed_at = writer.is_none().then_some(now);
         let mut board = OnBoard {
+            phone_attempt: next_phone_attempt(),
             division,
             key,
             setup,
@@ -1575,6 +1600,7 @@ impl MatSession {
                 continue;
             };
             self.behind.push(OnBoard {
+                phone_attempt: next_phone_attempt(),
                 division: row.division,
                 key: row.bout,
                 setup,
@@ -1675,6 +1701,7 @@ impl MatSession {
             Err(_) => (None, Some(now)),
         };
         let board = OnBoard {
+            phone_attempt: next_phone_attempt(),
             division,
             key,
             setup,
@@ -2811,6 +2838,30 @@ mod tests {
         s.handle(MatCommand::ShowOnBoard, ms(10)).unwrap();
         s.pump(ms(10));
         s
+    }
+
+    #[test]
+    fn phone_input_cannot_cross_board_attempts() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = on_the_board(dir.path());
+        let attempt = s.phone_attempt().unwrap();
+        let start = MatCommand::PhonePress {
+            attempt,
+            input: Input::Timekeeper(TkButton::Start),
+        };
+        s.handle(start.clone(), ms(100)).unwrap();
+        s.pump(ms(100));
+        s.drop_board().unwrap();
+        assert!(matches!(
+            s.handle(start.clone(), ms(250)),
+            Err(MatError::NotOnBoard)
+        ));
+        s.handle(MatCommand::ShowOnBoard, ms(300)).unwrap();
+        assert_ne!(s.phone_attempt(), Some(attempt));
+        assert!(matches!(
+            s.handle(start, ms(400)),
+            Err(MatError::NotOnBoard)
+        ));
     }
 
     fn fail_next_append(s: &mut MatSession) {

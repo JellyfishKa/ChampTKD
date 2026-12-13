@@ -19,6 +19,8 @@ use tauri::AppHandle;
 pub struct PhoneRemotes {
     server: Mutex<Option<PhoneServer>>,
     snapshot: Mutex<PhoneSnapshot>,
+    tournament: Mutex<Option<PathBuf>>,
+    attendance: Mutex<champ_phone::state::AttendanceBook>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -26,6 +28,30 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl PhoneRemotes {
+    pub fn set_tournament(&self, path: &std::path::Path) {
+        let mut server = lock(&self.server);
+        let mut tournament = lock(&self.tournament);
+        if tournament.as_deref().is_some_and(|old| old != path) {
+            // Different databases can have identical entry IDs and tournament titles.
+            server.take();
+            *lock(&self.attendance) = Default::default();
+        }
+        *tournament = Some(path.to_owned());
+        *lock(&self.snapshot) = PhoneSnapshot::default();
+        if let Some(server) = server.as_ref() {
+            server.publish_snapshot(PhoneSnapshot::default());
+        }
+    }
+
+    pub fn clear_attendance(&self, key: &str, revision: u64) -> Result<PhoneServerStatus, String> {
+        let slot = lock(&self.server);
+        let server = slot.as_ref().ok_or("phones.attendanceChanged")?;
+        if !server.clear_attendance(key, revision) {
+            return Err("phones.attendanceChanged".into());
+        }
+        Ok(server.status())
+    }
+
     pub fn start(
         &self,
         app: AppHandle,
@@ -47,10 +73,11 @@ impl PhoneRemotes {
         };
         let assets = build_asset_loader(app);
         let server = PhoneServer::start(default_bind_addr(), ip, addresses, assets, commands)?;
+        server.attach_attendance(lock(&self.attendance).clone());
         server.publish_snapshot(lock(&self.snapshot).clone());
         let status = server.status();
         *slot = Some(server);
-        tracing::info!(port = status.port, url = %status.url, "Phone remotes server started");
+        tracing::info!(port = status.port, "Phone remotes server started");
         Ok(status)
     }
 
@@ -104,7 +131,7 @@ impl PhoneRemotes {
         Ok(server.status())
     }
 
-    pub fn observe_operator(&self, view: &OperatorView) {
+    pub fn observe_views(&self, view: &OperatorView, board: &BoardView) {
         let next = {
             let mut snap = lock(&self.snapshot);
             snap.tournament = view.tournament_name.clone();
@@ -115,20 +142,9 @@ impl PhoneRemotes {
             let (bracket, athletes) = extract_bracket_and_athletes(view);
             snap.bracket = bracket;
             snap.athletes = athletes;
-            snap.clone()
-        };
-        if let Some(server) = lock(&self.server).as_ref() {
-            server.publish_snapshot(next);
-        }
-    }
-
-    pub fn observe_board(&self, view: &BoardView) {
-        let next = {
-            let mut snap = lock(&self.snapshot);
-            if let Some(mat) = board_mat(view) {
-                snap.mat = Some(mat);
-            }
-            snap.board = Some(view.clone());
+            snap.attempt = view.phone_attempt;
+            snap.mat = board_mat(board).or(snap.mat);
+            snap.board = Some(board.clone());
             snap.clone()
         };
         if let Some(server) = lock(&self.server).as_ref() {
@@ -169,15 +185,16 @@ fn cell_state_label(state: CellState) -> &'static str {
     }
 }
 
-pub(crate) fn entrant_key(entrant: &EntrantLine) -> String {
-    match entrant.number {
-        Some(n) => format!("#{n}:{}", entrant.name),
-        None => format!("?:{}:{}", entrant.name, entrant.club),
-    }
+fn entrant_key(division: champ_core::DivisionId, entrant: &EntrantLine) -> String {
+    format!("{}:{}", division.0, entrant.entry_id.0)
 }
 
-fn push_athlete(map: &mut BTreeMap<String, PhoneAthleteInfo>, entrant: &EntrantLine) {
-    let key = entrant_key(entrant);
+fn push_athlete(
+    division: champ_core::DivisionId,
+    map: &mut BTreeMap<String, PhoneAthleteInfo>,
+    entrant: &EntrantLine,
+) {
+    let key = entrant_key(division, entrant);
     map.entry(key.clone()).or_insert_with(|| PhoneAthleteInfo {
         key,
         name: entrant.name.clone(),
@@ -189,7 +206,7 @@ fn push_athlete(map: &mut BTreeMap<String, PhoneAthleteInfo>, entrant: &EntrantL
     });
 }
 
-fn to_phone_cell(cell: &BracketCell) -> PhoneBracketCell {
+fn to_phone_cell(division: champ_core::DivisionId, cell: &BracketCell) -> PhoneBracketCell {
     PhoneBracketCell {
         number: cell.number.and_then(|n| u16::try_from(n).ok()),
         stage: cell
@@ -199,9 +216,9 @@ fn to_phone_cell(cell: &BracketCell) -> PhoneBracketCell {
             .unwrap_or_default(),
         state: cell_state_label(cell.state).to_string(),
         red_name: cell.red.as_ref().map(|e| e.name.clone()),
-        red_key: cell.red.as_ref().map(entrant_key),
+        red_key: cell.red.as_ref().map(|e| entrant_key(division, e)),
         blue_name: cell.blue.as_ref().map(|e| e.name.clone()),
-        blue_key: cell.blue.as_ref().map(entrant_key),
+        blue_key: cell.blue.as_ref().map(|e| entrant_key(division, e)),
         winner: cell.winner,
         on_board: cell.state == CellState::OnBoard,
     }
@@ -224,10 +241,10 @@ fn extract_bracket_and_athletes(
         .chain(bracket.third_place.iter())
     {
         if let Some(red) = &cell.red {
-            push_athlete(&mut athletes, red);
+            push_athlete(div.id, &mut athletes, red);
         }
         if let Some(blue) = &cell.blue {
-            push_athlete(&mut athletes, blue);
+            push_athlete(div.id, &mut athletes, blue);
         }
     }
     let phone_bracket = PhoneBracket {
@@ -235,9 +252,12 @@ fn extract_bracket_and_athletes(
         rounds: bracket
             .rounds
             .iter()
-            .map(|round| round.iter().map(to_phone_cell).collect())
+            .map(|round| round.iter().map(|c| to_phone_cell(div.id, c)).collect())
             .collect(),
-        third_place: bracket.third_place.as_ref().map(to_phone_cell),
+        third_place: bracket
+            .third_place
+            .as_ref()
+            .map(|c| to_phone_cell(div.id, c)),
     };
     (Some(phone_bracket), athletes.into_values().collect())
 }
@@ -275,10 +295,10 @@ fn extract_call_sheet(view: &OperatorView) -> Vec<PhoneCallEntry> {
                 .unwrap_or_default(),
             red_name: red.name.clone(),
             red_club: red.club.clone(),
-            red_key: entrant_key(red),
+            red_key: entrant_key(div.id, red),
             blue_name: blue.name.clone(),
             blue_club: blue.club.clone(),
-            blue_key: entrant_key(blue),
+            blue_key: entrant_key(div.id, blue),
             on_board: cell.state == CellState::OnBoard,
         });
     }

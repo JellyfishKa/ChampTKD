@@ -1,8 +1,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use champ_core::{
-    meeting_pool, AthleteEntry, BoutKey, Bracket, Discipline, Division, DivisionEntryId, Outcome,
-    Qualification, SlotRef, Team, TulName, TulsPerMeeting,
+    meeting_pool_for_pass, AthleteEntry, BoutKey, Bracket, Discipline, Division, DivisionEntryId,
+    Outcome, Qualification, SlotRef, Team, TulName, TulsPerMeeting,
 };
 use champ_mat::views::entrant_tul_qualification;
 use serde::{Deserialize, Serialize};
@@ -40,12 +40,18 @@ pub(super) fn project(
         .collect();
     let meetings = match bracket {
         None => {
-            let all: BTreeSet<_> = ranks.values().copied().collect();
-            let pool = pool_between(&all, &all);
+            // Before the draw, every rank except a lone highest rank can be the
+            // lower qualification of a pair. An athlete cannot face themselves.
+            let mut candidates: Vec<_> = ranks.values().copied().collect();
+            candidates.sort_unstable();
+            candidates.pop();
+            let ceilings = candidates.into_iter().collect();
             let count = number_of_tuls(division.tuls_per_meeting);
             let meeting = TulTimingMeeting {
                 tuls: count,
-                programs: vec![pool; usize::from(count)],
+                programs: (1..=count)
+                    .map(|pass| pool_for_pass(&ceilings, pass))
+                    .collect(),
             };
             vec![meeting; division.entrants.len().saturating_sub(1)]
         }
@@ -59,7 +65,7 @@ pub(super) fn project(
                         .unwrap_or(division.tuls_per_meeting),
                 );
                 let [red, blue] = ranks_for_bout(bracket, key, &ranks);
-                let pool = pool_between(&red, &blue);
+                let ceilings = possible_ceilings(&red, &blue);
                 let planned = bracket
                     .bout(key)
                     .map_or(&[][..], |bout| bout.planned_tuls.as_slice());
@@ -70,6 +76,7 @@ pub(super) fn project(
                         {
                             return vec![choice.tul.clone()];
                         }
+                        let pool = pool_for_pass(&ceilings, pass_no);
                         let available: Vec<_> = pool
                             .iter()
                             .filter(|name| {
@@ -80,7 +87,7 @@ pub(super) fn project(
                             .cloned()
                             .collect();
                         if available.is_empty() {
-                            pool.clone()
+                            pool
                         } else {
                             available
                         }
@@ -158,15 +165,50 @@ fn collect_ranks(
     }
 }
 
-fn pool_between(red: &BTreeSet<Qualification>, blue: &BTreeSet<Qualification>) -> Vec<TulName> {
-    let possible_ceilings: BTreeSet<_> = red
-        .iter()
+fn possible_ceilings(
+    red: &BTreeSet<Qualification>,
+    blue: &BTreeSet<Qualification>,
+) -> BTreeSet<Qualification> {
+    red.iter()
         .flat_map(|r| blue.iter().map(move |b| (*r).min(*b)))
-        .collect();
-    possible_ceilings
-        .into_iter()
-        .flat_map(|q| meeting_pool(q, q))
+        .collect()
+}
+
+fn pool_for_pass(ceilings: &BTreeSet<Qualification>, pass: u8) -> Vec<TulName> {
+    ceilings
+        .iter()
+        .flat_map(|&q| meeting_pool_for_pass(q, q, pass, false))
         .collect::<BTreeSet<_>>()
         .into_iter()
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dan_timing_follows_the_mat_for_each_pass_and_possible_finalists() {
+        let first = Qualification::dan(1).unwrap();
+        let second = Qualification::dan(2).unwrap();
+        let third = Qualification::dan(3).unwrap();
+        let known = possible_ceilings(&BTreeSet::from([first]), &BTreeSet::from([third]));
+        let expected = |rank| {
+            champ_core::designated_dan_pool(rank)
+                .unwrap()
+                .into_iter()
+                .collect::<BTreeSet<_>>()
+        };
+        assert_eq!(
+            pool_for_pass(&known, 1)
+                .into_iter()
+                .collect::<BTreeSet<_>>(),
+            expected(first)
+        );
+        assert_eq!(pool_for_pass(&known, 2).len(), 12);
+
+        let pending = possible_ceilings(&BTreeSet::from([first, third]), &BTreeSet::from([second]));
+        let candidates: BTreeSet<_> = pool_for_pass(&pending, 1).into_iter().collect();
+        assert_eq!(candidates, &expected(first) | &expected(second));
+    }
 }

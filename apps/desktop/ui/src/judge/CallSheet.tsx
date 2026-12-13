@@ -1,7 +1,8 @@
-import { useState } from "react";
+import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import type ruCopy from "../locales/judge-ru.json";
 import {
   setAttendance,
+  PressRejectedError,
   type AttendanceStatus,
   type PhoneAthleteInfo,
   type PhoneBracket,
@@ -33,6 +34,57 @@ function attendanceLabel(status: AttendanceStatus, copy: Copy): string {
   return copy.callSheetV2.absent;
 }
 
+function stageLabel(stage: string, copy: Copy) {
+  return stage === "Final" ? copy.final : stage === "3rd" ? copy.callSheetV2.thirdPlace : stage;
+}
+
+function SheetDialog({ label, onClose, children }: {
+  label: string;
+  onClose: () => void;
+  children: ReactNode;
+}) {
+  const ref = useRef<HTMLDialogElement>(null);
+  useLayoutEffect(() => {
+    const node = ref.current;
+    if (!node) return;
+    const opener = document.activeElement;
+    if (node.showModal) node.showModal();
+    else node.setAttribute("open", "");
+    return () => {
+      node.close?.();
+      if (opener instanceof HTMLElement && opener.isConnected) opener.focus();
+    };
+  }, []);
+  return (
+    <dialog
+      ref={ref}
+      className="jg-cs-modal-backdrop"
+      aria-label={label}
+      onKeyDown={(event) => {
+        if (event.key !== "Tab") return;
+        event.stopPropagation();
+        const buttons = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>("button:enabled"));
+        const first = buttons[0];
+        const last = buttons[buttons.length - 1];
+        if (first && last && document.activeElement === (event.shiftKey ? first : last)) {
+          event.preventDefault();
+          (event.shiftKey ? last : first).focus();
+        }
+      }}
+      onCancel={(event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        onClose();
+      }}
+      onClick={(event) => {
+        if (event.target === event.currentTarget) onClose();
+      }}
+    >
+      {children}
+    </dialog>
+  );
+}
+
 export function AthleteInfoModal({
   selected,
   attendance,
@@ -49,13 +101,7 @@ export function AthleteInfoModal({
   const st = attendance[athlete.key];
 
   return (
-    <div
-      className="jg-cs-modal-backdrop"
-      role="dialog"
-      aria-modal="true"
-      aria-label={copy.callSheetV2.athleteInfoTitle}
-      onClick={onClose}
-    >
+    <SheetDialog label={copy.callSheetV2.athleteInfoTitle} onClose={onClose}>
       <div className="jg-cs-modal" onClick={(e) => e.stopPropagation()}>
         <div className="jg-cs-modal-head">
           <h2>{athlete.name}</h2>
@@ -90,7 +136,7 @@ export function AthleteInfoModal({
               <dd>
                 {category}
                 {boutNumber ? ` · ${formatText(copy.boutNum, { n: boutNumber })}` : ""}
-                {stage ? ` (${stage})` : ""}
+                {stage ? ` (${stageLabel(stage, copy)})` : ""}
               </dd>
             </>
           )}
@@ -106,7 +152,7 @@ export function AthleteInfoModal({
           </dd>
         </dl>
       </div>
-    </div>
+    </SheetDialog>
   );
 }
 
@@ -143,7 +189,7 @@ export function LiveBracketPanel({
   };
 
   const renderCell = (cell: PhoneBracketCell, keyId: string, forceStage?: string) => {
-    const stageText = forceStage ?? cell.stage;
+    const stageText = forceStage ?? stageLabel(cell.stage, copy);
     const isRedWinner = cell.winner === "Red";
     const isBlueWinner = cell.winner === "Blue";
     return (
@@ -239,13 +285,7 @@ export function BracketModal({
   if (!open) return null;
 
   return (
-    <div
-      className="jg-cs-modal-backdrop"
-      role="dialog"
-      aria-modal="true"
-      aria-label={copy.callSheetV2.tabBracket}
-      onClick={onClose}
-    >
+    <SheetDialog label={copy.callSheetV2.tabBracket} onClose={onClose}>
       <div className="jg-cs-modal" onClick={(e) => e.stopPropagation()}>
         <div className="jg-cs-modal-head">
           <h2>{copy.callSheetV2.tabBracket}</h2>
@@ -267,11 +307,12 @@ export function BracketModal({
         copy={copy}
         onClose={() => setSelected(null)}
       />
-    </div>
+    </SheetDialog>
   );
 }
 
 export function CallSheetView({
+  readOnly = false,
   token,
   entries,
   bracket,
@@ -281,6 +322,7 @@ export function CallSheetView({
   copy,
   onNotice,
 }: {
+  readOnly?: boolean;
   token: string;
   entries: PhoneCallEntry[];
   bracket: PhoneBracket | null;
@@ -297,11 +339,13 @@ export function CallSheetView({
   const athleteMap = new Map(athletes.map((a) => [a.key, a]));
 
   const mark = async (key: string, status: AttendanceStatus | null) => {
+    onNotice("");
     setBusyKey(key);
     try {
       await setAttendance(token, key, status);
-    } catch {
-      onNotice(copy.errors.network);
+    } catch (error) {
+      onNotice(error instanceof PressRejectedError && error.code === "unknown_athlete"
+        ? copy.rosterChanged : copy.errors.network);
     } finally {
       setBusyKey((cur) => (cur === key ? null : cur));
     }
@@ -328,10 +372,21 @@ export function CallSheetView({
 
   return (
     <div className="jg-cs-wrap">
-      <div className="jg-cs-tabs" role="tablist">
+      <div className="jg-cs-tabs" role="tablist" aria-label={copy.callSheet}
+        onKeyDown={(event) => {
+          if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
+          event.preventDefault();
+          const next = event.key === "Home" ? "call" : event.key === "End" ? "bracket"
+            : tab === "call" ? "bracket" : "call";
+          setTab(next);
+          event.currentTarget.querySelector<HTMLButtonElement>("#sheet-" + next)?.focus();
+        }}>
         <button
           type="button"
           role="tab"
+          id="sheet-call"
+          aria-controls="sheet-content"
+          tabIndex={tab === "call" ? 0 : -1}
           aria-selected={tab === "call"}
           className="jg-cs-tab"
           onClick={() => setTab("call")}
@@ -341,6 +396,9 @@ export function CallSheetView({
         <button
           type="button"
           role="tab"
+          id="sheet-bracket"
+          aria-controls="sheet-content"
+          tabIndex={tab === "bracket" ? 0 : -1}
           aria-selected={tab === "bracket"}
           className="jg-cs-tab"
           onClick={() => setTab("bracket")}
@@ -349,7 +407,10 @@ export function CallSheetView({
         </button>
       </div>
 
-      <div className="jg-scroll">
+      <div className="jg-scroll" role="tabpanel" id="sheet-content" aria-labelledby={"sheet-" + tab}>
+        {tab === "call" && entries.length > 0 && (
+          <p className="jg-cs-hint">{readOnly ? copy.viewerHint : copy.markHint}</p>
+        )}
         {tab === "bracket" ? (
           <LiveBracketPanel
             bracket={bracket}
@@ -364,7 +425,7 @@ export function CallSheetView({
           <div className="jg-call-list">
             {entries.map((entry, idx) => (
               <article
-                key={`${entry.boutNumber ?? idx}-${entry.redName}`}
+                key={`${entry.boutNumber ?? idx}-${entry.redKey ?? entry.redName}`}
                 className="jg-call-card"
                 data-live={entry.onBoard}
               >
@@ -375,7 +436,7 @@ export function CallSheetView({
                       : entry.boutNumber
                         ? formatText(copy.boutNum, { n: entry.boutNumber })
                         : ""}
-                    {entry.stage ? ` · ${entry.stage}` : ""}
+                    {entry.stage ? ` · ${stageLabel(entry.stage, copy)}` : ""}
                   </span>
                   <span>{entry.category}</span>
                 </div>
@@ -406,7 +467,7 @@ export function CallSheetView({
                           )}
                         </div>
                         {club && <div className="jg-call-club">{club}</div>}
-                        {key && (
+                        {!readOnly && key && (
                           <div className="jg-cs-att-row">
                             {(["called", "present", "absent"] as const).map((kind) => (
                               <button
@@ -414,6 +475,7 @@ export function CallSheetView({
                                 type="button"
                                 className="jg-cs-att-btn"
                                 data-kind={kind}
+                                aria-pressed={st === kind}
                                 data-active={st === kind}
                                 disabled={disabled}
                                 onClick={() => void mark(key, st === kind ? null : kind)}

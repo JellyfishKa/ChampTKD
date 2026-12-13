@@ -1,7 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import JudgeApp from "../JudgeApp";
 
-let es: { onerror: (() => void) | null }[] = [];
+let es: FakeES[] = [];
 class FakeES {
   onopen: (() => void) | null = null;
   onmessage: ((ev: MessageEvent) => void) | null = null;
@@ -42,7 +42,7 @@ async function setup(kind: Parameters<typeof boardFor>[0]) {
       return new Response(JSON.stringify({ token: "t", role: { kind: "judge", judge: 3 }, state: {
         mat: 2, tournament: "Open Cup", deviceKind: "Manual",
         hybridJudges: ["Default", "Default", "Phone", "Default", "Default"],
-        boutOnBoard: true, callSheet: [], board: boardFor(kind) } }), { status: 200 });
+        attempt: 11, boutOnBoard: true, callSheet: [], board: boardFor(kind) } }), { status: 200 });
     }
     if (url === "/api/press") return new Response(JSON.stringify({ ok: true, seq: 1, duplicate: false }), { status: 200 });
     return new Response(JSON.stringify({ ok: true }), { status: 200 });
@@ -95,7 +95,12 @@ test("individual tul: 0.5 visible but disabled; 0.2 and 0 send inputs", async ()
   const red = within(document.querySelector(".jg-side-red") as HTMLElement);
   const pad = document.querySelector(".jg-side-red .jg-pad") as HTMLElement;
   const [b02, b05, b0] = Array.from(pad.querySelectorAll("button"));
-  expect([b02.textContent, b05.textContent, b0.textContent]).toEqual(["0.2", "0.5", "0"]);
+  expect([b02.textContent, b05.textContent, b0.textContent]).toEqual(["−0,2", "−0,5", "Обнулить"]);
+  expect(screen.getByText(/Личный туль.*Грубая ошибка/)).toBeVisible();
+  expect(screen.getByText(/Экран может погаснуть/)).toBeVisible();
+  expect(b02).toHaveAccessibleName("−0,2 · КРАСНЫЙ");
+  expect(b0).toHaveAccessibleName("Обнулить · КРАСНЫЙ");
+  expect(screen.getByRole("button", { name: "Отменить −0,5 · СИНИЙ" })).toBeDisabled();
   expect(b05).toBeDisabled();
   expect(b02).toBeEnabled();
   await act(async () => { fireEvent.click(b02); });
@@ -109,6 +114,8 @@ test("individual tul: 0.5 visible but disabled; 0.2 and 0 send inputs", async ()
 test("team tul: 0.5 enabled and sends B2", async () => {
   const f = await setup("team");
   const b05 = document.querySelectorAll(".jg-side-blue .jg-pad button")[1] as HTMLButtonElement;
+  expect(screen.queryByText(/Личный туль/)).not.toBeInTheDocument();
+  expect(b05).toHaveAccessibleName("−0,5 · СИНИЙ");
   expect(b05).toBeEnabled();
   await act(async () => { fireEvent.click(b05); });
   expect(sent(f)).toEqual({ Judge: { judge: 3, button: { Tul: { performer: "Blue", button: "B2" } } } });
@@ -132,5 +139,28 @@ test("pad is blocked when offline", async () => {
   await setup("tul");
   await act(async () => { es[0].onerror?.(); });
   document.querySelectorAll(".jg-pad button, .jg-undo-row button").forEach((b) => expect(b).toBeDisabled());
+});
+
+test("hardware disables scoring until the operator assigns this seat to the phone", async () => {
+  const f = await setup("tul");
+  const update = (source: string) => act(() => {
+    es[0].onmessage?.(new MessageEvent("message", { data: JSON.stringify({
+      role: { kind: "judge", judge: 3 }, allowTimekeeper: true,
+      state: {
+        mat: 2, tournament: "Open Cup", deviceKind: "Hardware", attempt: 11,
+        hybridJudges: ["Phone", "Default", source, "Default", "Default"],
+        boutOnBoard: true, callSheet: [], board: boardFor("tul"),
+      },
+    }) }));
+  });
+  await update("Default");
+  expect(screen.getByText(/Проверьте источник баллов/)).toBeVisible();
+  const deduct = screen.getByRole("button", { name: "−0,2 · КРАСНЫЙ" });
+  expect(deduct).toBeDisabled();
+  fireEvent.click(deduct);
+  expect(f.mock.calls.filter(([url]) => url === "/api/press")).toHaveLength(0);
+  await update("Phone");
+  expect(screen.queryByText(/Проверьте источник баллов/)).not.toBeInTheDocument();
+  expect(deduct).toBeEnabled();
 });
 

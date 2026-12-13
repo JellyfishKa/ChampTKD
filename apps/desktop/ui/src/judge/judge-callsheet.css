@@ -36,18 +36,45 @@
 
 .jg-cs-corner-head {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 6px;
 }
 
+.jg-cs-corner-head .jg-cs-name-btn {
+  flex-basis: 145px;
+}
+
+.jg-call-corner .jg-call-club,
+.jg-call-card .jg-call-meta {
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 500px) {
+  .jg-cs-wrap .jg-call-pair { grid-template-columns: minmax(0, 1fr); }
+  .jg-cs-wrap .jg-call-card { padding: 8px; }
+  .jg-cs-wrap .jg-scroll { padding: 8px; }
+  .jg-cs-wrap .jg-cs-hint { padding: 0; }
+}
+
+.jg-cs-hint {
+  font-size: 15px;
+  line-height: 1.4;
+  color: #d3dded;
+  padding: 0 14px;
+}
 .jg-cs-name-btn {
+  flex: 1;
+  min-height: 44px;
+  min-width: 0;
+  overflow-wrap: anywhere;
   padding: 0;
   margin: 0;
   border: 0;
   background: transparent;
   color: #fff;
-  font-size: 15px;
+  font-size: 16px;
   font-weight: 700;
   text-align: left;
   text-decoration: underline dotted rgba(156, 176, 203, 0.45);
@@ -90,13 +117,13 @@
 }
 
 .jg-cs-att-btn {
-  min-height: 38px;
+  min-height: 44px;
   padding: 4px 9px;
   border-radius: 8px;
   border: 1px solid #30425f;
   background: #1b2638;
   color: #c7d5ea;
-  font-size: 12px;
+  font-size: 14px;
   font-weight: 700;
   cursor: pointer;
 }
@@ -161,7 +188,7 @@
 .jg-cs-bcell-head {
   display: flex;
   justify-content: space-between;
-  font-size: 12px;
+  font-size: 14px;
   color: #9cb0cb;
   font-weight: 700;
 }
@@ -190,19 +217,26 @@
 }
 
 .jg-cs-modal-backdrop {
-  position: fixed;
-  inset: 0;
-  background: rgba(4, 7, 13, 0.78);
-  display: flex;
-  align-items: center;
-  justify-content: center;
+  width: min(100%, 588px);
+  max-width: 100%;
+  max-height: 100%;
+  border: none;
   padding: 14px;
-  z-index: 40;
+  margin: auto;
+  background: transparent;
+  color: inherit;
+}
+.jg-cs-modal-backdrop::backdrop {
+  background: rgba(4, 7, 13, 0.78);
+}
+.jg-cs-modal-backdrop .jg-small-btn {
+  min-height: 44px;
 }
 
 .jg-cs-modal {
   width: 100%;
   max-width: 560px;
+  max-height: 88vh;
   max-height: 88dvh;
   overflow-y: auto;
   background: #141d2c;

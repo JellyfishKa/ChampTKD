@@ -10,7 +10,7 @@ import { Dialog } from "./Dialog";
 import { DivisionList } from "./DivisionList";
 import { HostCategoryFormat } from "./HostCategoryFormat";
 
-type Selection = { id: number; label: string; anchor: HTMLElement };
+type Selection = { id: number; label: string; anchor: HTMLElement; undoRevision?: string };
 type Menu = { id: number; label: string; target: ContextTarget };
 
 export function HostCategoryAssignments({ rows, onPick }: {
@@ -26,19 +26,29 @@ export function HostCategoryAssignments({ rows, onPick }: {
   const [confirmed, setConfirmed] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const [pending, setPending] = useState(false);
+  const [pendingSource, setPendingSource] = useState<number | null>(null);
+  const pending = pendingSource !== null;
   const [lastMove, setLastMove] = useState<{
     id: number;
     label: string;
     fromMat: number | null;
     toMat: number | null;
+    revision: string;
+    invalidated?: boolean;
   } | null>(null);
   const overviewRequest = useRef(0);
 
   const refreshOverview = useCallback(async () => {
     const request = ++overviewRequest.current;
     const value = await getHostCategoryOverview();
-    if (request === overviewRequest.current) setOverview(value ?? null);
+    if (request === overviewRequest.current) {
+      setOverview(value ?? null);
+      setLastMove((move) => {
+        const row = value?.divisions.find((entry) => entry.id === move?.id);
+        return move && (row?.mat !== move.toMat || row.assignmentRevision !== move.revision)
+          ? { ...move, invalidated: true } : move;
+      });
+    }
   }, []);
 
   useEffect(() => {
@@ -52,8 +62,14 @@ export function HostCategoryAssignments({ rows, onPick }: {
     setOverview(value);
   }
 
-  function openAssignment(id: number, label: string, anchor: HTMLElement, destination: number | null) {
-    setSelection({ id, label, anchor });
+  function rememberMove(value: HostCategoryOverview, id: number, label: string, fromMat: number | null, toMat: number | null) {
+    acceptOverview(value);
+    const revision = value.divisions.find((row) => row.id === id)?.assignmentRevision;
+    setLastMove(revision ? { id, label, fromMat, toMat, revision } : null);
+  }
+
+  function openAssignment(id: number, label: string, anchor: HTMLElement, destination: number | null, undoRevision?: string) {
+    setSelection({ id, label, anchor, undoRevision });
     setTarget(String(destination ?? 0));
     setConfirmed(false);
     setError("");
@@ -65,7 +81,7 @@ export function HostCategoryAssignments({ rows, onPick }: {
     setBusy(true);
     try {
       if (pending) await cancelHostCategoryAssignment(selection.id);
-      setPending(false);
+      setPendingSource(null);
       selection.anchor.focus({ preventScroll: true });
       setSelection(null);
       setError("");
@@ -85,17 +101,16 @@ export function HostCategoryAssignments({ rows, onPick }: {
     if (!canApply || !selection || busy) return;
     setBusy(true);
     setError("");
-    setPending(true);
-    const fromMat = category.mat;
+    const fromMat = pendingSource ?? category.mat;
     const toMat = Number(target) || null;
     try {
-      acceptOverview(await assignHostCategory(selection.id, toMat, confirmed));
-      setLastMove({ id: selection.id, label: selection.label, fromMat, toMat });
-      setPending(false);
+      const value = await assignHostCategory(selection.id, toMat, confirmed, fromMat, selection.undoRevision);
+      rememberMove(value, selection.id, selection.label, fromMat, toMat);
+      setPendingSource(null);
       setSelection(null);
     } catch (reason) {
-      const message = typeof reason === "string" ? reason : "operator.assignment.failed";
-      setError(message.startsWith("operator.assignment.") || message.startsWith("secretary.errors.") ? t(message) : message);
+      if (reason === "operator.assignment.stale") setConfirmed(false);
+      showMoveError(reason, fromMat);
       void refreshOverview().catch(() => {});
     } finally {
       setBusy(false);
@@ -112,26 +127,40 @@ export function HostCategoryAssignments({ rows, onPick }: {
     setBusy(true);
     setError("");
     try {
-      acceptOverview(await assignHostCategory(cat.id, destinationMat, false));
-      setLastMove({ id: cat.id, label: cat.label, fromMat: cat.mat, toMat: destinationMat });
-    } catch {
+      const value = await assignHostCategory(cat.id, destinationMat, false, cat.mat);
+      rememberMove(value, cat.id, cat.label, cat.mat, destinationMat);
+    } catch (reason) {
       openAssignment(cat.id, cat.label, anchor, destinationMat);
+      showMoveError(reason, cat.mat);
     } finally {
       setBusy(false);
     }
   }
 
-  async function undoLastMove() {
-    if (!lastMove || busy) return;
+  function showMoveError(reason: unknown, fromMat: number | null) {
+    const message = typeof reason === "string" ? reason : "operator.assignment.failed";
+    if (message === "operator.assignment.waiting") setPendingSource(fromMat);
+    if (message === "operator.assignment.stale" || message === "operator.assignment.missing") setPendingSource(null);
+    setError(message.startsWith("operator.assignment.") || message.startsWith("secretary.errors.") ? t(message) : message);
+  }
+
+  const moved = overview?.divisions.find((row) => row.id === lastMove?.id);
+  const stale = lastMove && (lastMove.invalidated || moved?.mat !== lastMove.toMat || moved.assignmentRevision !== lastMove.revision);
+  async function undoLastMove(anchor: HTMLElement) {
+    if (!lastMove || busy || stale) return;
     setBusy(true);
     setError("");
     try {
-      acceptOverview(await assignHostCategory(lastMove.id, lastMove.fromMat, true));
+      acceptOverview(await assignHostCategory(lastMove.id, lastMove.fromMat, false, lastMove.toMat, lastMove.revision));
       setLastMove(null);
     } catch (reason) {
-      const message = typeof reason === "string" ? reason : "operator.assignment.cancelFailed";
-      setError(message.startsWith("operator.assignment.") || message.startsWith("secretary.errors.") ? t(message) : message);
-      void refreshOverview().catch(() => {});
+      if (reason === "operator.assignment.stale" || reason === "operator.assignment.missing") {
+        setLastMove({ ...lastMove, invalidated: true });
+        void refreshOverview().catch(() => {});
+      } else {
+        openAssignment(lastMove.id, lastMove.label, anchor, lastMove.fromMat, lastMove.revision);
+        showMoveError(reason, lastMove.toMat);
+      }
     } finally {
       setBusy(false);
     }
@@ -139,8 +168,8 @@ export function HostCategoryAssignments({ rows, onPick }: {
 
   const menuCategory = overview?.divisions.find((row) => row.id === menu?.id);
   const localRow = menuCategory ? rows.find((row) => row.id === menuCategory.id) : undefined;
-  const quickMoveActions = menu && menuCategory
-    ? (overview?.mats ?? [])
+  const quickMoveActions = menu && menuCategory && overview && overview.mats.length <= 3
+    ? overview.mats
       .filter((m) => m.mat !== menuCategory.mat)
       .map((m) => ({
         label: t("operator.assignment.quickMove", { mat: m.mat }),
@@ -173,17 +202,20 @@ export function HostCategoryAssignments({ rows, onPick }: {
   ] : [];
 
   const undoBanner = lastMove ? (
-    <div className="op-undo-move" role="status">
+    <div className="op-undo-move" role={stale ? "alert" : "status"}>
       <span>
-        {t("operator.assignment.movedNotice", {
+        {stale ? <>
+          {lastMove.label} · {moved ? t("operator.assignment.stale") : t("operator.assignment.missing")}
+          {moved && moved.mat !== lastMove.toMat && <> {moved.mat === null ? t("operator.assignment.unassigned") : t("operator.assignment.matNumber", { mat: moved.mat })}</>}
+        </> : t("operator.assignment.movedNotice", {
           category: lastMove.label,
           mat: lastMove.toMat ?? t("operator.assignment.unassigned"),
         })}
       </span>
       <div className="op-undo-move-actions">
-        <button type="button" className="op-button" disabled={busy} onClick={() => { void undoLastMove(); }}>
+        {!stale && <button type="button" className="op-button" disabled={busy} onClick={(event) => { void undoLastMove(event.currentTarget); }}>
           {t("operator.assignment.undoMoveBtn")}
-        </button>
+        </button>}
         <button type="button" className="op-button" aria-label={t("operator.events.close")} onClick={() => setLastMove(null)}>
           ×
         </button>
@@ -221,6 +253,22 @@ export function HostCategoryAssignments({ rows, onPick }: {
         {error && <p role="alert">{error}</p>}
         {onBoard && <p role="alert">{t("operator.assignment.onBoard")}</p>}
         {!overview && <p role="alert">{t("operator.assignment.hostOnly")}</p>}
+        {category && <>
+          <label>{t("operator.assignment.destination")}
+            <select value={target} disabled={busy || pending} onChange={(event) => setTarget(event.target.value)}>
+              <option value="0">{t("operator.assignment.unassigned")}</option>
+              {overview?.mats.map((mat) => <option key={mat.mat} value={mat.mat}>
+                {t("operator.assignment.matNumber", { mat: mat.mat })}
+                {overview.mats.length > 3 && ` · ${t("operator.assignment.categories")} ${mat.categories} · ${t("operator.assignment.participants")} ${mat.participants}`}
+              </option>)}
+            </select>
+          </label>
+          {target === "0" && <p>{t("operator.assignment.zeroHint")}</p>}
+          {category.started && <label>
+            <input type="checkbox" checked={confirmed} disabled={busy} onChange={(event) => setConfirmed(event.target.checked)} />
+            {t("operator.assignment.confirmStarted")}
+          </label>}
+        </>}
         <table>
           <caption>{t("operator.assignment.overview")}</caption>
           <thead><tr>
@@ -237,25 +285,12 @@ export function HostCategoryAssignments({ rows, onPick }: {
             </tr>
           </tbody>
         </table>
-        {category && <>
-          <label>{t("operator.assignment.destination")}
-            <select value={target} disabled={busy || pending} onChange={(event) => setTarget(event.target.value)}>
-              <option value="0">{t("operator.assignment.unassigned")}</option>
-              {overview?.mats.map((mat) => <option key={mat.mat} value={mat.mat}>{t("operator.assignment.matNumber", { mat: mat.mat })}</option>)}
-            </select>
-          </label>
-          {target === "0" && <p>{t("operator.assignment.zeroHint")}</p>}
-          {category.started && <label>
-            <input type="checkbox" checked={confirmed} disabled={busy} onChange={(event) => setConfirmed(event.target.checked)} />
-            {t("operator.assignment.confirmStarted")}
-          </label>}
-        </>}
         {!!overview?.divisions.length && <details>
           <summary>{t("operator.assignment.allCategories")}</summary>
           <ul>{overview.divisions.map((row) => <li key={row.id}>
             <button type="button" disabled={busy || pending} aria-pressed={row.id === selection.id}
               onClick={() => {
-                setSelection({ ...selection, id: row.id, label: row.label });
+                setSelection({ id: row.id, label: row.label, anchor: selection.anchor });
                 setTarget(String(row.mat ?? 0));
                 setConfirmed(false);
                 setError("");

@@ -1,0 +1,7 @@
+.service-settings {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 16px;
+}
+.service-settings :is(button, select, a) { min-height: 40px; }

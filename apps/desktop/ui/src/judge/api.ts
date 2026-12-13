@@ -33,7 +33,8 @@ export interface PhoneBracket {
 export type PhoneRole =
   | { kind: "judge"; judge: JudgeId }
   | { kind: "timekeeper" }
-  | { kind: "callSheet" };
+  | { kind: "callSheet" }
+  | { kind: "viewer" };
 
 export interface PhoneCallEntry {
   category: string;
@@ -49,6 +50,7 @@ export interface PhoneCallEntry {
 }
 
 export interface PhoneSnapshot {
+  attempt?: number | null;
   mat: number | null;
   tournament: string;
   deviceKind: DeviceKind | null;
@@ -125,7 +127,7 @@ export class PressRejectedError extends Error {
   }
 }
 
-export async function sendPressWithRetry(token: string, seq: number, input: Input): Promise<void> {
+export async function sendPressWithRetry(token: string, seq: number, input: Input, boardAttempt: number): Promise<void> {
   let lastErr: unknown;
   for (let attempt = 0; attempt < 3; attempt++) {
     const controller = new AbortController();
@@ -134,7 +136,7 @@ export async function sendPressWithRetry(token: string, seq: number, input: Inpu
       const res = await fetch("/api/press", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ token, seq, input }),
+        body: JSON.stringify({ token, seq, input, attempt: boardAttempt }),
         signal: controller.signal,
       });
       if (res.ok) return;

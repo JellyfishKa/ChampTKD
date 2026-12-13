@@ -157,6 +157,10 @@ fn concurrent_five_judges_press_storm_with_retries_and_idempotency() {
     let pin = server.pin();
     let port = server.port();
 
+    server.publish_snapshot(champ_phone::PhoneSnapshot {
+        attempt: Some(11),
+        ..Default::default()
+    });
     // Join all 5 judges.
     let mut tokens = Vec::new();
     for j in 1u8..=5 {
@@ -178,6 +182,7 @@ fn concurrent_five_judges_press_storm_with_retries_and_idempotency() {
                 let payload = serde_json::json!({
                     "token": tok,
                     "seq": seq,
+                    "attempt": 11,
                     "input": Input::Judge {
                         judge: JudgeId::new(j).unwrap(),
                         button: JudgeButton::Point { side: Side::Red, value: 1 },
@@ -205,7 +210,7 @@ fn concurrent_five_judges_press_storm_with_retries_and_idempotency() {
         .lock()
         .unwrap()
         .iter()
-        .filter(|c| matches!(c, MatCommand::Press(_)))
+        .filter(|c| matches!(c, MatCommand::PhonePress { .. }))
         .count();
     assert_eq!(press_count, 150);
 }

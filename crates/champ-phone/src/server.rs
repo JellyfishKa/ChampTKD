@@ -199,9 +199,40 @@ impl PhoneServer {
         self.addresses = addresses;
     }
 
+    pub fn attach_attendance(&self, book: crate::state::AttendanceBook) {
+        self.shared.lock_registry().book = book;
+    }
+
+    /// Operator only. A stale desktop row must never remove a newer phone edit.
+    pub fn clear_attendance(&self, key: &str, revision: u64) -> bool {
+        let mut reg = self.shared.lock_registry();
+        if !reg.snapshot.attendance.contains_key(key) {
+            return false;
+        }
+        {
+            let mut book = reg.book.lock();
+            if !book.get(key).is_some_and(|mark| mark.revision == revision) {
+                return false;
+            }
+            book.remove(key);
+        }
+        reg.snapshot.attendance.remove(key);
+        reg.version += 1;
+        drop(reg);
+        self.shared.notify_all();
+        true
+    }
+
     pub fn publish_snapshot(&self, mut snapshot: PhoneSnapshot) {
         let mut reg = self.shared.lock_registry();
-        snapshot.attendance = reg.snapshot.attendance.clone();
+        snapshot.attendance = {
+            let book = reg.book.lock();
+            snapshot
+                .athletes
+                .iter()
+                .filter_map(|a| book.get(&a.key).map(|mark| (a.key.clone(), mark.status)))
+                .collect()
+        };
         if reg.snapshot == snapshot {
             return;
         }
@@ -274,7 +305,33 @@ impl PhoneServer {
         } else {
             self.addresses.clone()
         };
+        let mut attendance_details: Vec<_> = {
+            let book = reg.book.lock();
+            reg.snapshot
+                .athletes
+                .iter()
+                .filter_map(|a| {
+                    let mark = book.get(&a.key)?;
+                    Some(crate::state::AttendanceDetail {
+                        key: a.key.clone(),
+                        name: a.name.clone(),
+                        category: reg
+                            .snapshot
+                            .bracket
+                            .as_ref()
+                            .map(|b| b.category.clone())
+                            .unwrap_or_default(),
+                        status: mark.status,
+                        revision: mark.revision,
+                        changed_ms: mark.changed_ms,
+                    })
+                })
+                .collect()
+        };
+        attendance_details.sort_by_key(|row| std::cmp::Reverse(row.revision));
         PhoneServerStatus {
+            attendance_details,
+            viewer_pin: reg.viewer_pin.clone(),
             running: !self.shared.stopping.load(Ordering::Acquire),
             port: self.port,
             url,
@@ -515,6 +572,7 @@ struct HeartbeatBody {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct PressBody {
+    attempt: Option<u64>,
     token: String,
     seq: u64,
     input: Input,
@@ -626,10 +684,22 @@ fn handle_connection(mut stream: TcpStream, shared: Arc<Shared>, peer_ip: IpAddr
                     shared.clear_pin_failures(peer_ip);
                     if enable_hybrid {
                         if let PhoneRole::Judge { judge } = body.role {
-                            let _ = (shared.commands)(MatCommand::SetJudgeSource {
+                            let result = (shared.commands)(MatCommand::SetJudgeSource {
                                 judge,
                                 source: JudgeSource::Phone,
                             });
+                            if result.is_err() {
+                                shared.lock_registry().leave(&token);
+                                shared.notify_all();
+                                write_json(
+                                    &mut stream,
+                                    "409 Conflict",
+                                    &ErrorReply {
+                                        error: "source_refused",
+                                    },
+                                );
+                                return;
+                            }
                         }
                     }
                     let state = shared.lock_registry().snapshot.clone();
@@ -748,18 +818,40 @@ fn handle_connection(mut stream: TcpStream, shared: Arc<Shared>, peer_ip: IpAddr
                 );
                 return;
             };
-            let check = shared.lock_registry().authorize_press(
-                &body.token,
-                body.seq,
-                &body.input,
-                Instant::now(),
-            );
+            let Some(attempt) = body.attempt else {
+                write_json(
+                    &mut stream,
+                    "409 Conflict",
+                    &ErrorReply {
+                        error: "stale_attempt",
+                    },
+                );
+                return;
+            };
+            let check = {
+                let mut registry = shared.lock_registry();
+                if registry.snapshot.attempt != Some(attempt) {
+                    drop(registry);
+                    write_json(
+                        &mut stream,
+                        "409 Conflict",
+                        &ErrorReply {
+                            error: "stale_attempt",
+                        },
+                    );
+                    return;
+                }
+                registry.authorize_press(&body.token, body.seq, &body.input, Instant::now())
+            };
             match check {
                 PressCheck::Accepted { .. } => {
-                    if let Err(err) = (shared.commands)(MatCommand::Press(body.input)) {
+                    if let Err(err) = (shared.commands)(MatCommand::PhonePress {
+                        attempt,
+                        input: body.input,
+                    }) {
                         shared
                             .lock_registry()
-                            .rollback_press_seq(&body.token, body.seq);
+                            .finish_press(&body.token, attempt, body.seq, false);
                         tracing::warn!("phone press refused by mat: {err}");
                         write_json(
                             &mut stream,
@@ -770,6 +862,9 @@ fn handle_connection(mut stream: TcpStream, shared: Arc<Shared>, peer_ip: IpAddr
                         );
                         return;
                     }
+                    shared
+                        .lock_registry()
+                        .finish_press(&body.token, attempt, body.seq, true);
                     write_json(
                         &mut stream,
                         "200 OK",
@@ -777,6 +872,15 @@ fn handle_connection(mut stream: TcpStream, shared: Arc<Shared>, peer_ip: IpAddr
                             ok: true,
                             seq: body.seq,
                             duplicate: false,
+                        },
+                    );
+                }
+                PressCheck::Forbidden("press_pending") => {
+                    write_json(
+                        &mut stream,
+                        "503 Service Unavailable",
+                        &ErrorReply {
+                            error: "press_pending",
                         },
                     );
                 }

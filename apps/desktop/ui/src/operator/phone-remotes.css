@@ -226,3 +226,20 @@
     text-align: center;
   }
 }
+
+.ph-attendance {
+  font-size: 15px;
+  overflow-wrap: anywhere;
+}
+
+.ph-attendance summary {
+  padding: 12px 0;
+  cursor: pointer;
+  font-weight: 600;
+}
+
+.ph-attendance .ph-pin-row {
+  justify-content: space-between;
+  padding: 8px 0;
+  border-top: 1px solid var(--border, #b5c3d6);
+}

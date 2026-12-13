@@ -1000,6 +1000,16 @@ button.op-pair {
   margin-top: 6px;
 }
 
+.op-bout-tools > summary {
+  padding: 9px 10px;
+  border: 1px solid var(--op-line);
+  border-radius: 6px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.op-bout-tools[open] > summary { margin-bottom: 6px; }
+
 .op-actions-row {
   display: flex;
   flex-wrap: wrap;

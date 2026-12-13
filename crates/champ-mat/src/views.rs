@@ -70,6 +70,8 @@ pub struct PersonLine {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct EntrantLine {
+    #[serde(skip)]
+    pub entry_id: DivisionEntryId,
     /// `None` before the draw.
     pub number: Option<u16>,
     pub name: String,
@@ -491,6 +493,8 @@ pub enum PrimaryAction {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct OperatorView {
+    #[serde(skip)]
+    pub phone_attempt: Option<u64>,
     /// Native shell context. The operator's board payload stays independent of the secretary.
     #[serde(skip)]
     pub tournament_name: String,
@@ -563,6 +567,7 @@ impl MatSession {
         let data = self.view_data();
         let rule_clock = self.rule_clock();
         OperatorView {
+            phone_attempt: self.phone_attempt(),
             tournament_name: data.name.clone(),
             device: DeviceLine {
                 kind: self.device().kind(),
@@ -1807,6 +1812,7 @@ fn entrant(roster: &Roster, id: DivisionEntryId) -> EntrantLine {
         region
     };
     EntrantLine {
+        entry_id: id,
         number: roster.draw_number(id),
         name: p.name,
         club: p.club,

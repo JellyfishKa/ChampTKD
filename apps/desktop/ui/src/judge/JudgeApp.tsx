@@ -69,6 +69,14 @@ export default function JudgeApp() {
       return "";
     }
   });
+  useEffect(() => {
+    // Pairing from the QR must not leave the officials’ code in a copied URL.
+    const url = new URL(window.location.href);
+    if (url.searchParams.has("pin")) {
+      url.searchParams.delete("pin");
+      window.history.replaceState(window.history.state, "", url);
+    }
+  }, []);
   const [label, setLabel] = useState("");
   const [selectedRole, setSelectedRole] = useState<PhoneRole>({ kind: "judge", judge: 1 });
   const [joining, setJoining] = useState(false);
@@ -197,29 +205,41 @@ export default function JudgeApp() {
 
   const sessionToken = session?.token ?? null;
 
-  // Screen Wake Lock while connected so the judge's phone never sleeps mid-bout.
+  const [wakeWarning, setWakeWarning] = useState(false);
   useEffect(() => {
     if (!sessionToken) return;
-    let lock: { release: () => Promise<void> } | null = null;
+    let active = true;
+    let pending = false;
+    let lock: WakeLockSentinel | undefined;
     const acquire = async () => {
+      if (document.visibilityState !== "visible" || pending || (lock && !lock.released)) return;
+      pending = true;
       try {
-        const nav = navigator as Navigator & {
-          wakeLock?: { request: (kind: "screen") => Promise<{ release: () => Promise<void> }> };
-        };
-        if (nav.wakeLock && document.visibilityState === "visible") {
-          lock = await nav.wakeLock.request("screen");
+        if (!navigator.wakeLock) {
+          setWakeWarning(true);
+          return;
         }
+        const next = await navigator.wakeLock.request("screen");
+        if (!active) {
+          await next.release();
+          return;
+        }
+        lock = next;
+        setWakeWarning(next.released);
+        next.addEventListener("release", () => {
+          if (active && lock === next) setWakeWarning(true);
+        }, { once: true });
       } catch {
-        // Wake Lock not supported or denied.
+        if (active) setWakeWarning(true);
+      } finally {
+        pending = false;
       }
     };
     void acquire();
-    const onVis = () => {
-      if (document.visibilityState === "visible") void acquire();
-    };
-    document.addEventListener("visibilitychange", onVis);
+    document.addEventListener("visibilitychange", acquire);
     return () => {
-      document.removeEventListener("visibilitychange", onVis);
+      active = false;
+      document.removeEventListener("visibilitychange", acquire);
       void lock?.release().catch(() => {});
     };
   }, [sessionToken]);
@@ -367,6 +387,11 @@ export default function JudgeApp() {
   const sendInput = useCallback(
     (input: Input, keyId: string) => {
       if (!session || !online) return;
+      const attempt = session.state.attempt;
+      if (attempt == null) {
+        setPressNotice(copy.errors.stale_attempt);
+        return;
+      }
       vibrate(22);
       setFlashKey(keyId);
       setTimeout(() => setFlashKey((cur) => (cur === keyId ? null : cur)), 140);
@@ -378,7 +403,7 @@ export default function JudgeApp() {
       }
       const token = session.token;
       pressQueueRef.current = pressQueueRef.current
-        .then(() => sendPressWithRetry(token, seq, input))
+        .then(() => sendPressWithRetry(token, seq, input, attempt))
         .catch((err) => {
           const code = err instanceof Error ? err.message : "network";
           if (code === "unauthorized") {
@@ -394,7 +419,7 @@ export default function JudgeApp() {
             code === "rachok_controls_timer" ||
             code === "judge_seat_mismatch" ||
             code === "read_only_role" ||
-            code === "mat_refused"
+            code === "stale_attempt" || code === "session_full" || code === "mat_refused"
           ) {
             const msg = (copy.errors as Record<string, string>)[code] ?? copy.errors.mat_refused;
             setPressNotice(msg);
@@ -483,6 +508,15 @@ export default function JudgeApp() {
               >
                 <span>{copy.callSheet}</span>
               </button>
+              <button
+                type="button"
+                aria-pressed={selectedRole.kind === "viewer"}
+                className="jg-role-btn jg-role-btn-wide"
+                data-selected={selectedRole.kind === "viewer"}
+                onClick={() => setSelectedRole({ kind: "viewer" })}
+              >
+                <span>{copy.viewer}</span>
+              </button>
             </div>
             <label className="jg-field">
               {copy.pinLabel}
@@ -522,6 +556,8 @@ export default function JudgeApp() {
 
   // ---- Connected Header ----
   const { role, state } = session;
+  const sourceMissing = role.kind === "judge" && state.deviceKind === "Hardware" &&
+    state.hybridJudges[role.judge - 1] !== "Phone";
   const board = state.board;
   const duel = isDuelBoard(board) ? board : null;
   const matText = state.mat ? formatText(copy.mat, { mat: state.mat }) : copy.matUnknown;
@@ -530,19 +566,19 @@ export default function JudgeApp() {
       ? formatText(copy.judge, { n: role.judge })
       : role.kind === "timekeeper"
         ? copy.timekeeper
-        : copy.callSheet;
+        : role.kind === "viewer" ? copy.viewer : copy.callSheet;
 
   return (
     <div className="jg-app">
       <header className="jg-topbar">
         <div className="jg-title-group">
-          <span className="jg-badge">
+          <span className="jg-badge jg-role-badge">
             <span className={`jg-dot${online ? "" : " jg-dot-off"}`} />
             {matText} · {roleTitle}
           </span>
         </div>
         <div className="jg-topbar-actions">
-          {role.kind !== "callSheet" && (
+          {role.kind !== "callSheet" && role.kind !== "viewer" && (
             <button type="button" className="jg-small-btn" onClick={() => setBracketOpen(true)}>
               {copy.callSheetV2.openBracket}
             </button>
@@ -565,14 +601,21 @@ export default function JudgeApp() {
           {copy.reconnecting}
         </div>
       )}
+      {online && sourceMissing && (
+        <div className="jg-alert" role="alert">{copy.errors.source_refused}</div>
+      )}
+      {online && wakeWarning && (role.kind === "judge" || role.kind === "timekeeper") && (
+        <div className="jg-pad-hint" role="status">{copy.wakeHint}</div>
+      )}
       {online && pressNotice && (
         <div className="jg-info-banner" role="status">
           {pressNotice}
         </div>
       )}
 
-      {role.kind === "callSheet" ? (
+      {role.kind === "callSheet" || role.kind === "viewer" ? (
         <CallSheetView
+          readOnly={role.kind === "viewer"}
           token={session.token}
           entries={state.callSheet}
           bracket={state.bracket ?? null}
@@ -584,6 +627,7 @@ export default function JudgeApp() {
         />
       ) : role.kind === "timekeeper" ? (
         <TimekeeperView
+          key={state.attempt}
           board={duel}
           deviceKind={state.deviceKind}
           online={online}
@@ -594,13 +638,13 @@ export default function JudgeApp() {
         <JudgeScoringView
           judge={role.judge}
           board={duel}
-          online={online}
+          online={online && !sourceMissing}
           copy={copy}
           flashKey={flashKey}
           onInput={sendInput}
         />
       )}
-      {role.kind !== "callSheet" && (
+      {role.kind !== "callSheet" && role.kind !== "viewer" && (
         <BracketModal
           open={bracketOpen}
           bracket={state.bracket ?? null}
@@ -716,9 +760,9 @@ function JudgeScoringView({
     isTul
       ? (
           [
-            { key: "B1", label: "0.2", name: copy.deduct02, off: false },
-            { key: "B2", label: "0.5", name: copy.deduct05, off: isIndividualTul },
-            { key: "B3", label: "0", name: copy.gross, off: false },
+            { key: "B1", label: copy.deduct02, name: copy.deduct02, off: false },
+            { key: "B2", label: copy.deduct05, name: copy.deduct05, off: isIndividualTul },
+            { key: "B3", label: copy.gross, name: copy.resetLabel, off: false },
           ] as { key: TulButton; label: string; name: string; off: boolean }[]
         ).map(({ key, label, name, off }) => ({
           id: `tul-${side}-${key}`,
@@ -727,7 +771,7 @@ function JudgeScoringView({
           input: { Judge: { judge, button: { Tul: { performer: side, button: key } } } },
           undo: {
             id: `tul-cancel-${side}-${key}`,
-            label: `↶ ${label}`,
+            label: `↶ ${key === "B3" ? "0" : label}`,
             aria: `${copy.undo} ${name}`,
             input: { Judge: { judge, button: { TulCancel: { performer: side, button: key } } } },
           },
@@ -744,6 +788,11 @@ function JudgeScoringView({
       <BoutStatusBar board={board} copy={copy} />
       {online && sparringPaused && <div className="jg-info-banner">{copy.pauseLocked}</div>}
       {online && tulWaiting && <div className="jg-info-banner">{copy.tulLocked}</div>}
+      {online && isTul && !tulWaiting && (
+        <div className="jg-pad-hint" id="tul-pad-hint">
+          {isIndividualTul && copy.individualTulHint} {copy.grossHint}
+        </div>
+      )}
       <div className="jg-split">
         {sides.map(({ side, data, cls, tag }) => {
           const score = data.cells[judge - 1];
@@ -763,6 +812,8 @@ function JudgeScoringView({
                     className={`jg-btn jg-btn-${cls}`}
                     disabled={blocked || item.disabled}
                     data-pad-off={item.disabled || undefined}
+                    aria-label={`${item.label} · ${tag}`}
+                    aria-describedby={online && isTul && !tulWaiting ? "tul-pad-hint" : undefined}
                     data-flash={flashKey === item.id}
                     onClick={() => onInput(item.input, item.id)}
                   >
@@ -779,7 +830,7 @@ function JudgeScoringView({
                       className="jg-btn-undo"
                       disabled={blocked || item.disabled}
                       data-pad-off={item.disabled || undefined}
-                      aria-label={item.undo?.aria}
+                      aria-label={`${item.undo?.aria} · ${tag}`}
                       onClick={() => item.undo && onInput(item.undo.input, item.undo.id)}
                     >
                       {item.undo?.label}
@@ -789,6 +840,7 @@ function JudgeScoringView({
                   <button
                     type="button"
                     className="jg-btn-undo jg-pad-undo-wide"
+                    aria-label={`−1 ${copy.undo} · ${tag}`}
                     disabled={blocked}
                     onClick={() =>
                       onInput(
@@ -902,6 +954,7 @@ function TimekeeperView({
         <div className="jg-tk-penalties">
           {(["Red", "Blue"] as const).map((side) => {
             const cls = side === "Red" ? "red" : "blue";
+            const tag = side === "Red" ? copy.red : copy.blue;
             const sideData = board ? (side === "Red" ? board.red : board.blue) : null;
             return (
               <div key={side} className={`jg-pen-card jg-side-${cls}`}>
@@ -914,6 +967,7 @@ function TimekeeperView({
                     type="button"
                     className={`jg-pen-btn jg-btn-${cls}`}
                     disabled={blocked || !board}
+                    aria-label={`+ ${copy.remark} · ${tag}`}
                     onClick={() => pressPen(side, "Remark", false)}
                   >
                     + {copy.remark}
@@ -922,6 +976,7 @@ function TimekeeperView({
                     type="button"
                     className="jg-btn-undo"
                     disabled={blocked || !board}
+                    aria-label={`${copy.undo} ${copy.remark} · ${tag}`}
                     onClick={() => pressPen(side, "Remark", true)}
                   >
                     −
@@ -932,6 +987,7 @@ function TimekeeperView({
                     type="button"
                     className={`jg-pen-btn jg-btn-${cls}`}
                     disabled={blocked || !board}
+                    aria-label={`+ ${copy.warning} · ${tag}`}
                     onClick={() => pressPen(side, "Warning", false)}
                   >
                     + {copy.warning}
@@ -940,6 +996,7 @@ function TimekeeperView({
                     type="button"
                     className="jg-btn-undo"
                     disabled={blocked || !board}
+                    aria-label={`${copy.undo} ${copy.warning} · ${tag}`}
                     onClick={() => pressPen(side, "Warning", true)}
                   >
                     −

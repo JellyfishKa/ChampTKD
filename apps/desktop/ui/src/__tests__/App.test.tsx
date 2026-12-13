@@ -167,10 +167,12 @@ test("a view of an open mat does not render the main window again", async () => 
   vi.mocked(api.getOperatorView).mockReturnValue(new Promise(() => {}));
   render(<App />);
   await waitFor(() => expect(handlers.length).toBeGreaterThan(0));
-  await screen.findByText("Язык");
+  await screen.findByText("Настройки и сервис");
   const switchRenders = () => vi.mocked(LanguageSwitch).mock.calls.length;
   // The first view opens the screen; later ones change nothing in the window around it.
   act(() => handlers.forEach((h) => h(running)));
+  fireEvent.click(screen.getByText("Настройки и сервис"));
+  expect(screen.getByText("Язык")).toBeInTheDocument();
   const afterFirst = switchRenders();
   act(() => handlers.forEach((h) => h(running)));
   act(() => handlers.forEach((h) => h(running)));
@@ -208,7 +210,11 @@ test("the mat's notices, the language and the version are on the operator's scre
   act(() => unavailable!({ kind: "Store" }));
   onScreen(screen.getByRole("alert"));
   expect(screen.getByRole("alert")).toHaveTextContent("Файл турнира не открывается");
+  onScreen(screen.getByText("Настройки и сервис"));
+  fireEvent.click(screen.getByText("Настройки и сервис"));
   onScreen(screen.getByText("Язык"));
+  fireEvent.keyDown(window, { key: "Escape" });
+  expect(screen.queryByText("Язык")).toBeNull();
   onScreen(await screen.findByText("Версия 0.1.0"));
 
   // A view: the mat is back; a fault it recovered from stays until read.
@@ -235,6 +241,10 @@ test("the mat's notices, the language and the version are on the operator's scre
   onScreen(screen.getByText(/результат записан по старой сетке/));
   act(() => bracketNotice!(null));
   expect(screen.queryByText(/результат записан по старой сетке/)).not.toBeInTheDocument();
+  onScreen(screen.getByText("Настройки и сервис"));
+  fireEvent.click(screen.getByText("Настройки и сервис"));
   onScreen(screen.getByText("Язык"));
+  fireEvent.keyDown(window, { key: "Escape" });
+  expect(screen.queryByText("Язык")).toBeNull();
   onScreen(screen.getByText("Версия 0.1.0"));
 });

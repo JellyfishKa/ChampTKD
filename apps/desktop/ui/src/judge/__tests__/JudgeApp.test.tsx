@@ -54,7 +54,7 @@ test("judge joins with PIN and scores sparring points with idempotent seq", asyn
             tournament: "Open Cup",
             deviceKind: "Manual",
             hybridJudges: ["Default", "Default", "Phone", "Default", "Default"],
-            boutOnBoard: true,
+            attempt: 11, boutOnBoard: true,
             callSheet: [],
             board: {
               screen: "sparring",
@@ -93,7 +93,7 @@ test("judge joins with PIN and scores sparring points with idempotent seq", asyn
   expect(await screen.findByText("Ivanov")).toBeInTheDocument();
   expect(screen.getByText("Petrov")).toBeInTheDocument();
 
-  const plusTwoButtons = screen.getAllByRole("button", { name: "+2" });
+  const plusTwoButtons = screen.getAllByRole("button", { name: /^\+2 ·/ });
   await act(async () => {
     fireEvent.click(plusTwoButtons[0]); // Red +2
   });
@@ -103,6 +103,7 @@ test("judge joins with PIN and scores sparring points with idempotent seq", asyn
   const sent = JSON.parse(String(pressCall?.[1]?.body));
   expect(sent.token).toBe("tok-judge-3");
   expect(sent.seq).toBe(1);
+  expect(sent.attempt).toBe(11);
   expect(sent.input).toEqual({ Judge: { judge: 3, button: { Point: { side: "Red", value: 2 } } } });
 });
 
@@ -112,7 +113,7 @@ test("unified tul pad shows 0.2, 0.5 (disabled in individual, active in team), a
     tournament: "Tul Cup",
     deviceKind: "Manual",
     hybridJudges: ["Default", "Default", "Default", "Default", "Default"],
-    boutOnBoard: true,
+    attempt: 11, boutOnBoard: true,
     callSheet: [],
     bracket: {
       category: "Black Belt 1 Dan",
@@ -176,9 +177,9 @@ test("unified tul pad shows 0.2, 0.5 (disabled in individual, active in team), a
   });
 
   expect(await screen.findByText("Sokolov")).toBeInTheDocument();
-  const btn02 = screen.getAllByRole("button", { name: "0.2" });
-  const btn05 = screen.getAllByRole("button", { name: "0.5" });
-  const btn0 = screen.getAllByRole("button", { name: "0" });
+  const btn02 = screen.getAllByRole("button", { name: /^−0,2 ·/ });
+  const btn05 = screen.getAllByRole("button", { name: /^−0,5 ·/ });
+  const btn0 = screen.getAllByRole("button", { name: /^Обнулить ·/ });
   expect(btn02[0]).not.toBeDisabled();
   expect(btn05[0]).toBeDisabled();
   expect(btn05[0]).toHaveAttribute("data-pad-off", "true");
@@ -196,7 +197,7 @@ test("unified tul pad shows 0.2, 0.5 (disabled in individual, active in team), a
       data: JSON.stringify({ role: { kind: "judge", judge: 1 }, allowTimekeeper: true, state: tulState(true) }),
     }));
   });
-  expect(screen.getAllByRole("button", { name: "0.5" })[0]).not.toBeDisabled();
+  expect(screen.getAllByRole("button", { name: /^−0,5 ·/ })[0]).not.toBeDisabled();
 });
 
 test("press queue preserves strict FIFO order on slow Wi-Fi", async () => {
@@ -221,7 +222,7 @@ test("press queue preserves strict FIFO order on slow Wi-Fi", async () => {
           state: {
             mat: 1, tournament: "FIFO Test", deviceKind: "Manual",
             hybridJudges: ["Default", "Default", "Default", "Default", "Default"],
-            boutOnBoard: true, callSheet: [],
+            attempt: 11, boutOnBoard: true, callSheet: [],
             board: {
               screen: "sparring",
               header: { mat: 1, category: "Men", position: null },
@@ -258,7 +259,7 @@ test("press queue preserves strict FIFO order on slow Wi-Fi", async () => {
 
   // Fire +1 and -1 back-to-back while +1 is still in-flight
   await act(async () => {
-    fireEvent.click(screen.getAllByRole("button", { name: "+1" })[0]);
+    fireEvent.click(screen.getAllByRole("button", { name: /^\+1 ·/ })[0]);
     fireEvent.click(screen.getAllByRole("button", { name: /−1/ })[0]);
   });
   expect(sentInputs).toEqual([1]);
@@ -290,7 +291,7 @@ test("callSheet opens athlete details, switches to bracket, and posts attendance
           state: {
             mat: 1, tournament: "Call Cup", deviceKind: "Manual",
             hybridJudges: ["Default", "Default", "Default", "Default", "Default"],
-            boutOnBoard: true,
+            attempt: 11, boutOnBoard: true,
             callSheet: [{
               category: "Junior -55",
               boutNumber: 3,
@@ -351,7 +352,46 @@ test("callSheet opens athlete details, switches to bracket, and posts attendance
   });
   expect(attendancePosts).toEqual([{ token: "tok-cs", key: "#1:Smirnov A.", status: "absent" }]);
 
-  // Switch to Bracket tab
-  fireEvent.click(screen.getByRole("tab", { name: "Сетка" }));
+  expect(absentBtns[0]).toHaveAttribute("aria-pressed", "false");
+  fireEvent.keyDown(screen.getByRole("tab", { name: "Вызов" }), { key: "ArrowRight" });
+  expect(screen.getByRole("tab", { name: "Сетка" })).toHaveFocus();
   expect(await screen.findByText("Junior -55")).toBeInTheDocument();
+});
+
+test("coach uses a separate code, sees final and bronze without attendance actions", async () => {
+  const role = { kind: "viewer" };
+  const entry = {
+    category: "Junior", redName: "Red", blueName: "Blue",
+    redKey: "1:1", blueKey: "1:2", redClub: "A", blueClub: "B", onBoard: false,
+  };
+  const info = {
+    mat: 1, tournament: "Viewer Cup", deviceKind: "Manual", occupiedJudges: [],
+    locked: false, allowTimekeeper: true, timekeeperOccupied: false, hybridJudges: [],
+  };
+  const state = {
+    ...info, board: null, boutOnBoard: false, attendance: { "1:1": "present" },
+    callSheet: [{ ...entry, stage: "Final", boutNumber: 1 }, {
+      ...entry, redKey: "1:3", blueKey: "1:4", stage: "3rd", boutNumber: 2,
+    }],
+  };
+  const post = vi.fn();
+  vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
+    if (url === "/api/join") {
+      post(JSON.parse(String(init?.body)));
+      return Response.json({ token: "viewer", role, state });
+    }
+    return Response.json(info);
+  }));
+  history.replaceState(null, "", "/?pin=0321&lang=ru");
+  render(<JudgeApp />);
+  await screen.findByText("Viewer Cup");
+  expect(location.search).toBe("?lang=ru");
+  fireEvent.click(screen.getByRole("button", { name: /Тренер/ }));
+  fireEvent.click(screen.getByRole("button", { name: "Подключиться" }));
+  expect(await screen.findByText(/Финал/)).toBeInTheDocument();
+  expect(screen.queryByText(/3rd/)).not.toBeInTheDocument();
+  expect(post).toHaveBeenCalledWith(expect.objectContaining({ pin: "0321", role }));
+  expect(screen.queryAllByRole("button", { name: /На месте|Нет|Вызван/ })).toHaveLength(0);
+  expect(screen.getByText("На месте")).toBeVisible();
+  history.replaceState(null, "", "/");
 });
