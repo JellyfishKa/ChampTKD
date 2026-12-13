@@ -9,6 +9,10 @@ on:
       tag:
         description: "Release tag (e.g. v1.0.0)"
         required: true
+      updated_rehearsal:
+        description: "Use the corrected phone rehearsal from main (identical application files required)"
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -40,6 +44,18 @@ jobs:
           $ver = $tag.TrimStart("v")
           echo "tag=$tag" >> $env:GITHUB_OUTPUT
           echo "version=$ver" >> $env:GITHUB_OUTPUT
+
+      - name: Apply a test-only fix without moving the release tag
+        if: github.event_name == 'workflow_dispatch' && inputs.updated_rehearsal
+        shell: pwsh
+        run: |
+          if ($env:GITHUB_REF -ne 'refs/heads/main') { throw 'Run this check from main' }
+          git fetch --no-tags --depth=1 origin $env:GITHUB_SHA
+          if ($LASTEXITCODE) { throw 'Could not fetch the selected revision' }
+          git diff --exit-code HEAD $env:GITHUB_SHA -- . ':(exclude)scripts/physical-rehearsal.py' ':(exclude).github/workflows/release.yml'
+          if ($LASTEXITCODE) { throw 'Release sources differ. Use a new version.' }
+          git restore --source=$env:GITHUB_SHA -- scripts/physical-rehearsal.py
+          if ($LASTEXITCODE) { throw 'Could not restore the rehearsal' }
 
       - name: Rust toolchain
         run: |
