@@ -188,7 +188,7 @@ test("differs_prompt_shows_both_votes_and_leaves_the_choice", async () => {
   });
   const { send } = renderPanels(view);
   const prompt = screen.getByTestId("prompt");
-  expect(prompt).toHaveTextContent("Голоса прибора расходятся с журналом");
+  expect(prompt).toHaveTextContent("Число голосов на внешней панели не совпадает с журналом");
   expect(prompt).toHaveTextContent("3 : 1");
   expect(prompt).toHaveTextContent("4 : 0");
   expect(prompt).toHaveTextContent("Победитель тот же");
@@ -253,7 +253,7 @@ test("a_tul_total_prompt_names_the_judge_and_the_side", () => {
       />,
     );
     const prompt = screen.getByTestId("prompt");
-    expect(prompt).toHaveTextContent("у судьи II");
+    expect(prompt).toHaveTextContent("Судья II");
     expect(prompt).toHaveTextContent(sideName(side));
     expect(prompt).not.toHaveTextContent(sideName(side === "Red" ? "Blue" : "Red"));
     expect(prompt).toHaveTextContent("6.4");
@@ -270,30 +270,30 @@ test("a_missing_journal_on_resume_is_told_as_not_found", () => {
   const { unmount } = render(<OperatorPanels view={resumed({ kept: "C:/j/1.journal", lost_from: 0 })} send={vi.fn()} />);
   const banner = screen.getByTestId("banner");
   expect(banner).toHaveTextContent("Журнал боя не найден");
-  expect(banner).toHaveTextContent("проверьте");
-  expect(banner).not.toHaveTextContent("сохранён отдельно");
+  expect(banner).toHaveTextContent("сверьте его с записями судей");
+  expect(banner).not.toHaveTextContent("сохранена отдельно");
   unmount();
   // A journal whose end did not read is kept apart, as before.
   render(<OperatorPanels view={resumed({ kept: "C:/j/1.damaged", lost_from: 12 })} send={vi.fn()} />);
-  expect(screen.getByTestId("banner")).toHaveTextContent("сохранён отдельно: C:/j/1.damaged");
+  expect(screen.getByTestId("banner")).toHaveTextContent("сохранена отдельно (C:/j/1.damaged)");
 });
 
 test("link_lost_banner_keeps_the_bout_visible", () => {
   renderPanels(linkLost);
   const banner = screen.getByTestId("banner");
-  expect(banner).toHaveTextContent("Связь с прибором потеряна");
-  expect(banner).toHaveTextContent("Бой не сбрасывается");
+  expect(banner).toHaveTextContent("Потеряна связь с внешней панелью");
+  expect(banner).toHaveTextContent("Бой продолжается");
   // The bout stays on the small board and in the bracket.
   expect(screen.getByTestId("mini-board")).not.toHaveTextContent("Бой не выбран");
   expect(screen.getByTestId("bracket")).toBeInTheDocument();
-  expect(primary()).toHaveTextContent("Ждём прибор");
-  expect(screen.getByTestId("device-line")).toHaveTextContent("Прибор не подключён");
+  expect(primary()).toHaveTextContent("Ожидание внешней панели");
+  expect(screen.getByTestId("device-line")).toHaveTextContent("Внешняя панель не подключена");
 });
 
 test("restart_banner_offers_takeover", () => {
   const { send } = renderPanels(restarted);
   const banner = screen.getByTestId("banner");
-  expect(banner).toHaveTextContent("Прибор перезапустился");
+  expect(banner).toHaveTextContent("После перезапуска внешней панели данные боя на ней сброшены");
   expect(banner).toHaveTextContent("1:12");
   fireEvent.click(within(banner).getByRole("button", { name: "Продолжить бой вручную" }));
   expect(send).toHaveBeenCalledWith("TakeOverManually");
@@ -447,17 +447,17 @@ test("setup_hint_names_the_mode", () => {
     primaryAction: { action: "setUpBox", mode: "Tul", time: null },
   };
   const { send, unmount } = renderPanels(view);
-  expect(primary()).toHaveTextContent("Поставьте на приборе: туль, 717");
-  expect(primary()).toHaveTextContent("Программа сама сверит");
+  expect(primary()).toHaveTextContent("Установите на внешней панели туль, 717");
+  expect(primary()).toHaveTextContent("Программа проверит настройки");
   expect(primary()).toBeDisabled();
-  expect(panel()).toHaveTextContent("Прибор не принял задание боя");
+  expect(panel()).toHaveTextContent("Внешняя панель не приняла настройки боя");
   fireEvent.click(primary());
   expect(send).not.toHaveBeenCalled();
   unmount();
 
   renderPanels(setUp);
-  expect(primary()).toHaveTextContent("Поставьте на приборе: спарринг, 000, раунд 2:00");
-  expect(panel()).toHaveTextContent("Время раунда: на приборе 1:30, нужно 2:00");
+  expect(primary()).toHaveTextContent("Установите на внешней панели спарринг, 000, раунд 2:00");
+  expect(panel()).toHaveTextContent("Длительность раунда на внешней панели — 1:30, требуется 2:00");
 });
 
 test("journal_behind_is_a_warning_not_a_refusal", async () => {
@@ -485,11 +485,11 @@ test("a_refused_confirmation_says_why", async () => {
 
 test("the_journal_banner_says_whether_the_next_bout_can_be_confirmed", () => {
   const { unmount } = renderPanels(journalBehind);
-  expect(screen.getByTestId("banner")).toHaveTextContent("Следующий бой можно подтверждать");
+  expect(screen.getByTestId("banner")).toHaveTextContent("Результат следующего боя можно подтвердить");
   unmount();
   renderPanels(journalFailed);
-  expect(screen.getByTestId("banner")).toHaveTextContent("Журнал боя не записывается на диск");
-  expect(screen.getByTestId("banner")).not.toHaveTextContent("Следующий бой можно подтверждать");
+  expect(screen.getByTestId("banner")).toHaveTextContent("Не удаётся записать журнал боя на диск");
+  expect(screen.getByTestId("banner")).not.toHaveTextContent("Результат следующего боя можно подтвердить");
 });
 
 

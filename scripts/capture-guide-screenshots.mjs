@@ -462,7 +462,7 @@ function buildMockTauriScript(scene) {
   };
   const SETTINGS = {
     schema: 2,
-    language: "ru",
+    language: new URLSearchParams(location.search).get("lang") === "en" ? "en" : "ru",
     board_monitor: "DISPLAY2 (HDMI ТВ)",
     animations: true,
     device: ${JSON.stringify(isPhonesModal ? "Hardware" : scene === "manual" ? "Manual" : "Emulator")},
@@ -549,7 +549,7 @@ function buildMockTauriScript(scene) {
       switch (cmd) {
         case "app_version": return ${JSON.stringify(APP_VERSION)};
         case "get_settings": return SETTINGS;
-        case "get_board_settings": return { language: "ru", animations: true };
+        case "get_board_settings": return { language: SETTINGS.language, animations: true };
         case "tournament_open": return STATUS;
         case "secretary_has_prepared": return !journey || window.__secretaryJourney.saveAttempts >= 2;
         case "lan_rebind_available": return false;

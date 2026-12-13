@@ -96,6 +96,16 @@ def exercise(browser, url, output, baseline):
             assert row["timers"] >= 4 and row["pause"], (key, row)
         if key.startswith("hardware-"):
             assert row["controls"] <= 10 and row["timers"] >= 4 and not row["pause"], (key, row)
+    for scene in ("operator", "manual", "hardware"):
+        page.set_viewport_size({"width": 800, "height": 540})
+        page.goto(url + f"/?scene={scene}")
+        page.locator(".op-right").wait_for()
+        page.locator(".op-timer").first.wait_for()
+        row = page.evaluate(MEASURE)
+        assert row["timers"] == 4 and row["overflow"] == 0, (scene, row)
+        assert row["pause"] == (scene != "hardware"), (scene, row)
+        assert page.locator(".op-divisions").bounding_box()["width"] >= 390
+        page.screenshot(path=output / f"minimum-{scene}.png")
     page.set_viewport_size({"width": 1024, "height": 600})
     page.evaluate("""() => {
         localStorage.setItem('champtkd.compact','0');
@@ -105,13 +115,71 @@ def exercise(browser, url, output, baseline):
     page.locator(".op-right").wait_for()
     assert page.locator(".op-centre").bounding_box()["width"] >= 340
     assert page.evaluate(MEASURE)["pause"]
+    page.set_viewport_size({"width": 1536, "height": 864})
+    page.set_viewport_size({"width": 800, "height": 540})
+    page.wait_for_timeout(120)
+    assert page.evaluate("document.documentElement.dataset.compact") == "false"
     page.evaluate("localStorage.clear()")
+    page.goto(url + "/?scene=operator&resize=1")
+    page.locator(".op-right").wait_for()
+    for width, height, mode in [(1536, 864, "false"), (800, 540, "true"), (1093, 540, "true"), (1440, 900, "false")]:
+        page.set_viewport_size({"width": width, "height": height})
+        page.wait_for_function("mode => document.documentElement.dataset.compact === mode", arg=mode)
+        row = page.evaluate(MEASURE)
+        assert row["pause"] and row["timers"] == 4 and row["overflow"] == 0, (width, height, row)
+    print("Window: resize during a bout and manual layout preference OK", flush=True)
     from secretary_journey import run as secretary_journey
     secretary_journey(page, url)
     monitor_journey(page, url, output)
     from phone_journey import run as phone_journey
     phone_journey(page, url)
+    page.set_viewport_size({"width": 360, "height": 640})
+    for scene in ("sparring", "tul"):
+        page.goto(url + "/judge.html?scene=phone-" + scene)
+        page.locator(".jg-pad").first.wait_for()
+        page.screenshot(path=output / f"phone-{scene}.png")
+    check_languages(page, url, output)
     assert not errors, errors
+
+
+def check_languages(page, url, output):
+    for lang in ("ru", "en"):
+        page.set_viewport_size({"width": 800, "height": 540})
+        for scene in ("hardware", "manual"):
+            page.goto(url + f"/?scene={scene}&lang={lang}")
+            switch = page.locator(".op-device-switch")
+            switch.wait_for()
+            expected = {
+                "ru": ("Без внешней панели", "Включить внешнюю панель"),
+                "en": ("Without external scoring panel", "Use external scoring panel"),
+            }[lang][0 if scene == "hardware" else 1]
+            assert switch.inner_text().strip() == expected
+            assert switch.evaluate("""el => {
+                const b = el.getBoundingClientRect();
+                const label = el.parentElement.querySelector('.op-device-label');
+                return label.scrollWidth <= label.clientWidth + 1 &&
+                    label.getBoundingClientRect().right <= b.left && b.right <= innerWidth && el.scrollWidth <= el.clientWidth + 1 &&
+                    el.scrollHeight <= el.clientHeight + 1;
+            }"""), (scene, lang)
+            row = page.evaluate(MEASURE)
+            assert row["timers"] == 4 and row["overflow"] == 0, (scene, lang, row)
+            if lang == "en":
+                page.screenshot(path=output / f"en-{scene}.png")
+    page.set_viewport_size({"width": 1024, "height": 600})
+    page.goto(url + "/?scene=secretary-journey&lang=en#/secretary")
+    page.get_by_role("button", name="Load sample entries", exact=True).wait_for()
+    assert page.evaluate(MEASURE)["overflow"] == 0
+    page.screenshot(path=output / "en-draft.png")
+    page.set_viewport_size({"width": 360, "height": 640})
+    page.goto(url + "/judge.html?scene=phone-join")
+    page.get_by_role("button", name="EN", exact=True).click()
+    timekeeper = page.get_by_role("button", name="Timekeeper / Referee Taken", exact=True)
+    timekeeper.wait_for()
+    assert timekeeper.is_disabled()
+    page.get_by_label("4-digit PIN from the mat laptop").fill("4829")
+    assert page.evaluate(MEASURE)["overflow"] == 0
+    page.screenshot(path=output / "en-phone.png")
+    print("Russian and English controls on the laptop and phone OK", flush=True)
 
 
 def monitor_journey(page, url, output):
@@ -175,6 +243,8 @@ def monitor_journey(page, url, output):
     page.evaluate("window.mode='offline'")
     card.get_by_text("Нет связи", exact=True).wait_for()
     assert "Вон-Хё" not in card.inner_text()
+    assert "Журнал отстаёт" in card.inner_text() and "Прогноз до" not in card.inner_text()
+    assert "При последней связи" in card.inner_text()
     page.locator(".mat-monitor [role=alert]").first.wait_for()
     page.evaluate("window.mode='error'")
     page.locator(".mat-monitor").wait_for(state="detached")

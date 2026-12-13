@@ -52,7 +52,7 @@ test("a different file is identified even when the two tournament titles match",
   expect(await within(live).findByText("Mat tournament · Same cup")).toBeInTheDocument();
   expect(within(live).queryByText(/different tournament file/)).not.toBeInTheDocument();
 
-  fireEvent.click(screen.getByText("Tournament and settings"));
+  fireEvent.click(screen.getByText("Tournament, backups and export"));
   fireEvent.click(screen.getByRole("button", { name: "Open tournament" }));
   expect(await within(live).findByText(/different tournament file/)).toBeInTheDocument();
   expect(within(live).getByText("Mat tournament · Same cup")).toBeInTheDocument();

@@ -927,6 +927,12 @@ button.op-pair {
   border-left: 5px solid var(--op-red);
 }
 
+.op-timer-corner {
+  font-weight: 600;
+  font-size: .875rem;
+  line-height: 1.15;
+}
+
 .op-timer-side-Blue {
   border-color: var(--op-blue);
 }
@@ -1508,4 +1514,14 @@ button.op-pair {
 @media (min-width: 951px) {
   .op-columns .op-divisions { max-inline-size: max(20vw, calc(50vw - 325px)); }
   .op-columns .op-right { max-inline-size: max(36vw, calc(50vw - 100px)); }
+}
+
+/* The device, score and timers share a column even at the 800 x 540 window minimum. */
+@media (max-width: 950px) {
+  .op-columns > .op-divisions { grid-column: 1; grid-row: 1; }
+  .op-columns > .op-centre { grid-column: 1; grid-row: 2; }
+  .op-columns > .op-right { grid-column: 2; grid-row: 1 / -1; }
+  :root[data-compact="true"] .op-columns > :is(.op-divisions, .op-right) {
+    width: auto !important;
+  }
 }

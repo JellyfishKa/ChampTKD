@@ -587,7 +587,7 @@ export function OperatorPanels({
               switchDisabled={busy || inProgress}
             />
           )}
-          {handsets && (
+          {handsets && scored?.powerMeter && (
             <div className="op-handset-mode" role="status" data-device={view.device.kind}>
               {t(`operator.handsets.mode.${view.device.kind}`)}
             </div>

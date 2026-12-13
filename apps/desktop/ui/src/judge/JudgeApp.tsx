@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { BoardSide, BoardView, Input, JudgeId, Side, TkButton, TulButton } from "../lib/view";
 import ruCopy from "../locales/judge-ru.json";
 import enCopy from "../locales/judge-en.json";
@@ -6,6 +6,7 @@ import {
   fetchPublicInfo,
   joinMat,
   leaveMat,
+  PressRejectedError,
   roleKey,
   sendHeartbeat,
   sendPressWithRetry,
@@ -208,6 +209,33 @@ export default function JudgeApp() {
   }, []);
 
   const sessionToken = session?.token ?? null;
+  const sessionAttempt = session?.state.attempt;
+  const [deliveryContext, setDeliveryContext] = useState({ sessionToken, sessionAttempt });
+  const [delivery, setDelivery] = useState({ pending: 0, unknown: 0 });
+  const [showPending, setShowPending] = useState(false);
+  const deliveryScope = useRef(0);
+  // Reset before rendering a new bout so its first frame cannot show the old warning.
+  if (deliveryContext.sessionToken !== sessionToken || deliveryContext.sessionAttempt !== sessionAttempt) {
+    setDeliveryContext({ sessionToken, sessionAttempt });
+    setDelivery({ pending: 0, unknown: 0 });
+    setShowPending(false);
+    setPressNotice(null);
+  }
+  useLayoutEffect(() => {
+    // A slow phone request from the previous bout must not hold up the new one.
+    const scope = deliveryScope.current;
+    pressQueueRef.current = Promise.resolve();
+    return () => { deliveryScope.current = scope + 1; };
+  }, [sessionToken, sessionAttempt]);
+
+  // Avoid flashing on normal Wi-Fi. Additional taps must not restart this delay.
+  const waiting = delivery.pending > 0;
+  if (!waiting && showPending) setShowPending(false);
+  useEffect(() => {
+    if (!waiting) return;
+    const timer = setTimeout(() => setShowPending(true), 350);
+    return () => clearTimeout(timer);
+  }, [waiting]);
 
   const [wakeWarning, setWakeWarning] = useState(false);
   useEffect(() => {
@@ -406,9 +434,18 @@ export default function JudgeApp() {
         // ignore
       }
       const token = session.token;
+      const scope = deliveryScope.current;
+      setDelivery(prev => ({ ...prev, pending: prev.pending + 1 }));
+      const settled = (unknown: boolean) => {
+        if (scope !== deliveryScope.current) return;
+        setDelivery(prev => ({ pending: prev.pending - 1, unknown: prev.unknown + Number(unknown) }));
+      };
       pressQueueRef.current = pressQueueRef.current
-        .then(() => sendPressWithRetry(token, seq, input, attempt))
+        .then(() => scope === deliveryScope.current ? sendPressWithRetry(token, seq, input, attempt) : undefined)
+        .then(() => settled(false))
         .catch((err) => {
+          if (scope !== deliveryScope.current) return;
+          settled(!(err instanceof PressRejectedError));
           const code = err instanceof Error ? err.message : "network";
           if (code === "unauthorized") {
             try {
@@ -600,6 +637,18 @@ export default function JudgeApp() {
         </div>
       </header>
 
+      {(role.kind === "judge" || role.kind === "timekeeper") && (
+        <div className="jg-delivery" data-warning={delivery.unknown > 0}>
+          <span aria-hidden="true" data-reserve={formatText(copy.pressUnknown, { count: 99 })} />
+          <span role="status">
+            {delivery.unknown > 0
+              ? formatText(copy.pressUnknown, { count: delivery.unknown + (showPending ? delivery.pending : 0) })
+              : showPending && waiting
+                ? formatText(copy.pressPending, { count: delivery.pending })
+                : online ? copy.online : null}
+          </span>
+        </div>
+      )}
       {!online && (
         <div className="jg-alert" role="alert">
           {copy.reconnecting}
@@ -844,7 +893,7 @@ function JudgeScoringView({
                   <button
                     type="button"
                     className="jg-btn-undo jg-pad-undo-wide"
-                    aria-label={`−1 ${copy.undo} · ${tag}`}
+                    aria-label={`${copy.removePoint} · ${tag}`}
                     disabled={blocked}
                     onClick={() =>
                       onInput(
@@ -853,7 +902,7 @@ function JudgeScoringView({
                       )
                     }
                   >
-                    −1 {copy.undo}
+                    {copy.removePoint}
                   </button>
                 )}
               </div>
@@ -879,22 +928,16 @@ function TimekeeperView({
   onInput: (input: Input, keyId: string) => void;
 }) {
   const [confirmStop, setConfirmStop] = useState(false);
+  const blocked = deviceKind === "Hardware" || !online;
+  const canStop = !blocked && !!board;
+  if (!canStop && confirmStop) setConfirmStop(false);
   useEffect(() => {
     if (!confirmStop) return;
     const t = setTimeout(() => setConfirmStop(false), 3000);
     return () => clearTimeout(t);
   }, [confirmStop]);
 
-  const blocked = deviceKind === "Hardware" || !online;
   const pressTk = (btn: TkButton) => onInput({ Timekeeper: btn }, `tk-${btn}`);
-  const handleStop = () => {
-    if (!confirmStop) {
-      setConfirmStop(true);
-      return;
-    }
-    setConfirmStop(false);
-    pressTk("Stop");
-  };
   const pressPen = (side: Side, kind: "Remark" | "Warning", cancel: boolean) =>
     onInput({ Penalty: { side, kind, cancel } }, `pen-${side}-${kind}-${String(cancel)}`);
 
@@ -930,12 +973,29 @@ function TimekeeperView({
           <button
             type="button"
             className="jg-tk-btn jg-tk-stop"
-            disabled={blocked || !board}
-            onClick={handleStop}
+            disabled={!canStop || confirmStop}
+            onClick={() => setConfirmStop(true)}
           >
-            {confirmStop ? copy.stopConfirm : copy.stop}
+            {copy.stop}
           </button>
         </div>
+        {canStop && (
+          <div className="jg-tk-confirm">
+            {confirmStop ? (
+              <>
+                <button type="button" className="jg-tk-btn jg-tk-stop" onClick={() => {
+                  setConfirmStop(false);
+                  pressTk("Stop");
+                }}>
+                  {copy.stopConfirm}
+                </button>
+                <button type="button" className="jg-tk-sec" onClick={() => setConfirmStop(false)}>
+                  {copy.cancelStop}
+                </button>
+              </>
+            ) : <span>{copy.stopHint}</span>}
+          </div>
+        )}
         <div className="jg-tk-pauses">
           <button type="button" className="jg-tk-sec" disabled={blocked || !board} onClick={() => pressTk("Doctor")}>
             {copy.doctor}

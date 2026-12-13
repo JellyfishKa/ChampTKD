@@ -72,7 +72,8 @@ describe("liveEta", () => {
     expect(vk.version).toBe(2);
     expect(vk.mats).toHaveLength(2);
     expect(vk.categories).toHaveLength(3);
-    expect(vk.mats[0].currentCategoryId).toBe("m1-1");
+    // Neither a partially played bracket nor the first upcoming group proves activity.
+    expect(vk.mats.map((mat) => mat.currentCategoryId)).toEqual([null, null]);
   });
 });
 
@@ -81,6 +82,17 @@ const paced = (mat: number, marks: (number | null)[], extra: Partial<SecretaryDi
   makeDiv({ id: String(mat), mat, boutCount: marks.length,
     liveTiming: { onBoard: false, completedAt: marks.map((m) => m === null ? null : at(m)) }, ...extra });
 const plan = { ...defaultDayPlan, breakMinutes: 0, end: "11:00" };
+
+it("exports only a confirmed on-board category for today's original mat", () => {
+  const active = paced(1, [null], { liveTiming: { onBoard: true, completedAt: [null] } });
+  const current = (today: number, mat: number) => {
+    const schedule = computeLiveMatSchedule([active], { "1": mat }, undefined, plan, 650, today);
+    return buildVkEtaPayload("Cup", schedule).mats[0].currentCategoryId;
+  };
+  expect(current(1, 1)).toBe("1");
+  expect(current(0, 1)).toBeNull();
+  expect(current(1, 2)).toBeNull();
+});
 
 it("keeps tomorrow's start at the configured clock time, even when today's hour is later", () => {
   const today = tournamentDay({ year: 2026, month: 12, day: 14 }, new Date(2026, 11, 13, 14));

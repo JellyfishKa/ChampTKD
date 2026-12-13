@@ -65,7 +65,7 @@ def run(page, url):
         refused = send("+1 · СИНИЙ", 409)
         page.get_by_text(re.compile("Бой сменился")).wait_for()
         assert refused["seq"] == first["seq"] + 1
-        cancel = send("−1 Отменить · КРАСНЫЙ")
+        cancel = send("Снять 1 балл · КРАСНЫЙ")
         assert cancel["seq"] == refused["seq"] + 1 and len(presses) == 4
         assert cancel["input"] == {"Judge": {"judge": 2, "button": {"Cancel": {"side": "Red", "value": 1}}}}
 
@@ -84,7 +84,7 @@ def run(page, url):
         assert len(presses) == 8
 
         scene("callsheet", ".jg-cs-name-btn")
-        for label in ("На месте", "Нет"):
+        for label in ("На месте", "Отсутствует"):
             with page.expect_response(attendance_url):
                 button(label).first.click()
         page.get_by_text(re.compile("Список изменился")).wait_for()
@@ -111,7 +111,7 @@ def run(page, url):
         page.route(join_url, join)
         page.get_by_label("PIN-код").fill("4829")
         button("Подключиться").click()
-        page.get_by_text(re.compile("Ковёр не включил телефонный пульт")).wait_for()
+        page.get_by_text(re.compile("Не удалось включить пульт на телефоне")).wait_for()
         expect(page.locator(".jg-alert")).to_be_in_viewport(ratio=1)
         expect(button("Подключиться")).to_be_enabled()
         assert page.locator(".jg-pad").count() == 0

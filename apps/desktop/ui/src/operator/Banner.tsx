@@ -113,7 +113,7 @@ export function DeviceLine({
   return (
     <div className={`op-device op-device-${tone}`} data-testid="device-line">
       <span className="op-device-dot" aria-hidden="true" />
-      <span className="op-device-label">{t(`operator.device.${key}`)}</span>
+      <span className="op-device-label" role={device.kind === "Hardware" ? undefined : "status"}>{t(`operator.device.${key}`)}</span>
       {offerWithoutRachok && (
         <button
           type="button"

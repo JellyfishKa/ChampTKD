@@ -22,11 +22,24 @@ use champ_bout::{
     Side, SoundCue, Ticks, TkButton, TulButton, UnixMillis, WinBy, ROUND_PRESETS,
 };
 use champ_mat::{
-    create_training_tournament, Banner, BoardView, DeviceSlot, HardwareDevice, JudgeSource, Lang,
-    LinkLine, MatCommand, MatHandle, MatSession, OperatorView, SystemClock, ViewSink,
+    create_training_tournament, Banner, BoardView, Clock, DeviceSlot, HardwareDevice, JudgeSource,
+    Lang, LinkLine, MatCommand, MatHandle, MatSession, OperatorView, SystemClock, ViewSink,
 };
 use champ_store::Store;
 use tempfile::TempDir;
+
+// ShowOnBoard creates and synchronously flushes a journal and commits SQLite
+// state. Don't race four unrelated fixtures' disk barriers against MatHandle's
+// real 2-second response deadline on a shared Windows runner. This lock belongs
+// to the test driver only: the worker, box and judge threads still run together.
+static FIXTURE_DISK: Mutex<()> = Mutex::new(());
+
+fn tournament_fixture() -> (std::sync::MutexGuard<'static, ()>, TempDir) {
+    let guard = FIXTURE_DISK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    (guard, TempDir::new().unwrap())
+}
 
 #[derive(Default)]
 struct RecordingSink {
@@ -111,7 +124,7 @@ fn wait_until(timeout: Duration, mut pred: impl FnMut() -> bool) -> bool {
 /// 1. Full multi-threaded MatHandle E2E (scoreboard + operator + undo + call sheet + protocol).
 #[test]
 fn full_tournament_mat_e2e_sparring_with_undo_and_protocol() {
-    let dir = TempDir::new().unwrap();
+    let (_disk, dir) = tournament_fixture();
     let db = dir.path().join("training.champ");
     let journals = dir.path().join("training.champ.journals");
     create_training_tournament(&db, Lang::Ru, 42).unwrap();
@@ -133,7 +146,7 @@ fn full_tournament_mat_e2e_sparring_with_undo_and_protocol() {
                 journals_for_factory.clone(),
                 DeviceSlot::Emulator(emu),
                 hw,
-                UnixMillis(1_762_300_000_000),
+                SystemClock.now(),
             )
         }),
         Box::new(SharedSink(sink.clone())),
@@ -226,7 +239,7 @@ fn full_tournament_mat_e2e_sparring_with_undo_and_protocol() {
 ///    hundreds of phone presses simultaneously, then hot TakeOver into Manual mode.
 #[test]
 fn hybrid_stress_concurrent_phone_threads_under_rachok_frames_and_hot_takeover() {
-    let dir = TempDir::new().unwrap();
+    let (_disk, dir) = tournament_fixture();
     let db = dir.path().join("hybrid_stress.champ");
     let journals = dir.path().join("hybrid_stress.champ.journals");
     create_training_tournament(&db, Lang::Ru, 42).unwrap();
@@ -249,7 +262,7 @@ fn hybrid_stress_concurrent_phone_threads_under_rachok_frames_and_hot_takeover()
                 j_f.clone(),
                 DeviceSlot::Hardware(Box::new(rachok_f.clone())),
                 hw,
-                UnixMillis(1_762_300_000_000),
+                SystemClock.now(),
             )
         }),
         Box::new(SharedSink(sink.clone())),
@@ -270,14 +283,16 @@ fn hybrid_stress_concurrent_phone_threads_under_rachok_frames_and_hot_takeover()
         .unwrap();
     handle.command(MatCommand::ShowOnBoard).unwrap();
 
-    // Seed initial running sparring frame from Rachok.
+    // The setup preview is already a Sparring view. Open the frame gate with
+    // an idle frame and wait for the real running frame before starting judges.
     let mut base = BoutState::blank(Mode::Sparring);
+    rachok.push(base.clone());
     base.round = 1;
     base.timer = ClockTime::from_seconds(110);
     base.flags.main_timer_running = true;
     rachok.push(base.clone());
     assert!(wait_until(Duration::from_secs(2), || {
-        matches!(handle.board_view(), Some(BoardView::Sparring { .. }))
+        matches!(handle.board_view(), Some(BoardView::Sparring { time, .. }) if time == "1:50")
     }));
 
     // Spawn 1 thread feeding Rachok frames + 4 threads simulating phone judges hammering commands.
@@ -358,7 +373,7 @@ fn hybrid_stress_concurrent_phone_threads_under_rachok_frames_and_hot_takeover()
 /// 3. Hybrid Tul E2E: 4 physical Rachok judges + 5th judge on phone.
 #[test]
 fn hybrid_tul_fifth_judge_on_phone_combines_with_four_rachok_judges() {
-    let dir = TempDir::new().unwrap();
+    let (_disk, dir) = tournament_fixture();
     let db = dir.path().join("tul_hybrid.champ");
     let journals = dir.path().join("tul_hybrid.champ.journals");
     create_training_tournament(&db, Lang::Ru, 42).unwrap();
@@ -556,7 +571,7 @@ fn hybrid_tul_fifth_judge_on_phone_combines_with_four_rachok_judges() {
 /// 4. Crash recovery when a power cut leaves a torn half-written JSON line in the active `.jnl`.
 #[test]
 fn session_crash_recovery_from_truncated_journal_file_preserves_bout() {
-    let dir = TempDir::new().unwrap();
+    let (_disk, dir) = tournament_fixture();
     let db = dir.path().join("crash.champ");
     let journals = dir.path().join("crash.champ.journals");
     create_training_tournament(&db, Lang::Ru, 42).unwrap();

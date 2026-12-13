@@ -283,7 +283,12 @@ export default function SecretaryScreen({ onOpened, matOpen = false }: { onOpene
 
   function changeTab(next: Tab) {
     if (next === tab) return;
-    transition(() => { setEditorDirty(false); setWeightDirty(false); setTab(next); }, editorDirty || weightDirty);
+    transition(() => {
+      setEditorDirty(false);
+      setWeightDirty(false);
+      if (next === "plan") setPaceStale(saved);
+      setTab(next);
+    }, editorDirty || weightDirty);
   }
 
   function back(destination = "#/") {
@@ -719,6 +724,7 @@ export default function SecretaryScreen({ onOpened, matOpen = false }: { onOpene
                   <>
                     {planDirty ? <button type="button" className="secretary-button secretary-primary" disabled={busy || codeErrors.length > 0 || invalidMats.length > 0} onClick={() => void run(async () => {
                       startWorkspace(await saveSecretaryPlan(input));
+                      if (tab === "plan") setPaceStale(true);
                       setTab(tab);
                     })}>{t("secretary.savePlan")}</button> : <>
                       <p role="status">{t("secretary.saved")}</p>
@@ -878,7 +884,7 @@ export default function SecretaryScreen({ onOpened, matOpen = false }: { onOpene
               {tab === "plan" && <CategoryCodes divisions={codeDivisions} codes={input.categoryCodes} persisted={persistedCodes} busy={busy}
                 onChange={(categoryCodes) => { setInput({ ...input, categoryCodes }); setPlanDirty(true); }} />}
               {tab === "plan" && <DayEstimate tournamentName={input.name} divisions={sortedDivisions.map((d) => ({ ...d, order: orderOf(d) }))} assignments={input.matByDivision} codes={input.categoryCodes} busy={busy}
-                live={saved} stale={paceStale || draftDirty || editorDirty || weightDirty} date={input.date}
+                live={saved} planDirty={planDirty} stale={paceStale || draftDirty || editorDirty || weightDirty} date={input.date}
                 plan={input.dayPlan ?? defaultDayPlan} onChange={(dayPlan) => {
                   setInput({ ...input, dayPlan });
                   setPlanDirty(true);

@@ -26,7 +26,18 @@ export function applyCompact(compact: boolean): void {
   }
 }
 
+function updateCompact(value: boolean): void {
+  if (document.documentElement.dataset.compact === String(value)) return;
+  applyCompact(value);
+  for (const fn of listeners) fn(value);
+}
+
+function adjustToWindow(): void {
+  updateCompact(getCompact());
+}
+
 export function initCompact(): boolean {
+  window.addEventListener("resize", adjustToWindow);
   const value = getCompact();
   applyCompact(value);
   return value;
@@ -38,8 +49,7 @@ export function setCompact(compact: boolean): void {
   } catch {
     // ignore storage errors
   }
-  applyCompact(compact);
-  for (const fn of listeners) fn(compact);
+  updateCompact(compact);
 }
 
 export function subscribeCompact(fn: Listener): () => void {

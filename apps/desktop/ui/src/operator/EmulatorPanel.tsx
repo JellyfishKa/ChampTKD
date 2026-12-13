@@ -25,28 +25,30 @@ function judgeButton(side: Side, value: number, key: TulButton, tul: boolean, ca
   return cancel ? { Cancel: input } : { Point: input };
 }
 
+function press(commands: HandsetCommands, input: Input) {
+  if (commands.ready()) void commands.run({ Press: input });
+}
+
 export function ClockControls({ commands }: { commands: HandsetCommands }) {
   const { t } = useTranslation();
-  const press = (input: Input) => {
-    if (commands.ready()) void commands.run({ Press: input });
-  };
+
   return (
-      <fieldset className="op-handset op-clock-controls" disabled={commands.busy}>
-        <legend className="op-sr-only">{t("operator.handsets.timekeeper")}</legend>
-        <div className="op-handset-keys op-handset-primary">
-          {PRIMARY_TIMEKEEPER.map((key) => (
-            <button
-              key={key}
-              type="button"
-              className={`op-tk-${key.toLowerCase()}`}
-              aria-keyshortcuts={key === "Start" || key === "Pause" ? "Space" : undefined}
-              onClick={() => press({ Timekeeper: key })}
-            >
-              {t(`operator.handsets.keys.${key}`)}
-            </button>
-          ))}
-        </div>
-      </fieldset>
+    <fieldset className="op-handset op-clock-controls" disabled={commands.busy}>
+      <legend className="op-sr-only">{t("operator.handsets.timekeeper")}</legend>
+      <div className="op-handset-keys op-handset-primary">
+        {PRIMARY_TIMEKEEPER.map((key) => (
+          <button
+            key={key}
+            type="button"
+            className={`op-tk-${key.toLowerCase()}`}
+            aria-keyshortcuts={key === "Start" || key === "Pause" ? "Space" : undefined}
+            onClick={() => press(commands, { Timekeeper: key })}
+          >
+            {t(`operator.handsets.keys.${key}`)}
+          </button>
+        ))}
+      </div>
+    </fieldset>
   );
 }
 
@@ -56,94 +58,92 @@ export function EmulatorPanel({ board, commands }: { board: HandsetBoard | null;
   if (!board) return <div className="op-handset-help">{t("operator.handsets.showBout")}</div>;
 
   const tul = board.screen === "tul" || board.screen === "traditional";
-  const press = (input: Input) => {
-    if (commands.ready()) void commands.run({ Press: input });
-  };
+
   return (
     <details className="op-handset-more op-all-keys">
       <summary>{t("operator.handsets.openPanel")}</summary>
       <section className="op-handsets" aria-label={t("operator.handsets.title")}>
-      <fieldset className="op-handset op-other-keys" disabled={commands.busy}>
-        <details className="op-handset-more">
-          <summary>{t("operator.handsets.moreKeys")}</summary>
-        <div className="op-handset-keys op-handset-pauses">
-          {PAUSE_TIMEKEEPER.map((key) => (
-            <button key={key} type="button" onClick={() => press({ Timekeeper: key })}>
-              {t(`operator.handsets.keys.${key}`)}
-            </button>
-          ))}
-        </div>
-          <div className="op-handset-keys">
-            {SERVICE_TIMEKEEPER.map((key) => (
-              <button key={key} type="button" onClick={() => press({ Timekeeper: key })}>
-                {t(`operator.handsets.keys.${key}`)}
-              </button>
-            ))}
-          </div>
-        </details>
-      </fieldset>
-      <fieldset className="op-handset" disabled={commands.busy}>
-        <legend>{t("operator.handsets.penalties")}</legend>
-        <div className="op-handset-sides">
-          {SIDES.map((side) => (
-            <div className="op-handset-side" data-side={side} key={side}>
-              <div className="op-handset-side-label">{t(`operator.handsets.side.${side}`)}</div>
-              <div className="op-handset-keys">
-                {PENALTIES.flatMap((kind) =>
-                  [false, true].map((cancel) => (
-                    <button
-                      key={`${kind}-${cancel}`}
-                      type="button"
-                      className={cancel ? "op-key-cancel" : `op-key-${side.toLowerCase()}`}
-                      aria-label={t(`operator.handsets.penalty.${kind}.${cancel ? "cancelLabel" : "addLabel"}`, {
-                        side: t(`operator.handsets.side.${side}`),
-                      })}
-                      onClick={() => press({ Penalty: { side, kind, cancel } })}
-                    >
-                      {cancel ? "−" : "+"} {t(`operator.handsets.penalty.${kind}.short`)}
-                    </button>
-                  )),
-                )}
-              </div>
+        <fieldset className="op-handset op-other-keys" disabled={commands.busy}>
+          <details className="op-handset-more">
+            <summary>{t("operator.handsets.moreKeys")}</summary>
+            <div className="op-handset-keys op-handset-pauses">
+              {PAUSE_TIMEKEEPER.map((key) => (
+                <button key={key} type="button" onClick={() => press(commands, { Timekeeper: key })}>
+                  {t(`operator.handsets.keys.${key}`)}
+                </button>
+              ))}
             </div>
-          ))}
-        </div>
-      </fieldset>
-      {judgesFor(board).map((judge) => (
-        <fieldset key={judge} className="op-handset" disabled={commands.busy}>
-          <legend>{t("operator.handsets.judge", { judge })}</legend>
+            <div className="op-handset-keys">
+              {SERVICE_TIMEKEEPER.map((key) => (
+                <button key={key} type="button" onClick={() => press(commands, { Timekeeper: key })}>
+                  {t(`operator.handsets.keys.${key}`)}
+                </button>
+              ))}
+            </div>
+          </details>
+        </fieldset>
+        <fieldset className="op-handset" disabled={commands.busy}>
+          <legend>{t("operator.handsets.penalties")}</legend>
           <div className="op-handset-sides">
             {SIDES.map((side) => (
               <div className="op-handset-side" data-side={side} key={side}>
                 <div className="op-handset-side-label">{t(`operator.handsets.side.${side}`)}</div>
                 <div className="op-handset-keys">
-                  {[false, true].flatMap((cancel) =>
-                    JUDGE_KEYS.map((key, index) => {
-                      const value = index + 1;
-                      const label = tul ? (cancel ? "tulCancel" : "tul") : cancel ? "pointsCancel" : "points";
-                      const sign = tul ? (cancel ? "↶" : "") : cancel ? "−" : "+";
-                      return (
-                        <button
-                          key={`${key}-${cancel}`}
-                          type="button"
-                          className={cancel ? "op-key-cancel" : `op-key-${side.toLowerCase()}`}
-                          aria-label={t(`operator.handsets.${label}`, {
-                            side: t(`operator.handsets.side.${side}`),
-                            value,
-                          })}
-                          onClick={() => press({ Judge: { judge, button: judgeButton(side, value, key, tul, cancel) } })}
-                        >
-                          {sign}{value}
-                        </button>
-                      );
-                    }),
+                  {PENALTIES.flatMap((kind) =>
+                    [false, true].map((cancel) => (
+                      <button
+                        key={`${kind}-${cancel}`}
+                        type="button"
+                        className={cancel ? "op-key-cancel" : `op-key-${side.toLowerCase()}`}
+                        aria-label={t(`operator.handsets.penalty.${kind}.${cancel ? "cancelLabel" : "addLabel"}`, {
+                          side: t(`operator.handsets.side.${side}`),
+                        })}
+                        onClick={() => press(commands, { Penalty: { side, kind, cancel } })}
+                      >
+                        {cancel ? "−" : "+"} {t(`operator.handsets.penalty.${kind}.short`)}
+                      </button>
+                    )),
                   )}
                 </div>
               </div>
             ))}
           </div>
         </fieldset>
-      ))}
+        {judgesFor(board).map((judge) => (
+          <fieldset key={judge} className="op-handset" disabled={commands.busy}>
+            <legend>{t("operator.handsets.judge", { judge })}</legend>
+            <div className="op-handset-sides">
+              {SIDES.map((side) => (
+                <div className="op-handset-side" data-side={side} key={side}>
+                  <div className="op-handset-side-label">{t(`operator.handsets.side.${side}`)}</div>
+                  <div className="op-handset-keys">
+                    {[false, true].flatMap((cancel) =>
+                      JUDGE_KEYS.map((key, index) => {
+                        const value = index + 1;
+                        const label = tul ? (cancel ? "tulCancel" : "tul") : cancel ? "pointsCancel" : "points";
+                        const sign = tul ? (cancel ? "↶" : "") : cancel ? "−" : "+";
+                        return (
+                          <button
+                            key={`${key}-${cancel}`}
+                            type="button"
+                            className={cancel ? "op-key-cancel" : `op-key-${side.toLowerCase()}`}
+                            aria-label={t(`operator.handsets.${label}`, {
+                              side: t(`operator.handsets.side.${side}`),
+                              value,
+                            })}
+                            onClick={() => press(commands, { Judge: { judge, button: judgeButton(side, value, key, tul, cancel) } })}
+                          >
+                            {sign}{value}
+                          </button>
+                        );
+                      }),
+                    )}
+                  </div>
+                </div>
+              ))}
+            </div>
+          </fieldset>
+        ))}
       </section>
     </details>
   );

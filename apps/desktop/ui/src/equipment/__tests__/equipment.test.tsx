@@ -37,17 +37,17 @@ beforeEach(() => {
 
 test("each_link_state_has_its_own_words", () => {
   const { rerender } = render(<EquipmentPanel status={base} {...actions} />);
-  expect(screen.getByText("Прибор не подключён")).toBeInTheDocument();
+  expect(screen.getByText("Внешняя панель не подключена")).toBeInTheDocument();
   rerender(<EquipmentPanel status={{ ...base, link: { PortOpenSilent: { port: "COM3" } } }} {...actions} />);
-  expect(screen.getByText(/порт найден, прибор молчит/i)).toHaveTextContent(/нажмите кнопку Ф/i);
+  expect(screen.getByText(/порт найден, но данные не поступают/i)).toHaveTextContent(/нажмите кнопку Ф/i);
   rerender(<EquipmentPanel status={{ ...base, link: { Connected: { port: "COM3" } } }} {...actions} />);
-  expect(screen.getByText("Прибор найден")).toBeInTheDocument();
+  expect(screen.getByText("Внешняя панель найдена")).toBeInTheDocument();
 });
 
 test("driver_missing_is_not_not_connected", () => {
   render(<EquipmentPanel status={{ ...base, driverMissing: true }} {...actions} />);
   expect(screen.getByText("Нет драйвера")).toBeInTheDocument();
-  expect(screen.queryByText("Прибор не подключён")).not.toBeInTheDocument();
+  expect(screen.queryByText("Внешняя панель не подключена")).not.toBeInTheDocument();
 });
 
 test("lamp_lights_on_a_judges_change", () => {
@@ -74,10 +74,10 @@ test("port_choice_is_under_more", () => {
   const more = screen.getByText("Дополнительно").closest("details")!;
   expect(more).not.toHaveAttribute("open");
   fireEvent.click(within(more).getByText("Дополнительно"));
-  fireEvent.change(within(more).getByLabelText("Порт прибора"), { target: { value: "COM3" } });
+  fireEvent.change(within(more).getByLabelText("Порт внешней панели"), { target: { value: "COM3" } });
   expect(actions.onPort).toHaveBeenCalledWith("COM3");
   rerender(<EquipmentPanel status={{ ...base, portOverride: "COM3" }} {...actions} />);
-  fireEvent.click(within(more).getByRole("button", { name: "Переподключить прибор" }));
+  fireEvent.click(within(more).getByRole("button", { name: "Переподключить панель" }));
   expect(actions.onPort.mock.calls).toEqual([["COM3"], ["COM3"]]);
 });
 

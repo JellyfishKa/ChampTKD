@@ -1,4 +1,4 @@
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
 import type { SecretaryDivision } from "../../api";
 import { initI18n } from "../../i18n";
 import { DayEstimate, defaultDayPlan } from "../DayEstimate";
@@ -10,6 +10,21 @@ beforeEach(async () => { await initI18n("en"); });
 const tulDivision: SecretaryDivision = {
   id: "3", name: "Tul", discipline: "tul", mat: 1, code: "10101", athleteCount: 2, boutCount: 1,
 };
+
+test("VK exports require a saved tournament, saved plan and current results", () => {
+  const props = { divisions: [tulDivision], assignments: undefined, plan: defaultDayPlan, busy: false, onChange: vi.fn() };
+  const { rerender } = render(<DayEstimate {...props} />);
+  const url = screen.getByPlaceholderText("https://your-vk-bot.example.com/api/champtkd/eta");
+  fireEvent.change(url, { target: { value: "https://example.com/eta" } });
+  const controls = ["Copy VK JSON", "Download eta.json", "Push to VK bot"].map(text => screen.getByText(text));
+  for (const control of controls) expect(control).toBeDisabled();
+  rerender(<DayEstimate {...props} live planDirty />);
+  for (const control of controls) expect(control).toBeDisabled();
+  rerender(<DayEstimate {...props} live stale />);
+  for (const control of controls) expect(control).toBeDisabled();
+  rerender(<DayEstimate {...props} live />);
+  for (const control of controls) expect(control).toBeEnabled();
+});
 
 function tulWith(meetings: NonNullable<SecretaryDivision["tulTiming"]>["meetings"]): SecretaryDivision {
   return { ...tulDivision, tulTiming: { meetings } };

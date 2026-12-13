@@ -22,6 +22,7 @@ export interface CategoryEtaRow {
 }
 
 export interface MatEtaSummary {
+  currentCategoryId: string | null;
   paceFactor: number;
   paceSamples: number;
   overrunMinutes: number;
@@ -185,7 +186,11 @@ export function computeLiveMatSchedule(
     const finish = finished ? pace.latest ?? anchor : cursor;
     const sinceResult = currentDay && !finished && pace.latest !== undefined
       ? now - pace.latest - overlap(pace.latest, now, pause) : 0;
+    // Completed bouts prove progress, but the mat may have switched categories.
+    const active = prepared.filter(({ div, status }) =>
+      currentDay && div.mat === mat && div.liveTiming?.onBoard && status === "running");
     const summary: MatEtaSummary = {
+      currentCategoryId: active.length === 1 ? active[0].div.id : null,
       day, mat, paceFactor, paceSamples: currentDay ? pace.samples : 0,
       idleMinutes: Math.max(0, Math.floor(sinceResult)),
       remainingMinutes: finished ? 0 : Math.ceil(cursor - anchor),
@@ -219,10 +224,7 @@ export function buildVkEtaPayload(
       remainingMinutes: m.remainingMinutes,
       etaFinish: m.etaFinish,
       deltaFromFastestMin: m.deltaFromFastestMin,
-      currentCategoryId:
-        m.categories.find((c) => c.status === "running")?.id ??
-        m.categories.find((c) => c.status === "upcoming")?.id ??
-        null,
+      currentCategoryId: m.currentCategoryId,
     })),
     categories: schedule.flatMap((m) => m.categories),
   };

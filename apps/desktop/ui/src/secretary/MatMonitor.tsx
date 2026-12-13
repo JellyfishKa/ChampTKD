@@ -239,7 +239,7 @@ export default function MatMonitor({ input, preview }: Plan) {
       {ids.map(id => {
         const mat = data.mats.find(m => m.mat === id);
         const live = mat?.online ? mat.live : null;
-        const issue = health(live);
+        const issue = health(mat?.live ?? null);
         const finishing = estimates.filter(e => e.mat === id);
         return <article className="mat-card" key={id} data-offline={!mat?.online}>
           <div className="mat-status">
@@ -247,21 +247,25 @@ export default function MatMonitor({ input, preview }: Plan) {
             <span className="mat-link">{t(mat?.online ? "monitor.online" : mat ? "monitor.offline" : "monitor.notJoined")}</span>
           </div>
           {mat?.lastSeenMs != null && !mat.online && <p>{t("monitor.last")} {clock(mat.lastSeenMs)}</p>}
+          {mat?.live && (issue || mat.live.syncFailed || mat.live.resultsBehind > 0) &&
+            <div className="mat-alert">
+              {!mat.online && <p>{t("monitor.lastIssue")}</p>}
+              {issue && <p>{t("monitor." + issue)}</p>}
+              {mat.live.syncFailed && <p>{t("monitor.syncFailed")}</p>}
+              {mat.live.resultsBehind > 0 && <p>{t("monitor.pending")} {mat.live.resultsBehind}</p>}
+            </div>}
           {mat?.online && !live && <p>{t("monitor.noData")}</p>}
           {live && <>
             <p>{live.category ?? t("monitor.wait")}</p>
             {live.onBoard ? <Score key={String(live.division) + "/" + live.number} live={live} /> :
               <p>{live.phase ? t("operator.bout.phase." + live.phase) : t("monitor.wait")}</p>}
-            {issue && <p className="mat-alert">{t("monitor." + issue)}</p>}
-            {live.syncFailed && <p className="mat-alert">{t("monitor.syncFailed")}</p>}
-            {live.resultsBehind > 0 && <p className="mat-alert">{t("monitor.pending")} {live.resultsBehind}</p>}
           </>}
-          {!planError && finishing.map(eta => <div className="mat-eta" key={eta.day}>
+          {!planError && (!mat || mat.online) && finishing.map(eta => <div className="mat-eta" key={eta.day}>
             {finishing.length > 1 && <span>{t("monitor.day")} {eta.day}</span>}
             {eta.finished ? t("monitor.finished") : <>
               <span>{t("monitor.finish")} <b>{eta.etaFinish}</b></span>
               <span>{eta.remainingMinutes} {t("monitor.minutes")}</span>
-              {eta.paceSamples > 0 && <span>{t("monitor.duration")} {Math.round(eta.paceFactor * 100)}%</span>}
+              {eta.paceSamples >= 3 && plan.input.dayPlan?.adjustPace !== false && <span>{t("monitor.duration")} {Math.round(eta.paceFactor * 100)}%</span>}
             </>}
           </div>)}
         </article>;

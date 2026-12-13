@@ -20,9 +20,10 @@ function clockAt(minutes: number): string {
   return `${String(Math.floor(minutes / 60)).padStart(2, "0")}:${String(minutes % 60).padStart(2, "0")}`;
 }
 
-export function DayEstimate({ tournamentName = "", divisions, assignments, codes, plan, onChange, busy, live, stale, date }: {
+export function DayEstimate({ tournamentName = "", divisions, assignments, codes, plan, onChange, busy, live, stale, planDirty, date }: {
   live?: boolean;
   stale?: boolean;
+  planDirty?: boolean;
   date?: SecretaryInput["date"];
   tournamentName?: string;
   divisions: SecretarySummary["divisions"];
@@ -42,6 +43,8 @@ export function DayEstimate({ tournamentName = "", divisions, assignments, codes
   });
   const [vkStatus, setVkStatus] = useState<string | null>(null);
   const [vkSending, setVkSending] = useState(false);
+  const needsSave = !live || planDirty;
+  const exportBlocked = busy || needsSave || stale;
 
   const byDayMat = new Map<string, { day: number; mat: number } & TimeEstimate>();
   for (const division of divisions) {
@@ -81,6 +84,7 @@ export function DayEstimate({ tournamentName = "", divisions, assignments, codes
   };
 
   const copyVkJson = async () => {
+    if (exportBlocked) return;
     const payload = buildVkEtaPayload(tournamentName, liveSchedule);
     try {
       await navigator.clipboard.writeText(JSON.stringify(payload, null, 2));
@@ -91,6 +95,7 @@ export function DayEstimate({ tournamentName = "", divisions, assignments, codes
   };
 
   const downloadVkJson = () => {
+    if (exportBlocked) return;
     const payload = buildVkEtaPayload(tournamentName, liveSchedule);
     const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
     const url = URL.createObjectURL(blob);
@@ -103,7 +108,7 @@ export function DayEstimate({ tournamentName = "", divisions, assignments, codes
 
   const pushVkWebhook = async () => {
     const target = webhookUrl.trim();
-    if (!target) return;
+    if (!target || exportBlocked || vkSending) return;
     setVkSending(true);
     setVkStatus(null);
     try {
@@ -191,11 +196,12 @@ export function DayEstimate({ tournamentName = "", divisions, assignments, codes
           <p className="secretary-muted">{t("secretary.eta.hint")}</p>
           <details>
           <summary>{t("secretary.eta.export")}</summary>
+          {needsSave && <p role="status">{t("secretary.eta.saveFirst")}</p>}
           <div className="secretary-actions">
-            <button type="button" className="secretary-button" disabled={busy} onClick={() => void copyVkJson()}>
+            <button type="button" className="secretary-button" disabled={exportBlocked} onClick={() => void copyVkJson()}>
               {t("secretary.eta.copyJson")}
             </button>
-            <button type="button" className="secretary-button" disabled={busy} onClick={downloadVkJson}>
+            <button type="button" className="secretary-button" disabled={exportBlocked} onClick={downloadVkJson}>
               {t("secretary.eta.downloadJson")}
             </button>
           </div>
@@ -213,13 +219,13 @@ export function DayEstimate({ tournamentName = "", divisions, assignments, codes
             <button
               type="button"
               className="secretary-button secretary-primary"
-              disabled={busy || vkSending || !webhookUrl.trim()}
+              disabled={exportBlocked || vkSending || !webhookUrl.trim()}
               onClick={() => void pushVkWebhook()}
             >
               {t(vkSending ? "secretary.eta.sending" : "secretary.eta.sendWebhook")}
             </button>
           </div>
-          {vkStatus && <p role="status">{vkStatus}</p>}
+          {!exportBlocked && vkStatus && <p role="status">{vkStatus}</p>}
           </details>
           {liveSchedule.map((matSummary) => (
             <div key={`${matSummary.day}:${matSummary.mat}`}>

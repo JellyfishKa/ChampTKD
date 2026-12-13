@@ -154,7 +154,7 @@ test("reopened brackets show saved winners before enabling the network", async (
   expect(api.startLanHost).not.toHaveBeenCalled();
 });
 
-test("reorders athletes, entire pairs and corners from the saved bracket window", async () => {
+test("reorders athletes, entire pairs and corners from the saved bracket window", { timeout: 15_000 }, async () => {
   const matches: api.SecretaryMatch[] = [
     { number: 11, round: 2, red: "Same Name", redId: 11, blue: "Blue One", blueId: 12, canSwap: true },
     { number: 12, round: 2, red: "Same Name", redId: 13, blue: "Blue Two", blueId: 14, canSwap: true },

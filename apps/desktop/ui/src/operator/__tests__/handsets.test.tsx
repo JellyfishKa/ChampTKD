@@ -78,13 +78,13 @@ test("device_line_switches_to_no_rachok_mode_and_back", async () => {
   const { rerender } = render(
     <OperatorPanels view={{ ...(runningJson as OperatorView), bout: null, device: { kind: "Hardware", link: "Searching" } }} send={sendCommand()} onSwitchDevice={onSwitch} />,
   );
-  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Без «Рачка»" })); });
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Без внешней панели" })); });
   expect(onSwitch).toHaveBeenCalledWith("Manual");
 
   rerender(
     <OperatorPanels view={{ ...(runningJson as OperatorView), bout: null, device: { kind: "Manual", link: null } }} send={sendCommand()} onSwitchDevice={onSwitch} />,
   );
-  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Вернуть «Рачок»" })); });
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Включить внешнюю панель" })); });
   expect(onSwitch).toHaveBeenLastCalledWith("Hardware");
 });
 

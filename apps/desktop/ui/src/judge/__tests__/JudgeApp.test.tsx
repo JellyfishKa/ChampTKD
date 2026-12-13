@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import JudgeApp from "../JudgeApp";
 
 class FakeEventSource {
@@ -23,6 +23,8 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  cleanup();
+  vi.useRealTimers();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
@@ -260,9 +262,11 @@ test("press queue preserves strict FIFO order on slow Wi-Fi", async () => {
   // Fire +1 and -1 back-to-back while +1 is still in-flight
   await act(async () => {
     fireEvent.click(screen.getAllByRole("button", { name: /^\+1 ·/ })[0]);
-    fireEvent.click(screen.getAllByRole("button", { name: /−1/ })[0]);
+    fireEvent.click(screen.getByRole("button", { name: "Снять 1 балл · КРАСНЫЙ" }));
   });
   expect(sentInputs).toEqual([1]);
+  expect(screen.queryByText(/Ожидают подтверждения/)).not.toBeInTheDocument();
+  expect(await screen.findByText(/Ожидают подтверждения · 2/)).toBeVisible();
 
   await act(async () => {
     resolveFirst();
@@ -270,6 +274,126 @@ test("press queue preserves strict FIFO order on slow Wi-Fi", async () => {
     await Promise.resolve();
   });
   expect(sentInputs).toEqual([1, 2]);
+  expect(screen.queryByText(/Ожидают подтверждения/)).not.toBeInTheDocument();
+});
+
+test("lost press acknowledgements survive reconnection until the bout changes", async () => {
+  const role = { kind: "judge", judge: 1 };
+  const info = {
+    mat: 1, tournament: "Retry Cup", deviceKind: "Manual", occupiedJudges: [],
+    locked: false, allowTimekeeper: true, timekeeperOccupied: false, hybridJudges: [],
+  };
+  const side = { club: "A", cells: [0, 0, 0, 0, null], remarks: 0, warnings: 0, total: null };
+  const state = {
+    ...info, attempt: 11, boutOnBoard: true, callSheet: [],
+    board: {
+      screen: "sparring", header: { mat: 1, category: "Men", position: null },
+      time: "1:00", round: { kind: "Regular", index: 1, count: 2 },
+      paused: false, inBreak: false, red: { ...side, name: "Red" }, blue: { ...side, name: "Blue" },
+      votes: { red: 0, draw: 4, blue: 0 }, winner: null,
+    },
+  };
+  vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+    if (url === "/api/join") return Response.json({ token: "retry", role, state });
+    if (url === "/api/press") return new Response(null, { status: 503 });
+    return Response.json(info);
+  }));
+  render(<JudgeApp />);
+  await screen.findByText("Retry Cup");
+  fireEvent.change(screen.getByLabelText(/PIN-код/), { target: { value: "1111" } });
+  fireEvent.click(screen.getByRole("button", { name: "Подключиться" }));
+  const button = (await screen.findAllByRole("button", { name: /^\+1 ·/ }))[0];
+  const es = FakeEventSource.instances[FakeEventSource.instances.length - 1];
+  const update = (attempt: number) => act(() => {
+    es.onmessage?.(new MessageEvent("message", {
+      data: JSON.stringify({ role, state: { ...state, attempt }, allowTimekeeper: true }),
+    }));
+  });
+  vi.useFakeTimers();
+  fireEvent.click(button);
+  await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+  expect(screen.getByText(/Без подтверждения · 1/)).toBeVisible();
+  update(11);
+  expect(screen.getByText(/Без подтверждения · 1/)).toBeVisible();
+  let finishOld!: (response: Response) => void;
+  const delayed = new Promise<Response>(resolve => { finishOld = resolve; });
+  const attempts: number[] = [];
+  vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
+    if (url !== "/api/press") return Response.json(info);
+    const { attempt } = JSON.parse(String(init?.body));
+    attempts.push(attempt);
+    return attempt === 11 ? delayed : Response.json({ ok: true });
+  }));
+  await act(async () => {
+    fireEvent.click(button);
+    fireEvent.click(button);
+  });
+  expect(attempts).toEqual([11]);
+  update(12);
+  await act(async () => { fireEvent.click(button); });
+  expect(attempts).toEqual([11, 12]);
+  await act(async () => {
+    finishOld(Response.json({ error: "stale_attempt" }, { status: 409 }));
+    await vi.advanceTimersByTimeAsync(1000);
+  });
+  expect(attempts).toEqual([11, 12]);
+  expect(screen.queryByText(/Без подтверждения|Ожидают подтверждения/)).not.toBeInTheDocument();
+  expect(button).toBeEnabled();
+});
+
+test("STOP needs a separate confirmation for this connected bout", async () => {
+  const role = { kind: "timekeeper" };
+  const info = {
+    mat: 1, tournament: "Clock Cup", deviceKind: "Manual", occupiedJudges: [],
+    locked: false, allowTimekeeper: true, timekeeperOccupied: false, hybridJudges: [],
+  };
+  const side = { club: "A", cells: [0, 0, 0, 0, null], remarks: 0, warnings: 0, total: null };
+  const state = {
+    ...info, attempt: 11, boutOnBoard: true, callSheet: [],
+    board: {
+      screen: "sparring", header: { mat: 1, category: "Men", position: null },
+      time: "1:00", round: { kind: "Regular", index: 1, count: 2 },
+      paused: false, inBreak: false, red: { ...side, name: "Red" }, blue: { ...side, name: "Blue" },
+      votes: { red: 0, draw: 4, blue: 0 }, winner: null,
+    },
+  };
+  const presses = vi.fn();
+  vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
+    if (url === "/api/join") return Response.json({ token: "clock", role, state });
+    if (url === "/api/press") presses(JSON.parse(String(init?.body)));
+    return Response.json(info);
+  }));
+  render(<JudgeApp />);
+  await screen.findByText("Clock Cup");
+  fireEvent.click(screen.getByRole("button", { name: /Секундометрист/ }));
+  fireEvent.change(screen.getByLabelText(/PIN-код/), { target: { value: "1111" } });
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Подключиться" })); });
+  const es = FakeEventSource.instances[FakeEventSource.instances.length - 1];
+  const update = (attempt: number) => act(() => {
+    es.onmessage?.(new MessageEvent("message", {
+      data: JSON.stringify({ role, state: { ...state, attempt }, allowTimekeeper: true }),
+    }));
+  });
+  const stop = () => fireEvent.click(screen.getByRole("button", { name: "СТОП" }));
+  const confirm = () => screen.queryByRole("button", { name: "Подтвердить СТОП" });
+  stop();
+  stop();
+  expect(confirm()).toBeVisible();
+  fireEvent.click(screen.getByRole("button", { name: "Отмена" }));
+  expect(confirm()).toBeNull();
+  stop();
+  act(() => es.onerror?.());
+  update(11);
+  expect(confirm()).toBeNull();
+  stop();
+  update(12);
+  expect(confirm()).toBeNull();
+  expect(presses).not.toHaveBeenCalled();
+  stop();
+  await act(async () => { fireEvent.click(confirm()!); });
+  expect(presses).toHaveBeenCalledTimes(1);
+  expect(presses).toHaveBeenCalledWith(expect.objectContaining({ attempt: 12, input: { Timekeeper: "Stop" } }));
+  expect(confirm()).toBeNull();
 });
 
 test("callSheet opens athlete details, switches to bracket, and posts attendance", async () => {
@@ -346,7 +470,7 @@ test("callSheet opens athlete details, switches to bracket, and posts attendance
   fireEvent.click(screen.getByRole("button", { name: "Закрыть" }));
 
   // Mark Smirnov absent
-  const absentBtns = screen.getAllByRole("button", { name: "Нет" });
+  const absentBtns = screen.getAllByRole("button", { name: "Отсутствует" });
   await act(async () => {
     fireEvent.click(absentBtns[0]);
   });
@@ -387,7 +511,9 @@ test("coach uses a separate code, sees final and bronze without attendance actio
   await screen.findByText("Viewer Cup");
   expect(location.search).toBe("?lang=ru");
   fireEvent.click(screen.getByRole("button", { name: /Тренер/ }));
-  fireEvent.click(screen.getByRole("button", { name: "Подключиться" }));
+  await act(async () => {
+    fireEvent.click(screen.getByRole("button", { name: "Подключиться" }));
+  });
   expect(await screen.findByText(/Финал/)).toBeInTheDocument();
   expect(screen.queryByText(/3rd/)).not.toBeInTheDocument();
   expect(post).toHaveBeenCalledWith(expect.objectContaining({ pin: "0321", role }));

@@ -57,6 +57,7 @@ export function RuleTimers({
         className={`op-timer${on ? " op-timer-on" : ""}`}
         disabled={off}
         aria-pressed={on}
+        aria-label={[t("monitor." + side), label, value, on && t(active.paused ? "operator.bout.timers.resume" : "operator.bout.timers.pause")].filter(Boolean).join(" ")}
         onClick={() => on ? onPause(!active.paused) : onStart(kind, side)}
       >
         <span>{label}</span>
@@ -69,6 +70,7 @@ export function RuleTimers({
     <div className="op-timers" aria-label={t("operator.bout.timers.title")}>
       {(["Red", "Blue"] as const).map((side) => (
         <div key={side} className={`op-timer-side op-timer-side-${side}`} data-testid="timer-side" data-side={side}>
+          <span className="op-timer-corner">{t("monitor." + side)}</span>
           {row(side, "Medical")}
           {row(side, "Equipment")}
         </div>

@@ -22,6 +22,17 @@ test("maps a nonstandard sheet and keeps sports qualification and declared weigh
   expect(within(screen.getByRole("dialog")).getAllByText("Иванов Иван").length).toBeGreaterThan(0);
 });
 
+test("finds the full athlete name header below a club title and ignores coach and first name fields", () => {
+  const workbook = { sourceName: "club.xlsx", sheets: [{ name: "Entries", rows: {
+    "0": { "0": "Заявка клуба", "1": "ФИО тренера" },
+    "1": { "0": "Имя", "1": "Фамилия Имя Отчество", "2": "Дата рождения", "3": "Спарринг" },
+    "2": { "0": "Иван", "1": "Тестов Иван", "2": "01.01.2014", "3": "+" },
+  } }] };
+  render(<WorkbookMapping workbook={workbook} kind="signup" busy={false} error={null} onClose={vi.fn()} onReload={vi.fn()} onImport={(action) => void action()} />);
+  fireEvent.click(screen.getByRole("button", { name: "Validate and add" }));
+  expect(api.importMappedSecretaryWorkbook).toHaveBeenCalledWith(workbook, 0, 1, expect.objectContaining({ "ФИО": 1, "Дата рождения": 2, "Спарринг": 3 }), "", "signup");
+});
+
 test("shows the invalid original row while keeping the dialog open", () => {
   const workbook = { sourceName: "sample.xlsx", sheets: [{ name: "Sheet", rows: { "0": { "0": "ФИО" }, "7": { "0": "Ошибочная строка", "1": "bad weight" } } }] };
   const reload = vi.fn();

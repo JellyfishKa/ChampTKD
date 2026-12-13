@@ -25,6 +25,30 @@ body,
   overflow: hidden;
 }
 
+.jg-delivery {
+  display: grid;
+  flex: none;
+  min-height: 1.4em;
+  text-align: center;
+  font-size: 14px;
+  line-height: 1.4;
+  font-weight: 600;
+  color: #b6c8dd;
+  background: #161f2e;
+}
+
+/* Reserve wrapping space even at large text scales, without moving the scoring pad. */
+.jg-delivery > span { grid-area: 1 / 1; }
+.jg-delivery [data-reserve]::before {
+  content: attr(data-reserve);
+  visibility: hidden;
+}
+
+.jg-delivery[data-warning="true"] {
+  color: #ffe295;
+  background: #31291d;
+}
+
 .jg-scroll {
   overflow-y: auto;
   flex: 1;
@@ -436,6 +460,22 @@ body,
 .jg-tk-start { background: #1e9e52; }
 .jg-tk-pause { background: #d98a16; }
 .jg-tk-stop { background: #cf2e39; }
+
+.jg-tk-confirm {
+  display: grid;
+  grid-template-columns: 3fr 2fr;
+  gap: 8px;
+  min-height: 48px;
+  flex: none;
+}
+.jg-tk-confirm > button { min-height: 48px; font-size: 15px; }
+.jg-tk-confirm > span {
+  grid-column: 1 / -1;
+  align-self: center;
+  text-align: center;
+  color: #b6c8dd;
+  font-size: 14px;
+}
 
 .jg-tk-pauses {
   display: grid;

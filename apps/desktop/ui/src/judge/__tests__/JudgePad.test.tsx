@@ -154,13 +154,13 @@ test("hardware disables scoring until the operator assigns this seat to the phon
     }) }));
   });
   await update("Default");
-  expect(screen.getByText(/Проверьте источник баллов/)).toBeVisible();
+  expect(screen.getByText(/какой источник баллов выбран/)).toBeVisible();
   const deduct = screen.getByRole("button", { name: "−0,2 · КРАСНЫЙ" });
   expect(deduct).toBeDisabled();
   fireEvent.click(deduct);
   expect(f.mock.calls.filter(([url]) => url === "/api/press")).toHaveLength(0);
   await update("Phone");
-  expect(screen.queryByText(/Проверьте источник баллов/)).not.toBeInTheDocument();
+  expect(screen.queryByText(/какой источник баллов выбран/)).not.toBeInTheDocument();
   expect(deduct).toBeEnabled();
 });
 

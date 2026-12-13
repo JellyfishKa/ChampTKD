@@ -4,17 +4,20 @@ import { useTranslation } from "react-i18next";
 import { importMappedSecretaryWorkbook, type SecretaryWorkbookImport, type SecretaryWorkbookPreview } from "../api";
 import { Dialog } from "../operator/Dialog";
 
-
-
 const { signupFields, ldjFields } = workbookFields;
+const aliases: Record<string, string[]> = workbookFields.headerAliases;
 const normal = (value: string) => value.toLowerCase().replace(/[\s.,:()№/—–_-]/g, "");
+function matchesHeader(label: string, value: string) {
+  const key = normal(value);
+  return normal(label) === key || aliases[label]?.some((alias) => normal(alias) === key);
+}
 function suggested(rows: Record<string, Record<string, string>>) {
-  return Number(Object.keys(rows).find((key) => Object.values(rows[key]).some((value) => normal(value) === normal(workbookFields.name))) ?? Object.keys(rows)[0] ?? 0);
+  const keys = Object.keys(rows);
+  return Number(keys.find((key) => Object.values(rows[key]).some((value) => matchesHeader(workbookFields.name, value))) ?? keys[0] ?? 0);
 }
 function mapped(header: Record<string, string>, fields: string[]) {
   return Object.fromEntries(fields.flatMap((label) => {
-    const aliases = workbookFields.headerAliases as Record<string, string[]>;
-    const column = Object.entries(header).find(([, value]) => [label, ...(aliases[label] ?? [])].some((alias) => normal(value) === normal(alias)));
+    const column = Object.entries(header).find(([, value]) => matchesHeader(label, value));
     return column ? [[label, Number(column[0])]] : [];
   }));
 }
