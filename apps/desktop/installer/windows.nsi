@@ -1,6 +1,6 @@
 Unicode true
 !ifndef APP_VERSION
-  !define APP_VERSION "1.0.0"
+  !error "Pass /DAPP_VERSION from the workspace version"
 !endif
 Name "ChampTKD ${APP_VERSION}"
 OutFile "${OUTPUT}"
