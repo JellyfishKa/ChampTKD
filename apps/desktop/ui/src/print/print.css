@@ -441,6 +441,17 @@
   break-inside: avoid;
 }
 
+.pr-team-fights {
+  break-inside: avoid;
+  overflow-wrap: anywhere;
+}
+
+.pr-team-fights caption {
+  text-align: left;
+  font-weight: 600;
+  padding-block: 4px;
+}
+
 .pr-status {
   margin: 6px 0;
   font-size: 12px;

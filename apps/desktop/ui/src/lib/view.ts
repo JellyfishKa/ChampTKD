@@ -353,6 +353,17 @@ export interface TulPick {
   available: string[];
 }
 
+export interface TeamFighter {
+  id: number;
+  name: string;
+}
+
+export interface TeamPair {
+  fight: number;
+  red: number;
+  blue: number;
+}
+
 export interface TeamMatchView {
   started: boolean;
   redAbsent: number;
@@ -361,6 +372,9 @@ export interface TeamMatchView {
   regularFights: number;
   tally: TeamTally;
   fights: FightLine[];
+  redRoster?: TeamFighter[];
+  blueRoster?: TeamFighter[];
+  lineup?: TeamPair[];
   extraDue: boolean;
   redFighters: string[];
   blueFighters: string[];
@@ -507,6 +521,7 @@ export type MatCommand =
         absent_penalty: number;
       };
     }
+  | { TeamBoutFighters: TeamPair }
   | { ExtraBoutFighters: { red: string; blue: string } }
   | {
       SetStrike: {
@@ -573,6 +588,7 @@ export const KNOWN_KEYS: ReadonlySet<string> = new Set([
   "medicalLeft", "action", "by", "storedAs", "mode", "coach", "region", "details",
   "tulPicker", "passNo", "chosen", "preview", "available", "teamMatch", "started", "redAbsent", "blueAbsent", "absentPenalty",
   "regularFights", "extraDue", "redFighters", "blueFighters", "extraFighters", "roundNo", "contestedPlace",
+  "redRoster", "blueRoster", "lineup",
   "strikeLabels", "entries", "strikes", "Points", "basis", "targetBoards", "ChairChoice", "DrawnStrike",
   // externally tagged variants and their fields
   "Main", "pair", "Exact", "Range", "from", "to", "Connected", "PortOpenSilent", "port",
@@ -674,6 +690,14 @@ export interface ProtocolOutcome {
 }
 
 export interface ProtocolView {
+  teamFights?: {
+    fight: number;
+    red: string | null;
+    blue: string | null;
+    votes: Votes | null;
+    winner: Side | null;
+    firstTechnique: boolean;
+  }[];
   officials?: ReportOfficials;
   division: DivisionId;
   key: BoutKey;

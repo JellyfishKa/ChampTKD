@@ -1977,6 +1977,12 @@ fn fixtures() -> Vec<(&'static str, Value)> {
     third.flags.main_timer_running = true;
     mat.frame(third);
     out.push(("board-team-sparring", mat.board_json()));
+    let roster = mat.session.operator_view().team_match.unwrap();
+    mat.cmd(MatCommand::TeamBoutFighters {
+        fight: 1,
+        red: roster.red_roster[0].id,
+        blue: roster.blue_roster[0].id,
+    });
     out.push(("operator-team", mat.operator_json()));
 
     let mut mat = Mat::open(traditional_store());

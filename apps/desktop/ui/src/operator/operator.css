@@ -1260,6 +1260,23 @@ button.op-pair {
   justify-content: space-between;
 }
 
+.op-team-pair {
+  width: 52%;
+  overflow-wrap: anywhere;
+}
+
+.op-team-pair .op-event-button {
+  width: 100%;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+
+.op-team-form label,
+.op-team-form select {
+  width: 100%;
+  min-width: 0;
+}
+
 .op-team-panel p,
 .op-team-tally {
   margin: 4px 0;

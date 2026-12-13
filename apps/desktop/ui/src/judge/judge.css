@@ -391,7 +391,8 @@ body,
   filter: brightness(1.18);
 }
 
-.jg-btn:disabled {
+.jg-btn:disabled,
+.jg-btn-undo:disabled {
   opacity: 0.35;
   cursor: not-allowed;
 }
@@ -753,6 +754,11 @@ body,
 .jg-pad-undo-wide { grid-column: 1 / -1; }
 @media (orientation: landscape) and (max-height: 560px) {
   .jg-pad .jg-btn { min-height: 46px; font-size: 22px; }
+  /* Keep the reset label inside its button and each undo under its score. */
+  .jg-pad[data-pad="tul"],
+  .jg-pad[data-pad="tul"] + .jg-undo-row {
+    grid-template-columns: repeat(2, minmax(0, 1fr)) minmax(96px, 1fr);
+  }
   .jg-pad-hint { font-size: 13px; }
   .jg-undo-row .jg-btn-undo { min-height: 38px; flex-basis: initial; }
 }

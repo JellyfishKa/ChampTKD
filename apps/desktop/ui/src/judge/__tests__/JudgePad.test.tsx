@@ -141,6 +141,32 @@ test("pad is blocked when offline", async () => {
   document.querySelectorAll(".jg-pad button, .jg-undo-row button").forEach((b) => expect(b).toBeDisabled());
 });
 
+test.each(["tul", "sparring"] as const)("mat locks and unlocks %s without changing the displayed stage or winner", async (kind) => {
+  const fetchMock = await setup(kind);
+  const update = (judgeLocked: boolean) => act(() => {
+    es[0].onmessage?.(new MessageEvent("message", { data: JSON.stringify({
+      role: { kind: "judge", judge: 3 },
+      state: {
+        deviceKind: "Hardware", attempt: 11, boutOnBoard: true, judgeLocked,
+        hybridJudges: ["Default", "Default", "Phone", "Default", "Default"],
+        board: boardFor(kind),
+      },
+    }) }));
+  });
+  const first = document.querySelector(".jg-pad button") as HTMLButtonElement;
+  expect(first).toBeEnabled();
+  update(true);
+  expect(screen.getByText("Оценки закрыты. Дождитесь следующего старта.")).toBeVisible();
+  expect(document.querySelector(".jg-score-box")).toBeVisible();
+  document.querySelectorAll(".jg-pad button, .jg-undo-row button").forEach((b) => expect(b).toBeDisabled());
+  fireEvent.click(first);
+  expect(fetchMock.mock.calls.some(([url]) => url === "/api/press")).toBe(false);
+  update(false);
+  expect(first).toBeEnabled();
+  await act(async () => { fireEvent.click(first); });
+  expect(sent(fetchMock).Judge.judge).toBe(3);
+});
+
 test("hardware disables scoring until the operator assigns this seat to the phone", async () => {
   const f = await setup("tul");
   const update = (source: string) => act(() => {

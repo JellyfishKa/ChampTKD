@@ -10,7 +10,7 @@
 
 use champ_bout::{
     votes as sparring_votes, BoutState, JudgeButton, JudgeId, JudgeTulScore, RoundKind, Side,
-    TulButton, Votes, JUDGE_COUNT, TUL_START_TENTHS,
+    Ticks, TulButton, Votes, JUDGE_COUNT, TUL_START_TENTHS,
 };
 use serde::{Deserialize, Serialize};
 
@@ -59,6 +59,8 @@ pub struct HybridOverlay {
     last_base: Option<BoutState>,
     /// Overridden sparring points `[Red, Blue][judge_idx]`.
     sparring_points: [[u8; JUDGE_COUNT]; 2],
+    /// Like the engine's first-technical windows, independent per corner and handset.
+    expires: [[Option<Ticks>; JUDGE_COUNT]; 2],
     /// Overridden tul cards `[Red, Blue][judge_idx]` for the current tul pass.
     tul_cards: [[JudgeTulScore; JUDGE_COUNT]; 2],
     /// Saved first-tul scores `[Red, Blue][judge_idx]` when a 2-tul meeting advances `0:01 -> 0:02`,
@@ -99,9 +101,64 @@ impl HybridOverlay {
     /// Resets per-bout accumulated phone scores (called when a new bout is placed on the board).
     pub fn reset_bout(&mut self) {
         self.last_base = None;
+        self.expires = Default::default();
         self.sparring_points = [[0; JUDGE_COUNT]; 2];
         self.tul_cards = [[JudgeTulScore::default(); JUDGE_COUNT]; 2];
         self.tul_first_pass = None;
+    }
+
+    /// A positive press re-arms just its cell. Repeated frames and partial
+    /// cancellations do not. A seat taken over mid-round gets a fresh window.
+    pub(crate) fn track_windows(
+        &mut self,
+        before: Option<&BoutState>,
+        state: &BoutState,
+        now: Ticks,
+    ) {
+        if state.round_kind != RoundKind::FirstTechnical {
+            self.expires = Default::default();
+            return;
+        }
+        for side in Side::BOTH {
+            for judge in JudgeId::ALL {
+                let i = judge.index();
+                let value = state.side(side).points[i];
+                let deadline = &mut self.expires[side.index()][i];
+                if !self.config.is_overridden(judge) || value == 0 {
+                    *deadline = None;
+                } else if deadline.is_none()
+                    || before.is_some_and(|s| s.side(side).points[i] < value)
+                {
+                    *deadline = Some(Ticks(
+                        now.0
+                            .saturating_add(champ_bout::guesses::FIRST_TECHNICAL_WINDOW_TICKS),
+                    ));
+                }
+            }
+        }
+    }
+
+    pub(crate) fn windows_due(&self, now: Ticks) -> bool {
+        self.expires
+            .iter()
+            .flatten()
+            .any(|d| d.is_some_and(|at| now.0 >= at.0))
+    }
+
+    pub(crate) fn expire_windows(&mut self, now: Ticks) -> Option<BoutState> {
+        let mut changed = false;
+        for side in Side::BOTH {
+            for judge in JudgeId::ALL {
+                let i = judge.index();
+                let deadline = &mut self.expires[side.index()][i];
+                if deadline.is_some_and(|at| now.0 >= at.0) {
+                    *deadline = None;
+                    self.sparring_points[side.index()][i] = 0;
+                    changed = true;
+                }
+            }
+        }
+        changed.then(|| self.merge_current()).flatten()
     }
 
     /// Applies an incoming frame from the underlying device, resetting phone cards if the device
@@ -410,6 +467,11 @@ fn should_reset_cards(prev: &BoutState, next: &BoutState, config: &HybridConfig)
     if prev.round_kind != next.round_kind {
         return true;
     }
+    // At the final signal the panel can report round 1 again. The 0:00
+    // frame closes the bout with its cards; a clear restores the preset time.
+    if next.mode == champ_bout::Mode::Sparring && next.timer == champ_bout::ClockTime::ZERO {
+        return false;
+    }
     if next.round_kind == RoundKind::Regular
         && !next.flags.main_timer_running
         && !next.flags.in_break
@@ -427,6 +489,21 @@ fn should_reset_cards(prev: &BoutState, next: &BoutState, config: &HybridConfig)
             !judges_to_check(j)
                 || (next.red.points[j.index()] == 0 && next.blue.points[j.index()] == 0)
         });
+        // A regular individual round carries the cards forward. With only phone
+        // points, the ready frame after a break looks like a fresh bout. The
+        // fifth cell may show votes during the break and is not a judge's score.
+        if next.mode == champ_bout::Mode::Sparring
+            && prev.flags.in_break
+            && prev.round.checked_add(1) == Some(next.round)
+            && Side::BOTH.into_iter().all(|side| {
+                let old = prev.side(side);
+                old.remarks == 0
+                    && old.warnings == 0
+                    && old.points[..4] == next.side(side).points[..4]
+            })
+        {
+            return false;
+        }
         let prev_timer_secs = u16::from(prev.timer.minutes) * 60 + u16::from(prev.timer.seconds);
         let next_timer_secs = u16::from(next.timer.minutes) * 60 + u16::from(next.timer.seconds);
         // Only treat as a full bout reset when the board actually cleared back to an idle start
@@ -664,6 +741,50 @@ mod tests {
             .unwrap();
         assert_eq!(updated.red.points[1], 5);
         assert_eq!(updated.blue.points[1], 3);
+    }
+
+    #[test]
+    fn phone_only_points_survive_a_regular_break_but_not_a_bout_clear() {
+        for phones in [1, 4] {
+            let mut hybrid = HybridOverlay::default();
+            for judge in &JudgeId::ALL[..phones] {
+                hybrid.set_source(*judge, JudgeSource::Phone);
+            }
+            let mut frame = sparring_frame([0; 5], [0; 5]);
+            hybrid.apply_base(frame.clone());
+            let point = JudgeButton::Point {
+                side: Side::Red,
+                value: 1,
+            };
+            hybrid.press(JudgeId::ALL[0], point.clone()).unwrap();
+
+            frame.timer = ClockTime::ZERO;
+            frame.flags.in_break = true;
+            assert_eq!(hybrid.apply_base(frame.clone()).red.points[0], 1);
+            frame.round = 2;
+            frame.timer = ClockTime::from_seconds(120);
+            frame.flags.in_break = false;
+            frame.flags.main_timer_running = false;
+            let ready = hybrid.apply_base(frame.clone());
+            assert_eq!(ready.red.points[0], 1);
+            assert_eq!(ready.votes.red, 1);
+
+            let idle = frame.clone();
+            frame.timer = ClockTime::from_seconds(119);
+            frame.flags.main_timer_running = true;
+            hybrid.apply_base(frame.clone());
+            let scored = hybrid.press(JudgeId::ALL[0], point).unwrap();
+            assert_eq!(scored.red.points[0], 2);
+            frame.flags.main_timer_running = false;
+            frame.timer = ClockTime::ZERO;
+            frame.round = 1;
+            for _ in 0..2 {
+                let closed = hybrid.apply_base(frame.clone());
+                assert_eq!(closed.red.points[0], 2);
+                assert_eq!(closed.votes.red, 1);
+            }
+            assert_eq!(hybrid.apply_base(idle).red.points[0], 0);
+        }
     }
 
     #[test]

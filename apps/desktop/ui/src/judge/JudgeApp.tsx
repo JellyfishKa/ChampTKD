@@ -690,6 +690,7 @@ export default function JudgeApp() {
       ) : (
         <JudgeScoringView
           judge={role.judge}
+          judgeLocked={state.judgeLocked ?? false}
           board={duel}
           online={online && !sourceMissing}
           copy={copy}
@@ -756,6 +757,7 @@ function BoutStatusBar({ board, copy }: { board: Extract<BoardView, { red: Board
 
 function JudgeScoringView({
   judge,
+  judgeLocked,
   board,
   online,
   copy,
@@ -763,6 +765,7 @@ function JudgeScoringView({
   onInput,
 }: {
   judge: JudgeId;
+  judgeLocked: boolean;
   board: Extract<BoardView, { red: BoardSide }> | null;
   online: boolean;
   copy: Copy;
@@ -788,14 +791,15 @@ function JudgeScoringView({
   const sparringPaused =
     isSparring && "paused" in board && (board.paused || board.inBreak);
   // In 717 Tul mode Rachok may stay on 0:00 ("ready") or 0:01 while live scoring happens,
-  // so only lock phone buttons once the Tul result stage (0:03) or traditional ended screen is reached.
+  // so use the mat's lock and retain the result-stage fallback for older snapshots.
   const tulWaiting =
     board.screen === "tul"
       ? board.stage.stage === "result"
       : board.screen === "traditional"
         ? board.stage === "ended" && board.winner !== null
         : false;
-  const blocked = !online || sparringPaused || tulWaiting;
+  const scoringClosed = judgeLocked || tulWaiting;
+  const blocked = !online || sparringPaused || scoringClosed;
 
   const sides: { side: Side; data: BoardSide; cls: string; tag: string }[] = [
     { side: "Red", data: board.red, cls: "red", tag: copy.red },
@@ -839,9 +843,12 @@ function JudgeScoringView({
   return (
     <>
       <BoutStatusBar board={board} copy={copy} />
-      {online && sparringPaused && <div className="jg-info-banner">{copy.pauseLocked}</div>}
-      {online && tulWaiting && <div className="jg-info-banner">{copy.tulLocked}</div>}
-      {online && isTul && !tulWaiting && (
+      {online && (sparringPaused || scoringClosed) && (
+        <div className="jg-info-banner" role="status">
+          {sparringPaused ? copy.pauseLocked : judgeLocked ? copy.judgeLocked : copy.tulLocked}
+        </div>
+      )}
+      {online && isTul && !scoringClosed && (
         <div className="jg-pad-hint" id="tul-pad-hint">
           {isIndividualTul && copy.individualTulHint} {copy.grossHint}
         </div>
@@ -866,7 +873,7 @@ function JudgeScoringView({
                     disabled={blocked || item.disabled}
                     data-pad-off={item.disabled || undefined}
                     aria-label={`${item.label} · ${tag}`}
-                    aria-describedby={online && isTul && !tulWaiting ? "tul-pad-hint" : undefined}
+                    aria-describedby={online && isTul && !scoringClosed ? "tul-pad-hint" : undefined}
                     data-flash={flashKey === item.id}
                     onClick={() => onInput(item.input, item.id)}
                   >

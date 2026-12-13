@@ -51,6 +51,7 @@ export interface PhoneCallEntry {
 
 export interface PhoneSnapshot {
   attempt?: number | null;
+  judgeLocked?: boolean;
   mat: number | null;
   tournament: string;
   deviceKind: DeviceKind | null;

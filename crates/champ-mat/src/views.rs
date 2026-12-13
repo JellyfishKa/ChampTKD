@@ -11,8 +11,9 @@ use champ_bout::{
 };
 use champ_core::{
     places, AthleteEntry, BoutKey, BoutPosition, Bracket, Delegation, Discipline, Division,
-    DivisionEntryId, DivisionId, DivisionState, Participant, Place, PlannedTul, Qualification,
-    ReroundBasis, RoundStage, ScoredList, StrikeResult, Team, TulName, TEAM_REGULAR_BOUTS,
+    DivisionEntryId, DivisionId, DivisionState, EntryId, Participant, Place, PlannedTul,
+    Qualification, ReroundBasis, RoundStage, ScoredList, StrikeResult, Team, TeamBoutResult,
+    TeamExtraResult, TeamMatch, TulName, VoteTally, TEAM_REGULAR_BOUTS,
 };
 use champ_store::{Store, StoreError};
 use serde::Serialize;
@@ -394,6 +395,22 @@ pub struct TeamMatchView {
     pub red_fighters: Vec<String>,
     pub blue_fighters: Vec<String>,
     pub extra_fighters: Option<(String, String)>,
+    pub red_roster: Vec<TeamFighter>,
+    pub blue_roster: Vec<TeamFighter>,
+    pub lineup: Vec<FightPair>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct TeamFighter {
+    pub id: EntryId,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct FightPair {
+    pub fight: u8,
+    pub red: EntryId,
+    pub blue: EntryId,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, serde::Deserialize)]
@@ -495,6 +512,9 @@ pub enum PrimaryAction {
 pub struct OperatorView {
     #[serde(skip)]
     pub phone_attempt: Option<u64>,
+    /// Blocks judge keys only. A timekeeper can still resume a paused bout.
+    #[serde(skip)]
+    pub judge_locked: bool,
     /// Native shell context. The operator's board payload stays independent of the secretary.
     #[serde(skip)]
     pub tournament_name: String,
@@ -568,6 +588,7 @@ impl MatSession {
         let rule_clock = self.rule_clock();
         OperatorView {
             phone_attempt: self.phone_attempt(),
+            judge_locked: self.judge_locked(),
             tournament_name: data.name.clone(),
             device: DeviceLine {
                 kind: self.device().kind(),
@@ -708,10 +729,9 @@ impl MatSession {
         let red_absent = setup.map_or(0, |t| t.red_absent);
         let blue_absent = setup.map_or(0, |t| t.blue_absent);
         let absent_penalty = setup.map_or(self.absent_penalty(), |t| t.absent_penalty);
-        let initial = |absent| {
-            u8::try_from(absent_penalty.saturating_mul(u16::from(absent))).unwrap_or(u8::MAX)
-        };
-        let journal = self.journal();
+        let journal = self
+            .journal()
+            .filter(|_| self.on_board() == Some((division, key)));
         let result = journal.and_then(Journal::derived_team_match);
         let extra_due = result
             .as_ref()
@@ -722,10 +742,58 @@ impl MatSession {
                     && (s.round == TEAM_EXTRA_BOUT_ROUND
                         || s.round_kind == RoundKind::FirstTechnical)
             });
-        let fighters = |id| {
-            data.team_members(d, id)
-                .map(|e| e.full_name.clone())
-                .collect()
+        let red_roster = data.team_roster(d, red);
+        let blue_roster = data.team_roster(d, blue);
+        let lineup = (1..=TEAM_REGULAR_BOUTS)
+            .filter_map(|fight| {
+                let (red, blue) = if let Some(j) = journal {
+                    let (r, b) = j.team_bout_fighters(fight)?;
+                    (EntryId(r), EntryId(b))
+                } else {
+                    let bout = setup?.bouts.iter().find(|bout| bout.seq == fight)?;
+                    (bout.red_fighter?, bout.blue_fighter?)
+                };
+                Some(FightPair { fight, red, blue })
+            })
+            .collect();
+        let extra_names = |members: &[TeamFighter]| {
+            if extra_due {
+                members.iter().map(|e| e.name.clone()).collect()
+            } else {
+                Vec::new()
+            }
+        };
+        let saved = setup.filter(|_| journal.is_none());
+        let extra_due = extra_due || saved.is_some_and(|team| !team.extra.is_empty());
+        let tally = result.map_or_else(
+            || {
+                let score = setup.map(TeamMatch::score).unwrap_or_default();
+                let capped = |v| u8::try_from(v).unwrap_or(u8::MAX);
+                TeamTally {
+                    red: capped(score.red),
+                    blue: capped(score.blue),
+                    draws: capped(score.tie),
+                }
+            },
+            |r| r.tally,
+        );
+        let fights = match (journal, saved) {
+            (Some(j), _) => fight_lines(j),
+            (_, Some(team)) => data
+                .team_protocol(team)
+                .into_iter()
+                .filter_map(|row| {
+                    let votes = row.votes?;
+                    // The operator's summary uses votes only. The hall board always uses live cards.
+                    Some(FightLine {
+                        fight: row.fight,
+                        votes,
+                        winner: decide(votes),
+                        differences: [0; 4],
+                    })
+                })
+                .collect(),
+            _ => Vec::new(),
         };
         Some(TeamMatchView {
             started: setup.is_some(),
@@ -733,25 +801,22 @@ impl MatSession {
             blue_absent,
             absent_penalty,
             regular_fights: TEAM_REGULAR_BOUTS,
-            tally: result.map_or(
-                TeamTally {
-                    red: initial(blue_absent),
-                    blue: initial(red_absent),
-                    draws: 0,
-                },
-                |r| r.tally,
-            ),
-            fights: journal.map(fight_lines).unwrap_or_default(),
+            tally,
+            fights,
             extra_due,
-            red_fighters: if extra_due { fighters(red) } else { Vec::new() },
-            blue_fighters: if extra_due {
-                fighters(blue)
+            red_fighters: extra_names(&red_roster),
+            blue_fighters: extra_names(&blue_roster),
+            red_roster,
+            blue_roster,
+            lineup,
+            extra_fighters: if let Some(extra) = saved.and_then(|team| team.extra.first()) {
+                data.fighter_name(Some(extra.red_fighter))
+                    .zip(data.fighter_name(Some(extra.blue_fighter)))
             } else {
-                Vec::new()
+                journal
+                    .and_then(|_| self.selected_extra_fighters())
+                    .map(|(r, b)| (r.into(), b.into()))
             },
-            extra_fighters: self
-                .selected_extra_fighters()
-                .map(|(r, b)| (r.into(), b.into())),
         })
     }
 
@@ -1194,7 +1259,7 @@ impl ViewData {
         self.division(id).is_some_and(|d| d.list.is_some())
     }
 
-    fn team_members<'a>(
+    pub(crate) fn team_members<'a>(
         &'a self,
         d: &Division,
         id: DivisionEntryId,
@@ -1210,6 +1275,83 @@ impl ViewData {
         team.into_iter()
             .flat_map(|t| &t.members)
             .filter_map(|m| self.entries.iter().find(|e| e.id == m.entry_id))
+    }
+
+    pub(crate) fn team_roster(&self, d: &Division, id: DivisionEntryId) -> Vec<TeamFighter> {
+        let members: Vec<_> = self.team_members(d, id).collect();
+        members
+            .iter()
+            .map(|member| TeamFighter {
+                id: member.id,
+                name: if members
+                    .iter()
+                    .any(|e| e.id != member.id && e.full_name == member.full_name)
+                {
+                    format!("{} #{}", member.full_name, member.id.0)
+                } else {
+                    member.full_name.clone()
+                },
+            })
+            .collect()
+    }
+
+    fn fighter_name(&self, id: Option<EntryId>) -> Option<String> {
+        let id = id?;
+        let member = self.entries.iter().find(|e| e.id == id)?;
+        Some(
+            if self
+                .entries
+                .iter()
+                .any(|e| e.id != id && e.full_name == member.full_name)
+            {
+                format!("{} #{}", member.full_name, id.0)
+            } else {
+                member.full_name.clone()
+            },
+        )
+    }
+
+    // The .champ file travels to the secretary without the mat's per-press journal.
+    fn team_protocol(&self, team: &TeamMatch) -> Vec<TeamProtocolFight> {
+        let votes = |t: VoteTally| Votes {
+            red: t.red,
+            draw: t.tie,
+            blue: t.blue,
+        };
+        let regular = team.bouts.iter().map(|bout| {
+            let (votes, winner) = match &bout.result {
+                TeamBoutResult::Voted { tally, .. } => (Some(votes(*tally)), None),
+                TeamBoutResult::Forfeit { loser, .. } => (None, Some(bout_side(loser.other()))),
+            };
+            TeamProtocolFight {
+                fight: bout.seq,
+                red: self.fighter_name(bout.red_fighter),
+                blue: self.fighter_name(bout.blue_fighter),
+                votes,
+                winner,
+                first_technique: false,
+            }
+        });
+        let extra = team.extra.iter().map(|bout| {
+            let (votes, winner, first_technique) = match &bout.result {
+                TeamExtraResult::Votes { tally, .. } => (Some(votes(*tally)), None, false),
+                TeamExtraResult::FirstTechnique { winner } => {
+                    (None, Some(bout_side(*winner)), true)
+                }
+                TeamExtraResult::Forfeit { loser, .. } => {
+                    (None, Some(bout_side(loser.other())), false)
+                }
+            };
+            TeamProtocolFight {
+                fight: bout.seq,
+                red: self.fighter_name(Some(bout.red_fighter)),
+                blue: self.fighter_name(Some(bout.blue_fighter)),
+                votes,
+                winner,
+                first_technique,
+            }
+        });
+        regular.chain(extra).collect()
     }
 
     fn tul_qualification(&self, d: &Division, id: DivisionEntryId) -> Qualification {
@@ -1514,32 +1656,7 @@ impl<'a> Reading<'a> {
     }
 
     fn zero_stage_tul_restarted(&self) -> bool {
-        use champ_bout::{OperatorAction, RecordBody};
-
-        let Some(journal) = self.journal else {
-            return false;
-        };
-        let mut saw_clear = false;
-        let mut saw_start = false;
-        for record in journal.records().iter().rev() {
-            match &record.body {
-                RecordBody::Operator(OperatorAction::TulCaptured { cards, .. }) => {
-                    let captured_at_start =
-                        cards.red == [TUL_START_TENTHS; 5] && cards.blue == [TUL_START_TENTHS; 5];
-                    return saw_clear || (saw_start && !captured_at_start);
-                }
-                RecordBody::Snapshot { state, .. } if state.mode == Mode::Tul => {
-                    if tul_stage(state.timer) == TUL_RESULT_STAGE {
-                        return false;
-                    }
-                    saw_clear |= state.red.points == [0; 5] && state.blue.points == [0; 5];
-                    saw_start |= state.red.points == [TUL_START_TENTHS; 5]
-                        && state.blue.points == [TUL_START_TENTHS; 5];
-                }
-                _ => {}
-            }
-        }
-        false
+        self.journal.is_some_and(zero_stage_tul_restarted)
     }
 
     /// At the result, the per-judge regular sum or the cards of the deciding extra tul.
@@ -1633,8 +1750,35 @@ fn tul_attempt_number(meeting: &TulMeeting, pass: u8) -> u8 {
     pass.saturating_sub(regular_count).saturating_add(1)
 }
 
+/// Evidence of a fresh performance on a panel that keeps the same tul stage.
+pub(crate) fn zero_stage_tul_restarted(journal: &Journal) -> bool {
+    use champ_bout::{OperatorAction, RecordBody};
+
+    let mut saw_clear = false;
+    let mut saw_start = false;
+    for record in journal.records().iter().rev() {
+        match &record.body {
+            RecordBody::Operator(OperatorAction::TulCaptured { cards, .. }) => {
+                let captured_at_start =
+                    cards.red == [TUL_START_TENTHS; 5] && cards.blue == [TUL_START_TENTHS; 5];
+                return saw_clear || (saw_start && !captured_at_start);
+            }
+            RecordBody::Snapshot { state, .. } if state.mode == Mode::Tul => {
+                if tul_stage(state.timer) == TUL_RESULT_STAGE {
+                    return false;
+                }
+                saw_clear |= state.red.points == [0; 5] && state.blue.points == [0; 5];
+                saw_start |= state.red.points == [TUL_START_TENTHS; 5]
+                    && state.blue.points == [TUL_START_TENTHS; 5];
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
 /// The rules layer's winner of the bout in `j`.
-fn rules_winner(mode: Mode, j: &Journal) -> Option<Outcome> {
+pub(crate) fn rules_winner(mode: Mode, j: &Journal) -> Option<Outcome> {
     match mode {
         Mode::Sparring => match j.derived()?.verdict {
             Verdict::Winner(outcome) => Some(outcome),
@@ -2173,6 +2317,18 @@ pub struct ProtocolOutcome {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct TeamProtocolFight {
+    pub fight: u8,
+    pub red: Option<String>,
+    pub blue: Option<String>,
+    pub votes: Option<Votes>,
+    /// Only for a decision without a vote (forfeit or first technique).
+    pub winner: Option<Side>,
+    pub first_technique: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ProtocolView {
     pub division: DivisionId,
     pub key: BoutKey,
@@ -2183,6 +2339,8 @@ pub struct ProtocolView {
     pub red: Option<PersonLine>,
     pub blue: Option<PersonLine>,
     pub lines: Vec<ProtocolLine>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub team_fights: Vec<TeamProtocolFight>,
     /// What the operator confirmed; `None` while none stands.
     pub outcome: Option<ProtocolOutcome>,
     /// What the rules layer reads from the cards, next to the operator's word.
@@ -2291,19 +2449,25 @@ impl MatSession {
             None => entrant.map(|id| person(&roster, id)),
         };
         let protocol = journal.as_ref().map(Journal::protocol);
-        let protest_outcome = bracket.bout(key)?.attempts.last().and_then(|attempt| {
-            let champ_core::AttemptOutcome::Winner {
-                side,
-                method: champ_core::WinMethod::ProtestDecision,
-            } = attempt.outcome
-            else {
+        let team = bracket.bout(key)?.team.as_ref();
+        let recorded_outcome = bracket.bout(key)?.attempts.last().and_then(|attempt| {
+            let champ_core::AttemptOutcome::Winner { side, method } = attempt.outcome else {
                 return None;
+            };
+            let by = match method {
+                champ_core::WinMethod::ProtestDecision => WinBy::ProtestDecision,
+                champ_core::WinMethod::TeamVotes | champ_core::WinMethod::TeamExtraBout
+                    if team.is_some() && protocol.as_ref().and_then(|p| p.outcome).is_none() =>
+                {
+                    WinBy::MatchScore
+                }
+                _ => return None,
             };
             let winner = bout_side(side);
             let who = side_line(winner, if winner == Side::Red { red } else { blue })?;
             Some(ProtocolOutcome {
                 winner,
-                by: WinBy::ProtestDecision,
+                by,
                 name: who.name,
             })
         });
@@ -2321,7 +2485,8 @@ impl MatSession {
                 .zip(protocol.as_ref())
                 .map(|(j, p)| protocol_lines(j, p))
                 .unwrap_or_default(),
-            outcome: protest_outcome.or_else(|| {
+            team_fights: team.map(|t| data.team_protocol(t)).unwrap_or_default(),
+            outcome: recorded_outcome.or_else(|| {
                 protocol
                     .as_ref()
                     .zip(setup)

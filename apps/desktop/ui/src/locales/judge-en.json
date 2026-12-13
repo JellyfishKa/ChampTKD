@@ -28,6 +28,7 @@
   "locked": "New connections are locked by the operator.",
   "pauseLocked": "Bout paused — scoring buttons locked until the timer resumes.",
   "tulLocked": "Performance complete. Scoring closed.",
+  "judgeLocked": "Scoring is closed. Wait for the next start.",
   "red": "RED",
   "blue": "BLUE",
   "waitingBout": "Waiting for the next bout…",

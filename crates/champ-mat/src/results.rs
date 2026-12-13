@@ -7,8 +7,8 @@ use champ_bout::{
 };
 use champ_core::{
     Attempt, AttemptOutcome, AttemptScores, BoutKey, Bracket, BracketError, Division,
-    DivisionEntryId, EntryId, ReroundBasis, StrikeResult, TeamBout, TeamExtraBout, TeamMatchStatus,
-    TulMeetingStatus, TulName, TulPass, TulSelection, TulsPerMeeting, WinMethod,
+    DivisionEntryId, EntryId, ReroundBasis, StrikeResult, TeamBout, TeamExtraBout, TeamMatch,
+    TeamMatchStatus, TulMeetingStatus, TulName, TulPass, TulSelection, TulsPerMeeting, WinMethod,
 };
 use champ_store::StoreError;
 use serde::Serialize;
@@ -41,6 +41,7 @@ pub(crate) enum Payload<'a> {
     },
     TeamBout {
         bout: &'a TeamBout,
+        setup: &'a TeamMatch,
     },
     TeamExtra {
         extra: &'a TeamExtraBout,
@@ -360,11 +361,23 @@ fn team_results(
             u16::from(team.missing_member_penalty),
         )?;
     }
-    let regular = b
+    // The receiving bracket may not yet have a team match. Carry its starting
+    // conditions on each regular row, without replaying any other fight.
+    let team = b
         .bout(key)?
         .team
         .as_ref()
-        .map_or(0, champ_core::TeamMatch::regular_bouts);
+        .ok_or(MatError::TeamSetupUnavailable)?;
+    let setup = TeamMatch {
+        coin_winner: team.coin_winner,
+        first_out: team.first_out,
+        red_absent: team.red_absent,
+        blue_absent: team.blue_absent,
+        absent_penalty: team.absent_penalty,
+        bouts: Vec::new(),
+        extra: Vec::new(),
+    };
+    let regular = team.regular_bouts();
     let numbers = j
         .derived_team_match()
         .map(|m| m.fight_numbers)
@@ -378,11 +391,19 @@ fn team_results(
     fought.dedup();
     let mut steps = Vec::new();
     for n in fought {
-        let bout = bridge::team_bout(n, None, None, j)?;
+        let (red, blue) = j
+            .team_bout_fighters(n)
+            .map(|(r, b)| (Some(EntryId(r)), Some(EntryId(b))))
+            .unwrap_or_default();
+        let bout = bridge::team_bout(n, red, blue, j)?;
         b.record_team_bout(key, bout.clone())?;
         steps.push((
             base.saturating_add(n),
-            Payload::TeamBout { bout: &bout }.json()?,
+            Payload::TeamBout {
+                bout: &bout,
+                setup: &setup,
+            }
+            .json()?,
         ));
     }
     if numbers.contains(&TEAM_EXTRA_BOUT_ROUND) {

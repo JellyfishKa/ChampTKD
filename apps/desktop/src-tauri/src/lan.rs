@@ -502,6 +502,8 @@ enum ResultPayload {
     },
     TeamBout {
         bout: TeamBout,
+        // Older mats only sent the fight, so the head had to have a setup already.
+        setup: Option<champ_core::TeamMatch>,
     },
     TeamExtra {
         extra: TeamExtraBout,
@@ -2650,6 +2652,38 @@ fn has_local_journal(db: &Path, row: &OutboxItem) -> bool {
         .is_file()
 }
 
+/// A roster may have changed while the mat was offline. Never attach a result to
+/// another team's athlete, even when both entry IDs still exist in the tournament.
+fn check_team_fighters(
+    division: &Division,
+    bracket: &Bracket,
+    key: BoutKey,
+    teams: &[champ_core::Team],
+    red: Option<champ_core::EntryId>,
+    blue: Option<champ_core::EntryId>,
+) -> Result<(), String> {
+    if champ_mat::device_mode(division).ok() != Some(champ_bout::Mode::TeamSparring) {
+        return Err(BRACKET_CONFLICT.into());
+    }
+    let (a, b) = bracket.bout_entrants(key).map_err(message)?;
+    let member = |entrant, fighter| {
+        division
+            .entrants
+            .iter()
+            .find(|e| Some(e.id) == entrant)
+            .and_then(|e| match e.participant {
+                champ_core::Participant::Team(id) => teams.iter().find(|t| t.id == id),
+                _ => None,
+            })
+            .is_some_and(|team| team.members.iter().any(|m| m.entry_id == fighter))
+    };
+    match (red, blue) {
+        (None, None) => Ok(()),
+        (Some(r), Some(s)) if r != s && member(a, r) && member(b, s) => Ok(()),
+        _ => Err(BRACKET_CONFLICT.into()),
+    }
+}
+
 fn apply_results(path: &Path, mat: u16, rows: Vec<WireRow>) -> Result<u32, String> {
     let mut store = Store::open(path).map_err(message)?;
     let allowed = store.list_divisions_on_mat(mat).map_err(message)?;
@@ -2707,6 +2741,7 @@ fn apply_results(path: &Path, mat: u16, rows: Vec<WireRow>) -> Result<u32, Strin
         fresh.push(row);
     }
     let mut count = 0u32;
+    let mut rosters = None;
     for row in fresh {
         let payload: ResultPayload = serde_json::from_str(&row.payload_json).map_err(message)?;
         match payload {
@@ -2783,16 +2818,60 @@ fn apply_results(path: &Path, mat: u16, rows: Vec<WireRow>) -> Result<u32, Strin
                             )
                             .map_err(message)?;
                     }
-                    ResultPayload::TeamBout { bout } => {
+                    ResultPayload::TeamBout { bout, setup } => {
+                        if rosters.is_none() {
+                            rosters = Some(store.load_teams().map_err(message)?);
+                        }
+                        check_team_fighters(
+                            division,
+                            bracket,
+                            row.bout,
+                            rosters.as_deref().unwrap_or_default(),
+                            bout.red_fighter,
+                            bout.blue_fighter,
+                        )?;
+                        if let Some(setup) = setup {
+                            if !setup.bouts.is_empty() || !setup.extra.is_empty() {
+                                return Err(BRACKET_CONFLICT.into());
+                            }
+                            bracket
+                                .start_team_match(
+                                    row.bout,
+                                    setup.coin_winner,
+                                    setup.first_out,
+                                    setup.red_absent,
+                                    setup.blue_absent,
+                                    setup.absent_penalty,
+                                )
+                                .map_err(message)?;
+                        }
                         bracket.record_team_bout(row.bout, bout).map_err(message)?;
                     }
                     ResultPayload::TeamExtra { extra } => {
+                        if rosters.is_none() {
+                            rosters = Some(store.load_teams().map_err(message)?);
+                        }
+                        check_team_fighters(
+                            division,
+                            bracket,
+                            row.bout,
+                            rosters.as_deref().unwrap_or_default(),
+                            Some(extra.red_fighter),
+                            Some(extra.blue_fighter),
+                        )?;
                         bracket
                             .record_team_extra(row.bout, extra)
                             .map_err(message)?;
                     }
                     ResultPayload::Decided { side, method } => {
                         bracket.decide(row.bout, side, method).map_err(message)?;
+                    }
+                    ResultPayload::Cancelled { cancels }
+                        if !cancels.is_empty()
+                            && bracket.bout(row.bout).map_err(message)?.team.is_some() =>
+                    {
+                        // The outbox holds one row per fight, but the bracket only one match.
+                        bracket.reset_team_match(row.bout).map_err(message)?;
                     }
                     ResultPayload::Cancelled { cancels } => {
                         for _ in cancels {
@@ -2820,6 +2899,9 @@ fn apply_results(path: &Path, mat: u16, rows: Vec<WireRow>) -> Result<u32, Strin
     }
     Ok(count)
 }
+
+#[cfg(test)]
+mod team_rehearsal;
 
 #[cfg(test)]
 pub(super) mod tests {
@@ -3851,7 +3933,7 @@ pub(super) mod tests {
         .unwrap();
     }
 
-    fn assign_sql(path: &Path, id: DivisionId, mat: Option<u16>) -> Result<(), String> {
+    pub(super) fn assign_sql(path: &Path, id: DivisionId, mat: Option<u16>) -> Result<(), String> {
         let c = rusqlite::Connection::open(path).map_err(message)?;
         if let Some(mat) = mat {
             c.execute(

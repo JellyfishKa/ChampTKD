@@ -143,6 +143,7 @@ impl PhoneRemotes {
             snap.bracket = bracket;
             snap.athletes = athletes;
             snap.attempt = view.phone_attempt;
+            snap.judge_locked = view.judge_locked;
             snap.mat = board_mat(board).or(snap.mat);
             snap.board = Some(board.clone());
             snap.clone()

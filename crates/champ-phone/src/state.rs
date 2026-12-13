@@ -119,6 +119,8 @@ pub struct PhoneCallEntry {
 #[serde(rename_all = "camelCase")]
 pub struct PhoneSnapshot {
     pub attempt: Option<u64>,
+    /// Mat-side scoring gate. Timekeeper controls have their own rules.
+    pub judge_locked: bool,
     pub mat: Option<u16>,
     pub tournament: String,
     pub device_kind: Option<DeviceKind>,

@@ -43,6 +43,12 @@ pub enum OperatorAction {
         red: String,
         blue: String,
     },
+    /// Stable roster entry IDs for a regular fight, independent of spelling and namesakes.
+    TeamBoutFighters {
+        fight: u8,
+        red: i64,
+        blue: i64,
+    },
 }
 
 /// How a tul was chosen, as `champ_core::TulSelection`: kept in the journal so that a drawn tul
@@ -196,6 +202,18 @@ impl Journal {
             DEVICE_POINT_STORAGE,
             &self.snapshots(),
         ))
+    }
+
+    /// The most recent correction wins for this fight alone. Older journals carry no pair.
+    pub fn team_bout_fighters(&self, fight: u8) -> Option<(i64, i64)> {
+        self.records.iter().rev().find_map(|r| match &r.body {
+            RecordBody::Operator(OperatorAction::TeamBoutFighters {
+                fight: n,
+                red,
+                blue,
+            }) if *n == fight => Some((*red, *blue)),
+            _ => None,
+        })
     }
 
     /// The tul-like meeting by its stages; None before a setup and outside the tul-like modes. The
@@ -638,6 +656,26 @@ mod tests {
                 selection: TulChoice::Manual,
             }
         );
+    }
+
+    #[test]
+    fn regular_team_pairs_are_optional_and_replay_the_last_edit_per_fight() {
+        let mut j = team_journal();
+        let old = serde_json::to_string(j.records()).unwrap();
+        let legacy = Journal::replay(serde_json::from_str(&old).unwrap()).unwrap();
+        assert_eq!(legacy.team_bout_fighters(1), None);
+        for (fight, red, blue) in [(1, 10, 20), (2, 11, 21), (1, 12, 22)] {
+            j.record_operator(
+                UnixMillis(900),
+                OperatorAction::TeamBoutFighters { fight, red, blue },
+            );
+        }
+        let saved = serde_json::to_string(j.records()).unwrap();
+        let restored = Journal::replay(serde_json::from_str(&saved).unwrap()).unwrap();
+        assert_eq!(restored.team_bout_fighters(1), Some((12, 22)));
+        assert_eq!(restored.team_bout_fighters(2), Some((11, 21)));
+        assert_eq!(restored.team_bout_fighters(3), None);
+        assert_eq!(restored.derived_team_match(), legacy.derived_team_match());
     }
 
     #[test]

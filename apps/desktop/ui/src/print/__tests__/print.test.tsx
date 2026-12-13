@@ -284,6 +284,20 @@ test("the_protocol_of_a_bout_with_no_journal_says_so_and_has_no_table", async ()
   expect(screen.queryByRole("table")).toBeNull();
 });
 
+test("team protocol keeps the pair and votes without the mat journal, even for an unnamed bout", async () => {
+  const fight = { fight: 1, red: "Краснов Иван", blue: "Смирнов Алексей",
+    votes: { red: 3, draw: 1, blue: 0 }, winner: null, firstTechnique: false };
+  renderJournal({ ...missing, teamFights: [fight, { ...fight, fight: 2, red: null, blue: null },
+    { ...fight, fight: 6 }, { ...fight, fight: 7, firstTechnique: true, votes: null, winner: "Blue" }] });
+  const table = await screen.findByRole("table", { name: "Поединки командной встречи" });
+  const rows = within(table).getAllByRole("row");
+  expect(rows[1]).toHaveTextContent("1Краснов ИванСмирнов Алексей3 / 1 / 0");
+  expect(rows[2]).toHaveTextContent("2——3 / 1 / 0");
+  expect(rows[3]).toHaveTextContent("Дополнительный бой");
+  expect(rows[4]).toHaveTextContent("до первого действияКраснов ИванСмирнов АлексейСиний");
+  expect(screen.getByTestId("protocol-status")).toHaveTextContent("Для истории нажатий нужен журнал");
+});
+
 test("a_tul_tie_break_is_printed_with_one_numbering", async () => {
   const tul: ProtocolView = {
     ...protocol,

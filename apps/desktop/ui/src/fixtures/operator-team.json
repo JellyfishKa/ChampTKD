@@ -195,6 +195,12 @@
     "absentPenalty": 5,
     "blueAbsent": 0,
     "blueFighters": [],
+    "blueRoster": [
+      {
+        "id": 11,
+        "name": "Выдумкин Арсений"
+      }
+    ],
     "extraDue": false,
     "extraFighters": null,
     "fights": [
@@ -229,8 +235,21 @@
         "winner": "Blue"
       }
     ],
+    "lineup": [
+      {
+        "blue": 11,
+        "fight": 1,
+        "red": 12
+      }
+    ],
     "redAbsent": 0,
     "redFighters": [],
+    "redRoster": [
+      {
+        "id": 12,
+        "name": "Примеров Глеб"
+      }
+    ],
     "regularFights": 5,
     "started": false,
     "tally": {

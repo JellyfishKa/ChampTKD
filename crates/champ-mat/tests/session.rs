@@ -1213,6 +1213,45 @@ fn fight(round: u8, red: [u8; 4], blue: [u8; 4]) -> BoutState {
 }
 
 #[test]
+fn namesakes_are_distinguishable_in_the_extra_fight_and_printed_protocol() {
+    let mut store = team_store();
+    store
+        .save_entries(&[
+            member_entry(11, "Иван Тестов"),
+            member_entry(12, "Иван Тестов"),
+            member_entry(21, "Пётр Образцов"),
+        ])
+        .unwrap();
+    store
+        .save_teams(&[team(1, "Первые", &[11, 12]), team(2, "Вторые", &[21])])
+        .unwrap();
+    let mut mat = open(store);
+    mat.cmd(MatCommand::ShowOnBoard).unwrap();
+    let mut idle = BoutState::blank(champ_bout::Mode::TeamSparring);
+    idle.round = 5;
+    mat.frame(idle);
+    for round in 1..=5 {
+        mat.frame(fight(round, [1, 1, 0, 0], [0, 0, 1, 1]));
+    }
+    mat.frame(fight(6, [0, 0, 0, 1], [1, 1, 1, 0]));
+    let view = mat.session.operator_view().team_match.unwrap();
+    let red = view.red_fighters.last().unwrap().clone();
+    let blue = view.blue_fighters.last().unwrap().clone();
+    assert!([&red, &blue].iter().any(|name| name.ends_with(" #12")));
+    mat.cmd(MatCommand::ExtraBoutFighters {
+        red: red.clone(),
+        blue: blue.clone(),
+    })
+    .unwrap();
+    mat.cmd(confirm(Side::Blue, WinBy::MatchScore)).unwrap();
+    let protocol = mat.session.bout_protocol(DivisionId(6), FINAL).unwrap();
+    assert_eq!(protocol.team_fights.len(), 6);
+    let last = protocol.team_fights.last().unwrap();
+    assert_eq!(last.red.as_ref(), Some(&red));
+    assert_eq!(last.blue.as_ref(), Some(&blue));
+}
+
+#[test]
 fn team_match_with_an_extra_bout_reaches_the_bracket() {
     let mut mat = open(team_store());
     mat.cmd(MatCommand::ShowOnBoard).unwrap();
@@ -1235,6 +1274,15 @@ fn team_match_with_an_extra_bout_reaches_the_bracket() {
     } else {
         ("Пётр Образцов", "Иван Тестов", EntryId(21), EntryId(11))
     };
+    // A short team can field the same member in more than one regular fight.
+    for fight in 1..=5 {
+        mat.cmd(MatCommand::TeamBoutFighters {
+            fight,
+            red: red_id,
+            blue: blue_id,
+        })
+        .unwrap();
+    }
     mat.cmd(MatCommand::ExtraBoutFighters {
         red: "Нет Такого".into(),
         blue: blue_name.into(),
@@ -1255,12 +1303,65 @@ fn team_match_with_an_extra_bout_reaches_the_bracket() {
     assert_eq!(bout.winner, Some(champ_core::Side::Blue));
     let team = bout.team.as_ref().unwrap();
     assert_eq!(team.bouts.len(), 5);
+    assert!(team
+        .bouts
+        .iter()
+        .all(|b| (b.red_fighter, b.blue_fighter) == (Some(red_id), Some(blue_id))));
     assert_eq!(team.extra.len(), 1);
     assert_eq!(
         (team.extra[0].red_fighter, team.extra[0].blue_fighter),
         (red_id, blue_id)
     );
     assert_eq!(session_outbox_seqs(&mat.session), vec![1, 2, 3, 4, 5, 6]);
+}
+
+#[test]
+fn early_team_decision_includes_only_completed_fights_and_allows_unnamed_pairs() {
+    let mut mat = open(team_store());
+    let (red, _) = bracket_of(&mat.session, 6).bout_entrants(FINAL).unwrap();
+    let (red, blue) = if red == Some(DivisionEntryId(601)) {
+        (EntryId(11), EntryId(21))
+    } else {
+        (EntryId(21), EntryId(11))
+    };
+    let pair = |fight| MatCommand::TeamBoutFighters { fight, red, blue };
+    assert!(matches!(mat.cmd(pair(1)), Err(MatError::NotOnBoard)));
+    mat.cmd(MatCommand::StartTeamMatch {
+        coin_winner: Some(Side::Blue),
+        first_out: Some(Side::Red),
+        red_absent: 1,
+        blue_absent: 0,
+        absent_penalty: 5,
+    })
+    .unwrap();
+    mat.cmd(MatCommand::ShowOnBoard).unwrap();
+    mat.cmd(pair(1)).unwrap();
+    mat.cmd(pair(5)).unwrap();
+    let mut idle = BoutState::blank(champ_bout::Mode::TeamSparring);
+    idle.round = 5;
+    mat.frame(idle);
+    mat.frame(fight(1, [1, 1, 1, 0], [0, 0, 0, 1]));
+    mat.frame(fight(2, [1, 0, 0, 0], [0, 1, 1, 1]));
+    mat.cmd(confirm(Side::Blue, WinBy::Operator)).unwrap();
+    let bracket = bracket_of(&mat.session, 6);
+    let team = bracket.bout(FINAL).unwrap().team.as_ref().unwrap();
+    assert_eq!(team.bouts.len(), 2);
+    assert_eq!(
+        (team.bouts[0].red_fighter, team.bouts[0].blue_fighter),
+        (Some(red), Some(blue))
+    );
+    assert_eq!(
+        (team.bouts[1].red_fighter, team.bouts[1].blue_fighter),
+        (None, None)
+    );
+    let mut setup = team.clone();
+    setup.bouts.clear();
+    let rows = mat.session.store().load_outbox().unwrap();
+    assert_eq!(rows.len(), 3); // two regular fights and the referee's decision
+    for row in rows.iter().take(2) {
+        let payload: serde_json::Value = serde_json::from_str(&row.payload_json).unwrap();
+        assert_eq!(payload["setup"], serde_json::to_value(&setup).unwrap());
+    }
 }
 
 fn session_outbox_seqs(session: &MatSession) -> Vec<u8> {

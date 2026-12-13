@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
-import type { MatCommand, Side, TeamMatchView } from "../lib/view";
+import type { MatCommand, Side, TeamFighter, TeamMatchView } from "../lib/view";
 import type { Commands } from "./BoutPanel";
 import { Dialog } from "./Dialog";
 
@@ -51,6 +51,59 @@ function MatchSetup({ match, onSubmit }: { match: TeamMatchView; onSubmit: (cmd:
   );
 }
 
+function fighterName(roster: TeamFighter[], id: number) {
+  const fighter = roster.find((person) => person.id === id);
+  if (!fighter) return `#${id}`;
+  return roster.some((person) => person.id !== id && person.name === fighter.name)
+    ? `${fighter.name} #${id}` : fighter.name;
+}
+
+function RegularFighters({ match, fight, onSubmit }: {
+  match: TeamMatchView;
+  fight: number;
+  onSubmit: (cmd: MatCommand) => void;
+}) {
+  const { t } = useTranslation();
+  const { redRoster = [], blueRoster = [], lineup = [] } = match;
+  const current = lineup.find((pair) => pair.fight === fight);
+  const [red, setRed] = useState(current?.red);
+  const [blue, setBlue] = useState(current?.blue);
+  const valid = redRoster.some((person) => person.id === red) && blueRoster.some((person) => person.id === blue);
+  const options = (side: "red" | "blue", roster: TeamFighter[]) => roster.map(({ id }) => {
+    const others = lineup.filter((pair) => pair.fight !== fight && pair[side] === id).map((pair) => pair.fight);
+    return (
+      <option key={id} value={id}>
+        {fighterName(roster, id)}
+        {others.length > 0 && ` · ${t("operator.team.otherFights", { numbers: others.join(", ") })}`}
+      </option>
+    );
+  });
+  return (
+    <form className="op-event-fields op-team-form" onSubmit={(event) => {
+      event.preventDefault();
+      if (valid && red !== undefined && blue !== undefined) onSubmit({ TeamBoutFighters: { fight, red, blue } });
+    }}>
+      <label>
+        {t("operator.team.redFighter")}
+        <select required value={red ?? ""} onChange={(event) => setRed(Number(event.target.value))}>
+          <option value="" disabled>{t("operator.events.choose")}</option>
+          {options("red", redRoster)}
+        </select>
+      </label>
+      <label>
+        {t("operator.team.blueFighter")}
+        <select required value={blue ?? ""} onChange={(event) => setBlue(Number(event.target.value))}>
+          <option value="" disabled>{t("operator.events.choose")}</option>
+          {options("blue", blueRoster)}
+        </select>
+      </label>
+      <button type="submit" className="op-button op-button-main" disabled={!valid}>
+        {t("operator.team.saveFighters")}
+      </button>
+    </form>
+  );
+}
+
 function ExtraFighters({ match, onSubmit }: { match: TeamMatchView; onSubmit: (cmd: MatCommand) => void }) {
   const { t } = useTranslation();
   const [red, setRed] = useState(match.extraFighters?.[0] ?? "");
@@ -92,7 +145,7 @@ export function TeamMatchPanel({
   commands: Commands;
 }) {
   const { t } = useTranslation();
-  const [dialog, setDialog] = useState<"setup" | "extra" | null>(null);
+  const [dialog, setDialog] = useState<"setup" | "extra" | number | null>(null);
   const close = () => {
     setFailed(false);
     setDialog(null);
@@ -109,6 +162,9 @@ export function TeamMatchPanel({
   };
   const fights = Array.from({ length: match.regularFights + Number(match.extraDue) }, (_, index) => index + 1);
   const results = [...match.fights].reverse();
+  const { redRoster = [], blueRoster = [], lineup = [] } = match;
+  const canChoose = onBoard && redRoster.length > 0 && blueRoster.length > 0;
+  const showPairs = canChoose || lineup.length > 0 || !!match.extraFighters;
   return (
     <section className="op-team-panel" aria-label={t("operator.team.title")}>
       <div className="op-team-head">
@@ -118,14 +174,33 @@ export function TeamMatchPanel({
       {(match.redAbsent > 0 || match.blueAbsent > 0) && (
         <p>{t("operator.team.absence", { red: match.redAbsent, blue: match.blueAbsent, points: match.absentPenalty })}</p>
       )}
+      {onBoard && !canChoose && match.redRoster && match.blueRoster && <p>{t("operator.team.noRoster")}</p>}
       <table className="op-event-table">
-        <thead><tr><th>{t("operator.team.fight")}</th><th>{t("operator.team.votes")}</th></tr></thead>
+        <thead><tr>
+          <th>{t("operator.team.fight")}</th>
+          {showPairs && <th>{t("operator.team.pair")}</th>}
+          <th>{t("operator.team.votes")}</th>
+        </tr></thead>
         <tbody>
           {fights.map((fight) => {
             const result = results.find((line) => line.fight === fight);
+            const pair = lineup.find((line) => line.fight === fight);
+            const names = fight > match.regularFights ? match.extraFighters?.join(" / ")
+              : pair && `${fighterName(redRoster, pair.red)} / ${fighterName(blueRoster, pair.blue)}`;
             return (
               <tr key={fight}>
                 <th scope="row">{fight > match.regularFights ? t("operator.team.extra") : fight}</th>
+                {showPairs && (
+                  <td className="op-team-pair">
+                    {canChoose && fight <= match.regularFights ? (
+                      <button type="button" className="op-button op-event-button" disabled={commands.busy}
+                        aria-label={`${t("operator.team.pairTitle", { fight })} · ${names ?? t("operator.team.selectPair")}`}
+                        onClick={() => setDialog(fight)}>
+                        {names ?? t("operator.team.selectPair")}
+                      </button>
+                    ) : names ?? t("operator.events.empty")}
+                  </td>
+                )}
                 <td>{result ? t("operator.team.votesLine", { ...result.votes }) : t("operator.events.empty")}</td>
               </tr>
             );
@@ -137,19 +212,24 @@ export function TeamMatchPanel({
           {t("operator.team.setup")}
         </button>
       )}
-      {match.extraDue && (
+      {onBoard && match.extraDue && (
         <button type="button" className="op-button op-event-button" disabled={commands.busy} onClick={() => setDialog("extra")}>
           {match.extraFighters?.join(" · ") || t("operator.team.fighters")}
         </button>
       )}
-      {dialog && (
+      {dialog && (typeof dialog !== "number" || canChoose) && (
         <Dialog
-          title={t(dialog === "setup" ? "operator.team.setup" : "operator.team.fighters")}
+          title={typeof dialog === "number" ? t("operator.team.pairTitle", { fight: dialog })
+            : t(dialog === "setup" ? "operator.team.setup" : "operator.team.fighters")}
           onClose={close}
           actions={[{ label: t("operator.events.close"), onClick: close }]}
         >
           {failed && <p role="alert">{t("operator.failed")}</p>}
-          <fieldset disabled={commands.busy} style={{ border: 0, padding: 0 }}>{dialog === "setup" ? <MatchSetup match={match} onSubmit={submit} /> : <ExtraFighters match={match} onSubmit={submit} />}</fieldset>
+          <fieldset disabled={commands.busy} style={{ border: 0, padding: 0, minWidth: 0 }}>
+            {typeof dialog === "number" && <RegularFighters fight={dialog} match={match} onSubmit={submit} />}
+            {dialog === "setup" && <MatchSetup match={match} onSubmit={submit} />}
+            {dialog === "extra" && <ExtraFighters match={match} onSubmit={submit} />}
+          </fieldset>
         </Dialog>
       )}
     </section>

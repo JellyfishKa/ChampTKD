@@ -13,8 +13,7 @@ use champ_bout::{
 };
 use champ_core::{
     BoutKey, Bracket, BracketError, Discipline, Division, DivisionEntryId, DivisionId, EntryId,
-    FlRemarkDeduction, Participant, PlannedTul, ReroundBasis, RevertCause, StrikeResult, TulName,
-    TulSelection,
+    FlRemarkDeduction, PlannedTul, ReroundBasis, RevertCause, StrikeResult, TulName, TulSelection,
 };
 use champ_store::bout_journal::{self, journal_file_name, JournalWriter};
 use champ_store::{MatState, OutboxItem, Store, StoreError};
@@ -109,6 +108,12 @@ pub enum MatCommand {
         red_absent: u8,
         blue_absent: u8,
         absent_penalty: u16,
+    },
+    /// Name or correct a regular fight of the team match currently on the board.
+    TeamBoutFighters {
+        fight: u8,
+        red: EntryId,
+        blue: EntryId,
     },
     ExtraBoutFighters {
         red: String,
@@ -707,6 +712,65 @@ impl MatSession {
         self.board.as_ref().map(|board| board.phone_attempt)
     }
 
+    pub(crate) fn judge_locked(&self) -> bool {
+        let Some(board) = &self.board else {
+            return true;
+        };
+        let phase = match &self.slot {
+            DeviceSlot::Manual(d) => Some(d.engine().phase()),
+            DeviceSlot::Emulator(d) => Some(d.phase()),
+            DeviceSlot::Hardware(_) => None,
+        };
+        if let Some(phase) = phase {
+            use champ_bout::Phase;
+            return matches!(
+                phase,
+                Phase::Paused { .. } | Phase::Break | Phase::Finished | Phase::Awaiting(_)
+            );
+        }
+        let Some(frame) = &self.frame else {
+            return true;
+        };
+        if !board.gate_open
+            || self.link_lost
+            || self.restarted.is_some()
+            || frame.mode != board.setup.mode
+            || frame.flags.extra_timer_running
+            || frame.flags.in_break
+        {
+            return true;
+        }
+        match frame.mode {
+            Mode::Sparring | Mode::TeamSparring => {
+                // First technical starts after the alternating 9/0 settles. There
+                // is no countdown or blinking timer during that round.
+                (frame.round_kind != RoundKind::FirstTechnical
+                    && (!frame.flags.main_timer_running || frame.timer == ClockTime::ZERO))
+                    || crate::views::rules_winner(frame.mode, &board.journal).is_some()
+            }
+            Mode::Tul | Mode::TeamTul => {
+                // 717 can score without a running timer, including on stage zero.
+                if frame.timer.minutes != 0 || frame.timer.seconds >= TUL_RESULT_STAGE {
+                    return true;
+                }
+                if board.journal.captured_tuls().next().is_none() {
+                    return false;
+                }
+                let fresh = available_tul_capture(board).is_some()
+                    || (frame.timer.seconds <= 1
+                        && crate::views::zero_stage_tul_restarted(&board.journal));
+                !fresh
+                    || board
+                        .journal
+                        .derived_tul()
+                        .is_some_and(|m| m.winner.is_some())
+            }
+            Mode::TraditionalSparring => {
+                crate::views::rules_winner(frame.mode, &board.journal).is_some()
+            }
+        }
+    }
+
     // ---- commands ----
 
     pub fn handle(&mut self, cmd: MatCommand, now: UnixMillis) -> Result<(), MatError> {
@@ -759,6 +823,7 @@ impl MatSession {
         if self.slot.kind() == DeviceKind::Hardware {
             if let Input::Judge { judge, button } = &input {
                 if self.hybrid.is_overridden(*judge) {
+                    self.expire_phone_points(now);
                     if let Some(merged) = self.hybrid.press(*judge, button.clone()) {
                         if let Some(board) = &mut self.board {
                             board.record_operator(
@@ -856,7 +921,9 @@ impl MatSession {
                 Ok(())
             }
             MatCommand::PhonePress { attempt, input } => {
-                if self.phone_attempt() != Some(attempt) {
+                if self.phone_attempt() != Some(attempt)
+                    || (matches!(input, Input::Judge { .. }) && self.judge_locked())
+                {
                     return Err(MatError::NotOnBoard);
                 }
                 self.apply_input(input, now, true)
@@ -968,6 +1035,35 @@ impl MatSession {
                     absent_penalty,
                 )?;
                 self.store.save_division(&d, Some(&b), None)?;
+                Ok(())
+            }
+            MatCommand::TeamBoutFighters { fight, red, blue } => {
+                let board = self.board.as_ref().ok_or(MatError::NotOnBoard)?;
+                if board.setup.mode != Mode::TeamSparring
+                    || !(1..=champ_core::TEAM_REGULAR_BOUTS).contains(&fight)
+                {
+                    return Err(MatError::TeamSetupUnavailable);
+                }
+                if board.writer.is_none() {
+                    return Err(MatError::JournalNotWriting);
+                }
+                let (d, bracket) = self.load_bracket(board.division)?;
+                self.check_team_pair(&d, &bracket, board.key, red, blue)?;
+                if board.journal.team_bout_fighters(fight) == Some((red.0, blue.0)) {
+                    return Ok(());
+                }
+                let board = self.board.as_mut().ok_or(MatError::NotOnBoard)?;
+                board.record_operator(
+                    now,
+                    OperatorAction::TeamBoutFighters {
+                        fight,
+                        red: red.0,
+                        blue: blue.0,
+                    },
+                );
+                if board.writer.is_none() {
+                    return Err(MatError::JournalNotWriting);
+                }
                 Ok(())
             }
             MatCommand::ExtraBoutFighters { red, blue } => {
@@ -1125,6 +1221,7 @@ impl MatSession {
         self.behind.retain_mut(|b| !b.retry_writer(now));
         pumped.changed |= self.behind.len() != waiting;
         let at = self.ticks(now);
+        pumped.changed |= self.expire_phone_points(now);
         self.slot.advance(at);
         let mut rule_steps = 0u32;
         while let Some(started) = self.rule_second_at {
@@ -1163,6 +1260,7 @@ impl MatSession {
                     }
                 }
                 DeviceEvent::Link(link) => {
+                    let was_lost = self.link_lost;
                     match link {
                         LinkEvent::Lost => self.link_lost = true,
                         LinkEvent::Connected(_) => self.link_lost = false,
@@ -1170,6 +1268,9 @@ impl MatSession {
                     }
                     let restarted = link == LinkEvent::Restarted;
                     if let Some(board) = &mut self.board {
+                        if restarted || was_lost != self.link_lost {
+                            board.phone_attempt = next_phone_attempt();
+                        }
                         let record = board.journal.record_link(now, link).clone();
                         board.write(record);
                     }
@@ -1850,14 +1951,82 @@ impl MatSession {
 
     fn on_frame(&mut self, state: BoutState, now: UnixMillis) {
         let state = if self.slot.kind() == DeviceKind::Hardware {
+            // The box cannot see the agreeing phone vote. Its lone physical
+            // cell times out even though the combined cards decided the bout.
+            // A real clear leaves FirstTechnical and still passes through.
+            if state.round_kind == RoundKind::FirstTechnical
+                && self
+                    .frame
+                    .as_ref()
+                    .is_some_and(|prev| prev.mode == state.mode)
+                && self.hybrid.any_overridden()
+                && self.first_technical_decided()
+            {
+                return;
+            }
             self.hybrid.apply_base(state)
         } else {
             state
         };
+        if let (Some(board), Some(prev)) = (&mut self.board, &self.frame) {
+            let boundary = match state.mode {
+                Mode::Tul | Mode::TeamTul => {
+                    // The initial 0:00 -> 0:01 does not discard live deductions.
+                    let stage = |s: &BoutState| s.timer.seconds.max(1);
+                    // The result is locked. Rotate when the next performance opens.
+                    (stage(&state) < TUL_RESULT_STAGE && stage(prev) != stage(&state))
+                        || ((prev.red.points != [0; 5] || prev.blue.points != [0; 5])
+                            && state.red.points == [0; 5]
+                            && state.blue.points == [0; 5])
+                }
+                Mode::Sparring | Mode::TeamSparring => {
+                    prev.round_kind != state.round_kind
+                        || prev.round != state.round
+                        || prev.flags.in_break != state.flags.in_break
+                        || prev.flags.extra_timer_running != state.flags.extra_timer_running
+                        || prev.flags.main_timer_running != state.flags.main_timer_running
+                        || (prev.timer == ClockTime::ZERO) != (state.timer == ClockTime::ZERO)
+                }
+                Mode::TraditionalSparring => false,
+            };
+            if prev.mode != state.mode || boundary {
+                board.phone_attempt = next_phone_attempt();
+            }
+        }
         self.apply_merged_frame(state, now);
     }
 
+    fn first_technical_decided(&self) -> bool {
+        self.board.as_ref().is_some_and(|board| {
+            board.journal.last_state().is_some_and(|last| {
+                last.round_kind == RoundKind::FirstTechnical
+                    && crate::views::rules_winner(last.mode, &board.journal).is_some()
+            })
+        })
+    }
+
+    // The device may be silent during first technical. Advance phone windows
+    // before processing a new frame or button, but keep a decided bout intact.
+    fn expire_phone_points(&mut self, now: UnixMillis) -> bool {
+        let at = self.ticks(now);
+        if self.slot.kind() != DeviceKind::Hardware
+            || !self.hybrid.windows_due(at)
+            || self.first_technical_decided()
+        {
+            return false;
+        }
+        if let Some(merged) = self.hybrid.expire_windows(at) {
+            self.apply_merged_frame(merged, now);
+            return true;
+        }
+        false
+    }
+
     fn apply_merged_frame(&mut self, state: BoutState, now: UnixMillis) {
+        if self.slot.kind() == DeviceKind::Hardware {
+            self.hybrid
+                .track_windows(self.frame.as_ref(), &state, self.ticks(now));
+        }
         let verify_setup = self.must_verify_hardware_settings();
         if let Some(board) = &mut self.board {
             let starts = board_idle(&state)
@@ -2096,6 +2265,7 @@ impl MatSession {
         let board = self.board.as_mut().ok_or(MatError::NotOnBoard)?;
         let (stage, cards) = available_tul_capture(board).ok_or(MatError::TulCaptureUnavailable)?;
         board.record_operator(now, OperatorAction::TulCaptured { stage, cards });
+        board.phone_attempt = next_phone_attempt();
         if board.writer.is_none() {
             return Err(MatError::JournalNotWriting);
         }
@@ -2193,6 +2363,15 @@ impl MatSession {
             fighters,
         };
         let steps = results(&mut bracket, &d, key, &played, Outcome { winner, by }, base)?;
+        // A recovered journal may refer to a roster edited since it was written.
+        // Only completed fights produced by results() are part of the decision.
+        if let Some(team) = &bracket.bout(key)?.team {
+            for bout in &team.bouts {
+                if let (Some(red), Some(blue)) = (bout.red_fighter, bout.blue_fighter) {
+                    self.check_team_pair(&d, &bracket, key, red, blue)?;
+                }
+            }
+        }
         let mut items = Vec::with_capacity(steps.len());
         for (seq, payload) in steps {
             items.push(OutboxItem {
@@ -2331,7 +2510,30 @@ impl MatSession {
             .collect())
     }
 
-    /// The team members named for the extra bout, by their names as stored.
+    fn check_team_pair(
+        &self,
+        division: &Division,
+        bracket: &Bracket,
+        key: BoutKey,
+        red: EntryId,
+        blue: EntryId,
+    ) -> Result<(), MatError> {
+        let (upper, lower) = bracket.bout_entrants(key)?;
+        for (entrant, fighter) in [(upper, red), (lower, blue)] {
+            let entrant = entrant.ok_or(MatError::TeamSetupUnavailable)?;
+            if red == blue
+                || !self
+                    .view_data
+                    .team_members(division, entrant)
+                    .any(|e| e.id == fighter)
+            {
+                return Err(MatError::UnknownFighter(fighter.0.to_string()));
+            }
+        }
+        Ok(())
+    }
+
+    /// Old journals contain names. The current roster disambiguates namesakes with their IDs.
     fn extra_fighters(
         &self,
         d: &Division,
@@ -2340,25 +2542,19 @@ impl MatSession {
         red: &str,
         blue: &str,
     ) -> Result<(EntryId, EntryId), MatError> {
-        let entries = self.store.load_entries()?;
-        let teams = self.store.load_teams()?;
         let (red_entrant, blue_entrant) = b.bout_entrants(key)?;
         let member = |entrant: Option<DivisionEntryId>, name: &str| -> Result<EntryId, MatError> {
-            let team = d
-                .entrants
-                .iter()
-                .find(|e| Some(e.id) == entrant)
-                .and_then(|e| match e.participant {
-                    Participant::Team(id) => teams.iter().find(|t| t.id == id),
-                    Participant::Athlete(_) => None,
-                });
-            team.into_iter()
-                .flat_map(|t| &t.members)
-                .map(|m| m.entry_id)
-                .find(|id| entries.iter().any(|e| e.id == *id && e.full_name == name))
+            let entrant = entrant.ok_or(MatError::TeamSetupUnavailable)?;
+            self.view_data
+                .team_roster(d, entrant)
+                .into_iter()
+                .find(|e| e.name == name)
+                .map(|e| e.id)
                 .ok_or_else(|| MatError::UnknownFighter(name.to_string()))
         };
-        Ok((member(red_entrant, red)?, member(blue_entrant, blue)?))
+        let pair = (member(red_entrant, red)?, member(blue_entrant, blue)?);
+        self.check_team_pair(d, b, key, pair.0, pair.1)?;
+        Ok(pair)
     }
 
     /// A bout played on the board is cancelled and taken off, its result never given. Else the
@@ -2785,8 +2981,8 @@ mod tests {
     use super::*;
     use champ_bout::{JudgeButton, JudgeId, TkButton};
     use champ_core::{
-        draw, Discipline, DivisionEntry, DivisionFormat, DrawEntrant, DrawMode, Reporting, Sex,
-        SparringVariant, TulFormat, TulsPerMeeting,
+        draw, Discipline, DivisionEntry, DivisionFormat, DrawEntrant, DrawMode, Participant,
+        Reporting, Sex, SparringVariant, TulFormat, TulsPerMeeting,
     };
 
     use crate::device_slot::HardwareDevice;
@@ -2863,6 +3059,43 @@ mod tests {
         s.handle(MatCommand::ShowOnBoard, ms(10)).unwrap();
         s.pump(ms(10));
         s
+    }
+
+    #[test]
+    fn phone_judges_cannot_score_between_rounds_in_manual_and_emulator() {
+        for choice in [DeviceChoice::Manual, DeviceChoice::Emulator] {
+            let dir = tempfile::tempdir().unwrap();
+            let mut s = session(dir.path());
+            s.switch_device(choice, ms(5)).unwrap();
+            s.handle(MatCommand::ShowOnBoard, ms(10)).unwrap();
+            s.pump(ms(10));
+            let end = 20 + i64::from(s.board_setup().unwrap().round_seconds) * 1_000;
+            s.handle(
+                MatCommand::Press(Input::Timekeeper(TkButton::Start)),
+                ms(20),
+            )
+            .unwrap();
+            s.pump(ms(end));
+            assert!(s.frame().unwrap().flags.in_break, "{choice:?}");
+            let view = s.operator_view();
+            assert!(view.judge_locked);
+            let tap = MatCommand::PhonePress {
+                attempt: view.phone_attempt.unwrap(),
+                input: Input::Judge {
+                    judge: JudgeId::ALL[0],
+                    button: JudgeButton::Point {
+                        side: Side::Red,
+                        value: 1,
+                    },
+                },
+            };
+            let before = s.journal().unwrap().records().len();
+            assert!(matches!(
+                s.handle(tap, ms(end + 10)),
+                Err(MatError::NotOnBoard)
+            ));
+            assert_eq!(s.journal().unwrap().records().len(), before);
+        }
     }
 
     #[test]

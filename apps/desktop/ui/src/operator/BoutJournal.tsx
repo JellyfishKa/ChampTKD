@@ -123,6 +123,30 @@ export function ProtocolPaper({ protocol }: { protocol: ProtocolView }) {
       <div className="pr-note">
         {t("print.protocol.title", { number: protocol.number })}, {protocol.category}
       </div>
+      {!!protocol.teamFights?.length && (
+        <table className="pr-log pr-team-fights">
+          <caption>{t("print.protocol.teamFights")}</caption>
+          <thead><tr>
+            <th>{t("operator.team.fight")}</th>
+            <th>{t("operator.team.redFighter")}</th>
+            <th>{t("operator.team.blueFighter")}</th>
+            <th>{t("print.protocol.teamVotes")}</th>
+          </tr></thead>
+          <tbody>
+            {protocol.teamFights.map((fight) => (
+              <tr key={fight.fight}>
+                <th scope="row">{fight.firstTechnique ? t("print.protocol.periodFirstTechnical")
+                  : fight.fight > 5 ? t("operator.team.extra") : fight.fight}</th>
+                <td>{fight.red ?? "—"}</td>
+                <td>{fight.blue ?? "—"}</td>
+                <td>{fight.votes ? t("operator.team.votesLine", { ...fight.votes }) :
+                  fight.winner && <>{t(`print.protocol.side.${fight.winner}`)}
+                    {!fight.firstTechnique && <> · {t("print.protocol.teamForfeit")}</>}</>}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
       {status.state === "damaged" && (
         <div className="pr-status pr-status-bad" role="alert" data-testid="protocol-status">
           {t("print.protocol.damaged", { records: status.records })}
@@ -130,7 +154,7 @@ export function ProtocolPaper({ protocol }: { protocol: ProtocolView }) {
       )}
       {status.state === "missing" && (
         <div className="pr-status pr-status-bad" role="alert" data-testid="protocol-status">
-          {t("print.protocol.missing")}
+          {t(protocol.teamFights?.length ? "print.protocol.teamMissingLog" : "print.protocol.missing")}
         </div>
       )}
       {status.state === "unreadable" && (

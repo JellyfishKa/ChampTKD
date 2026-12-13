@@ -341,7 +341,7 @@ test("lost press acknowledgements survive reconnection until the bout changes", 
   expect(button).toBeEnabled();
 });
 
-test("STOP needs a separate confirmation for this connected bout", async () => {
+test("STOP still needs timekeeper confirmation when judge scoring is locked", async () => {
   const role = { kind: "timekeeper" };
   const info = {
     mat: 1, tournament: "Clock Cup", deviceKind: "Manual", occupiedJudges: [],
@@ -349,7 +349,7 @@ test("STOP needs a separate confirmation for this connected bout", async () => {
   };
   const side = { club: "A", cells: [0, 0, 0, 0, null], remarks: 0, warnings: 0, total: null };
   const state = {
-    ...info, attempt: 11, boutOnBoard: true, callSheet: [],
+    ...info, attempt: 11, boutOnBoard: true, judgeLocked: true, callSheet: [],
     board: {
       screen: "sparring", header: { mat: 1, category: "Men", position: null },
       time: "1:00", round: { kind: "Regular", index: 1, count: 2 },
