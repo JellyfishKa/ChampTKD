@@ -755,6 +755,53 @@ impl MatSession {
         }
     }
 
+    fn apply_input(&mut self, input: Input, now: UnixMillis, phone: bool) -> Result<(), MatError> {
+        if self.slot.kind() == DeviceKind::Hardware {
+            if let Input::Judge { judge, button } = &input {
+                if self.hybrid.is_overridden(*judge) {
+                    if let Some(merged) = self.hybrid.press(*judge, button.clone()) {
+                        if let Some(board) = &mut self.board {
+                            board.record_operator(
+                                now,
+                                OperatorAction::Manual(ManualAction::Press(input)),
+                            );
+                        }
+                        self.apply_merged_frame(merged, now);
+                    } else if phone {
+                        // No frame, wrong button, or an already ended tul.
+                        // Do not acknowledge and deduplicate a rejected tap.
+                        return Err(MatError::NotOnBoard);
+                    }
+                    return Ok(());
+                }
+                if phone {
+                    return Err(MatError::NotOnBoard);
+                }
+            }
+        }
+        let at = self.ticks(now);
+        let manual = self.slot.kind() == DeviceKind::Manual;
+        if phone {
+            let output = self.slot.press_with_output(input.clone(), at)??;
+            if output
+                .iter()
+                .any(|o| matches!(o, champ_bout::Output::Ignored { .. }))
+            {
+                // A delivered tap can still be refused by the rules. Don't
+                // journal it as a manual action or consume the phone's sequence.
+                return Err(MatError::NotOnBoard);
+            }
+        } else {
+            self.slot.press(input.clone(), at)??;
+        }
+        if manual {
+            if let Some(board) = &mut self.board {
+                board.record_operator(now, OperatorAction::Manual(ManualAction::Press(input)));
+            }
+        }
+        Ok(())
+    }
+
     fn apply(&mut self, cmd: MatCommand, now: UnixMillis) -> Result<(), MatError> {
         if let MatCommand::SelectDivision { division, .. }
         | MatCommand::SelectBout { division, .. }
@@ -812,38 +859,9 @@ impl MatSession {
                 if self.phone_attempt() != Some(attempt) {
                     return Err(MatError::NotOnBoard);
                 }
-                self.apply(MatCommand::Press(input), now)
+                self.apply_input(input, now, true)
             }
-            MatCommand::Press(input) => {
-                if self.slot.kind() == DeviceKind::Hardware {
-                    if let Input::Judge { judge, button } = &input {
-                        if self.hybrid.is_overridden(*judge) {
-                            if let Some(merged) = self.hybrid.press(*judge, button.clone()) {
-                                if let Some(board) = &mut self.board {
-                                    board.record_operator(
-                                        now,
-                                        OperatorAction::Manual(ManualAction::Press(input)),
-                                    );
-                                }
-                                self.apply_merged_frame(merged, now);
-                            }
-                            return Ok(());
-                        }
-                    }
-                }
-                let at = self.ticks(now);
-                let manual = self.slot.kind() == DeviceKind::Manual;
-                self.slot.press(input.clone(), at)??;
-                if manual {
-                    if let Some(board) = &mut self.board {
-                        board.record_operator(
-                            now,
-                            OperatorAction::Manual(ManualAction::Press(input)),
-                        );
-                    }
-                }
-                Ok(())
-            }
+            MatCommand::Press(input) => self.apply_input(input, now, false),
             MatCommand::ManualEdit(edit) => self.edit(edit, now),
             MatCommand::SetTime(time) => {
                 self.edit(Edit::Timer(time), now)?;
@@ -2777,6 +2795,10 @@ mod tests {
 
     /// One sparring division of two entrants, on manual entry.
     fn session(dir: &Path) -> MatSession {
+        session_for(dir, Discipline::Sparring(SparringVariant::Standard))
+    }
+
+    fn session_for(dir: &Path, discipline: Discipline) -> MatSession {
         let mut store = Store::open_in_memory().unwrap();
         let ids = [DivisionEntryId(1), DivisionEntryId(2)];
         let division = Division {
@@ -2785,7 +2807,7 @@ mod tests {
             name: Some("Группа 1".into()),
             source_category: None,
             mode: champ_core::Mode::Individual,
-            discipline: Discipline::Sparring(SparringVariant::Standard),
+            discipline,
             sex: Some(Sex::Male),
             age: None,
             qual: None,
@@ -2838,6 +2860,69 @@ mod tests {
         s.handle(MatCommand::ShowOnBoard, ms(10)).unwrap();
         s.pump(ms(10));
         s
+    }
+
+    #[test]
+    fn phone_ignored_tul_taps_are_refused_in_manual_and_emulator() {
+        for choice in [DeviceChoice::Manual, DeviceChoice::Emulator] {
+            let dir = tempfile::tempdir().unwrap();
+            let mut s = session_for(dir.path(), Discipline::Tul);
+            s.switch_device(choice, ms(5)).unwrap();
+            s.handle(MatCommand::ShowOnBoard, ms(10)).unwrap();
+            s.pump(ms(10));
+            let attempt = s.phone_attempt().unwrap();
+            let tap = |judge: u8| MatCommand::PhonePress {
+                attempt,
+                input: Input::Judge {
+                    judge: JudgeId::new(judge).unwrap(),
+                    button: JudgeButton::Tul {
+                        performer: Side::Red,
+                        button: champ_bout::TulButton::B1,
+                    },
+                },
+            };
+            let tk = |key| MatCommand::Press(Input::Timekeeper(key));
+            let refused = |s: &mut MatSession, cmd, at| {
+                assert_eq!(s.phone_attempt(), Some(attempt));
+                let count = s.journal().unwrap().records().len();
+                assert!(matches!(s.handle(cmd, ms(at)), Err(MatError::NotOnBoard)));
+                assert_eq!(s.journal().unwrap().records().len(), count);
+            };
+            s.handle(tk(TkButton::Start), ms(20)).unwrap();
+            s.pump(ms(20));
+            refused(
+                &mut s,
+                MatCommand::PhonePress {
+                    attempt,
+                    input: Input::Judge {
+                        judge: JudgeId::ALL[0],
+                        button: JudgeButton::Point {
+                            side: Side::Red,
+                            value: 1,
+                        },
+                    },
+                },
+                25,
+            );
+            s.handle(tk(TkButton::Pause), ms(30)).unwrap();
+            s.pump(ms(30));
+            refused(&mut s, tap(1), 40);
+            s.handle(tk(TkButton::Start), ms(50)).unwrap();
+            s.handle(tap(1), ms(60)).unwrap();
+            s.handle(tap(2), ms(70)).unwrap();
+            s.handle(tk(TkButton::Stop), ms(80)).unwrap();
+            s.pump(ms(80));
+            let finished = s.frame().unwrap().clone();
+            assert_eq!(finished.red.points[..3], [98, 98, 100]);
+            assert_eq!(finished.timer.seconds, 3);
+            refused(&mut s, tap(3), 90);
+            // The console keeps its existing lenient contract.
+            if let MatCommand::PhonePress { input, .. } = tap(3) {
+                s.handle(MatCommand::Press(input), ms(100)).unwrap();
+            }
+            s.pump(ms(100));
+            assert_eq!(s.frame().unwrap(), &finished);
+        }
     }
 
     #[test]

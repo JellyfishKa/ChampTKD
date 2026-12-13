@@ -81,6 +81,10 @@ export default function JudgeApp() {
   const [selectedRole, setSelectedRole] = useState<PhoneRole>({ kind: "judge", judge: 1 });
   const [joining, setJoining] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const joinError = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (error) joinError.current?.scrollIntoView?.({ block: "nearest" });
+  }, [error]);
   const [pollError, setPollError] = useState(false);
   const [confirmLeave, setConfirmLeave] = useState(false);
 
@@ -461,11 +465,6 @@ export default function JudgeApp() {
                 {copy.errors.network}
               </div>
             )}
-            {error && (
-              <div className="jg-alert" role="alert">
-                {error}
-              </div>
-            )}
             <div className="jg-role-grid" role="group" aria-label={copy.chooseRole}>
               {ALL_JUDGES.map((judge) => {
                 const role: PhoneRole = { kind: "judge", judge };
@@ -541,6 +540,11 @@ export default function JudgeApp() {
                 onChange={(e) => setLabel(e.target.value)}
               />
             </label>
+            {error && (
+              <div className="jg-alert" role="alert" ref={joinError}>
+                {error}
+              </div>
+            )}
             <button
               type="submit"
               className="jg-primary-btn"

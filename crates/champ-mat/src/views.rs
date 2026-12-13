@@ -86,7 +86,7 @@ pub struct EntrantLine {
 
 /// One side of the board. `cells` has a place for each of the five judges: `None` for the fifth
 /// in sparring, whose cell is no judge's; tenths in the tul-like modes.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BoardSide {
     pub name: String,
@@ -100,7 +100,7 @@ pub struct BoardSide {
 
 /// «2-Й РАУНД»: round `index` of `count`; `index` is `None` in the extra round and the first
 /// technical.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RoundLine {
     pub kind: RoundKind,
@@ -396,7 +396,7 @@ pub struct TeamMatchView {
     pub extra_fighters: Option<(String, String)>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum BoutPhase {
     /// Selected, not on the board.

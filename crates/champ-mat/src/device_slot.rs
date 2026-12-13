@@ -2,7 +2,7 @@
 
 use champ_bout::{
     DeviceError, DeviceKind, Edit, EditError, Emulator, Input, Journal, JudgingDevice,
-    ManualAction, ManualDevice, Ticks,
+    ManualAction, ManualDevice, Output, Ticks,
 };
 use serde::{Deserialize, Serialize};
 
@@ -87,13 +87,19 @@ impl DeviceSlot {
     /// A press on the screen's handsets. The box is pressed only by its own handsets:
     /// `Unsupported`. Manual entry's own refusal comes back as it is.
     pub fn press(&mut self, input: Input, at: Ticks) -> Result<Result<(), EditError>, DeviceError> {
+        Ok(self.press_with_output(input, at)?.map(|_| ()))
+    }
+
+    /// The phone must distinguish an engine refusal from a successful delivery.
+    pub(crate) fn press_with_output(
+        &mut self,
+        input: Input,
+        at: Ticks,
+    ) -> Result<Result<Vec<Output>, EditError>, DeviceError> {
         match self {
             DeviceSlot::Hardware(_) => Err(DeviceError::Unsupported),
-            DeviceSlot::Emulator(d) => {
-                d.press(input, at);
-                Ok(Ok(()))
-            }
-            DeviceSlot::Manual(d) => Ok(d.act(ManualAction::Press(input), at).map(|_| ())),
+            DeviceSlot::Emulator(d) => Ok(Ok(d.press(input, at))),
+            DeviceSlot::Manual(d) => Ok(d.act(ManualAction::Press(input), at)),
         }
     }
 
