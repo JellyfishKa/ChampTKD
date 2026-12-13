@@ -4,10 +4,12 @@ import { lanRebindAvailable, rebindLanMat } from "../api";
 
 const rebindErrors = new Set([
   "lan.rebindInvalidAddress", "lan.rebindUnavailable", "lan.rebindIdentity",
-  "lan.rebindNotReady", "lan.rebindBusy", "lan.rebindSaveFailed",
+  "lan.rebindNotReady", "lan.rebindBusy", "lan.rebindSaveFailed", "lan.pairingExpired",
 ]);
 
-export function LanRebind() {
+export function LanRebind({ disabled = false, onBusyChange }: {
+  disabled?: boolean; onBusyChange?: (busy: boolean) => void;
+}) {
   const { t } = useTranslation();
   const [available, setAvailable] = useState(false);
   const [address, setAddress] = useState("");
@@ -24,9 +26,10 @@ export function LanRebind() {
 
   async function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (busy || !address.trim()) return;
+    if (disabled || busy || !address.trim()) return;
     setNotice(null);
     setBusy(true);
+    onBusyChange?.(true);
     try {
       await rebindLanMat(address.trim());
       setNotice("lan.rebindSaved");
@@ -34,6 +37,7 @@ export function LanRebind() {
       setNotice(typeof error === "string" && rebindErrors.has(error) ? error : "lan.rebindFailed");
     } finally {
       setBusy(false);
+      onBusyChange?.(false);
     }
   }
 
@@ -49,7 +53,7 @@ export function LanRebind() {
           <input id="lan-rebind-address" type="text" required value={address} autoComplete="off" spellCheck={false}
             aria-describedby="lan-rebind-hint" onChange={(event) => { setAddress(event.target.value); setNotice(null); }} />
         </label>
-        <button type="submit" className="home-button" disabled={busy}>{t(busy ? "lan.rebindChecking" : "lan.rebindApply")}</button>
+        <button type="submit" className="home-button" disabled={disabled || busy}>{t(busy ? "lan.rebindChecking" : "lan.rebindApply")}</button>
         {notice === "lan.rebindSaved" && <a className="home-button home-button-subtle" href="#/">{t("secretary.back")}</a>}
         {notice && <p role={notice === "lan.rebindSaved" ? "status" : "alert"}>{t(notice)}</p>}
       </form>

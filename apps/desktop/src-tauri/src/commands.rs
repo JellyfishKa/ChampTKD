@@ -26,6 +26,9 @@ use crate::secretary_protests::ResultChangeScope;
 use crate::settings::{self, BoardSettings, Language, Settings};
 use crate::sound::{SoundPlayer, SoundSlot};
 
+mod mat_backup;
+mod mat_session;
+
 /// Longest UI-supplied log message, in characters.
 pub const UI_LOG_MAX_CHARS: usize = 2000;
 /// The longest the start screen waits for the last tournament to open.
@@ -53,6 +56,7 @@ pub const COMMANDS: &[&str] = &[
     "secretary_open_mat",
     "start_lan_host",
     "join_lan_mat",
+    "finish_mat_session",
     "rebind_lan_mat",
     "lan_rebind_available",
     "sync_lan_results",
@@ -382,7 +386,12 @@ impl AppState {
         // The current tournament alone owns the tracing stream. A stale secretary path in
         // settings must never cause the next mat's diagnostics to cross tournaments.
         if guard.last_tournament != next.last_tournament {
-            crate::logging::set_tournament_logs(next.last_tournament.as_slice());
+            let active = if next.last_tournament.is_some() {
+                &next.last_tournament
+            } else {
+                &next.secretary_tournament
+            };
+            crate::logging::set_tournament_logs(active.as_slice());
         } else if guard.secretary_tournament != next.secretary_tournament {
             crate::logging::set_tournament_logs(next.secretary_tournament.as_slice());
         }
@@ -1052,6 +1061,23 @@ pub fn tournament_open(state: tauri::State<AppState>) -> TournamentStatus {
     state.status()
 }
 
+/// End only this laptop's mat. The secretary, including any running host, stays open.
+#[tauri::command(async)]
+pub fn finish_mat_session(
+    app: AppHandle,
+    state: tauri::State<AppState>,
+    backup: bool,
+) -> Result<Option<PathBuf>, String> {
+    state.wait_started();
+    let _actions = lock(&state.mat_actions);
+    let path = state.finish_mat(backup)?;
+    state.board.preview(false);
+    mat::emit_board(&app, None::<PresentedBoard>);
+    let _ = app.emit_to(MAIN_LABEL, lan::BRACKET_STATUS_EVENT, None::<&str>);
+    let _ = app.emit_to(MAIN_LABEL, STATUS_EVENT, ());
+    Ok(path)
+}
+
 /// The start screen's actions in stage 3: «Начать учебный турнир», and «Начать заново» with
 /// `fresh`.
 #[tauri::command(async)]
@@ -1125,19 +1151,18 @@ pub fn join_lan_mat(
     code: String,
     mat: u16,
 ) -> Result<(), String> {
+    state.wait_started();
     let _action = lock(&state.mat_actions);
     if !(1..=50).contains(&mat) {
         return Err("Invalid mat number".into());
     }
-    if state.bout_on_board() {
-        return Err("A bout is still on the board".into());
-    }
+    let client = current_lan_client(&state);
     if let Some(current) = state.current().last_tournament.as_deref() {
-        let client = current_lan_client(&state);
+        state.check_mat_idle(current)?;
         lan::ensure_join_preserves_results(current, client.as_ref())?;
     }
     let path = state.new_secretary_path()?;
-    let joined = (|| {
+    let join = || {
         let joined = lan::join(&address, &code, mat, path.clone())?;
         state.update(|s| {
             s.last_tournament = Some(path.clone());
@@ -1146,7 +1171,11 @@ pub fn join_lan_mat(
             s.practice_source = None;
         })?;
         Ok::<_, String>(joined)
-    })();
+    };
+    let joined = match client {
+        Some(previous) => previous.with_stopped_sender(join),
+        None => join(),
+    };
     let joined = match joined {
         Ok(joined) => joined,
         Err(error) => {
@@ -1213,6 +1242,10 @@ fn lan_sync_status<T>(
         Err(error) if error == lan::BACKUP_RECOVERY_CONFLICT => {
             *failures = 0;
             Some(lan::BACKUP_RECOVERY_CONFLICT)
+        }
+        Err(error) if error == lan::PAIRING_EXPIRED => {
+            *failures = 0;
+            Some(lan::PAIRING_EXPIRED)
         }
         Err(error) if error == lan::BRACKET_WAITING => {
             *failures = 0;
@@ -2563,6 +2596,7 @@ pub fn start_phone_server(
     app: AppHandle,
     state: tauri::State<AppState>,
 ) -> Result<champ_phone::PhoneServerStatus, String> {
+    let _actions = lock(&state.mat_actions);
     let app_for_cmd = app.clone();
     let sink: champ_phone::CommandSink = Arc::new(move |cmd| {
         let handle = app_for_cmd.state::<AppState>().mat_handle()?;

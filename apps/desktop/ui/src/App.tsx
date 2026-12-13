@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
   appVersion,
@@ -21,6 +21,7 @@ import ExportLogsButton from "./components/ExportLogsButton";
 import MatNotices, { useMatNotices } from "./components/MatNotices";
 import StartScreen, { LanJoin } from "./components/StartScreen";
 import { LanRebind } from "./components/LanRebind";
+import MatSessionActions from "./components/MatSessionActions";
 import "./shell.css";
 import { routeOf } from "./lib/route";
 import ru from "./locales/ru.json";
@@ -30,6 +31,20 @@ const OperatorScreen = lazy(() => import("./operator/OperatorScreen"));
 const BoardWindow = lazy(() => import("./board/Board").then((module) => ({ default: module.BoardWindow })));
 const EquipmentScreen = lazy(() => import("./equipment/EquipmentScreen"));
 const SecretaryScreen = lazy(() => import("./secretary/SecretaryScreen"));
+
+function MatConnection({ status, onStarted, onFinished }: {
+  status: TournamentStatus | null; onStarted: () => void; onFinished: (path: string | null) => void;
+}) {
+  const [joining, setJoining] = useState(false);
+  const [rebinding, setRebinding] = useState(false);
+  return <>
+    {(status?.open || status?.notice) && <div className="mat-session-buttons">
+      <MatSessionActions onFinished={onFinished} unavailable={!status.open} disabled={joining || rebinding} />
+    </div>}
+    <LanRebind disabled={joining} onBusyChange={setRebinding} />
+    <LanJoin onStarted={onStarted} disabled={rebinding} onJoiningChange={setJoining} />
+  </>;
+}
 
 function LoadingScreen() {
   // This screen can render before i18n has initialised.
@@ -56,12 +71,17 @@ export default function App() {
   const [winnerDisplay, setWinnerDisplay] = useState<BoardSettings["winnerDisplay"]>();
   /** `null` until the shell has said whether a tournament is open. */
   const [status, setStatus] = useState<TournamentStatus | null>(null);
+  const [finished, setFinished] = useState<string | null>();
+  const statusRequest = useRef(0);
   // An open mat stays the same state: every view of the mat says it is open, and a new object
   // each time would render the whole window again.
-  const opened = () =>
+  const opened = useCallback(() => {
+    statusRequest.current++;
+    setFinished(undefined);
     setStatus((s) =>
       s?.open && s.notice === null ? s : { notice: null, trainingExists: s?.trainingExists ?? false, open: true },
     );
+  }, []);
 
   useEffect(() => {
     const onHashChange = () => setHash(window.location.hash);
@@ -73,6 +93,16 @@ export default function App() {
   const hall = routeOf(window.location.hash) === "board";
   const notices = useMatNotices(!hall);
   const { matBack } = notices;
+
+  function onFinished(backupPath: string | null) {
+    // The status event and command response may arrive in either order. The
+    // response carries the backup path even if the operator has already unmounted.
+    statusRequest.current++;
+    notices.clear();
+    setStatus((s) => ({ open: false, notice: null, trainingExists: s?.trainingExists ?? false }));
+    setFinished(backupPath);
+    window.location.hash = "#/home";
+  }
 
   // The mat's first view means a tournament is open, even when the shell said otherwise because
   // it was still opening the last one; and the mat is back when it could not be opened.
@@ -92,7 +122,7 @@ export default function App() {
       active = false;
       stop?.();
     };
-  }, [hall, matBack]);
+  }, [hall, matBack, opened]);
 
   useEffect(() => {
     let cancelled = false;
@@ -139,14 +169,18 @@ export default function App() {
       appVersion()
         .then((v) => !cancelled && setVersion(v))
         .catch(() => !cancelled && setVersion(""));
-      const ask = () =>
-        tournamentOpen()
-          .then((s) => !cancelled && setStatus((now) => (now?.open ? now : s)))
+      const ask = () => {
+        const request = ++statusRequest.current;
+        return tournamentOpen()
+          .then((s) => {
+            if (!cancelled && request === statusRequest.current) setStatus(s);
+          })
           .catch((e) => {
             logUiError(`Failed to ask whether a tournament is open: ${String(e)}`);
-            if (!cancelled) setStatus({ open: false, notice: null, trainingExists: false });
+            if (!cancelled && request === statusRequest.current)
+              setStatus((now) => now ?? { open: false, notice: null, trainingExists: false });
           });
-      // A slow startup answers once it is done.
+      };
       void keep(
         onTournamentStatus(() => void ask()),
         "the startup",
@@ -178,8 +212,8 @@ export default function App() {
             <a className="shell-nav-button" href="#/home">{t("route.home")}</a>
           </div>
         </header>
-        <LanRebind />
-        <LanJoin onStarted={() => { opened(); window.location.hash = "#/"; }} />
+        <MatConnection status={status} onFinished={onFinished}
+          onStarted={() => { opened(); window.location.hash = "#/"; }} />
       </div>
     </main>
   );
@@ -202,6 +236,7 @@ export default function App() {
             <>
               <ServiceSettings>
                 <a className="shell-nav-button" href="#/lan">{t("lan.join")}</a>
+                <MatSessionActions onFinished={onFinished} />
               </ServiceSettings>
               <a className="shell-nav-button" href="#/home">{t("route.home")}</a>
               <a className="shell-nav-button" href="#/secretary">{t("route.secretary")}</a>
@@ -227,8 +262,16 @@ export default function App() {
           </div>
         </header>
         {matNotices}
+        {finished !== undefined && <div className="mat-session-result">
+          <div role="status">
+            {finished === null ? t("matSession.finished") : <>
+              {t("matSession.backedUp")} <code>{finished}</code>
+            </>}
+          </div>
+          <button type="button" className="home-button" onClick={() => setFinished(undefined)}>{t("mat.dismiss")}</button>
+        </div>}
         {status ? (
-          <StartScreen notice={status.notice} trainingExists={status.trainingExists} matOpen={status.open}
+          <StartScreen notice={status.notice} trainingExists={status.trainingExists} matOpen={status.open} onFinished={onFinished}
             onStarted={() => { opened(); window.location.hash = "#/"; }} />
         ) : <LoadingScreen />}
         <footer className="home-footer">

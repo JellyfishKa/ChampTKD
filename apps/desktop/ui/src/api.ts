@@ -197,7 +197,12 @@ export function tournamentOpen(): Promise<TournamentStatus> {
   return invoke<TournamentStatus>("tournament_open");
 }
 
-/** The shell's startup is done: `tournamentOpen` has its final answer. */
+/** A successful reset returns the verified backup path. Ordinary finish returns null. */
+export function finishMatSession(backup: boolean): Promise<string | null> {
+  return invoke<string | null>("finish_mat_session", { backup });
+}
+
+/** Re-read the current mat status after startup or when a session ends. */
 export function onTournamentStatus(handler: () => void): Promise<() => void> {
   return listen<null>("tournament-status", () => handler());
 }
@@ -682,7 +687,7 @@ export function syncLanResults(): Promise<number> {
   return invoke<number>("sync_lan_results");
 }
 
-export type LanBracketNotice = "lan.bracketConflict" | "lan.bracketWaiting" | "lan.syncRetrying" | "lan.backupRecoveryConflict";
+export type LanBracketNotice = "lan.bracketConflict" | "lan.bracketWaiting" | "lan.syncRetrying" | "lan.backupRecoveryConflict" | "lan.pairingExpired";
 
 export function onLanBracketSync(handler: (notice: LanBracketNotice | null) => void): Promise<() => void> {
   return listen<LanBracketNotice | null>("lan-bracket-sync", (event) => handler(event.payload));

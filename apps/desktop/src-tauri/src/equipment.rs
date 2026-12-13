@@ -232,6 +232,14 @@ impl EquipmentState {
         self.set_bout_on_board(true)
     }
 
+    pub(crate) fn closing_mat(&mut self) {
+        self.stop_probe();
+        self.release_hardware();
+        self.live_board = None;
+        self.picture = None;
+        self.bout_on_board = false;
+    }
+
     pub(crate) fn require_idle(&self) -> Result<(), CommandError> {
         if self.allowed() {
             Ok(())

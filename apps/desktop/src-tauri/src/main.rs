@@ -172,6 +172,7 @@ fn main() {
             commands::secretary_open_mat,
             commands::start_lan_host,
             commands::join_lan_mat,
+            commands::finish_mat_session,
             commands::rebind_lan_mat,
             commands::lan_rebind_available,
             commands::sync_lan_results,

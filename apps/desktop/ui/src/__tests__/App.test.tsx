@@ -1,6 +1,10 @@
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import App from "../App";
+// Load the real operator bundle during test collection. The session tests
+// exercise its menu and event ordering independently of Vite's cold transform.
+import "../operator/OperatorScreen";
 import StartScreen from "../components/StartScreen";
+import MatSessionActions from "../components/MatSessionActions";
 import * as api from "../api";
 import * as i18nModule from "../i18n";
 import LanguageSwitch from "../components/LanguageSwitch";
@@ -62,6 +66,133 @@ test("rejoining shows why switching to a new copy is blocked", async () => {
   fireEvent.click(screen.getByRole("button", { name: "Connect mat" }));
   expect(await screen.findByText(/This mat has unsent results/)).toBeInTheDocument();
   expect(onStarted).not.toHaveBeenCalled();
+});
+
+test.each([
+  ["Invalid pairing code", /Incorrect connection code/],
+  ["Too many invalid pairing attempts; wait 30 seconds", /Wait 30 seconds/],
+  ["This mat has no assigned groups", /No categories are assigned/],
+  ["lan.pairingExpired", /end the mat session and connect with a new code/],
+] as const)("the operator can correct the address and code after %s", async (failure, message) => {
+  await initI18n("en");
+  vi.mocked(api.joinLanMat).mockRejectedValueOnce(failure).mockResolvedValueOnce();
+  const onStarted = vi.fn();
+  render(<StartScreen notice={null} trainingExists={false} onStarted={onStarted} />);
+  const address = screen.getByLabelText("Secretary address");
+  const code = screen.getByLabelText("Connection code");
+  const connect = screen.getByRole("button", { name: "Connect mat" });
+  fireEvent.change(address, { target: { value: "192.168.1.11" } });
+  fireEvent.change(code, { target: { value: "123456" } });
+  fireEvent.click(connect);
+  expect(await screen.findByRole("alert")).toHaveTextContent(message);
+  fireEvent.change(address, { target: { value: "192.168.1.12" } });
+  fireEvent.change(code, { target: { value: "654321" } });
+  expect(screen.queryByRole("alert")).toBeNull();
+  fireEvent.click(connect);
+  await waitFor(() => expect(onStarted).toHaveBeenCalledOnce());
+  expect(api.joinLanMat).toHaveBeenLastCalledWith("192.168.1.12", "654321", 1);
+});
+
+describe("ending a local mat session", () => {
+  // jsdom has a dialog element, but no top layer. Exercise the same open/close events.
+  const needsDialog = typeof HTMLDialogElement.prototype.showModal !== "function";
+  beforeAll(() => {
+    if (!needsDialog) return;
+    HTMLDialogElement.prototype.showModal = function () {
+      this.open = true;
+      this.querySelector("button")?.focus();
+    };
+    HTMLDialogElement.prototype.close = function () {
+      this.open = false;
+      this.dispatchEvent(new Event("close"));
+    };
+  });
+  afterAll(() => {
+    if (!needsDialog) return;
+    Reflect.deleteProperty(HTMLDialogElement.prototype, "showModal");
+    Reflect.deleteProperty(HTMLDialogElement.prototype, "close");
+  });
+  beforeEach(() => {
+    vi.mocked(api.finishMatSession).mockReset();
+    getSettings.mockResolvedValue({ schema: 1, language: "en" } as api.Settings);
+    window.location.hash = "#/home";
+  });
+  afterEach(() => { window.location.hash = ""; });
+
+  test("cancel is safe and the operator can finish after a failed startup without resetting", async () => {
+    const notice = { kind: "LastTournamentMissing" as const, path: "lost.champ" };
+    vi.mocked(api.tournamentOpen).mockResolvedValueOnce({ open: false, notice, trainingExists: true });
+    vi.mocked(api.finishMatSession).mockResolvedValueOnce(null);
+    render(<App />);
+    expect(await screen.findByText(/lost.champ/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Reset mat with a backup…" }));
+    const dialog = screen.getByRole("dialog");
+    expect(dialog).toHaveAccessibleDescription(/Unsent results may remain only on this computer/);
+    expect(dialog).not.toHaveAccessibleDescription(/cannot verify/);
+    fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    expect(api.finishMatSession).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "End mat session" }));
+    expect(screen.getByRole("dialog")).toHaveAccessibleDescription(/remain on disk.*cannot verify.*Check the file/);
+    fireEvent.click(screen.getByRole("button", { name: "End session" }));
+    expect(await screen.findByText(/Mat session ended/)).toBeInTheDocument();
+    expect(api.finishMatSession).toHaveBeenCalledExactlyOnceWith(false);
+    expect(screen.queryByText(/lost.champ/)).toBeNull();
+    expect(screen.queryByRole("button", { name: "End mat session" })).toBeNull();
+    expect(screen.getByLabelText("Connection code")).toHaveValue("");
+  });
+
+  test("an expired pairing can be reset from the operator menu even if the status arrives before the backup path", async () => {
+    window.location.hash = "#/";
+    getSettings.mockResolvedValue({ schema: 1, language: "ru" } as api.Settings);
+    vi.mocked(api.getOperatorView).mockReturnValue(new Promise(() => {}));
+    let done!: (path: string) => void;
+    vi.mocked(api.finishMatSession).mockReturnValueOnce(new Promise((resolve) => { done = resolve; }));
+    render(<App />);
+    const menu = await screen.findByRole("button", { name: "Настройки и сервис" }, { timeout: 10000 });
+    act(() => vi.mocked(api.onLanBracketSync).mock.calls[0][0]("lan.pairingExpired"));
+    expect(screen.getByRole("alert")).toHaveTextContent(/войдите с новым кодом/);
+    expect(screen.getByRole("link", { name: "Настройки подключения" })).toHaveAttribute("href", "#/lan");
+    fireEvent.click(menu);
+    expect(screen.getByRole("button", { name: "Завершить работу на ковре" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Сбросить ковёр с резервной копией…" }));
+    fireEvent.click(screen.getByRole("button", { name: "Сохранить копию и сбросить" }));
+    expect(api.finishMatSession).toHaveBeenCalledExactlyOnceWith(true);
+    expect(screen.getByRole("button", { name: "Завершаем работу…" })).toBeDisabled();
+    vi.mocked(api.tournamentOpen).mockResolvedValueOnce({ open: false, notice: null, trainingExists: false });
+    act(() => vi.mocked(api.onTournamentStatus).mock.calls[0][0]());
+    await screen.findByRole("button", { name: "Подключить ковёр" });
+    const backup = "C:\\mat-backups\\Турнир 1.champ";
+    await act(async () => done(backup));
+    expect(await screen.findByText(backup)).toBeInTheDocument();
+    expect(screen.queryByText(/войдите с новым кодом/)).toBeNull();
+    expect(screen.queryByRole("link", { name: "Вернуться на ковёр" })).toBeNull();
+    expect(window.location.hash).toBe("#/home");
+  }, 15000);
+
+  test.each([
+    ["lan.pendingBeforeJoin", false, /unsent results.*Reset mat with a backup.*only on this computer/],
+    ["lan.rebindBusy", false, /Retry in a few seconds/],
+    ["A bout is still on the board", false, /unfinished bout/],
+    ["A bout is still on the board", true, /unfinished bout/],
+    ["matSession.backupFailed", true, /mat was not reset/],
+    ["matSession.saveFailed", false, /mat remains open/],
+    ["matSession.notOpen", false, /No mat is open/],
+  ] as const)("failure %s with backup %s never reports success or retries implicitly", async (failure, backup, message) => {
+    await initI18n("en");
+    const finished = vi.fn();
+    vi.mocked(api.finishMatSession).mockRejectedValueOnce(failure);
+    render(<MatSessionActions onFinished={finished} />);
+    fireEvent.click(screen.getByRole("button", { name: backup ? "Reset mat with a backup…" : "End mat session" }));
+    expect(screen.getByRole("dialog")).not.toHaveAccessibleDescription(/cannot verify/);
+    if (!backup) expect(screen.getByRole("dialog")).toHaveAccessibleDescription(/Mat overview/);
+    expect(api.finishMatSession).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: backup ? "Save backup and reset" : "End session" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(message);
+    expect(api.finishMatSession).toHaveBeenCalledExactlyOnceWith(backup);
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(finished).not.toHaveBeenCalled();
+  });
 });
 
 test("the connection screen opens even if a local tournament is already open", async () => {

@@ -1,6 +1,7 @@
 import { useId, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { isCommandError, joinLanMat, logUiError, openSecretaryTournament, startTrainingTournament, type StartupNotice } from "../api";
+import MatSessionActions from "./MatSessionActions";
 
 const GUIDE_SEEN = "champtkd.quickStartSeen";
 const LAST_LAN_ADDRESS = "champtkd.lastLanAddress";
@@ -15,11 +16,13 @@ export default function StartScreen({
   trainingExists,
   matOpen = false,
   onStarted,
+  onFinished,
 }: {
   notice: StartupNotice | null;
   trainingExists: boolean;
   matOpen?: boolean;
   onStarted: () => void;
+  onFinished?: (backupPath: string | null) => void;
 }) {
   const { t, i18n } = useTranslation();
   const [busy, setBusy] = useState(false);
@@ -59,7 +62,11 @@ export default function StartScreen({
     <section className="start-screen">
       {notice && <p className="home-notice" role="status">{t(`start.notice.${notice.kind}`, { path: notice.path })}</p>}
       <div className="home-intro"><h2>{t("home.title")}</h2><p>{t("home.intro")}</p></div>
-      {matOpen && <a className="home-button" href="#/">{t("secretary.back")}</a>}
+      {(matOpen || notice) && <div className="mat-session-buttons">
+        {matOpen && <a className="home-button" href="#/">{t("secretary.back")}</a>}
+        {onFinished && <MatSessionActions disabled={busy || openingTournament || joining}
+          unavailable={!matOpen && notice !== null} onFinished={onFinished} />}
+      </div>}
       {showGuide ? (
         <section className="home-equipment home-quick-start" aria-labelledby="quick-start-heading">
           <div>
@@ -126,7 +133,7 @@ export default function StartScreen({
           {failed !== null && <p className="home-error" role="alert">{t(failed)}</p>}
         </section>
       </div>
-      <LanJoin onStarted={onStarted} disabled={busy || openingTournament} onJoiningChange={setJoining} />
+      <LanJoin key={matOpen || notice ? "current" : "new"} onStarted={onStarted} disabled={busy || openingTournament} onJoiningChange={setJoining} />
       <section className="home-equipment" aria-labelledby="equipment-heading">
         <div><h3 id="equipment-heading">{t("route.equipment")}</h3><p>{t("home.equipmentDescription")}</p></div>
         <a className="home-button" href="#/equipment">{t("home.checkEquipment")}</a>
@@ -150,9 +157,10 @@ export function LanJoin({ onStarted, disabled = false, onJoiningChange }: {
   const joinHint = useId();
   const [mat, setMat] = useState("1");
   const [joining, setJoining] = useState(false);
-  const [joinError, setJoinError] = useState<"joinError" | "activeBout" | "pendingBeforeJoin" | null>(null);
+  const [joinError, setJoinError] = useState<string | null>(null);
 
   async function join() {
+    if (disabled || joining) return;
     setJoining(true);
     onJoiningChange?.(true);
     setJoinError(null);
@@ -162,8 +170,16 @@ export function LanJoin({ onStarted, disabled = false, onJoiningChange }: {
       try { localStorage.setItem(LAST_LAN_ADDRESS, trimmed); } catch { /* ignore */ }
       onStarted();
     } catch (error) {
-      setJoinError(error === "A bout is still on the board" ? "activeBout"
-        : error === "lan.pendingBeforeJoin" ? "pendingBeforeJoin" : "joinError");
+      switch (error) {
+        case "A bout is still on the board": setJoinError("lan.activeBout"); break;
+        case "Invalid pairing code": setJoinError("lan.invalidCode"); break;
+        case "Too many invalid pairing attempts; wait 30 seconds": setJoinError("lan.tooManyAttempts"); break;
+        case "This mat has no assigned groups": setJoinError("lan.noGroups"); break;
+        case "lan.pendingBeforeJoin":
+        case "lan.pairingExpired":
+        case "lan.rebindBusy": setJoinError(error); break;
+        default: setJoinError("lan.joinError");
+      }
     } finally {
       setJoining(false);
       onJoiningChange?.(false);
@@ -173,7 +189,8 @@ export function LanJoin({ onStarted, disabled = false, onJoiningChange }: {
   return (
       <section className="home-equipment home-lan" aria-labelledby="lan-mat-heading">
         <div><h3 id="lan-mat-heading">{t("lan.matRole")}</h3><p id={joinHint}>{t("lan.joinHint")}</p></div>
-        <form className="lan-join" onSubmit={(event) => { event.preventDefault(); void join(); }} aria-busy={joining}>
+        <form className="lan-join" onChange={() => setJoinError(null)}
+          onSubmit={(event) => { event.preventDefault(); void join(); }} aria-busy={joining}>
           <label>{t("lan.address")}<input value={address} placeholder={t("lan.addressPlaceholder")} onChange={(event) => setAddress(event.target.value)} required autoComplete="off" spellCheck={false} /></label>
           <label>{t("lan.code")}<input value={code} placeholder={t("lan.codePlaceholder")} onChange={(event) => setCode(event.target.value)} required autoComplete="off" spellCheck={false} /></label>
           <label>{t("lan.matNumber")}<input type="number" min={1} max={50} value={mat} onChange={(event) => setMat(event.target.value)} required /></label>
@@ -181,7 +198,7 @@ export function LanJoin({ onStarted, disabled = false, onJoiningChange }: {
             {t("lan.join")}
           </button>
           {joining && <p role="status">{t("lan.joining")}</p>}
-          {joinError && <p className="home-error" role="alert">{t(`lan.${joinError}`)}</p>}
+          {joinError && <p className="home-error" role="alert">{t(joinError)}</p>}
         </form>
       </section>
   );

@@ -41,6 +41,9 @@ const TIMEOUT: Duration = Duration::from_secs(5);
 const MAGIC: &[u8; 8] = b"CTKD0001";
 pub(crate) const BRACKET_CONFLICT: &str = "lan.bracketConflict";
 pub(crate) const BRACKET_WAITING: &str = "lan.bracketWaiting";
+pub(crate) const PAIRING_EXPIRED: &str = "lan.pairingExpired";
+const INVALID_CODE: &str = "Invalid pairing code";
+const NOT_PAIRED: &str = "This mat has not paired with the secretary";
 const HISTORY_UPGRADE_REQUIRED: &str =
     "Обновите ChampTKD на ковре, чтобы получить категорию с исправленными результатами.";
 const STAGE_UPGRADE_REQUIRED: &str =
@@ -80,6 +83,8 @@ pub(crate) struct Client {
     pub(crate) path: PathBuf,
     server: Arc<Mutex<SocketAddr>>,
     sync_gate: Arc<Mutex<()>>,
+    stopped: Arc<AtomicBool>,
+    pairing_expired: Arc<AtomicBool>,
     pub(crate) mat: u16,
     /// The pairing code this mat joined with: a restarted secretary takes it again.
     code: String,
@@ -120,7 +125,33 @@ struct HostPairing {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     stage_support: BTreeMap<u16, StageSupport>,
     #[serde(skip)]
-    failed_by_ip: BTreeMap<IpAddr, (u32, Option<std::time::Instant>)>,
+    failed_by_ip: BTreeMap<IpAddr, PairingFailures>,
+}
+
+#[derive(Default, Clone)]
+struct PairingFailures {
+    count: u32,
+    blocked_until: Option<std::time::Instant>,
+    rejected_resume: Option<(u16, [u8; 32])>,
+}
+
+impl PairingFailures {
+    fn record(&mut self, now: std::time::Instant, resuming_mat: Option<u16>, submitted: &str) {
+        // Older clients keep resending the same obsolete Resume. Reject and
+        // delay every copy, but count that one credential once per mat and IP.
+        // Manual Join attempts always count, even if the submitted code repeats.
+        if let Some(mat) = resuming_mat {
+            let key = (mat, Sha256::digest(submitted.as_bytes()).into());
+            if self.rejected_resume == Some(key) {
+                return;
+            }
+            self.rejected_resume = Some(key);
+        }
+        self.count = self.count.saturating_add(1);
+        if self.count >= MAX_CODE_FAILURES {
+            self.blocked_until = Some(now + CODE_LOCKOUT);
+        }
+    }
 }
 
 fn mat_file(path: &Path) -> PathBuf {
@@ -744,17 +775,17 @@ fn verify_pairing_code(
     pairing: &Mutex<HostPairing>,
     peer_ip: IpAddr,
     submitted: &str,
+    resuming_mat: Option<u16>,
 ) -> Result<(), String> {
     let now = std::time::Instant::now();
     {
         let mut guard = pairing_lock(pairing);
-        if let Some((failures, until)) = guard.failed_by_ip.get_mut(&peer_ip) {
-            if let Some(lock_until) = *until {
+        if let Some(failures) = guard.failed_by_ip.get_mut(&peer_ip) {
+            if let Some(lock_until) = failures.blocked_until {
                 if now < lock_until {
                     return Err("Too many invalid pairing attempts; wait 30 seconds".into());
                 }
-                *until = None;
-                *failures = 0;
+                *failures = PairingFailures::default();
             }
         }
         if ct_eq(submitted, &guard.code) {
@@ -764,16 +795,16 @@ fn verify_pairing_code(
         if guard.failed_by_ip.len() >= 128 && !guard.failed_by_ip.contains_key(&peer_ip) {
             guard
                 .failed_by_ip
-                .retain(|_, (_, until)| until.is_some_and(|t| now < t));
+                .retain(|_, failures| failures.blocked_until.is_some_and(|t| now < t));
         }
-        let entry = guard.failed_by_ip.entry(peer_ip).or_insert((0, None));
-        entry.0 = entry.0.saturating_add(1);
-        if entry.0 >= MAX_CODE_FAILURES {
-            entry.1 = Some(now + CODE_LOCKOUT);
-        }
+        guard
+            .failed_by_ip
+            .entry(peer_ip)
+            .or_default()
+            .record(now, resuming_mat, submitted);
     }
     thread::sleep(Duration::from_secs(1));
-    Err("Invalid pairing code".into())
+    Err(INVALID_CODE.into())
 }
 
 struct ActiveConnectionGuard {
@@ -1544,7 +1575,7 @@ fn handle(
             canonical_history,
         } => {
             tracing::info!(peer = ?stream.peer_addr(), mat, "Secretary LAN received pairing request");
-            verify_pairing_code(pairing, peer_ip, &submitted)?;
+            verify_pairing_code(pairing, peer_ip, &submitted, None)?;
             let _actions = acquire_actions(actions, stopping, "Secretary is busy; retry pairing")?;
             let c = assignment_connection(path)?;
             if c.query_row(
@@ -1604,12 +1635,12 @@ fn handle(
             code: submitted,
             mat,
         } => {
-            verify_pairing_code(pairing, peer_ip, &submitted)?;
+            verify_pairing_code(pairing, peer_ip, &submitted, Some(mat))?;
             let session = token()?;
             {
                 let mut guard = pairing_lock(pairing);
                 if !guard.mats.contains_key(&mat) {
-                    return Err("This mat has not paired with the secretary".into());
+                    return Err(NOT_PAIRED.into());
                 }
                 let mut next = guard.clone();
                 next.mats.insert(mat, session.clone());
@@ -1816,6 +1847,8 @@ pub(crate) fn join(address: &str, code: &str, mat: u16, path: PathBuf) -> Result
         path,
         server: Arc::new(Mutex::new(server)),
         sync_gate: Arc::new(Mutex::new(())),
+        stopped: Arc::default(),
+        pairing_expired: Arc::default(),
         mat,
         code,
         token: Arc::new(Mutex::new(token)),
@@ -1905,11 +1938,46 @@ pub(crate) fn ensure_join_preserves_results(
 }
 
 impl Client {
+    /// Called under mat_actions. Do not wait for sync_gate: an offline peer may
+    /// take seconds to time out and a concurrent rebind may itself need mat_actions.
+    /// Keep the database, pairing file and outbox available for explicit recovery.
+    pub(crate) fn with_stopped_sender<T>(
+        &self,
+        finish: impl FnOnce() -> Result<T, String>,
+    ) -> Result<T, String> {
+        if self.stopped.swap(true, Ordering::AcqRel) {
+            return Err("lan.rebindNotReady".into());
+        }
+        let result = finish();
+        if result.is_err() {
+            self.stopped.store(false, Ordering::Release);
+        }
+        result
+    }
+
+    fn check_sender(&self) -> Result<(), String> {
+        if self.stopped.load(Ordering::Acquire) {
+            return Err("lan.rebindNotReady".into());
+        }
+        if self.pairing_expired.load(Ordering::Acquire) {
+            return Err(PAIRING_EXPIRED.into());
+        }
+        Ok(())
+    }
+
+    fn request(&self, packet: &Request) -> Result<(TcpStream, Vec<u8>), String> {
+        self.check_sender()?;
+        request(self.server(), packet)
+    }
+
     pub(crate) fn sync_logs(
         &self,
         upload: &mut Upload,
         active: impl Fn() -> bool,
     ) -> Result<(), String> {
+        if self.check_sender().is_err() || !active() {
+            return Ok(());
+        }
         let Some(epoch) = self
             .log_epoch
             .lock()
@@ -1946,7 +2014,7 @@ impl Client {
                     },
                 );
             }
-            if !active() {
+            if !active() || self.check_sender().is_err() {
                 return Err("Mat changed".into());
             }
             let (_, reply) = exchange_with_limit(
@@ -1966,7 +2034,7 @@ impl Client {
     }
 
     pub(crate) fn monitor_supported(&self) -> bool {
-        self.monitor_supported.load(Ordering::Acquire)
+        self.monitor_supported.load(Ordering::Acquire) && self.check_sender().is_ok()
     }
 
     pub(crate) fn publish_live(&self, live: Live) -> Result<(), String> {
@@ -2001,6 +2069,8 @@ impl Client {
             path,
             server: Arc::new(Mutex::new(server)),
             sync_gate: Arc::new(Mutex::new(())),
+            stopped: Arc::default(),
+            pairing_expired: Arc::default(),
             mat: pairing.mat,
             code: pairing.code,
             token: Arc::new(Mutex::new(pairing.token)),
@@ -2042,6 +2112,9 @@ impl Client {
     ) -> Result<(), String> {
         let server = server_addr(address).map_err(|_| "lan.rebindInvalidAddress")?;
         let _sync = try_lock_or_busy(&self.sync_gate, "lan.rebindBusy")?;
+        if self.stopped.load(Ordering::Acquire) {
+            return Err("lan.rebindNotReady".into());
+        }
         let token = self
             .token
             .lock()
@@ -2068,6 +2141,9 @@ impl Client {
             .verify_slice(&proof)
             .map_err(|_| "lan.rebindIdentity")?;
         let _current = confirm_current()?;
+        if self.stopped.load(Ordering::Acquire) {
+            return Err("lan.rebindNotReady".into());
+        }
         self.save_connection(server, &token).map_err(|error| {
             tracing::warn!("could not save changed secretary address: {error}");
             "lan.rebindSaveFailed"
@@ -2080,18 +2156,32 @@ impl Client {
             .receipt_epoch
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+        // AddressProof confirmed the original secretary, even when it moved
+        // while a different tournament was listening at the previous address.
+        self.pairing_expired.store(false, Ordering::Release);
         Ok(())
     }
 
     fn resume(&self) -> Result<(), String> {
+        self.check_sender()?;
         let server = self.server();
-        let (_, session) = request(
+        let (_, session) = exchange(
             server,
             &Request::Resume {
                 code: self.code.clone(),
                 mat: self.mat,
             },
-        )?;
+        )
+        .map_err(|error| match error {
+            // An obsolete code must not keep consuming the operator's manual
+            // pairing attempts on every automatic sync or result confirmation.
+            RequestFailure::Refused(reason) if reason == INVALID_CODE || reason == NOT_PAIRED => {
+                self.pairing_expired.store(true, Ordering::Release);
+                PAIRING_EXPIRED.to_owned()
+            }
+            other => other.into_message(),
+        })?;
+        self.check_sender()?;
         let token = String::from_utf8(session).map_err(message)?;
         if let Err(error) = self.save_connection(server, &token) {
             tracing::warn!("could not persist renewed secretary pairing: {error}");
@@ -2110,6 +2200,7 @@ impl Client {
             .sync_gate
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.check_sender()?;
         let pending = {
             let sent = self
                 .sent
@@ -2246,6 +2337,7 @@ impl Client {
         token: &str,
         rows: Vec<WireRow>,
     ) -> Result<(u32, Vec<String>), RequestFailure> {
+        self.check_sender().map_err(RequestFailure::Local)?;
         let ids = rows.iter().map(|row| row.id.clone()).collect();
         let packet = result_request(revised, token.to_owned(), self.mat, rows);
         let (_, response) = exchange(self.server(), &packet)?;
@@ -2330,18 +2422,15 @@ impl Client {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .clone();
-            request(
-                self.server(),
-                &Request::AssignmentRefresh {
-                    token,
-                    mat: self.mat,
-                    stages: StageSupport::CURRENT,
-                    known: local_metadata.keys().map(|id| id.0).collect(),
-                    metadata: true,
-                    cached_codes: cached_codes.clone(),
-                    history_proofs: Some(history_proofs.clone()),
-                },
-            )
+            self.request(&Request::AssignmentRefresh {
+                token,
+                mat: self.mat,
+                stages: StageSupport::CURRENT,
+                known: local_metadata.keys().map(|id| id.0).collect(),
+                metadata: true,
+                cached_codes: cached_codes.clone(),
+                history_proofs: Some(history_proofs.clone()),
+            })
         };
         let response = match receive() {
             Err(error) if error == "Mat pairing is no longer valid" => {
@@ -2367,6 +2456,7 @@ impl Client {
             .lock()
             .unwrap_or_else(PoisonError::into_inner) = snapshot.log_epoch;
         let _actions = try_lock_or_busy(actions, BRACKET_WAITING)?;
+        self.check_sender()?;
         if let Some(officials) = snapshot.report_officials.as_ref() {
             if local.load_report_officials().map_err(message)? != *officials {
                 local.save_report_officials(officials).map_err(message)?;
@@ -2507,18 +2597,15 @@ impl Client {
             if let Some(refresh) = refresh_view.take() {
                 refresh()?;
             }
-            request(
-                self.server(),
-                &Request::AssignmentReleased {
-                    token: self
-                        .token
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner)
-                        .clone(),
-                    mat: self.mat,
-                    divisions: snapshot.release,
-                },
-            )?;
+            self.request(&Request::AssignmentReleased {
+                token: self
+                    .token
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .clone(),
+                mat: self.mat,
+                divisions: snapshot.release,
+            })?;
         }
         Ok(changed || view_pending || refresh_view.is_none())
     }
@@ -2553,15 +2640,12 @@ impl Client {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .clone();
-            request(
-                self.server(),
-                &Request::BracketRefresh {
-                    token,
-                    mat: self.mat,
-                    stages: StageSupport::CURRENT,
-                    revisions: revisions.clone(),
-                },
-            )
+            self.request(&Request::BracketRefresh {
+                token,
+                mat: self.mat,
+                stages: StageSupport::CURRENT,
+                revisions: revisions.clone(),
+            })
         };
         let response = match receive() {
             Err(error) if error == "Mat pairing is no longer valid" => {
@@ -2590,6 +2674,7 @@ impl Client {
             return Err(HISTORY_HEAD_UPGRADE_REQUIRED.into());
         }
         let _actions = try_lock_or_busy(actions, BRACKET_WAITING)?;
+        self.check_sender()?;
         if local
             .load_mat_state()
             .map_err(message)?
@@ -2651,13 +2736,10 @@ impl Client {
                 .clone()
         };
         let probe = || {
-            request(
-                self.server(),
-                &Request::ReceiptEpoch {
-                    token: current_token(),
-                    mat: self.mat,
-                },
-            )
+            self.request(&Request::ReceiptEpoch {
+                token: current_token(),
+                mat: self.mat,
+            })
         };
         let response = match probe() {
             Err(error) if error == "Mat pairing is no longer valid" => {
@@ -2701,15 +2783,12 @@ impl Client {
                     .iter()
                     .map(|&row| Ok((row.id.clone(), outbox_prefix([row])?.digest)))
                     .collect::<Result<_, String>>()?;
-                let (_, bytes) = request(
-                    self.server(),
-                    &Request::ReceiptMissing {
-                        token: current_token(),
-                        mat: self.mat,
-                        division,
-                        ids,
-                    },
-                )?;
+                let (_, bytes) = self.request(&Request::ReceiptMissing {
+                    token: current_token(),
+                    mat: self.mat,
+                    division,
+                    ids,
+                })?;
                 match bytes.as_slice() {
                     [0] => {}
                     [1] => missing = true,
@@ -2719,14 +2798,11 @@ impl Client {
             if !missing {
                 continue;
             }
-            let (_, bytes) = request(
-                self.server(),
-                &Request::ReceiptPrefix {
-                    token: current_token(),
-                    mat: self.mat,
-                    division,
-                },
-            )?;
+            let (_, bytes) = self.request(&Request::ReceiptPrefix {
+                token: current_token(),
+                mat: self.mat,
+                division,
+            })?;
             let prefix: OutboxPrefix = serde_json::from_slice(&bytes).map_err(message)?;
             // Only a missing suffix is safe to replay, in particular when a cancellation
             // follows a decision. The head's prefix must match every local row in order.
@@ -2785,23 +2861,21 @@ impl Client {
             while pending.peek().is_some() {
                 let rows = result_batch(&mut pending, envelope)?;
                 let count = rows.len();
-                let (_, bytes) = request(
-                    self.server(),
-                    &Request::RestoreResultSuffix {
+                let (_, bytes) = self
+                    .request(&Request::RestoreResultSuffix {
                         token: token.clone(),
                         mat: self.mat,
                         division,
                         prefix: outbox_prefix(local[..offset].iter().copied())?,
                         rows,
-                    },
-                )
-                .map_err(|error| {
-                    if error == BRACKET_CONFLICT {
-                        BACKUP_RECOVERY_CONFLICT.to_owned()
-                    } else {
-                        error
-                    }
-                })?;
+                    })
+                    .map_err(|error| {
+                        if error == BRACKET_CONFLICT {
+                            BACKUP_RECOVERY_CONFLICT.to_owned()
+                        } else {
+                            error
+                        }
+                    })?;
                 let applied = u32::from_be_bytes(
                     bytes
                         .try_into()
@@ -2827,11 +2901,13 @@ impl Client {
             .sync_gate
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.check_sender()?;
         let recovered = self.recover_missing_results()?;
         let sent = match self.send_results() {
             Err(RequestFailure::Transport(error)) => return Err(error),
             other => other.map_err(RequestFailure::into_message),
         };
+        self.check_sender()?;
         let refreshed = self.refresh(actions, refresh_view);
         match (sent, refreshed) {
             (Err(error), _) if error == BRACKET_CONFLICT => Err(error),
@@ -3631,6 +3707,54 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn mat_reset_retains_offline_result_and_allows_clean_join_to_next_tournament() {
+        let (dir, head, host, client, division, bout) = swap_fixture();
+        finish_fixture_bout(&client, division, bout);
+        let settings = crate::settings::Settings {
+            last_tournament: Some(client.path.clone()),
+            last_mat: Some(client.mat),
+            last_mat_practice: Some(false),
+            ..Default::default()
+        };
+        let state = crate::commands::AppState::new(dir.path().into(), dir.path().into(), settings);
+        assert_eq!(
+            state.finish_mat(false).unwrap_err(),
+            "lan.pendingBeforeJoin"
+        );
+        assert_eq!(state.current().last_tournament.as_ref(), Some(&client.path));
+        let backup = state.finish_mat(true).unwrap().unwrap();
+        let queue = Store::open_read_only(&client.path)
+            .unwrap()
+            .load_outbox()
+            .unwrap();
+        assert_eq!(queue.len(), 1);
+        assert_eq!(
+            Store::open_read_only(&backup)
+                .unwrap()
+                .load_outbox()
+                .unwrap(),
+            queue
+        );
+        assert!(Client::restored(backup).is_none());
+        assert!(crate::settings::load(dir.path()).last_tournament.is_none());
+        assert!(Store::open_read_only(&head)
+            .unwrap()
+            .load_outbox()
+            .unwrap()
+            .is_empty());
+        let path = dir.path().join("fresh.champ");
+        let next = join(&host.info.address, &host.info.code, client.mat, path).unwrap();
+        assert_eq!(next.send().unwrap(), 0);
+        assert_eq!(
+            Store::open_read_only(&client.path)
+                .unwrap()
+                .load_outbox()
+                .unwrap(),
+            queue
+        );
+    }
+
+    #[test]
     fn joining_preserves_unacknowledged_results_in_the_current_mat_copy() {
         let (dir, head, _host, client, division, bout) = swap_fixture();
         assert!(ensure_join_preserves_results(&dir.path().join("new.champ"), None).is_ok());
@@ -4165,10 +4289,170 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn only_a_duplicate_resume_from_the_same_mat_is_folded_into_its_first_failure() {
+        let now = std::time::Instant::now();
+        let mut failures = PairingFailures::default();
+        failures.record(now, None, "111111");
+        for _ in 0..=MAX_CODE_FAILURES {
+            failures.record(now, Some(2), "111111");
+        }
+        assert_eq!(failures.count, 2);
+        assert!(failures.blocked_until.is_none());
+        failures.record(now, Some(3), "111111");
+        failures.record(now, Some(3), "222222");
+        assert_eq!(failures.count, 4);
+        failures.record(now, None, "111111");
+        assert_eq!(failures.count, MAX_CODE_FAILURES);
+        assert_eq!(failures.blocked_until, Some(now + CODE_LOCKOUT));
+    }
+
+    #[test]
+    fn stale_pairing_stops_retrying_before_manual_join_is_locked_out() {
+        let (dir, _head, original, client, id, bout) = swap_fixture();
+        finish_fixture_bout(&client, id, bout);
+        let other_head = prepared(dir.path(), "other.champ", 2, json!({}));
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let other = Host::serve(other_head, listener, address.ip()).unwrap();
+        let new_code = if client.code == "123456" {
+            "654321"
+        } else {
+            "123456"
+        };
+        pairing_lock(&other.pairing).code = new_code.into();
+        *client.server.lock().unwrap() = address;
+        let observer = client.clone();
+        let actions = Mutex::new(());
+        for _ in 0..=MAX_CODE_FAILURES {
+            assert_eq!(
+                client.synchronize(&actions, || Ok(())).unwrap_err(),
+                PAIRING_EXPIRED
+            );
+            assert_eq!(observer.send().unwrap_err(), PAIRING_EXPIRED);
+        }
+        // A pre-upgrade client retries even after an explicit refusal. The
+        // wire response stays identical, but it does not spend a second guess.
+        assert_eq!(
+            request(
+                address,
+                &Request::Resume {
+                    code: client.code.clone(),
+                    mat: client.mat,
+                }
+            )
+            .unwrap_err(),
+            INVALID_CODE
+        );
+        {
+            let guard = pairing_lock(&other.pairing);
+            let failures = &guard.failed_by_ip[&address.ip()];
+            assert_eq!(failures.count, 1);
+            assert!(failures.blocked_until.is_none());
+        }
+        assert_eq!(
+            ensure_join_preserves_results(&client.path, Some(&client)).unwrap_err(),
+            "lan.pendingBeforeJoin"
+        );
+        // A different local copy on the same laptop can now pair manually.
+        let fresh = join(
+            &other.info.address,
+            new_code,
+            2,
+            dir.path().join("fresh.champ"),
+        )
+        .unwrap();
+        assert!(pairing_lock(&other.pairing).failed_by_ip.is_empty());
+        assert_eq!(fresh.synchronize(&actions, || Ok(())).unwrap(), 0);
+        assert_eq!(
+            client.rebind(&other.info.address, || Ok(())).unwrap_err(),
+            "lan.rebindIdentity"
+        );
+        assert_eq!(observer.send().unwrap_err(), PAIRING_EXPIRED);
+        client.rebind(&original.info.address, || Ok(())).unwrap();
+        assert_eq!(observer.synchronize(&actions, || Ok(())).unwrap(), 1);
+        assert_eq!(client.synchronize(&actions, || Ok(())).unwrap(), 0);
+    }
+
+    #[test]
+    fn temporary_lockout_neither_allows_manual_join_nor_expires_a_valid_pairing() {
+        let (dir, _head, host, client, _id, _bout) = swap_fixture();
+        let ip = client.server().ip();
+        let path = dir.path().join("manual.champ");
+        *client.token.lock().unwrap() = "obsolete".to_owned();
+        pairing_lock(&host.pairing).failed_by_ip.insert(
+            ip,
+            PairingFailures {
+                count: MAX_CODE_FAILURES,
+                blocked_until: Some(std::time::Instant::now() + CODE_LOCKOUT),
+                ..Default::default()
+            },
+        );
+        let blocked = "Too many invalid pairing attempts; wait 30 seconds";
+        assert_eq!(
+            client.synchronize(&Mutex::new(()), || Ok(())).unwrap_err(),
+            blocked
+        );
+        assert_eq!(
+            join(&host.info.address, &host.info.code, 2, path.clone())
+                .err()
+                .unwrap(),
+            blocked
+        );
+        assert!(!path.exists());
+        pairing_lock(&host.pairing)
+            .failed_by_ip
+            .get_mut(&ip)
+            .unwrap()
+            .blocked_until = Some(std::time::Instant::now());
+        assert_eq!(client.synchronize(&Mutex::new(()), || Ok(())).unwrap(), 0);
+        assert!(pairing_lock(&host.pairing).failed_by_ip.is_empty());
+    }
+
+    #[test]
+    fn stopping_sender_requires_no_network_and_keeps_the_outbox_recoverable() {
+        let (_dir, _head, _host, client, id, bout) = swap_fixture();
+        let actions = Mutex::new(());
+        client.synchronize(&actions, || Ok(())).unwrap();
+        assert!(client.monitor_supported());
+        let observer = client.clone();
+        finish_fixture_bout(&client, id, bout);
+        let _action = actions.lock().unwrap();
+        // Neither the sender waiting on TCP nor the receipt cache can block exit.
+        let _in_flight = observer.sync_gate.lock().unwrap();
+        let _sent = observer.sent.lock().unwrap();
+        assert_eq!(
+            client
+                .with_stopped_sender(|| {
+                    assert!(!observer.monitor_supported());
+                    ensure_join_preserves_results(&client.path, Some(&client))
+                })
+                .unwrap_err(),
+            "lan.pendingBeforeJoin"
+        );
+        assert!(observer.monitor_supported());
+        assert!(client
+            .with_stopped_sender(|| Err::<(), _>("backup failed".into()))
+            .is_err());
+        assert!(observer.monitor_supported());
+        client.with_stopped_sender(|| Ok(())).unwrap();
+        drop(_sent);
+        drop(_in_flight);
+        drop(_action);
+        assert!(!observer.monitor_supported());
+        assert!(observer.send().is_err());
+        assert!(observer.synchronize(&actions, || Ok(())).is_err());
+        assert!(observer.resume().is_err());
+        let recovered = Client::restored(client.path.clone()).unwrap();
+        assert_eq!(recovered.synchronize(&actions, || Ok(())).unwrap(), 1);
+        assert_eq!(recovered.synchronize(&actions, || Ok(())).unwrap(), 0);
+    }
+
+    #[test]
     fn an_interrupted_send_does_not_start_a_second_network_attempt_to_refresh() {
         let (_dir, _head, _host, mut client, id, bout) = swap_fixture();
         finish_fixture_bout(&client, id, bout);
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let original = client.server();
         client.server = Arc::new(Mutex::new(listener.local_addr().unwrap()));
         let receiver = listener.try_clone().unwrap();
         let server = thread::spawn(move || drop(receiver.accept().unwrap()));
@@ -4187,6 +4471,9 @@ pub(super) mod tests {
                 .len(),
             1
         );
+        *client.server.lock().unwrap() = original;
+        assert_eq!(client.synchronize(&Mutex::new(()), || Ok(())).unwrap(), 1);
+        assert_eq!(client.synchronize(&Mutex::new(()), || Ok(())).unwrap(), 0);
     }
 
     fn swap_fixture_colors(path: &Path, id: DivisionId, bout: BoutKey) {

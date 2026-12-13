@@ -19,6 +19,7 @@
     "allow-secretary-open-mat",
     "allow-start-lan-host",
     "allow-join-lan-mat",
+    "allow-finish-mat-session",
     "allow-rebind-lan-mat",
     "allow-lan-rebind-available",
     "allow-sync-lan-results",
