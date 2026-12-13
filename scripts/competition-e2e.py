@@ -1,0 +1,218 @@
+"""Run against the production WebView UI with synthetic Tauri and phone data only."""
+import argparse
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+
+sys.dont_write_bytecode = True
+from urllib.request import urlopen
+from time import sleep
+from playwright.sync_api import sync_playwright
+
+ROOT = Path(__file__).resolve().parents[1]
+SIZES = [(1024, 600), (1093, 614), (1280, 720), (1366, 768), (1536, 864)]
+MEASURE = """() => {
+ const visible = el => {
+   const r = el.getBoundingClientRect();
+   const x = r.left + r.width/2, y = r.top + r.height/2;
+   if (!r.width || !r.height || r.left < -1 || r.right > innerWidth+1 ||
+       r.top < -1 || r.bottom > innerHeight + 1) return false;
+   return [r.top+2, y, r.bottom-2].every(v => el.contains(document.elementFromPoint(x,v)));
+ };
+ const widgets = [...document.querySelectorAll('button,a[href],summary,select,[role="button"],input[type="submit"]')]
+    .filter(visible);
+ const all = widgets.filter(e=> !e.matches(':disabled,[aria-disabled="true"]'));
+ const actions = all.filter(e=> !e.closest('.op-division-list,.op-bracket, .op-columns .op-centre .bracket, tbody'));
+ const pane = document.querySelector('.op-right');
+ const toolbar = document.querySelector('.pr-tools');
+ return {
+   enabled: all.length, controls: actions.length,
+   visible: widgets.length,
+   areaPercent: Math.round(widgets.reduce((total,e) => {
+     const r = e.getBoundingClientRect();
+     return total + r.width*r.height;
+   },0)*1000/(innerWidth*innerHeight))/10,
+   toolbarHeight: Math.round(toolbar?.getBoundingClientRect().height||0),
+   overflow: Math.max(document.documentElement.scrollWidth - innerWidth,0),
+   timers: [...document.querySelectorAll('.op-timer')].filter(visible).length,
+   pause: [...document.querySelectorAll('.op-tk-pause')].some(visible),
+   rightHeight: pane?.clientHeight,
+   names: actions.map(e=>(e.innerText || e.getAttribute('aria-label')||'').trim().slice(0,22))
+ };
+}"""
+
+
+def exercise(browser, url, output, baseline):
+    page = browser.new_page(locale="ru-RU")
+    page.set_default_timeout(12000)
+    errors = []
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    metrics = {}
+    for scene, path, selector in [
+        ("mat", "/?scene=operator", ".op-right"),
+        ("manual", "/?scene=manual", ".op-right"),
+        ("hardware", "/?scene=hardware", ".op-right"),
+        ("secretary", "/?scene=secretary#/secretary", ".secretary-tabs"),
+    ]:
+        for width, height in SIZES:
+            page.set_viewport_size({"width":width, "height":height})
+            page.goto(url + path.replace("?scene=", f"?width={width}&scene="))
+            page.locator(selector).first.wait_for()
+            page.wait_for_timeout(350)
+            assert page.evaluate("document.documentElement.dataset.compact") == (
+                "true" if width <= 1366 or height <= 768 else "false"
+            ), (scene, width)
+            page.evaluate("document.activeElement?.blur()")
+            page.wait_for_timeout(120)
+            key = f"{scene}-{width}"
+            metrics[key] = page.evaluate(MEASURE)
+            print(key, {k:v for k,v in metrics[key].items() if k != "names"}, flush=True)
+            if width in (1024,1366):
+                page.screenshot(path=output / f"{key}.png")
+    if not baseline:
+        for width, height in SIZES:
+            page.set_viewport_size({"width":width, "height":height})
+            page.goto(url + f"/?width={width}&scene=secretary-journey#/secretary")
+            page.get_by_role("button", name="Загрузить пример", exact=True).wait_for()
+            metrics[f"draft-{width}"] = page.evaluate(MEASURE)
+            if width in (1024,1366):
+                page.screenshot(path=output / f"draft-{width}.png")
+    (output / "metrics.json").write_text(json.dumps(metrics, ensure_ascii=False, indent=2), encoding="utf-8")
+    if baseline:
+        return
+    for key, row in metrics.items():
+        assert row["overflow"] < 2, (key, row)
+        if key.startswith("draft-"):
+            assert row["controls"] <= 14 and row["areaPercent"] < 29, (key, row)
+        if key.startswith("manual-"):
+            assert row["controls"] <= 15, (key, row)
+        if key.startswith("mat-"):
+            assert row["controls"] <= 14, (key, row)
+        if key.startswith("secretary-"):
+            assert row["controls"] <= 12 and row["areaPercent"] < 26, (key, row)
+        if key.startswith(("mat-", "manual-")):
+            assert row["timers"] >= 4 and row["pause"], (key, row)
+        if key.startswith("hardware-"):
+            assert row["controls"] <= 10 and row["timers"] >= 4 and not row["pause"], (key, row)
+    page.set_viewport_size({"width": 1024, "height": 600})
+    page.evaluate("""() => {
+        localStorage.setItem('champtkd.compact','0');
+        localStorage.setItem('champtkd.opPaneSizes', JSON.stringify({left:460, right:620, board:460}));
+    }""")
+    page.goto(url + "/?scene=operator")
+    page.locator(".op-right").wait_for()
+    assert page.locator(".op-centre").bounding_box()["width"] >= 340
+    assert page.evaluate(MEASURE)["pause"]
+    page.evaluate("localStorage.clear()")
+    from secretary_journey import run as secretary_journey
+    secretary_journey(page, url)
+    monitor_journey(page, url, output)
+    from phone_journey import run as phone_journey
+    phone_journey(page, url)
+    assert not errors, errors
+
+
+def monitor_journey(page, url, output):
+    page.set_viewport_size({"width": 1366, "height": 768})
+    page.goto(url + "/?scene=secretary#/secretary")
+    page.locator(".secretary-tabs").wait_for()
+    data = ROOT / "apps/desktop/ui/src/fixtures"
+    bouts = [json.loads((data / f"operator-{k}.json").read_text(encoding="utf-8"))["bout"]
+             for k in ("running", "tul")]
+    bouts[0]["number"] = 12
+    first = bouts[0]["board"]
+    first["red"]["name"], first["blue"]["name"] = "Соколов Д. А.", "Морозов И. В."
+    first["header"]["category"], first["time"] = "Юниоры 14–15 лет, до 60 кг", "01:18"
+    bouts[1]["board"]["header"]["category"] = "Юниорки 14–15 лет, туль"
+    page.evaluate("""bouts => {
+        const api = window.__TAURI_INTERNALS__;
+        const original = api.invoke.bind(api);
+        window.mode = 'live';
+        window.exportsRequested = 0;
+        api.invoke = async (cmd,...args) => {
+            if(cmd === 'export_mat_monitor') {
+                if(++window.exportsRequested === 1) throw 'disk';
+                return true;
+            }
+            if(cmd !== 'host_mat_monitor') return original(cmd,...args);
+            if(window.mode==='error') throw 'operator.assignment.hostOnly';
+            const mats = bouts.map(({board,phase,number},i) => ({
+                mat:i+1, local:i===0, online:i===0 || window.mode!=='offline',
+                lastSeenMs:Date.now(), live:{...board,phase,number,division:i+10,onBoard:true,
+                    category:board.header.category, device:'Hardware',link:'Connected',
+                    resultsBehind:i, syncFailed:false}
+            }));
+            return {mats, journalError:window.mode==='offline', events:[
+                {kind:'verdict',mat:2,division:11,number:1,atMs:1000,screen:'tul',
+                 redCells:mats[1].live.red.cells,blueCells:mats[1].live.blue.cells},
+                {kind:'connected',mat:1,atMs:500}
+            ]};
+        };
+    }""", bouts)
+    page.get_by_role("button", name="Обзор ковров", exact=True).click()
+    card = page.locator(".mat-card").filter(has_text="Ковёр 2")
+    card.locator(".mat-judges summary").click()
+    card.get_by_text("19.7", exact=True).first.wait_for()
+    assert "1 · 0 · 4" in card.inner_text()
+    assert "Вон-Хё" in card.inner_text()
+    page.screenshot(path=output / "monitor.png")
+    page.set_viewport_size({"width":1024, "height":600})
+    assert page.evaluate(MEASURE)["overflow"] == 0
+    assert card.locator("table").evaluate("t=>t.scrollWidth<=t.closest('article').clientWidth")
+    page.set_viewport_size({"width":1366, "height":768})
+    history = page.locator(".mat-history")
+    history.locator(":scope > summary").click()
+    history.locator("select").select_option("2")
+    assert history.locator("li").count() == 1
+    history.locator("li summary").click()
+    assert "19.7" in history.inner_text()
+    history.locator("button").click()
+    history.get_by_text("Не удалось сохранить журнал").wait_for()
+    history.locator("button").click()
+    history.get_by_text("Журнал сохранён").wait_for()
+    page.evaluate("window.mode='offline'")
+    card.get_by_text("Нет связи", exact=True).wait_for()
+    assert "Вон-Хё" not in card.inner_text()
+    page.locator(".mat-monitor [role=alert]").first.wait_for()
+    page.evaluate("window.mode='error'")
+    page.locator(".mat-monitor").wait_for(state="detached")
+    page.evaluate("window.mode='live'")
+    card.get_by_text("Вон-Хё", exact=True).wait_for()
+    print("Monitor: judges, journal, filter, failed write, retry, loss, refusal and recovery OK", flush=True)
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--baseline", action="store_true")
+    parser.add_argument("--port", type=int, default=4179)
+    args = parser.parse_args()
+    output = ROOT / "target" / ("screen-baseline" if args.baseline else "competition-e2e")
+    output.mkdir(exist_ok=True, parents=True)
+    env = os.environ.copy()
+    if args.baseline:
+        env["CHAMPTKD_TEST_DIST"] = str(output / "dist")
+    server = subprocess.Popen(["node", "scripts/capture-guide-screenshots.mjs", "--serve", "--port", str(args.port)],
+                              cwd=ROOT, env=env, stdout=subprocess.DEVNULL)
+    try:
+        url = f"http://127.0.0.1:{args.port}"
+        for _ in range(100):
+            if server.poll() is not None:
+                raise RuntimeError("Could not start fixture server")
+            try:
+                with urlopen(url, timeout=1):
+                    break
+            except OSError:
+                sleep(.1)
+        with sync_playwright() as pw:
+            browser = pw.chromium.launch(channel="msedge", headless=True)
+            exercise(browser, url, output, args.baseline)
+            browser.close()
+    finally:
+        server.terminate()
+        server.wait(timeout=10)
+
+
+if __name__ == "__main__":
+    main()

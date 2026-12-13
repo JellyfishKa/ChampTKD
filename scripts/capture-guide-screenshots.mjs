@@ -17,7 +17,7 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 
 const REPO_ROOT = path.resolve(import.meta.dirname, "..");
-const DIST_DIR = path.join(REPO_ROOT, "apps", "desktop", "ui", "dist");
+const DIST_DIR = process.env.CHAMPTKD_TEST_DIST ?? path.join(REPO_ROOT, "apps", "desktop", "ui", "dist");
 const OUT_DIR = path.join(REPO_ROOT, "docs", "guide", "images");
 
 const APP_VERSION = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, "apps/desktop/ui/package.json"), "utf8")).version;
@@ -398,7 +398,7 @@ const SECRETARY_WORKSPACE = {
     ageRule: "ByYear",
     tiedThird: "ShareTwoBronzes",
     matByDivision: { "1": 1, "2": 1, "3": 2 },
-    categoryCodes: { "1": "С-14-60", "2": "Т-14-2Д", "3": "С-18-71" },
+    categoryCodes: { "1": "10101", "2": "10102", "3": "10201" },
   },
   preview: {
     athleteCount: 48,
@@ -414,12 +414,12 @@ const SECRETARY_WORKSPACE = {
       { id: 6, name: "Орлова Елена Петровна", club: "СК «Авангард»", region: "Калужская обл.", coach: "Кузнецов В.И.", weightGrams: 50400, admitted: true, qualification: "2 дан" },
     ],
     divisions: [
-      { id: "1", name: "Юниоры 14–15 лет, до 60 кг", code: "С-14-60", athleteCount: 8, boutCount: 7, mat: 1, discipline: "sparring", hasBracket: true },
-      { id: "2", name: "Юниорки 14–15 лет, туль II дан", code: "Т-14-2Д", athleteCount: 6, boutCount: 5, mat: 1, discipline: "tul", hasBracket: true },
-      { id: "3", name: "Мужчины 18+, до 71 кг", code: "С-18-71", athleteCount: 10, boutCount: 9, mat: 2, discipline: "sparring", hasBracket: true },
-      { id: "4", name: "Юноши 11–13 лет, до 45 кг", code: "С-11-45", athleteCount: 12, boutCount: 11, mat: 2, discipline: "sparring", hasBracket: true },
-      { id: "5", name: "Женщины 18+, до 62 кг", code: "С-18-62", athleteCount: 6, boutCount: 5, mat: 3, discipline: "sparring", hasBracket: true },
-      { id: "6", name: "Юниоры 14–15 лет, туль I дан", code: "Т-14-1Д", athleteCount: 6, boutCount: 5, mat: 3, discipline: "tul", hasBracket: true },
+      { id: "1", name: "Юниоры 14–15 лет, до 60 кг", code: "10101", athleteCount: 8, boutCount: 7, mat: 1, discipline: "sparring", hasBracket: true },
+      { id: "2", name: "Юниорки 14–15 лет, туль II дан", code: "10102", athleteCount: 6, boutCount: 5, mat: 1, discipline: "tul", hasBracket: true },
+      { id: "3", name: "Мужчины 18+, до 71 кг", code: "10201", athleteCount: 10, boutCount: 9, mat: 2, discipline: "sparring", hasBracket: true },
+      { id: "4", name: "Юноши 11–13 лет, до 45 кг", code: "10202", athleteCount: 12, boutCount: 11, mat: 2, discipline: "sparring", hasBracket: true },
+      { id: "5", name: "Женщины 18+, до 62 кг", code: "10301", athleteCount: 6, boutCount: 5, mat: 3, discipline: "sparring", hasBracket: true },
+      { id: "6", name: "Юниоры 14–15 лет, туль I дан", code: "10302", athleteCount: 6, boutCount: 5, mat: 3, discipline: "tul", hasBracket: true },
     ],
   },
   lanHost: { address: "192.168.1.42:47831", code: "7391" },
@@ -429,10 +429,10 @@ const SECRETARY_WORKSPACE = {
 function buildMockTauriScript(scene) {
   const isBoardTul = scene === "board-tul";
   const isStart = scene === "start-light" || scene === "start-dark";
-  const isPhonesModal = scene === "operator-phones";
+  const isPhonesModal = scene === "operator-phones" || scene === "hardware";
   const opView = isPhonesModal
     ? { ...OPERATOR_VIEW, device: { kind: "Hardware", link: { Connected: { port: "COM4" } } } }
-    : OPERATOR_VIEW;
+    : scene === "manual" ? { ...OPERATOR_VIEW, device: { kind: "Manual", link: null } } : OPERATOR_VIEW;
   const boardView = isBoardTul ? TUL_BOARD : SPARRING_BOARD;
 
   return `
@@ -465,7 +465,7 @@ function buildMockTauriScript(scene) {
     language: "ru",
     board_monitor: "DISPLAY2 (HDMI ТВ)",
     animations: true,
-    device: ${JSON.stringify(isPhonesModal ? "Hardware" : "Emulator")},
+    device: ${JSON.stringify(isPhonesModal ? "Hardware" : scene === "manual" ? "Manual" : "Emulator")},
     last_tournament: "C:\\\\Турниры\\\\Кубок-Содружества-2026.champ",
   };
   const OP_VIEW = ${JSON.stringify(opView)};
@@ -473,6 +473,46 @@ function buildMockTauriScript(scene) {
   const PHONE_STATUS = ${JSON.stringify(PHONE_SERVER_STATUS)};
   const EQUIP_STATUS = ${JSON.stringify(EQUIPMENT_STATUS)};
   const SEC_DOC = ${JSON.stringify(SECRETARY_WORKSPACE)};
+  const journey = SCENE === "secretary-journey";
+  if (journey) {
+    STATUS.open = false;
+    window.__secretaryJourney = { saveAttempts: 0, opened: null };
+  }
+  function previewSample(input) {
+    const rows = input.signups.trim().split("\\n").slice(1).map(row => row.split("\\t"));
+    const athletes = rows.map(([name, club], index) => ({ id: index + 1, name, club, admitted: true }));
+    const divisions = ["Юниоры до 60 кг", "Юниорки до 55 кг"].map((name, i) => ({
+      id: String(i + 1), name, code: String(10101 + i), mat: 1, discipline: "sparring", athleteCount: 4, boutCount: 3
+    }));
+    SEC_DOC.input = input;
+    SEC_DOC.preview = { athleteCount: athletes.length, athletes, clubCount: 3, divisionCount: 2, boutCount: 6, divisions };
+    return SEC_DOC.preview;
+  }
+  function openSample(args) {
+    window.__secretaryJourney.opened = args;
+    STATUS.open = true;
+    const { athletes, divisions } = SEC_DOC.preview;
+    const board = OP_VIEW.bout.board;
+    board.header.category = divisions[0].name;
+    board.header.mat = args.mat;
+    board.header.position.stage.kind = "semifinal";
+    board.time = "02:00";
+    board.round.index = 1;
+    board.votes = { red: 0, draw: 4, blue: 0 };
+    for (const [i, side] of [board.red, board.blue].entries()) {
+      Object.assign(side, { name: athletes[i].name, club: athletes[i].club, cells: [0, 0, 0, 0, null], remarks: 0, warnings: 0 });
+    }
+    OP_VIEW.bout.key = { round: 0, slot: 0 };
+    OP_VIEW.bout.number = 1;
+    OP_VIEW.divisions = divisions.map((d, i) => ({ ...OP_VIEW.divisions[i], label: d.name, played: 0, bouts: 3 }));
+    OP_VIEW.selectedDivision.label = divisions[0].name;
+    const bracket = OP_VIEW.selectedDivision.bracket;
+    const entrant = i => ({ number: i + 1, name: athletes[i].name, club: athletes[i].club, team: false });
+    bracket.rounds = [[0, 1].map(i => ({
+      key: { round: 0, slot: i }, number: i + 1, position: { stage: { kind: "semifinal" }, index: i + 1, count: 2 },
+      red: entrant(i * 2), blue: entrant(i * 2 + 1), winner: null, state: i ? "ready" : "onBoard"
+    })), [{ ...bracket.rounds[2][0], key: { round: 1, slot: 0 }, number: 3 }]];
+  }
 
   window.__TAURI_EVENT_PLUGIN_INTERNALS__ = {
     unregisterListener(event, eventId) {
@@ -511,14 +551,21 @@ function buildMockTauriScript(scene) {
         case "get_settings": return SETTINGS;
         case "get_board_settings": return { language: "ru", animations: true };
         case "tournament_open": return STATUS;
-        case "secretary_has_prepared": return true;
+        case "secretary_has_prepared": return !journey || window.__secretaryJourney.saveAttempts >= 2;
         case "lan_rebind_available": return false;
         case "get_operator_view": return OP_VIEW;
         case "get_board_view": return BOARD_VIEW;
         case "phone_server_status": return PHONE_STATUS;
         case "start_phone_server": return PHONE_STATUS;
         case "equipment_status": return EQUIP_STATUS;
-        case "secretary_load": return SEC_DOC;
+        case "secretary_load": return journey && window.__secretaryJourney.saveAttempts < 2 ? null : SEC_DOC;
+        case "secretary_preview": return journey ? previewSample(args.input) : SEC_DOC.preview;
+        case "secretary_prepare":
+          if (journey && ++window.__secretaryJourney.saveAttempts === 1) throw "secretary.errors.exists";
+          return journey ? previewSample(args.input) : SEC_DOC.preview;
+        case "secretary_open_mat":
+          if (journey) openSample(args);
+          return null;
         case "secretary_save_report_officials": return SEC_DOC.reportOfficials = args.officials;
         case "secretary_results": return {
           tournament: SEC_DOC.input.name,

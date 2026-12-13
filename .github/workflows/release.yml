@@ -9,13 +9,15 @@ on:
       tag:
         description: "Release tag (e.g. v1.0.0)"
         required: true
-        default: "v1.0.0"
 
 permissions:
   contents: write
 
 env:
   CARGO_TERM_COLOR: always
+  PYTHONUTF8: "1"
+  CARGO_PROFILE_TEST_DEBUG: 0
+  CARGO_PROFILE_DEV_DEBUG: 0
 
 jobs:
   build-windows:
@@ -27,8 +29,12 @@ jobs:
       - name: Determine release version
         id: version
         shell: pwsh
+        env:
+          RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
         run: |
-          $tag = if ("${{ github.event_name }}" -eq "workflow_dispatch") { "${{ inputs.tag }}" } else { "${{ github.ref_name }}" }
+          $tag = $env:RELEASE_TAG
+          if ($tag -notmatch '^v\d+\.\d+\.\d+$') { throw "Expected a vX.Y.Z tag" }
+          echo "CHAMPTKD_RELEASE_TAG=$tag" >> $env:GITHUB_ENV
           $ver = $tag.TrimStart("v")
           echo "tag=$tag" >> $env:GITHUB_OUTPUT
           echo "version=$ver" >> $env:GITHUB_OUTPUT
@@ -56,18 +62,27 @@ jobs:
         working-directory: apps/desktop/ui
         run: |
           npm ci
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           npm run lint
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           npm run typecheck
-          npm test
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm test -- --maxWorkers=3
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           npm run build
 
       - name: Verify Rust formatting, clippy, tests, and licenses
         run: |
           cargo fmt --all --check
-          cargo clippy --workspace --all-targets -- -D warnings
-          cargo test --workspace
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo clippy --locked --workspace --all-targets -- -D warnings
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked --workspace --no-fail-fast
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo deny check licenses
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           node --test "scripts/*.test.mjs"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           node scripts/third-party-notices.mjs --check
 
       - name: Build Windows x64 binary
