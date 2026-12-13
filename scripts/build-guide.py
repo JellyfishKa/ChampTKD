@@ -1,6 +1,7 @@
 """Build the portable operator handbook from the same Markdown as GitHub."""
 import base64
 import html
+import os
 import re
 import tomllib
 from pathlib import Path
@@ -12,6 +13,7 @@ from markdown_it import MarkdownIt
 ROOT = Path(__file__).resolve().parents[1]
 GUIDE = ROOT / "docs" / "guide"
 VERSION = tomllib.loads((ROOT / "Cargo.toml").read_text(encoding="utf-8"))["workspace"]["package"]["version"]
+RELEASE_TAG = os.environ.get("CHAMPTKD_RELEASE_TAG", "").strip() or "main"
 CHAPTERS = {
     GUIDE / "README.md": ("home", "С чего начать"),
     GUIDE / "01-quick-start.md": ("start", "Первый запуск"),
@@ -39,7 +41,7 @@ def resolve(match, chapter):
         return 'src="data:image/png;base64,' + base64.b64encode(target.read_bytes()).decode() + '"'
     if target in CHAPTERS:
         return f'href="#{CHAPTERS[target][0]}"'
-    return f'href="https://github.com/JellyfishKa/ChampTKD/blob/main/{quote(relative)}"'
+    return f'href="https://github.com/JellyfishKa/ChampTKD/blob/{quote(RELEASE_TAG)}/{quote(relative)}"'
 
 
 def main():

@@ -73,7 +73,7 @@ function makeDemoQrSvg() {
     (r >= 20 && r <= 24 && c >= 20 && c <= 24);
   for (let r = 0; r < n; r++) {
     for (let c = 0; c < n; c++) {
-      if (!inReserved(r, c)) grid[r][c] = (next() & 1) === 1;
+      if (!inReserved(r, c)) grid[r][c] = ((next() >>> 16) & 1) === 1;
     }
   }
   const quiet = 3;
@@ -133,18 +133,18 @@ const TUL_BOARD = {
   red: {
     name: "Ковалёва А. С.",
     club: "СК «Витязь»",
-    cells: [94, 93, 95, 92, 94],
+    cells: [94, 94, 96, 92, 94],
     remarks: 0,
     warnings: 0,
-    total: 468,
+    total: 470,
   },
   blue: {
     name: "Орлова Е. П.",
     club: "СК «Авангард»",
-    cells: [91, 92, 90, 93, 91],
+    cells: [92, 92, 90, 94, 90],
     remarks: 0,
     warnings: 0,
-    total: 457,
+    total: 458,
   },
   votes: { red: 4, blue: 1, draw: 0 },
   winner: null,
@@ -364,8 +364,8 @@ const EQUIPMENT_STATUS = {
   driverMissing: false,
   sound: true,
   monitors: [
-    { name: "DISPLAY1", size: "1920×1080", primary: true },
-    { name: "DISPLAY2 (HDMI ТВ)", size: "1920×1080", primary: false },
+    { name: "DISPLAY1", width: 1920, height: 1080, primary: true },
+    { name: "DISPLAY2 (HDMI ТВ)", width: 1920, height: 1080, primary: false },
   ],
   boardOn: "DISPLAY2 (HDMI ТВ)",
   boardMonitor: "DISPLAY2 (HDMI ТВ)",
@@ -414,15 +414,49 @@ const SECRETARY_WORKSPACE = {
       { id: 6, name: "Орлова Елена Петровна", club: "СК «Авангард»", region: "Калужская обл.", coach: "Кузнецов В.И.", weightGrams: 50400, admitted: true, qualification: "2 дан" },
     ],
     divisions: [
-      { id: "1", name: "Юниоры 14–15 лет, до 60 кг", code: "10101", athleteCount: 8, boutCount: 7, mat: 1, discipline: "sparring", hasBracket: true },
-      { id: "2", name: "Юниорки 14–15 лет, туль II дан", code: "10102", athleteCount: 6, boutCount: 5, mat: 1, discipline: "tul", hasBracket: true },
-      { id: "3", name: "Мужчины 18+, до 71 кг", code: "10201", athleteCount: 10, boutCount: 9, mat: 2, discipline: "sparring", hasBracket: true },
-      { id: "4", name: "Юноши 11–13 лет, до 45 кг", code: "10202", athleteCount: 12, boutCount: 11, mat: 2, discipline: "sparring", hasBracket: true },
-      { id: "5", name: "Женщины 18+, до 62 кг", code: "10301", athleteCount: 6, boutCount: 5, mat: 3, discipline: "sparring", hasBracket: true },
-      { id: "6", name: "Юниоры 14–15 лет, туль I дан", code: "10302", athleteCount: 6, boutCount: 5, mat: 3, discipline: "tul", hasBracket: true },
+      {
+        id: "1", name: "Юниоры 14–15 лет, до 60 кг", code: "10101", athleteCount: 8, boutCount: 7, mat: 1, discipline: "sparring", hasBracket: true,
+        matches: [
+          { number: 10, round: 1, red: "Соколов Д. А.", blue: "Фёдоров Р. И.", redId: 1, blueId: 2, canSwap: false, winner: "Соколов Д. А." },
+          { number: 11, round: 1, red: "Громов Е. В.", blue: "Морозов И. В.", redId: 3, blueId: 4, canSwap: false, winner: "Морозов И. В." },
+          { number: 12, round: 2, red: "Соколов Д. А.", blue: "Морозов И. В.", redId: 1, blueId: 4, canSwap: false },
+          { number: 13, round: 2, red: "Волков А. Н.", blue: "Лебедев К. П.", redId: 5, blueId: 6, canSwap: true },
+          { number: 14, round: 3, red: null, blue: null, canSwap: false },
+        ],
+      },
+      {
+        id: "2", name: "Юниорки 14–15 лет, туль II дан", code: "10102", athleteCount: 6, boutCount: 5, mat: 1, discipline: "tul", hasBracket: true,
+        matches: [
+          { number: 14, round: 2, red: "Ковалёва А. С.", blue: "Орлова Е. П.", redId: 5, blueId: 6, canSwap: true },
+        ],
+      },
+      {
+        id: "3", name: "Мужчины 18+, до 71 кг", code: "10201", athleteCount: 10, boutCount: 9, mat: 2, discipline: "sparring", hasBracket: true,
+        matches: [
+          { number: 15, round: 1, red: "Кузнецов М. О.", blue: "Павлов С. Е.", redId: 7, blueId: 8, canSwap: true },
+        ],
+      },
+      {
+        id: "4", name: "Юноши 11–13 лет, до 45 кг", code: "10202", athleteCount: 12, boutCount: 11, mat: 2, discipline: "sparring", hasBracket: true,
+        matches: [
+          { number: 21, round: 1, red: "Тихонов А. Д.", blue: "Романов Н. П.", redId: 9, blueId: 10, canSwap: true },
+        ],
+      },
+      {
+        id: "5", name: "Женщины 18+, до 62 кг", code: "10301", athleteCount: 6, boutCount: 5, mat: 3, discipline: "sparring", hasBracket: true,
+        matches: [
+          { number: 31, round: 1, red: "Белова Е. А.", blue: "Зайцева М. И.", redId: 11, blueId: 12, canSwap: true },
+        ],
+      },
+      {
+        id: "6", name: "Юниоры 14–15 лет, туль I дан", code: "10302", athleteCount: 6, boutCount: 5, mat: 3, discipline: "tul", hasBracket: true,
+        matches: [
+          { number: 36, round: 1, red: "Миронов В. С.", blue: "Егоров И. К.", redId: 13, blueId: 14, canSwap: true },
+        ],
+      },
     ],
   },
-  lanHost: { address: "192.168.1.42:47831", code: "7391" },
+  lanHost: { address: "192.168.1.42:47831", code: "739142" },
   reportOfficials: { chiefJudge: "Соколов В. Н.", chiefSecretary: "Белова Е. А." },
 };
 
@@ -445,15 +479,6 @@ function buildMockTauriScript(scene) {
   const callbacks = new Map();
   let nextCbId = 1;
   const listeners = new Map();
-
-  function emit(eventName, payload) {
-    const set = listeners.get(eventName);
-    if (!set) return;
-    for (const cbId of set) {
-      const fn = callbacks.get(cbId);
-      if (fn) fn({ event: eventName, payload });
-    }
-  }
 
   const STATUS = {
     open: ${JSON.stringify(!isStart)},
@@ -716,7 +741,7 @@ function createServer() {
         "Cache-Control": "no-cache",
         Connection: "keep-alive",
       });
-      res.write(`event: state\ndata: ${JSON.stringify(buildPhoneState(activePhoneScene))}\n\n`);
+      res.write(`data: ${JSON.stringify(buildPhoneState(activePhoneScene))}\n\n`);
       const timer = setInterval(() => res.write(": keepalive\n\n"), 10000);
       req.on("close", () => clearInterval(timer));
       return;
@@ -784,14 +809,14 @@ export const SCENES = [
   { file: "02-start-dark.png", url: "/?scene=start-dark", width: 1280, height: 1240 },
   { file: "03-secretary.png", url: "/?scene=secretary#/secretary", width: 1360, height: 860 },
   { file: "04-operator-mat.png", url: "/?scene=operator", width: 1360, height: 860 },
-  { file: "05-phones-qr-hybrid.png", url: "/?scene=operator-phones", width: 1360, height: 860 },
+  { file: "05-phones-qr-hybrid.png", url: "/?scene=operator-phones", width: 1360, height: 1540 },
   { file: "06-board-sparring.png", url: "/?scene=board-sparring#/board", width: 1280, height: 720 },
   { file: "07-board-tul.png", url: "/?scene=board-tul#/board", width: 1280, height: 720 },
   { file: "08-phone-join.png", url: "/judge.html?scene=phone-join", width: 390, height: 844 },
   { file: "09-phone-judge-sparring.png", url: "/judge.html?scene=phone-sparring", width: 390, height: 844 },
   { file: "10-phone-judge-tul.png", url: "/judge.html?scene=phone-tul", width: 390, height: 844 },
   { file: "12-phone-callsheet.png", url: "/judge.html?scene=phone-callsheet", width: 390, height: 844 },
-  { file: "11-equipment.png", url: "/?scene=equipment#/equipment", width: 1280, height: 1050 },
+  { file: "11-equipment.png", url: "/?scene=equipment#/equipment", width: 1280, height: 2000 },
 ];
 
 function findBrowser() {
@@ -832,28 +857,14 @@ async function main() {
     process.exit(1);
   }
   fs.mkdirSync(OUT_DIR, { recursive: true });
-  const profileDir = path.join(REPO_ROOT, "target", "tmp", "guide-browser-profile");
-  fs.mkdirSync(profileDir, { recursive: true });
-
-  for (const s of SCENES) {
-    const outPath = path.join(OUT_DIR, s.file);
-    await promisify(execFile)(
-      browser,
-      [
-        "--headless=new",
-        "--disable-gpu",
-        "--hide-scrollbars",
-        "--force-device-scale-factor=2",
-        `--window-size=${s.width},${s.height}`,
-        `--user-data-dir=${profileDir}`,
-        "--virtual-time-budget=2500",
-        `--screenshot=${outPath}`,
-        `${base}${s.url}`,
-      ],
-      { windowsHide: true },
-    );
-    console.log(`Captured ${path.relative(REPO_ROOT, outPath)}`);
-  }
+  // The headless Chrome CLI clamps narrow windows and waits on the live SSE connection.
+  // Playwright sets the content viewport independently of the OS window size.
+  const { stdout } = await promisify(execFile)(
+    process.env.PYTHON || (process.platform === "win32" ? "py" : "python3"),
+    [path.join(REPO_ROOT, "scripts", "capture-scenes.py"), base, browser, OUT_DIR, JSON.stringify(SCENES)],
+    { windowsHide: true, timeout: 120000 },
+  );
+  console.log(stdout.trim());
   server.close();
 }
 

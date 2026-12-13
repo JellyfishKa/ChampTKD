@@ -25,6 +25,8 @@ jobs:
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag && format('refs/tags/{0}', inputs.tag) || github.ref }}
 
       - name: Determine release version
         id: version
@@ -71,6 +73,12 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           npm run build
 
+      - name: Operator render budget (single worker)
+        working-directory: apps/desktop/ui
+        env:
+          PERF: "1"
+        run: npm test -- src/operator/__tests__/operator.test.tsx --maxWorkers=1
+
       - name: Verify Rust formatting, clippy, tests, and licenses
         run: |
           cargo fmt --all --check
@@ -103,12 +111,30 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python scripts/check-guide.py
 
+      - name: Browser simulation and small laptop workflow
+        run: python scripts/competition-e2e.py
+
+      - name: Power leaderboard with a local receipt service
+        run: python scripts/power-sync-e2e.py
+
+      - name: Judge phones and external panel simulator
+        run: python scripts/physical-rehearsal.py
+
+      - name: Generate and reopen synthetic tournaments
+        run: cargo run --locked -p champtkd-desktop --example rehearsal_kit -- "$env:RUNNER_TEMP\rehearsal-kit"
+
       - name: Package NSIS installers & portable archives
         shell: pwsh
         run: |
           $ver = "${{ steps.version.outputs.version }}"
           New-Item -ItemType Directory -Force release-assets | Out-Null
           $root = (Get-Location).Path
+          foreach ($target in @("x86_64-pc-windows-msvc", "i686-pc-windows-msvc")) {
+            $app = Get-Item "$root\target\$target\release\champtkd.exe"
+            if ($app.VersionInfo.ProductVersion -ne $ver) {
+              throw "Application version mismatch for ${target}: expected $ver, got $($app.VersionInfo.ProductVersion)"
+            }
+          }
           $makensis = (Get-Command makensis.exe -ErrorAction SilentlyContinue).Source
           if (-not $makensis -and (Test-Path "C:\Program Files (x86)\NSIS\makensis.exe")) {
             $makensis = "C:\Program Files (x86)\NSIS\makensis.exe"
@@ -147,8 +173,25 @@ jobs:
             Compress-Archive -Path "$stage\*" -DestinationPath "$root\release-assets\ChampTKD-$ver-portable-$($arch.name).zip" -Force
           }
 
+          # Install twice on the disposable runner. Check both the binary and the shortcut.
+          foreach ($arch in @("x86", "x64")) {
+            $setup = "$root\release-assets\ChampTKD-$ver-setup-$arch.exe"
+            $dest = "$env:RUNNER_TEMP\ChampTKD-$arch"
+            foreach ($pass in 1, 2) {
+              $proc = Start-Process -FilePath $setup -ArgumentList "/S /D=$dest" -Wait -PassThru -WindowStyle Hidden
+              if ($proc.ExitCode -ne 0) { throw "Setup $arch failed on pass $pass" }
+              $exe = Get-Item -LiteralPath "$dest\champtkd.exe" -ErrorAction Stop
+              if ($exe.VersionInfo.ProductVersion -ne $ver) { throw "Installed version mismatch" }
+              $link = Join-Path ([Environment]::GetFolderPath("DesktopDirectory")) "ChampTKD.lnk"
+              $shortcut = (New-Object -ComObject WScript.Shell).CreateShortcut($link)
+              if ($shortcut.TargetPath -ne $exe.FullName) { throw "Desktop shortcut mismatch" }
+            }
+          }
+          $kit = "$env:RUNNER_TEMP\rehearsal-kit"
+          Copy-Item -LiteralPath "docs/rehearsal-kit.md" -Destination "$kit\README.txt"
+          Compress-Archive -LiteralPath "$kit\01-training.champ", "$kit\02-three-mats.champ", "$kit\README.txt" -DestinationPath "$root\release-assets\ChampTKD-$ver-test-kit.zip"
           Copy-Item -LiteralPath "target/release-assets/ChampTKD-$ver-guide.html", "target/release-assets/ChampTKD-$ver-desk.pdf" -Destination release-assets -ErrorAction Stop
-          Get-ChildItem release-assets | ForEach-Object {
+          Get-ChildItem -File release-assets | Where-Object Name -ne 'SHA256SUMS.txt' | Sort-Object Name | ForEach-Object {
             $hash = (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
             "$hash  $($_.Name)"
           } | Set-Content -Encoding ascii release-assets\SHA256SUMS.txt
@@ -162,7 +205,7 @@ jobs:
           body: |
             ## ChampTKD ${{ steps.version.outputs.tag }}
 
-            Бесплатная открытая система проведения соревнований и судейства по таэквон-до ИТФ (лицензия **Apache-2.0**).
+            Бесплатная открытая система проведения соревнований и судейства по тхэквондо ИТФ (лицензия **Apache-2.0**).
             **Powered by / Developed by Sergej "JellyfishKa" Maklakov**
 
             ### Какой файл скачать
@@ -170,6 +213,7 @@ jobs:
             - `*-setup-x86.exe` для 32-разрядной Windows.
             - `*-portable-*.zip` для запуска без установки. Распакуйте весь архив и запустите `champtkd.exe`.
             - `*-guide.html` для чтения всех инструкций без интернета. Сохраните файл на ноутбук и откройте его в браузере.
+            - `*-test-kit.zip` с двумя учебными турнирами для проверки судейства и сети на трёх коврах.
             - `*-desk.pdf` для печати памятки судейской бригаде на одном листе A4.
 
             Перед обновлением сохраните резервную копию турнира и журналы ковров. Закройте ChampTKD. Установите одну версию на головной ноутбук и все ковры. Проверьте на копии турнира связь, форматы встреч и поступление одного результата в сетку.

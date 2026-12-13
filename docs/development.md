@@ -1,6 +1,6 @@
 # Сборка, проверка и сопровождение ChampTKD
 
-[Документация](README.md) · [Прогон 1.2.1](qa-1.2.1.md) · [Проверки GitHub](../.github/workflows/ci.yml)
+[Документация](README.md) · [Прогон 1.2.2](qa-1.2.2.md) · [Проверки GitHub](../.github/workflows/ci.yml)
 
 Команды ниже выполняются в PowerShell из корня репозитория. Примеры рассчитаны на Windows x64, MSVC Build Tools с C++ и Windows SDK, Rust stable, Node.js 22, Python 3.12 и Microsoft Edge. Для графического приложения нужен WebView2. Параметры Rust указаны в [rust-toolchain.toml](../rust-toolchain.toml). Версия приложения берётся из [Cargo.toml](../Cargo.toml).
 
@@ -57,9 +57,10 @@ Remove-Item Env:PERF
 py -m pip install playwright==1.60.0 markdown-it-py==4.0.0
 py scripts/competition-e2e.py
 py scripts/power-sync-e2e.py
+py -X utf8 scripts/physical-rehearsal.py
 ```
 
-Метрики экрана и снимки сохраняются в `target/competition-e2e`. Если порт 4179 занят, передайте `--port 4180`. В CI также выполняется `cargo deny check licenses`. Версии инструментов и последовательность шагов смотрите в [ci.yml](../.github/workflows/ci.yml).
+Метрики экрана и снимки сохраняются в `target/competition-e2e`. Если порт 4179 занят, передайте `--port 4180`. Сценарий `physical-rehearsal.py` дополнительно прогоняет сквозную репетицию с имитацией внешней панели, телефонных пультов и поворота экрана (подробности и границы имитации — в [qa-hardware-rehearsal.md](qa-hardware-rehearsal.md)). В CI также выполняется `cargo deny check licenses`. Версии инструментов и последовательность шагов смотрите в [ci.yml](../.github/workflows/ci.yml).
 
 ## Сборка установщика x64
 
@@ -84,7 +85,7 @@ if ($LASTEXITCODE) { throw 'NSIS failed' }
 Get-FileHash -LiteralPath $setup
 ```
 
-При изменении версии синхронизируйте `Cargo.toml`, пакеты рабочего пространства в `Cargo.lock` и оба файла `package.json` вместе с их `package-lock.json`. Проверьте [журнал изменений](../CHANGELOG.md). [Публикация](../.github/workflows/release.yml) запускается по тегу вида `vX.Y.Z` или вручную. Ветка `main` запускает CI. Отдельный тег для локальной проверки не нужен.
+При изменении версии синхронизируйте `Cargo.toml`, пакеты рабочего пространства в `Cargo.lock`, оба файла `package.json` вместе с их `package-lock.json`, а также явно указанные номера версии в [README.md](../README.md), [docs/README.md](README.md), [docs/live-power-vk.md](live-power-vk.md), [docs/development.md](development.md) и главах [docs/guide/](guide/README.md). Проверьте [журнал изменений](../CHANGELOG.md). [Публикация](../.github/workflows/release.yml) запускается по тегу вида `vX.Y.Z` или вручную. Ветка `main` запускает CI. Отдельный тег для локальной проверки не нужен.
 
 ## Обновление документации
 

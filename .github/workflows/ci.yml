@@ -23,7 +23,7 @@ env:
 jobs:
   check:
     runs-on: windows-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
 
@@ -67,6 +67,9 @@ jobs:
 
       - name: Licenses
         run: cargo deny check licenses
+
+      - name: Windows x86 custom-protocol check
+        run: cargo check --locked --target i686-pc-windows-msvc -p champtkd-desktop --features tauri/custom-protocol
 
       # Fails on a disallowed npm production licence and when the committed
       # THIRD-PARTY-NOTICES.txt no longer matches the dependency tree.
@@ -113,6 +116,12 @@ jobs:
       - name: Power leaderboard with a local receipt service
         run: python scripts/power-sync-e2e.py
 
+      - name: Judge phones and external panel simulator
+        run: python scripts/physical-rehearsal.py
+
+      - name: Verify the two synthetic rehearsal tournaments
+        run: cargo run --locked -p champtkd-desktop --example rehearsal_kit -- "$env:RUNNER_TEMP\rehearsal-kit"
+
       - name: Attach screen metrics and synthetic screenshots
         if: always()
         uses: actions/upload-artifact@v4
@@ -120,6 +129,7 @@ jobs:
           name: laptop-layout
           path: |
             target/competition-e2e/
+            target/qa-sim/*.json
             target/release-assets/*-guide.html
             target/release-assets/*-desk.pdf
           if-no-files-found: ignore
