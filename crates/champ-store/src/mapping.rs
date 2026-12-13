@@ -898,7 +898,7 @@ pub(crate) fn write_bout_format(c: &Connection, d: &Division) -> Result<(), Stor
     let rules = d.round_rules.as_ref();
     let count = c.execute(
         "UPDATE division SET round_seconds = ?2, break_seconds = ?3,
-         rounds = ?4, tie_break = ?5, tuls_per_meeting = ?6 WHERE id = ?1",
+         rounds = ?4, tie_break = ?5, tuls_per_meeting = ?6, stage_format_json = ?7 WHERE id = ?1",
         params![
             d.id.0,
             rules.map(|r| r.round_seconds),
@@ -906,6 +906,7 @@ pub(crate) fn write_bout_format(c: &Connection, d: &Division) -> Result<(), Stor
             rules.map(|r| r.rounds),
             rules.map(|r| r.tie_break.to_text()),
             d.tuls_per_meeting.to_text(),
+            opt_json(d.stage_format.as_ref())?,
         ],
     )?;
     if count == 0 {
@@ -921,9 +922,9 @@ pub(crate) fn write_division(c: &Connection, d: &Division) -> Result<(), StoreEr
         "INSERT INTO division (id, name, source_category_id, mode, discipline, sex, age_from,
              age_to, has_qual, qual_from, qual_to, has_weight, weight_over_g, weight_upto_g,
              round_seconds, break_seconds, rounds, tie_break, format, reporting, tuls_per_meeting,
-             tul_format, scored_format_json, third_place_match, seq, code)
+             tul_format, scored_format_json, third_place_match, seq, code, stage_format_json)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18,
-             ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26)
+             ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27)
          ON CONFLICT (id) DO UPDATE SET
              name = excluded.name,
              code = excluded.code,
@@ -946,6 +947,7 @@ pub(crate) fn write_division(c: &Connection, d: &Division) -> Result<(), StoreEr
              format = excluded.format,
              reporting = excluded.reporting,
              tuls_per_meeting = excluded.tuls_per_meeting,
+             stage_format_json = excluded.stage_format_json,
              tul_format = excluded.tul_format,
              scored_format_json = excluded.scored_format_json,
              third_place_match = excluded.third_place_match,
@@ -977,6 +979,7 @@ pub(crate) fn write_division(c: &Connection, d: &Division) -> Result<(), StoreEr
             d.third_place_match,
             d.seq,
             d.code,
+            opt_json(d.stage_format.as_ref())?,
         ],
     )?;
     c.execute(
@@ -1047,6 +1050,12 @@ pub(crate) fn read_division(c: &Connection, id: DivisionId) -> Result<Division, 
             tuls_per_meeting: enum_col(row, "tuls_per_meeting")?,
             tul_format: enum_col(row, "tul_format")?,
             scored_format: opt_json_col(row, "scored_format_json")?,
+            // Read-only previews of pre-v6 files do not run migrations.
+            stage_format: if row.as_ref().column_index("stage_format_json").is_ok() {
+                opt_json_col(row, "stage_format_json")?
+            } else {
+                None
+            },
             third_place_match: row.get("third_place_match")?,
             entrants: entrants.clone(),
             seq: row.get("seq")?,

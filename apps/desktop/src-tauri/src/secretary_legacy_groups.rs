@@ -188,6 +188,7 @@ pub(super) fn build(
             format: Division::format_for(group.discipline),
             reporting,
             tuls_per_meeting: TulsPerMeeting::One,
+            stage_format: None,
             tul_format: TulFormat::Standard,
             scored_format,
             third_place_match: false,

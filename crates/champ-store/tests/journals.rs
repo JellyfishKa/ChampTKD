@@ -103,6 +103,7 @@ fn division(id: i64, discipline: Discipline, people: &[i64]) -> Division {
         format: Division::format_for(discipline),
         reporting: Reporting::Reporting,
         tuls_per_meeting: TulsPerMeeting::One,
+        stage_format: None,
         tul_format: TulFormat::Standard,
         scored_format: None,
         third_place_match: false,
@@ -362,7 +363,7 @@ fn version_one_file(path: &Path) {
 
 #[test]
 fn version_one_file_upgrades_in_place() {
-    assert_eq!(SCHEMA_VERSION, 5);
+    assert_eq!(SCHEMA_VERSION, 6);
     let (_dir, path) = temp_db();
     version_one_file(&path);
 

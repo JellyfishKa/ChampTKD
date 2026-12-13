@@ -139,7 +139,62 @@ def exercise(browser, url, output, baseline):
         page.locator(".jg-pad").first.wait_for()
         page.screenshot(path=output / f"phone-{scene}.png")
     check_languages(page, url, output)
+    stage_journey(page, url, output)
     assert not errors, errors
+
+
+def stage_journey(page, url, output):
+    page.set_viewport_size({"width": 800, "height": 540})
+    page.goto(url + "/?scene=stages#/secretary")
+    tools = page.locator("details.secretary-lan").filter(has_text="Настройки боёв")
+    dialog = page.get_by_role("dialog")
+
+    def open_formats():
+        if not tools.evaluate("el => el.open"):
+            tools.locator("summary").first.click()
+        tools.get_by_role("button", name="Настройки боёв").click()
+        dialog.wait_for()
+
+    def show_later_stage():
+        # Keep the second set of controls clear of the sticky save bar on a short screen.
+        fields = dialog.locator(".bout-stage .bout-fields").last
+        fields.evaluate("node => node.scrollIntoView({block:'center', behavior:'instant'})")
+        bottom = fields.bounding_box()
+        save_bar = dialog.locator(".bout-save").bounding_box()
+        assert 0 < bottom["y"] and bottom["y"] + bottom["height"] <= save_bar["y"] + 1
+        assert dialog.locator(".bout-format").evaluate("el => el.scrollWidth <= el.clientWidth + 1")
+    def save():
+        dialog.get_by_role("button", name="Сохранить настройки").click()
+        dialog.wait_for(state="detached")
+        return page.evaluate("window.stageWrites.at(-1)")
+
+    open_formats()
+    dialog.get_by_role("button", name="Отметить все показанные").click()
+    dialog.get_by_label("Другой формат на поздних этапах").check()
+    dialog.get_by_label("Когда менять формат").select_option("semi")
+    dialog.get_by_label("Тулей на встречу с этого этапа").select_option("2")
+    show_later_stage()
+    page.screenshot(path=output / "stage-tul.png")
+    tul = {"kind": "tul", "tuls": 1, "later": {"from": "lastRounds", "count": 2, "tuls": 2}}
+    assert save() == {"2": tul, "6": tul}
+    open_formats()
+    dialog.get_by_role("button", name="Отметить все показанные").click()
+    assert dialog.get_by_label("Когда менять формат").input_value() == "semi"
+    dialog.get_by_label("Дисциплина").select_option("sparring")
+    dialog.get_by_role("button", name="Отметить все показанные").click()
+    assert dialog.locator('input[name="categories"]:disabled').count() == 2
+    dialog.get_by_label("Другой формат на поздних этапах").check()
+    dialog.get_by_label("Когда менять формат").select_option("after")
+    dialog.locator(".bout-stage input").first.fill("2")
+    dialog.get_by_label("Раундов в бою с этого этапа").fill("2")
+    dialog.get_by_label("Длительность раунда с этого этапа").fill("120")
+    assert page.evaluate(MEASURE)["overflow"] == 0
+    show_later_stage()
+    page.screenshot(path=output / "stage-sparring.png")
+    sparring = {"kind": "sparring", "rounds": 1, "roundSeconds": 90,
+                "later": {"from": "afterRounds", "count": 2, "rounds": 2, "roundSeconds": 120}}
+    assert save() == {"3": sparring, "4": sparring}
+    print("Stage settings: semifinal, after two rounds and protected categories OK", flush=True)
 
 
 def check_languages(page, url, output):

@@ -490,9 +490,11 @@ export interface SecretaryMatch {
   canSwap?: boolean;
 }
 
+export type BoutStage = { from: "lastRounds" | "afterRounds"; count: number };
+type SparringTiming = { rounds: number; roundSeconds: number };
 export type SecretaryBoutFormat =
-  | { kind: "tul"; tuls: 1 | 2 }
-  | { kind: "sparring"; rounds: number; roundSeconds: number; fixedRounds?: boolean };
+  | { kind: "tul"; tuls: 1 | 2; later?: BoutStage & { tuls: 1 | 2 } }
+  | ({ kind: "sparring"; fixedRounds?: boolean; later?: BoutStage & SparringTiming } & SparringTiming);
 
 export function saveSecretaryBoutFormats(formats: Record<string, SecretaryBoutFormat>): Promise<SecretaryWorkspace> {
   return invoke<SecretaryWorkspace>("secretary_save_plan", { plan: { boutFormats: formats } });
@@ -502,6 +504,8 @@ export interface SecretaryDivision {
   /** Scheduled order. Null is pending, zero is a known result without a usable timestamp. */
   liveTiming?: { completedAt: (number | null)[]; onBoard: boolean };
   boutFormat?: SecretaryBoutFormat;
+  formatLock?: "started" | "shared";
+  sparringSeconds?: number[];
   tulTiming?: { meetings: { tuls: 1 | 2; programs: string[][] }[] };
   hasBracket?: boolean;
   compatibleGroupIds?: string[];

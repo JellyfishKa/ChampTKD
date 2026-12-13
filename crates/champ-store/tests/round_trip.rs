@@ -109,6 +109,7 @@ fn division(id: i64, discipline: Discipline, n: i64) -> Division {
         format: Division::format_for(discipline),
         reporting: Reporting::NonReporting,
         tuls_per_meeting: TulsPerMeeting::One,
+        stage_format: None,
         tul_format: TulFormat::Standard,
         scored_format: None,
         third_place_match: false,
@@ -811,6 +812,131 @@ fn bout_numbers_are_stored_as_they_are() {
     let loaded = store.load_division(d.id).unwrap().1.unwrap();
     assert_eq!(loaded.bouts[&key].number, 77);
     assert_eq!(loaded, b);
+}
+
+#[test]
+fn v5_division_is_readable_without_migration_and_upgrades_with_no_stage_rule() {
+    let (_dir, path) = temp_db();
+    let (b, numbers, _) = draw(&draw_entrants(4), DrawMode::Spread, 3).unwrap();
+    let d = drawn_division(4, Discipline::Tul, &numbers);
+    Store::open(&path)
+        .unwrap()
+        .save_division(&d, Some(&b), None)
+        .unwrap();
+    // Reconstruct the previous schema with an existing draw and roster.
+    Connection::open(&path)
+        .unwrap()
+        .execute_batch(
+            "ALTER TABLE division DROP COLUMN stage_format_json; PRAGMA user_version = 5;",
+        )
+        .unwrap();
+    let preview = Store::open_read_only(&path).unwrap();
+    assert_eq!(
+        preview.load_division(d.id).unwrap(),
+        (d.clone(), Some(b.clone()), None)
+    );
+    assert_eq!(preview.schema_version().unwrap(), 5);
+    drop(preview);
+    let upgraded = Store::open(&path).unwrap();
+    assert_eq!(upgraded.schema_version().unwrap(), SCHEMA_VERSION);
+    assert_eq!(upgraded.load_division(d.id).unwrap(), (d, Some(b), None));
+}
+
+#[test]
+fn stage_format_survives_both_write_paths_and_can_be_cleared() {
+    let (_dir, path) = temp_db();
+    let (b, numbers, _) = draw(&draw_entrants(4), DrawMode::Spread, 3).unwrap();
+    let mut d = drawn_division(4, Discipline::Sparring(SparringVariant::Standard), &numbers);
+    let rule = StageFormat::Sparring {
+        from: StageFrom::AfterRounds,
+        count: 1,
+        rounds: 2,
+        round_seconds: 90,
+    };
+    let mut store = Store::open(&path).unwrap();
+    store.save_division(&d, Some(&b), None).unwrap();
+    drop(store);
+    Connection::open(&path)
+        .unwrap()
+        .execute_batch(
+            "CREATE TABLE secretary_document (id INTEGER PRIMARY KEY, json TEXT);
+         INSERT INTO secretary_document VALUES (1, '{}');",
+        )
+        .unwrap();
+    for (partial, stage) in [
+        (true, Some(rule)),
+        (false, None),
+        (false, Some(rule)),
+        (true, None),
+    ] {
+        d.stage_format = stage;
+        let mut store = Store::open(&path).unwrap();
+        if partial {
+            store
+                .save_bout_formats_with_secretary_document(std::slice::from_ref(&d), "{}")
+                .unwrap();
+        } else {
+            store.save_division(&d, Some(&b), None).unwrap();
+        }
+        drop(store);
+        let reopened = Store::open(&path).unwrap();
+        assert_eq!(
+            reopened.load_division(d.id).unwrap(),
+            (d.clone(), Some(b.clone()), None)
+        );
+    }
+    corrupted(&path, "UPDATE division SET stage_format_json = 'bogus'");
+    assert!(matches!(
+        Store::open(&path).unwrap().load_division(d.id),
+        Err(StoreError::Corrupt(_))
+    ));
+}
+
+#[test]
+fn stage_tul_count_is_the_default_but_local_bout_changes_win() {
+    for local_override in [false, true] {
+        let (mut b, numbers, _) = draw(&draw_entrants(2), DrawMode::Spread, 3).unwrap();
+        let mut d = drawn_division(4, Discipline::Tul, &numbers);
+        d.stage_format = Some(StageFormat::Tul {
+            from: StageFrom::LastRounds,
+            count: 1,
+            tuls: TulsPerMeeting::Two,
+        });
+        if local_override {
+            b.change_tul_count(
+                TulCountScope::Bout(FINAL),
+                TulsPerMeeting::One,
+                Timestamp {
+                    date: date(2026, 11, 14),
+                    time: TimeOfDay::new(9, 5).unwrap(),
+                },
+                "Secretary".into(),
+                "Short final".into(),
+            )
+            .unwrap();
+        }
+        let mut store = mem();
+        store.save_division(&d, Some(&b), None).unwrap();
+        let first = tul_pass(TulPassKind::Regular, "Чон-Джи", 50, 20);
+        let status = store.record_tul_pass(d.id, FINAL, 1, first).unwrap();
+        if local_override {
+            assert!(matches!(
+                status,
+                TulMeetingStatus::Decided {
+                    side: Side::Red,
+                    ..
+                }
+            ));
+        } else {
+            assert_eq!(
+                status,
+                TulMeetingStatus::InProgress {
+                    performed: 1,
+                    required: 2
+                }
+            );
+        }
+    }
 }
 
 #[test]

@@ -1912,7 +1912,9 @@ impl MatSession {
         self.slot.kind() == DeviceKind::Hardware
             && self.board.as_ref().is_some_and(|board| {
                 board.setup.mode == Mode::Sparring
-                    && self.view_data.has_configured_rounds(board.division)
+                    && self
+                        .view_data
+                        .has_configured_rounds(board.division, board.key)
             })
     }
 
@@ -2815,6 +2817,7 @@ mod tests {
             round_rules: None,
             format: DivisionFormat::Bracket,
             reporting: Reporting::NonReporting,
+            stage_format: None,
             tuls_per_meeting: TulsPerMeeting::One,
             tul_format: TulFormat::Standard,
             scored_format: None,

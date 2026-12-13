@@ -47,7 +47,9 @@ pub(super) fn timestamps(path: &Path, revision: i64) -> rusqlite::Result<Timesta
                     stamps.strikes.insert((id, entrant, round), at);
                 }
             }
-            Some("attempt" | "tul_pass" | "team_bout" | "team_extra" | "decided") => {
+            Some(
+                "attempt" | "tul_pass" | "short_tul_pass" | "team_bout" | "team_extra" | "decided",
+            ) => {
                 stamps.bouts.insert((id, row.get(1)?), at);
             }
             Some("cancelled") => {

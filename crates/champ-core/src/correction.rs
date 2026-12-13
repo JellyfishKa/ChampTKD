@@ -508,6 +508,7 @@ mod tests {
             round_rules: None,
             format: Division::format_for(discipline),
             reporting: Reporting::NonReporting,
+            stage_format: None,
             tuls_per_meeting: TulsPerMeeting::One,
             tul_format: TulFormat::Standard,
             scored_format: None,

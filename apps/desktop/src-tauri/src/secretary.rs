@@ -376,8 +376,13 @@ pub struct SecretaryDivision {
     pub scored_closed: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bout_format: Option<SecretaryBoutFormat>,
+    #[serde(skip_deserializing, skip_serializing_if = "Option::is_none")]
+    pub format_lock: Option<&'static str>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tul_timing: Option<TulTiming>,
+    /// Staged sparring uses the actual round and rest durations in scheduled order.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sparring_seconds: Option<Vec<u32>>,
     #[serde(skip_deserializing, skip_serializing_if = "Option::is_none")]
     pub live_timing: Option<pace::LiveTiming>,
 }
@@ -606,6 +611,23 @@ pub fn load(path: &Path) -> Result<SecretaryDocument, String> {
 
 const INVALID_BOUT_FORMAT: &str = "secretary.errors.invalidBoutFormat";
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct LaterTul {
+    pub from: champ_core::StageFrom,
+    pub count: u8,
+    pub tuls: u8,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct LaterSparring {
+    pub from: champ_core::StageFrom,
+    pub count: u8,
+    pub rounds: u8,
+    pub round_seconds: u16,
+}
+
 /// What the mat's normal bout setup takes from its category.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(
@@ -616,8 +638,12 @@ const INVALID_BOUT_FORMAT: &str = "secretary.errors.invalidBoutFormat";
 pub enum SecretaryBoutFormat {
     Tul {
         tuls: u8,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        later: Option<LaterTul>,
     },
     Sparring {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        later: Option<LaterSparring>,
         rounds: u8,
         round_seconds: u16,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -641,13 +667,42 @@ fn sparring_round_rules(division: &Division) -> champ_core::RoundRules {
     })
 }
 
+fn tul_count(tuls: champ_core::TulsPerMeeting) -> u8 {
+    match tuls {
+        champ_core::TulsPerMeeting::One => 1,
+        champ_core::TulsPerMeeting::Two => 2,
+    }
+}
+
+fn checked_tuls(count: u8) -> Result<champ_core::TulsPerMeeting, String> {
+    match count {
+        1 => Ok(champ_core::TulsPerMeeting::One),
+        2 => Ok(champ_core::TulsPerMeeting::Two),
+        _ => Err(INVALID_BOUT_FORMAT.into()),
+    }
+}
+
+fn checked_boundary(count: u8) -> Result<u8, String> {
+    if (1..=31).contains(&count) {
+        Ok(count)
+    } else {
+        Err(INVALID_BOUT_FORMAT.into())
+    }
+}
+
 impl SecretaryBoutFormat {
     pub(crate) fn of(division: &Division) -> Option<Self> {
+        use champ_core::StageFormat;
         match division.discipline {
             Discipline::Tul => Some(Self::Tul {
-                tuls: match division.tuls_per_meeting {
-                    champ_core::TulsPerMeeting::One => 1,
-                    champ_core::TulsPerMeeting::Two => 2,
+                tuls: tul_count(division.tuls_per_meeting),
+                later: match division.stage_format {
+                    Some(StageFormat::Tul { from, count, tuls }) => Some(LaterTul {
+                        from,
+                        count,
+                        tuls: tul_count(tuls),
+                    }),
+                    _ => None,
                 },
             }),
             Discipline::Sparring(_) => {
@@ -656,6 +711,20 @@ impl SecretaryBoutFormat {
                     rounds: rules.rounds,
                     round_seconds: rules.round_seconds,
                     fixed_rounds: division.mode != Mode::Individual,
+                    later: match division.stage_format {
+                        Some(StageFormat::Sparring {
+                            from,
+                            count,
+                            rounds,
+                            round_seconds,
+                        }) => Some(LaterSparring {
+                            from,
+                            count,
+                            rounds,
+                            round_seconds,
+                        }),
+                        _ => None,
+                    },
                 })
             }
             _ => None,
@@ -663,17 +732,25 @@ impl SecretaryBoutFormat {
     }
 
     fn apply(self, division: &mut Division) -> Result<(), String> {
+        use champ_core::StageFormat;
         match (self, division.discipline) {
-            (Self::Tul { tuls: 1 }, Discipline::Tul) => {
-                division.tuls_per_meeting = champ_core::TulsPerMeeting::One;
-            }
-            (Self::Tul { tuls: 2 }, Discipline::Tul) => {
-                division.tuls_per_meeting = champ_core::TulsPerMeeting::Two;
+            (Self::Tul { tuls, later }, Discipline::Tul) => {
+                let first = checked_tuls(tuls)?;
+                division.stage_format = match later {
+                    Some(next) => Some(StageFormat::Tul {
+                        from: next.from,
+                        count: checked_boundary(next.count)?,
+                        tuls: checked_tuls(next.tuls)?,
+                    }),
+                    None => None,
+                };
+                division.tuls_per_meeting = first;
             }
             (
                 Self::Sparring {
                     rounds,
                     round_seconds,
+                    later,
                     ..
                 },
                 Discipline::Sparring(_),
@@ -682,10 +759,24 @@ impl SecretaryBoutFormat {
                 let mut rules = sparring_round_rules(division);
                 let mut setup =
                     champ_bout::BoutSetup::sparring(champ_bout::ROUND_PRESETS[0]).with_mode(mode);
-                setup.rounds = rounds;
-                setup.round_seconds = round_seconds;
                 setup.break_seconds = rules.break_seconds;
-                setup.validate().map_err(|_| INVALID_BOUT_FORMAT)?;
+                let mut check = |rounds, seconds| {
+                    setup.rounds = rounds;
+                    setup.round_seconds = seconds;
+                    setup.validate().map_err(|_| INVALID_BOUT_FORMAT)
+                };
+                check(rounds, round_seconds)?;
+                division.stage_format = if let Some(next) = later {
+                    check(next.rounds, next.round_seconds)?;
+                    Some(StageFormat::Sparring {
+                        from: next.from,
+                        count: checked_boundary(next.count)?,
+                        rounds: next.rounds,
+                        round_seconds: next.round_seconds,
+                    })
+                } else {
+                    None
+                };
                 rules.rounds = rounds;
                 rules.round_seconds = round_seconds;
                 division.round_rules = Some(rules);
@@ -694,6 +785,28 @@ impl SecretaryBoutFormat {
         }
         Ok(())
     }
+}
+
+fn staged_sparring_seconds(division: &Division, bracket: Option<&Bracket>) -> Option<Vec<u32>> {
+    if !matches!(
+        division.stage_format,
+        Some(champ_core::StageFormat::Sparring { .. })
+    ) {
+        return None;
+    }
+    let bracket = bracket?;
+    bracket
+        .scheduled_bouts()
+        .into_iter()
+        .map(|key| {
+            let rules = division.round_rules_at(bracket, key)?;
+            let rounds = u32::from(rules.rounds);
+            Some(
+                rounds * u32::from(rules.round_seconds)
+                    + rounds.saturating_sub(1) * u32::from(rules.break_seconds),
+            )
+        })
+        .collect()
 }
 
 /// Refresh displayed pairs and their editability from the canonical bracket.
@@ -718,6 +831,7 @@ pub(crate) fn load_live_brackets(path: &Path) -> Result<SecretaryDocument, Strin
                 .map(|team| (Participant::Team(team.id), team.name.as_str())),
         )
         .collect();
+    let mut shared_mats = BTreeMap::new();
     for entry in snapshot.divisions {
         let on_board = active_division == Some(entry.division.id);
         let group = crate::secretary_groups::key(&entry.division);
@@ -730,12 +844,29 @@ pub(crate) fn load_live_brackets(path: &Path) -> Result<SecretaryDocument, Strin
             continue;
         };
         displayed.bout_format = SecretaryBoutFormat::of(&entry.division);
+        displayed.format_lock = if on_board
+            || matches!(
+                crate::secretary_reports::division_state(&entry),
+                champ_core::DivisionState::Running | champ_core::DivisionState::Finished
+            ) {
+            Some("started")
+        } else if entry.mat.is_some_and(|mat| {
+            *shared_mats
+                .entry(mat)
+                .or_insert_with(|| crate::lan::was_shared(path, mat))
+        }) {
+            Some("shared")
+        } else {
+            None
+        };
         displayed.tul_timing = tul_timing::project(
             &entry.division,
             entry.bracket.as_ref(),
             &snapshot.entries,
             &snapshot.teams,
         );
+        displayed.sparring_seconds =
+            staged_sparring_seconds(&entry.division, entry.bracket.as_ref());
         displayed.has_bracket = entry.bracket.is_some();
         pace::update(displayed, &entry, &stamps, on_board);
         let Some(bracket) = entry.bracket else {
@@ -968,7 +1099,27 @@ fn write_document(
     Ok(())
 }
 
-pub fn save_bout_formats(
+/// Recheck ownership under the host action lock. An offline mat may hold unsent results
+/// even if the category still looks untouched in the secretary's copy.
+pub fn save_requested_formats(
+    path: &Path,
+    formats: BTreeMap<String, SecretaryBoutFormat>,
+) -> Result<SecretaryDocument, String> {
+    if crate::lan::has_saved_host(path) {
+        let doc = load_live_brackets(path)?;
+        if doc
+            .preview
+            .divisions
+            .iter()
+            .any(|d| d.format_lock == Some("shared") && formats.contains_key(&d.id))
+        {
+            return Err("secretary.errors.sharedFormat".into());
+        }
+    }
+    save_bout_formats(path, formats)
+}
+
+pub(crate) fn save_bout_formats(
     path: &Path,
     formats: BTreeMap<String, SecretaryBoutFormat>,
 ) -> Result<SecretaryDocument, String> {
@@ -1892,8 +2043,10 @@ fn draft(mut input: SecretaryInput) -> Result<Draft, String> {
                 performance_count: ids.len(),
                 scored_played,
                 scored_closed,
+                format_lock: None,
                 bout_format: None,
                 tul_timing: None,
+                sparring_seconds: None,
                 live_timing: None,
             });
             drawn.push((division, None, list));
@@ -1993,8 +2146,10 @@ fn draft(mut input: SecretaryInput) -> Result<Draft, String> {
             performance_count: 0,
             scored_played: 0,
             scored_closed: false,
+            format_lock: None,
             bout_format: SecretaryBoutFormat::of(&division),
             tul_timing: tul_timing::project(&division, bracket.as_ref(), &entries, &teams),
+            sparring_seconds: staged_sparring_seconds(&division, bracket.as_ref()),
             live_timing: None,
         });
         drawn.push((division, bracket, None));
@@ -4405,6 +4560,7 @@ fn edit_bracket_with_signup(
             .ok_or(FAILED)?;
         displayed.late_entries = late_entries(current, &all, &eligibility, &document.input, &names);
         displayed.tul_timing = tul_timing::project(current, bracket.as_ref(), &entries, &teams);
+        displayed.sparring_seconds = staged_sparring_seconds(current, bracket.as_ref());
         if let Some(bracket) = bracket {
             displayed.matches = match_lines(current, bracket, &names);
             displayed.last_swap =
@@ -4590,6 +4746,136 @@ mod group_edit_tests {
     }
 
     #[test]
+    fn staged_formats_survive_reopen_and_follow_the_draw_to_the_final() {
+        use champ_core::{BoutKey, Side, WinMethod};
+        for athletes in [40, 50] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("stages.champ");
+            let mut input = data(athletes);
+            input.discipline = SecretaryDiscipline::Both;
+            prepare(&path, input).unwrap();
+            let original = Store::open(&path).unwrap().load_results_snapshot().unwrap();
+            assert_eq!(original.divisions.len(), 2);
+
+            // Exercise the same JSON as the single-category and bulk editors.
+            let mut formats = BTreeMap::new();
+            for entry in &original.divisions {
+                let value = match entry.division.discipline {
+                    Discipline::Tul => serde_json::json!({"kind":"tul","tuls":1,
+                        "later":{"from":"lastRounds","count":2,"tuls":2}}),
+                    Discipline::Sparring(_) => {
+                        serde_json::json!({"kind":"sparring","rounds":1,"roundSeconds":90,
+                        "later":{"from":"afterRounds","count":2,"rounds":2,"roundSeconds":120}})
+                    }
+                    _ => unreachable!(),
+                };
+                formats.insert(
+                    crate::secretary_groups::key(&entry.division),
+                    serde_json::from_value(value).unwrap(),
+                );
+            }
+            save_bout_formats(&path, formats.clone()).unwrap();
+            let doc = load_live_brackets(&path).unwrap();
+            assert_eq!(doc.input.bout_formats, formats);
+            let store = Store::open(&path).unwrap();
+            for entry in &original.divisions {
+                let (d, bracket, _) = store.load_division(entry.division.id).unwrap();
+                assert_eq!(bracket, entry.bracket);
+                let mut bracket = bracket.unwrap();
+                let id = crate::secretary_groups::key(&d);
+                assert_eq!(SecretaryBoutFormat::of(&d), Some(formats[&id]));
+                let view = doc
+                    .preview
+                    .divisions
+                    .iter()
+                    .find(|row| row.id == id)
+                    .unwrap();
+                assert_eq!(view.bout_format, Some(formats[&id]));
+                let roster = champ_mat::Roster::build(&d, &original.entries, &[], &[]);
+                let mut starts = 0;
+                while let Some(key) = bracket.pending_bouts().first().copied() {
+                    let BoutKey::Main { round, .. } = key else {
+                        panic!("unexpected bronze")
+                    };
+                    let setup =
+                        champ_mat::bout_setup(&d, &bracket, key, &roster, champ_mat::Lang::Ru)
+                            .unwrap();
+                    match d.discipline {
+                        Discipline::Tul => {
+                            assert_eq!(setup.tuls_per_meeting, if round <= 2 { 2 } else { 1 })
+                        }
+                        Discipline::Sparring(_) => {
+                            // 40 and 50 entrants both play a round of 64 before the round of 32.
+                            let expected = if round <= 4 { (2, 120) } else { (1, 90) };
+                            assert_eq!((setup.rounds, setup.round_seconds), expected);
+                        }
+                        _ => unreachable!(),
+                    }
+                    bracket
+                        .decide(key, Side::Red, WinMethod::ManualEntry)
+                        .unwrap();
+                    starts += 1;
+                    assert!(starts < athletes);
+                }
+                assert_eq!(starts, athletes - 1);
+                if d.discipline == Discipline::Tul {
+                    let meetings = &view.tul_timing.as_ref().unwrap().meetings;
+                    assert_eq!(meetings.len(), starts);
+                    assert_eq!(meetings.iter().filter(|m| m.tuls == 2).count(), 3);
+                } else {
+                    let times = view.sparring_seconds.as_ref().unwrap();
+                    assert_eq!(times.len(), starts);
+                    assert_eq!(times.iter().filter(|&&s| s == 300).count(), 15);
+                    assert_eq!(times.iter().filter(|&&s| s == 90).count(), starts - 15);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn invalid_stage_in_a_batch_never_changes_a_draw_or_the_other_category() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("bad-stages.champ");
+        let mut input = data(8);
+        input.discipline = SecretaryDiscipline::Both;
+        prepare(&path, input).unwrap();
+        let store = Store::open(&path).unwrap();
+        let original = store.load_results_snapshot().unwrap();
+        for (tuls, count, rounds, seconds) in [
+            (0, 2, 2, 90),
+            (3, 2, 2, 90),
+            (2, 0, 2, 90),
+            (2, 32, 2, 90),
+            (2, 2, 0, 90),
+            (2, 2, 10, 90),
+            (2, 2, 2, 0),
+            (2, 2, 2, 6000),
+        ] {
+            let formats = original.divisions.iter().map(|e| {
+                let value = match e.division.discipline {
+                    Discipline::Tul => serde_json::json!({"kind":"tul","tuls":1,
+                        "later":{"from":"lastRounds","count":2,"tuls":tuls}}),
+                    Discipline::Sparring(_) => serde_json::json!({"kind":"sparring","rounds":1,"roundSeconds":60,
+                        "later":{"from":"afterRounds","count":count,"rounds":rounds,"roundSeconds":seconds}}),
+                    _ => unreachable!(),
+                };
+                (crate::secretary_groups::key(&e.division), serde_json::from_value(value).unwrap())
+            }).collect();
+            assert_eq!(
+                save_bout_formats(&path, formats).unwrap_err(),
+                INVALID_BOUT_FORMAT
+            );
+            assert!(load(&path).unwrap().input.bout_formats.is_empty());
+            for entry in &original.divisions {
+                let (d, b, _) = store.load_division(entry.division.id).unwrap();
+                assert_eq!(d, entry.division);
+                assert_eq!(b, entry.bracket);
+                assert_eq!(store.bracket_revision(d.id).unwrap().0, 0);
+            }
+        }
+    }
+
+    #[test]
     fn bout_formats_reach_the_mat_without_redrawing_and_block_started_categories_atomically() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("bout-formats.champ");
@@ -4604,8 +4890,12 @@ mod group_edit_tests {
             .iter()
             .filter_map(|entry| {
                 let format = match entry.division.discipline {
-                    Discipline::Tul => SecretaryBoutFormat::Tul { tuls: 2 },
+                    Discipline::Tul => SecretaryBoutFormat::Tul {
+                        tuls: 2,
+                        later: None,
+                    },
                     Discipline::Sparring(_) => SecretaryBoutFormat::Sparring {
+                        later: None,
                         rounds: 1,
                         round_seconds: 90,
                         fixed_rounds: false,

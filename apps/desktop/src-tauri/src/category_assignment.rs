@@ -526,6 +526,7 @@ mod tests {
         let mut store = Store::open(&path).unwrap();
         let bracket = store.load_division(id).unwrap().1.unwrap();
         let format = SecretaryBoutFormat::Sparring {
+            later: None,
             rounds: 1,
             round_seconds: 90,
             fixed_rounds: false,

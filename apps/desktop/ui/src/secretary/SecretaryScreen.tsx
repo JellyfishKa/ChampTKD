@@ -70,7 +70,7 @@ const errorKinds = new Set([
   "invalidTeam", "unassigned", "noChanges", "groupEdit", "groupEligibility", "boutOnBoard", "rowScheme",
   "activeBoutExport", "backupInsideJournals", "confirmDocuments", "conflictingAthlete",
   "reportOfficialsRequired", "reportOfficialsInvalid", "reportBracketsExist",
-  "invalidCategoryCode", "duplicateCategoryCode", "sharedBracket", "sharedRoster", "undoSwapUnavailable", "invalidBoutFormat",
+  "invalidCategoryCode", "duplicateCategoryCode", "sharedBracket", "sharedRoster", "undoSwapUnavailable", "invalidBoutFormat", "sharedFormat",
 ]);
 const draftSteps = ["entries", "groups", "plan"] as const;
 const workingTabs = ["groups", "plan", "monitor", "results"] as const;

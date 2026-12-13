@@ -34,6 +34,11 @@ pub(crate) enum Payload<'a> {
         seq: u8,
         pass: &'a TulPass,
     },
+    // Older heads must reject this row rather than silently waiting for a second tul.
+    ShortTulPass {
+        seq: u8,
+        pass: &'a TulPass,
+    },
     TeamBout {
         bout: &'a TeamBout,
     },
@@ -274,7 +279,7 @@ fn tul_results(
     }
     // Ruling: an attempt that concluded with fewer performances than the meeting requires (stopped
     // early) is recorded as a one-tul meeting, so that the winner the screen offers can be confirmed.
-    let required = match b.tuls_for(key, d.tuls_per_meeting)? {
+    let required = match b.tuls_for(key, d.tuls_at(b, key))? {
         TulsPerMeeting::One => 1,
         TulsPerMeeting::Two => 2,
     };
@@ -288,12 +293,14 @@ fn tul_results(
         let selection = chosen.map_or(TulSelection::Manual, |t| t.selection);
         let pass = bridge::tul_pass(j, attempt, performance, tul.clone(), tul, selection);
         seq = seq.saturating_add(1);
-        status = Some(if short {
-            b.record_short_tul_pass(key, seq, pass.clone(), TulsPerMeeting::One)?
+        let payload = if short {
+            status = Some(b.record_short_tul_pass(key, seq, pass.clone(), TulsPerMeeting::One)?);
+            Payload::ShortTulPass { seq, pass: &pass }
         } else {
-            b.record_tul_pass(key, seq, pass.clone(), d.tuls_per_meeting)?
-        });
-        steps.push((seq, Payload::TulPass { seq, pass: &pass }.json()?));
+            status = Some(b.record_tul_pass(key, seq, pass.clone(), d.tuls_at(b, key))?);
+            Payload::TulPass { seq, pass: &pass }
+        };
+        steps.push((seq, payload.json()?));
     }
     let winner = bridge::core_side(outcome.winner);
     let method = bridge::win_method(outcome.by);

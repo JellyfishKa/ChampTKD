@@ -778,8 +778,7 @@ impl Store {
         })
     }
 
-    /// As `record_attempt`, with the division's `tuls_per_meeting` as the default count (ruling
-    /// P25).
+    /// Use the stage default. The bracket applies local overrides and freezes the first count.
     pub fn record_tul_pass(
         &mut self,
         id: DivisionId,
@@ -788,8 +787,9 @@ impl Store {
         pass: TulPass,
     ) -> Result<TulMeetingStatus, StoreError> {
         self.write(|c| {
-            let per_meeting = mapping::read_division(c, id)?.tuls_per_meeting;
+            let division = mapping::read_division(c, id)?;
             let mut bracket = existing_bracket(c, id)?;
+            let per_meeting = division.tuls_at(&bracket, key);
             let status = bracket.record_tul_pass(key, seq, pass, per_meeting)?;
             mapping::write_bracket(c, id, Some(&bracket))?;
             Ok(status)

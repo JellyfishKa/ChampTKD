@@ -77,7 +77,7 @@ function prepare(div: SecretaryDivision, plan: SecretaryDayPlan) {
   const base = estimateDivisionTime(div, plan).seconds / 60;
   const perBout = total ? base / total : 0;
   // A two-pattern final is not interchangeable with a one-pattern semifinal.
-  const durations = div.tulTiming?.meetings.map((meeting) =>
+  const durations = div.sparringSeconds?.map(seconds => seconds / 60) ?? div.tulTiming?.meetings.map((meeting) =>
     estimateDivisionTime({ ...div, tulTiming: { meetings: [meeting] } }, plan).seconds / 60);
   const duration = (i: number) => durations?.[i] ?? perBout;
   const left = !remaining ? 0 : stamps ? stamps.reduce<number>((sum, at, i) => sum + (at === null ? duration(i) : 0), 0)

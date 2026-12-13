@@ -263,6 +263,7 @@ fn store_of(discipline: Discipline, mode: Mode, tuls: TulsPerMeeting) -> Store {
         round_rules: None,
         format: DivisionFormat::Bracket,
         reporting: Reporting::NonReporting,
+        stage_format: None,
         tuls_per_meeting: tuls,
         tul_format: TulFormat::Standard,
         scored_format: None,

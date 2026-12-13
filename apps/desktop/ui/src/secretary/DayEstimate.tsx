@@ -158,6 +158,8 @@ export function DayEstimate({ tournamentName = "", divisions, assignments, codes
       </div>
       {plan.breakMinutes > 0 && !plan.breakStart && <p className="secretary-muted">{t("secretary.eta.noBreakStart")}</p>}
       {!validBreak && <p role="alert">{t("secretary.eta.invalidBreak")}</p>}
+      {divisions.some(d => d.sparringSeconds?.length) &&
+        <p className="secretary-muted">{t("secretary.day.stagedSparring")}</p>}
       <div className="secretary-day-result" aria-live="polite">
         {divisions.some((division) => (assignments?.[division.id] ?? division.mat) === 0) && <p role="alert">{t("operator.assignment.unassignedPlan")}</p>}
         {valid ? (

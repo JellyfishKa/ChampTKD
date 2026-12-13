@@ -141,6 +141,7 @@ fn division(id: i64, seq: u32, discipline: Discipline, entrants: &[DivisionEntry
         round_rules: None,
         format: DivisionFormat::Bracket,
         reporting: Reporting::NonReporting,
+        stage_format: None,
         tuls_per_meeting: TulsPerMeeting::One,
         tul_format: TulFormat::Standard,
         scored_format: None,
@@ -820,10 +821,27 @@ fn full_light_once_comes_from_the_tournament() {
 
 #[test]
 fn two_tul_meeting_records_each_performance() {
+    record_two_tuls(false);
+}
+
+#[test]
+fn stage_format_final_records_both_tuls_and_survives_replay() {
+    record_two_tuls(true);
+}
+
+fn record_two_tuls(by_stage: bool) {
     let mut store = Store::open_in_memory().unwrap();
     let entrants = ids(500, 2);
     let mut d = division(5, 1, Discipline::Tul, &entrants);
-    d.tuls_per_meeting = TulsPerMeeting::Two;
+    if by_stage {
+        d.stage_format = Some(champ_core::StageFormat::Tul {
+            from: champ_core::StageFrom::LastRounds,
+            count: 1,
+            tuls: TulsPerMeeting::Two,
+        });
+    } else {
+        d.tuls_per_meeting = TulsPerMeeting::Two;
+    }
     save(&mut store, &d, &drawn(&entrants));
     let setup = BoutSetup::sparring(ROUND_PRESETS[0])
         .with_mode(champ_bout::Mode::Tul)
@@ -856,6 +874,28 @@ fn two_tul_meeting_records_each_performance() {
     assert_eq!(bout.attempts.len(), 2);
     assert_eq!(bout.winner, Some(champ_core::Side::Red));
     assert_eq!(session.store().load_outbox().unwrap().len(), 2);
+    if by_stage {
+        let mut replay = b.clone();
+        replay.undo_last_attempt(FINAL).unwrap();
+        assert_eq!(
+            replay.tul_status(FINAL, d.tuls_at(&replay, FINAL)).unwrap(),
+            champ_core::TulMeetingStatus::InProgress {
+                performed: 1,
+                required: 2
+            }
+        );
+        let last = &bout.attempts[1];
+        let champ_core::AttemptScores::Tul(pass) = &last.scores else {
+            panic!("expected a second tul");
+        };
+        // Re-applying the same journal row twice must only restore one pass.
+        for _ in 0..2 {
+            replay
+                .record_tul_pass(FINAL, last.seq, pass.clone(), d.tuls_at(&replay, FINAL))
+                .unwrap();
+        }
+        assert_eq!(replay.bout(FINAL).unwrap(), bout);
+    }
 }
 
 fn tul_press(session: &mut MatSession, judge: u8, performer: Side, ms: i64) {
@@ -1308,6 +1348,12 @@ fn an_early_stopped_two_tul_meeting_is_confirmed_after_its_tie_break() {
     let bout = b.bout(key).unwrap();
     assert_eq!(bout.winner, Some(champ_core::Side::Red));
     assert_eq!(bout.tuls_required, Some(TulsPerMeeting::One));
+    let rows = mat.session.store().load_outbox().unwrap();
+    assert_eq!(rows.len(), 2);
+    for row in rows {
+        let payload: serde_json::Value = serde_json::from_str(&row.payload_json).unwrap();
+        assert_eq!(payload["kind"], "short_tul_pass");
+    }
 }
 
 #[test]

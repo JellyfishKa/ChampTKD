@@ -61,8 +61,8 @@ pub(super) fn project(
             .map(|key| {
                 let count = number_of_tuls(
                     bracket
-                        .tuls_for(key, division.tuls_per_meeting)
-                        .unwrap_or(division.tuls_per_meeting),
+                        .tuls_for(key, division.tuls_at(bracket, key))
+                        .unwrap_or_else(|_| division.tuls_at(bracket, key)),
                 );
                 let [red, blue] = ranks_for_bout(bracket, key, &ranks);
                 let ceilings = possible_ceilings(&red, &blue);

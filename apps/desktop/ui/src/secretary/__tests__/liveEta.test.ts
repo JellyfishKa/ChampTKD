@@ -15,6 +15,17 @@ const makeDiv = (overrides: Partial<SecretaryDivision>): SecretaryDivision => ({
 });
 
 describe("liveEta", () => {
+  it("uses the actual remaining rounds and rests, including when a final is played out of order", () => {
+    const division = makeDiv({
+      sparringSeconds: [60, 60, 60, 60, 300, 300, 300],
+      liveTiming: { completedAt: [0, 0, 0, 0, null, null, null], onBoard: false },
+    });
+    const calculate = () => computeLiveMatSchedule([division], undefined, undefined, defaultDayPlan, 660)[0].categories[0];
+    expect(calculate()).toMatchObject({ estimatedMinutes: 19, remainingMinutes: 15 });
+    division.liveTiming = { completedAt: [null, 0, 0, 0, 0, null, null], onBoard: false };
+    expect(calculate()).toMatchObject({ estimatedMinutes: 19, remainingMinutes: 11 });
+  });
+
   it("calculates cumulative category start ETAs, remaining bouts, and mat deltas", () => {
     const divisions: SecretaryDivision[] = [
       makeDiv({

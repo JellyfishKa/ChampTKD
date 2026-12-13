@@ -74,6 +74,7 @@ fn division_of_four(i: usize) -> Division {
         round_rules: None,
         format: Division::format_for(Discipline::Sparring(SparringVariant::Standard)),
         reporting: Reporting::Reporting,
+        stage_format: None,
         tuls_per_meeting: TulsPerMeeting::One,
         tul_format: TulFormat::Standard,
         scored_format: None,

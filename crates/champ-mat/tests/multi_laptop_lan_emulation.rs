@@ -129,6 +129,9 @@ enum ReplayPayload {
     TulPass {
         pass: TulPass,
     },
+    ShortTulPass {
+        pass: TulPass,
+    },
     TeamBout {
         bout: TeamBout,
     },
@@ -368,6 +371,7 @@ fn replay_outbox_on_secretary(
         }
         let payload: ReplayPayload =
             serde_json::from_str(&row.payload_json).map_err(|e| e.to_string())?;
+        let short = matches!(&payload, ReplayPayload::ShortTulPass { .. });
         match payload {
             ReplayPayload::Attempt { attempt } => {
                 let (d, Some(mut b), _) = store
@@ -382,15 +386,24 @@ fn replay_outbox_on_secretary(
                     .save_bout_result(&d, &b, std::slice::from_ref(&row))
                     .map_err(|e| e.to_string())?;
             }
-            ReplayPayload::TulPass { pass } => {
+            ReplayPayload::TulPass { pass } | ReplayPayload::ShortTulPass { pass } => {
                 let (d, Some(mut b), _) = store
                     .load_division(row.division)
                     .map_err(|e| e.to_string())?
                 else {
                     return Err("Bracket missing".into());
                 };
-                b.record_tul_pass(row.bout, row.attempt_seq, pass, d.tuls_per_meeting)
-                    .map_err(|e| e.to_string())?;
+                if short {
+                    b.record_short_tul_pass(
+                        row.bout,
+                        row.attempt_seq,
+                        pass,
+                        champ_core::TulsPerMeeting::One,
+                    )
+                } else {
+                    b.record_tul_pass(row.bout, row.attempt_seq, pass, d.tuls_at(&b, row.bout))
+                }
+                .map_err(|e| e.to_string())?;
                 store
                     .save_bout_result(&d, &b, std::slice::from_ref(&row))
                     .map_err(|e| e.to_string())?;

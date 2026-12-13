@@ -1,0 +1,51 @@
+.bout-format, .bout-stage {
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+}
+.bout-format p { margin: 0; line-height: 1.4; }
+.bout-fields {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  align-items: end;
+}
+.bout-fields label {
+  display: grid;
+  gap: 5px;
+  flex: 1 1 12rem;
+  min-width: 0;
+}
+.bout-fields span { align-self: center; font-variant-numeric: tabular-nums; }
+.bout-stage {
+  border-inline-start: 3px solid var(--op-line, #96b1cc);
+  padding-inline-start: 12px;
+}
+.op-assignment-content .bout-fields :is(input[type="number"], select) {
+  box-sizing: border-box;
+  width: 100%;
+  margin: 0;
+  min-height: 38px;
+  padding: 6px;
+}
+.bout-format .bout-check {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 36px;
+  cursor: pointer;
+}
+.bout-check input { flex: 0 0 18px; width: 18px; height: 18px; }
+.op-dialog .bout-format-wrap { padding: 0; border: 0; min-width: 0; margin: 0; }
+/* The dialog body scrolls. A second scroll container would trap the last fields. */
+.op-assignment-content.bout-host { max-height: none; overflow: visible; }
+.op-dialog .bout-save {
+  position: sticky;
+  bottom: 0;
+  padding-block: 6px;
+  background: var(--surface-panel, #fff);
+}
+.op-dialog .bout-format :is(select, input) { scroll-margin-block-end: 60px; }
+@media (max-height: 650px) {
+  .op-dialog .secretary-bout-category-list { max-block-size: 8rem; }
+}

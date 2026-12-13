@@ -446,6 +446,7 @@ pub fn legacy_group_attrs(nodes: &[Node], group_id: i64) -> Division {
         round_rules: None,
         format: Division::format_for(discipline),
         reporting: Reporting::Reporting,
+        stage_format: None,
         tuls_per_meeting: TulsPerMeeting::One,
         tul_format: TulFormat::Standard,
         scored_format: None,

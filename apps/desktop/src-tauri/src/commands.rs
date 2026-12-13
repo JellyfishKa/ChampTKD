@@ -1339,7 +1339,7 @@ pub fn secretary_save_plan(
     let _actions = lock(&state.mat_actions);
     let path = state.secretary_path()?;
     if let Some(formats) = plan.take_bout_formats()? {
-        let document = secretary::save_bout_formats(&path, formats)?;
+        let document = secretary::save_requested_formats(&path, formats)?;
         state.refresh_received_bracket(&path);
         return Ok(document);
     }

@@ -321,6 +321,7 @@ fn fill(store: &mut Store, lang: Lang, seed: u64) -> Result<(), MatError> {
                 DivisionFormat::Bracket
             },
             reporting: Reporting::NonReporting,
+            stage_format: None,
             tuls_per_meeting: if plan.discipline == Discipline::Tul && plan.mode == Mode::Individual
             {
                 TulsPerMeeting::Two

@@ -822,6 +822,7 @@ fn division(id: i64, seq: u32, discipline: Discipline, entrants: &[DivisionEntry
         round_rules: None,
         format: DivisionFormat::Bracket,
         reporting: Reporting::NonReporting,
+        stage_format: None,
         tuls_per_meeting: TulsPerMeeting::One,
         tul_format: TulFormat::Standard,
         scored_format: None,

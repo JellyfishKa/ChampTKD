@@ -953,22 +953,40 @@ impl Bracket {
             .collect()
     }
 
+    /// Count levels with real meetings across the entire draw, including festival parts.
+    /// Byes and empty legacy entry levels do not consume a round.
+    pub(crate) fn has_earlier_rounds(&self, round: u8, count: u8) -> bool {
+        (1..=self.depth)
+            .rev()
+            .take_while(|&r| r > round)
+            .filter(|&r| self.round_pairs(r).any(|key| self.is_real_pair(key)))
+            .take(usize::from(count))
+            .count()
+            == usize::from(count)
+    }
+
+    fn is_real_pair(&self, key: BoutKey) -> bool {
+        key.sides()
+            .is_some_and(|sides| sides.iter().all(|&r| self.subtree_live(r)))
+    }
+
     /// Canonical order of ruling P9: pairs both of whose subtrees hold an entrant.
     fn real_pairs(&self) -> Vec<BoutKey> {
         self.main_pairs()
-            .filter(|key| {
-                key.sides()
-                    .is_some_and(|sides| sides.iter().all(|&r| self.subtree_live(r)))
-            })
+            .filter(|&key| self.is_real_pair(key))
             .collect()
     }
 
     /// Every main pair, deepest round first, pair ascending.
     fn main_pairs(&self) -> impl Iterator<Item = BoutKey> + '_ {
-        (1..=self.depth).rev().flat_map(move |round| {
-            let slots = self.slots.get(usize::from(round)).map_or(0, Vec::len);
-            (0..slots as u32 / 2).map(move |pair| BoutKey::Main { round, pair })
-        })
+        (1..=self.depth)
+            .rev()
+            .flat_map(move |round| self.round_pairs(round))
+    }
+
+    fn round_pairs(&self, round: u8) -> impl Iterator<Item = BoutKey> {
+        let slots = self.slots.get(usize::from(round)).map_or(0, Vec::len);
+        (0..slots as u32 / 2).map(move |pair| BoutKey::Main { round, pair })
     }
 
     fn pair_slots(&self, key: BoutKey) -> Option<[&Slot; 2]> {

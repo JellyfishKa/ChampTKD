@@ -234,11 +234,11 @@ pub fn bout_setup(
     let mut setup = BoutSetup::sparring(fallback)
         .with_mode(mode)
         .with_rules(rule_set(d))
-        .with_tuls(match b.tuls_for(key, d.tuls_per_meeting)? {
+        .with_tuls(match b.tuls_for(key, d.tuls_at(b, key))? {
             TulsPerMeeting::One => 1,
             TulsPerMeeting::Two => 2,
         });
-    if let Some(rr) = &d.round_rules {
+    if let Some(rr) = d.round_rules_at(b, key) {
         setup.round_seconds = rr.round_seconds;
         setup.rounds = rr.rounds;
         setup.break_seconds = rr.break_seconds;
@@ -282,6 +282,7 @@ mod tests {
             round_rules: None,
             format: DivisionFormat::Bracket,
             reporting: Reporting::NonReporting,
+            stage_format: None,
             tuls_per_meeting: TulsPerMeeting::One,
             tul_format: TulFormat::Standard,
             scored_format: None,
@@ -474,6 +475,22 @@ mod tests {
         );
         let plain = final_setup(&sparring(&[1, 2])).unwrap();
         assert_eq!((plain.round_seconds, plain.rounds), (120, 2));
+    }
+
+    #[test]
+    fn stage_format_sparring_can_override_the_default_preset_for_the_final() {
+        let mut d = sparring(&[1, 2]);
+        d.stage_format = Some(champ_core::StageFormat::Sparring {
+            from: champ_core::StageFrom::LastRounds,
+            count: 1,
+            rounds: 1,
+            round_seconds: 90,
+        });
+        let setup = final_setup(&d).unwrap();
+        assert_eq!(
+            (setup.round_seconds, setup.rounds, setup.break_seconds),
+            (90, 1, 60)
+        );
     }
 
     #[test]

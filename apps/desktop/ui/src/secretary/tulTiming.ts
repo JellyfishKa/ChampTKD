@@ -17,6 +17,9 @@ export interface TimeEstimate {
 }
 
 export function estimateDivisionTime(division: SecretaryDivision, plan: SecretaryDayPlan): TimeEstimate {
+  if (division.discipline === "sparring" && division.sparringSeconds?.length === division.boutCount) {
+    return { seconds: division.sparringSeconds.reduce((total, seconds) => total + seconds, 0), variation: 0 };
+  }
   if (division.discipline !== "tul") {
     const count = division.discipline === "scored" ? division.performanceCount ?? division.athleteCount : division.boutCount;
     return { seconds: count * plan.minutesPerBout * 60, variation: 0 };

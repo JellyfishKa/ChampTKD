@@ -403,6 +403,7 @@ fn build_divisions(
                 round_rules: g.round_rules.clone(),
                 format: Division::format_for(c.discipline),
                 reporting: c.reporting,
+                stage_format: None,
                 tuls_per_meeting: c.tuls_per_meeting,
                 tul_format: c.tul_format,
                 scored_format: c.effective_format(input.settings),

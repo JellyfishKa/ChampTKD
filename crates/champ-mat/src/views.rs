@@ -629,7 +629,7 @@ impl MatSession {
         let Ok((Some(red), Some(blue))) = b.bout_entrants(key) else {
             return Vec::new();
         };
-        let Ok(count) = b.tuls_for(key, d.tuls_per_meeting) else {
+        let Ok(count) = b.tuls_for(key, d.tuls_at(b, key)) else {
             return Vec::new();
         };
         let count = match count {
@@ -1162,9 +1162,10 @@ impl ViewData {
         self.divisions.iter().find(|c| c.division.id == id)
     }
 
-    pub(crate) fn has_configured_rounds(&self, id: DivisionId) -> bool {
+    pub(crate) fn has_configured_rounds(&self, id: DivisionId, key: BoutKey) -> bool {
         self.division(id)
-            .is_some_and(|entry| entry.division.round_rules.is_some())
+            .and_then(|entry| entry.division.round_rules_at(entry.bracket.as_ref()?, key))
+            .is_some()
     }
 
     pub(crate) fn bout_winner(&self, id: DivisionId, key: BoutKey) -> Option<Side> {

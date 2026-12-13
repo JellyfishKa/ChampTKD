@@ -175,6 +175,7 @@ pub fn correct_entry(
             continue;
         };
         displayed.entrants = group_entrants(stored, &names);
+        displayed.sparring_seconds = super::staged_sparring_seconds(stored, bracket.as_ref());
         displayed.tul_timing =
             super::tul_timing::project(stored, bracket.as_ref(), &entries, &teams);
         displayed.late_entries = late_entries(stored, &all, &eligibility, &document.input, &names);

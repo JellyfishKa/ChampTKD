@@ -473,6 +473,15 @@ function buildMockTauriScript(scene) {
   const PHONE_STATUS = ${JSON.stringify(PHONE_SERVER_STATUS)};
   const EQUIP_STATUS = ${JSON.stringify(EQUIPMENT_STATUS)};
   const SEC_DOC = ${JSON.stringify(SECRETARY_WORKSPACE)};
+  if (SCENE === "stages") {
+    for (const d of SEC_DOC.preview.divisions) {
+      d.boutFormat = d.discipline === "tul" ? { kind: "tul", tuls: 1 }
+        : { kind: "sparring", rounds: 1, roundSeconds: 90 };
+    }
+    SEC_DOC.preview.divisions[0].formatLock = "started";
+    SEC_DOC.preview.divisions[4].formatLock = "shared";
+    window.stageWrites = [];
+  }
   const journey = SCENE === "secretary-journey";
   if (journey) {
     STATUS.open = false;
@@ -566,6 +575,15 @@ function buildMockTauriScript(scene) {
         case "secretary_open_mat":
           if (journey) openSample(args);
           return null;
+        case "secretary_save_plan": {
+          if (SCENE !== "stages" || !args.plan.boutFormats) throw Error("Unexpected plan edit");
+          const formats = args.plan.boutFormats;
+          window.stageWrites.push(formats);
+          for (const d of SEC_DOC.preview.divisions) {
+            if (formats[d.id]) d.boutFormat = formats[d.id];
+          }
+          return structuredClone(SEC_DOC);
+        }
         case "secretary_save_report_officials": return SEC_DOC.reportOfficials = args.officials;
         case "secretary_results": return {
           tournament: SEC_DOC.input.name,
