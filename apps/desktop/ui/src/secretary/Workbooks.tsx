@@ -39,12 +39,17 @@ export function Workbooks({ busy, signups, ldjFiles, onImport, onExport, onClear
       <div className="secretary-actions">
         <button type="button" className="secretary-button" disabled={busy} onClick={() => onImport("signup")}>{t("secretary.workbooks.importSignup")}</button>
         <button type="button" className="secretary-button" disabled={busy} onClick={() => onExport({ kind: "signup", data: [] })}>{t("secretary.workbooks.blankSignup")}</button>
+      </div>
+      <details className="secretary-option">
+        <summary>{t("secretaryFlow.extra")}</summary>
+        <div className="secretary-actions">
         <button type="button" className="secretary-button" disabled={busy || !signups.length} onClick={() => onExport({ kind: "signup", data: signups })}>{t("secretary.workbooks.exportSignup")}</button>
       </div>
       <div className="secretary-actions">
         <button type="button" className="secretary-button" disabled={busy} onClick={() => onImport("ldj")}>{t("secretary.workbooks.importLdj")}</button>
         <button type="button" className="secretary-button" disabled={busy} onClick={() => onExport(blankLdj)}>{t("secretary.workbooks.blankLdj")}</button>
       </div>
+      </details>
       {signups.length > 0 && <>
         {signupFiles.map((source) => <div className="secretary-actions" key={source}>
           <span>{source} · {t("secretary.workbooks.signupCount", { count: signups.filter((row) => row.sourceFile === source).length })}</span>

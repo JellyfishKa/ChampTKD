@@ -25,19 +25,14 @@ function judgeButton(side: Side, value: number, key: TulButton, tul: boolean, ca
   return cancel ? { Cancel: input } : { Point: input };
 }
 
-/** The same handset and console keys drive the emulator and the manual device. */
-export function EmulatorPanel({ board, commands }: { board: HandsetBoard | null; commands: HandsetCommands }) {
+export function ClockControls({ commands }: { commands: HandsetCommands }) {
   const { t } = useTranslation();
-  if (!board) return <div className="op-handset-help">{t("operator.handsets.showBout")}</div>;
-
-  const tul = board.screen === "tul" || board.screen === "traditional";
   const press = (input: Input) => {
     if (commands.ready()) void commands.run({ Press: input });
   };
   return (
-    <section className="op-handsets" aria-label={t("operator.handsets.title")}>
-      <fieldset className="op-handset" disabled={commands.busy}>
-        <legend>{t("operator.handsets.timekeeper")}</legend>
+      <fieldset className="op-handset op-clock-controls" disabled={commands.busy}>
+        <legend className="op-sr-only">{t("operator.handsets.timekeeper")}</legend>
         <div className="op-handset-keys op-handset-primary">
           {PRIMARY_TIMEKEEPER.map((key) => (
             <button
@@ -51,6 +46,26 @@ export function EmulatorPanel({ board, commands }: { board: HandsetBoard | null;
             </button>
           ))}
         </div>
+      </fieldset>
+  );
+}
+
+/** The same handset and console keys drive the emulator and the manual device. */
+export function EmulatorPanel({ board, commands }: { board: HandsetBoard | null; commands: HandsetCommands }) {
+  const { t } = useTranslation();
+  if (!board) return <div className="op-handset-help">{t("operator.handsets.showBout")}</div>;
+
+  const tul = board.screen === "tul" || board.screen === "traditional";
+  const press = (input: Input) => {
+    if (commands.ready()) void commands.run({ Press: input });
+  };
+  return (
+    <details className="op-handset-more op-all-keys">
+      <summary>{t("operator.handsets.openPanel")}</summary>
+      <section className="op-handsets" aria-label={t("operator.handsets.title")}>
+      <fieldset className="op-handset op-other-keys" disabled={commands.busy}>
+        <details className="op-handset-more">
+          <summary>{t("operator.handsets.moreKeys")}</summary>
         <div className="op-handset-keys op-handset-pauses">
           {PAUSE_TIMEKEEPER.map((key) => (
             <button key={key} type="button" onClick={() => press({ Timekeeper: key })}>
@@ -58,8 +73,6 @@ export function EmulatorPanel({ board, commands }: { board: HandsetBoard | null;
             </button>
           ))}
         </div>
-        <details className="op-handset-more">
-          <summary>{t("operator.handsets.moreKeys")}</summary>
           <div className="op-handset-keys">
             {SERVICE_TIMEKEEPER.map((key) => (
               <button key={key} type="button" onClick={() => press({ Timekeeper: key })}>
@@ -131,6 +144,7 @@ export function EmulatorPanel({ board, commands }: { board: HandsetBoard | null;
           </div>
         </fieldset>
       ))}
-    </section>
+      </section>
+    </details>
   );
 }

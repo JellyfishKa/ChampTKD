@@ -1489,3 +1489,23 @@ button.op-pair {
 
 .mat-sync-retry { flex-wrap: wrap; }
 .mat-sync-feedback { margin: 0; padding: 4px 10px; overflow-wrap: anywhere; }
+
+.op-centre > .pr-tools { align-items: flex-start; }
+.op-match-tools { min-width: 0; }
+.op-match-tools > summary { cursor: pointer; }
+.op-match-tools > summary::before { content: "▸ "; }
+.op-match-tools[open] > summary::before { content: "▾ "; }
+.op-match-tools[open] { flex: 1 1 100%; }
+.op-print-group {
+  display: flex;
+  gap: 6px;
+  padding-block: 6px;
+  flex-wrap: wrap;
+  align-items: center;
+}
+
+/* A layout saved on a wide display must still leave a usable bracket after a move. */
+@media (min-width: 951px) {
+  .op-columns .op-divisions { max-inline-size: max(20vw, calc(50vw - 325px)); }
+  .op-columns .op-right { max-inline-size: max(36vw, calc(50vw - 100px)); }
+}

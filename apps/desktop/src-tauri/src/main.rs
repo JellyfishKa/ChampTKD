@@ -176,6 +176,8 @@ fn main() {
             commands::lan_rebind_available,
             commands::sync_lan_results,
             commands::host_category_overview,
+            commands::host_mat_monitor,
+            commands::export_mat_monitor,
             commands::host_assign_category,
             commands::host_cancel_category_assignment,
             commands::host_save_category_format,

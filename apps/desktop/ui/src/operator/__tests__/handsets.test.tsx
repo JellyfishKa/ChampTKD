@@ -32,6 +32,7 @@ test("panel_hidden_on_real_tournament", () => {
 test("panel_on_in_training", () => {
   render(<OperatorPanels view={viewOf("Emulator")} send={sendCommand()} />);
   expect(screen.getByRole("group", { name: "Пульт секундометриста" })).toBeInTheDocument();
+  fireEvent.click(screen.getByText("Пульты судей и нарушения"));
   expect(screen.getAllByRole("group", { name: /^Пульт судьи/ })).toHaveLength(4);
 });
 
@@ -54,6 +55,7 @@ test("strip_names_the_mode", () => {
 test("manual_edit_refusal_is_in_words", async () => {
   const send = sendCommand().mockRejectedValue({ kind: "TimerIsTheStage", message: "internal" });
   render(<OperatorPanels view={viewOf("Manual")} send={send} />);
+  fireEvent.click(screen.getByText("Ручной ввод", { selector: "summary" }));
   fireEvent.change(screen.getByRole("textbox", { name: "Время боя" }), { target: { value: "1:20" } });
   fireEvent.click(screen.getByRole("button", { name: "Установить время боя" }));
   expect(send).toHaveBeenCalledExactlyOnceWith({ ManualEdit: { Timer: { minutes: 1, seconds: 20 } } });
@@ -66,6 +68,7 @@ test("tul_buttons_only_in_tul_modes", () => {
   const { rerender } = render(<OperatorPanels view={viewOf("Emulator")} send={send} />);
   expect(screen.queryByRole("button", { name: /Туль, красный, кнопка 1/ })).not.toBeInTheDocument();
   rerender(<OperatorPanels view={viewOf("Emulator", tulJson)} send={send} />);
+  fireEvent.click(screen.getByText("Пульты судей и нарушения"));
   expect(screen.getAllByRole("group", { name: /^Пульт судьи/ })).toHaveLength(5);
   expect(screen.getAllByRole("button", { name: /Туль, красный, кнопка 1/ })).toHaveLength(5);
 });
@@ -88,6 +91,7 @@ test("device_line_switches_to_no_rachok_mode_and_back", async () => {
 test("manual_tul_accepts_decimal_points", async () => {
   const send = sendCommand();
   render(<OperatorPanels view={viewOf("Manual", tulJson)} send={send} />);
+  fireEvent.click(screen.getByText("Ручной ввод", { selector: "summary" }));
   const valueInput = screen.getByLabelText("Значение");
   fireEvent.change(valueInput, { target: { value: "9.5" } });
   await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Записать" })); });

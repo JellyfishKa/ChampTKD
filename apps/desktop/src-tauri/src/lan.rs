@@ -15,6 +15,7 @@ use std::{
     time::Duration,
 };
 
+use crate::mat_monitor::{Live, Seen};
 use champ_bout::UnixMillis;
 use champ_core::{
     Attempt, BoutKey, Bracket, BracketError, Division, DivisionEntryId, DivisionId, ReroundBasis,
@@ -52,6 +53,7 @@ pub struct HostInfo {
 pub(crate) struct Host {
     pub(crate) path: PathBuf,
     pub(crate) info: HostInfo,
+    pairing: Arc<Mutex<HostPairing>>,
     stopping: Arc<AtomicBool>,
     worker: Option<thread::JoinHandle<()>>,
 }
@@ -77,6 +79,7 @@ pub(crate) struct Client {
     sent: Arc<Mutex<BTreeSet<String>>>,
     assignment_view_pending: Arc<AtomicBool>,
     receipt_epoch: Arc<Mutex<Option<String>>>,
+    monitor_supported: Arc<AtomicBool>,
 }
 
 /// What a mat keeps to find its secretary again: written beside its own tournament file.
@@ -93,6 +96,8 @@ pub(crate) struct Pairing {
 /// connected mat, so a restart does not send every mat back to the pairing screen.
 #[derive(Default, Serialize, Deserialize)]
 struct HostPairing {
+    #[serde(skip)]
+    seen: BTreeMap<u16, Seen>,
     code: String,
     #[serde(default)]
     mats: BTreeMap<u16, String>,
@@ -108,7 +113,7 @@ fn host_file(path: &Path) -> PathBuf {
     path.with_extension("lan")
 }
 
-fn write_json<T: Serialize>(file: &Path, value: &T) -> Result<(), String> {
+pub(crate) fn write_json<T: Serialize>(file: &Path, value: &T) -> Result<(), String> {
     let parent = file
         .parent()
         .filter(|path| !path.as_os_str().is_empty())
@@ -149,6 +154,11 @@ impl Pairing {
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 enum Request {
+    LiveMat {
+        token: String,
+        mat: u16,
+        live: Box<Live>,
+    },
     AssignmentRefresh {
         token: String,
         mat: u16,
@@ -282,6 +292,8 @@ type NetworkAssignment = (
 );
 #[derive(Serialize, Deserialize)]
 struct AssignmentSnapshot {
+    #[serde(default)]
+    monitor: bool,
     current: Vec<i64>,
     assigned: Vec<NetworkAssignment>,
     release: Vec<(i64, String)>,
@@ -649,6 +661,15 @@ pub(crate) fn available_host_address() -> Option<IpAddr> {
 }
 
 impl Host {
+    pub(crate) fn observed_mats(&self) -> BTreeMap<u16, Seen> {
+        let guard = pairing_lock(&self.pairing);
+        guard
+            .mats
+            .keys()
+            .map(|&mat| (mat, guard.seen.get(&mat).cloned().unwrap_or_default()))
+            .collect()
+    }
+
     pub(crate) fn start(path: PathBuf, actions: Arc<Mutex<()>>) -> Result<Self, String> {
         let address = local_ip();
         let listener = bind_host_listener(address).map_err(message)?;
@@ -717,6 +738,7 @@ impl Host {
         let server_stopping = stopping.clone();
         let server_path = Arc::new(path.clone());
         let shared_pairing = Arc::new(Mutex::new(pairing));
+        let host_pairing = shared_pairing.clone();
         let receipt_epoch = Arc::new(token()?);
         let active_connections = Arc::new(AtomicUsize::new(0));
         let connections_by_ip = Arc::new(Mutex::new(BTreeMap::<IpAddr, usize>::new()));
@@ -800,6 +822,7 @@ impl Host {
             })
             .map_err(message)?;
         Ok(Self {
+            pairing: host_pairing,
             path,
             info: HostInfo {
                 address: address.to_string(),
@@ -1028,6 +1051,25 @@ fn handle(
     }
     let request = read_packet(stream, MAX_REQUEST).map_err(message)?;
     match serde_json::from_slice(&request).map_err(message)? {
+        Request::LiveMat { token, mat, live } => {
+            if request.len() > 16 * 1024 || !live.valid() {
+                return Err("Invalid live mat snapshot".into());
+            }
+            // No tournament DB or action lock. The pairing check and publication
+            // are atomic so a replaced laptop cannot refresh its old session.
+            {
+                let mut guard = pairing_lock(pairing);
+                if !guard
+                    .mats
+                    .get(&mat)
+                    .is_some_and(|saved| ct_eq(saved, &token))
+                {
+                    return Err("Mat pairing is no longer valid".into());
+                }
+                guard.seen.insert(mat, Seen::now(Some(*live)));
+            }
+            write_response(stream, true, b"ok").map_err(message)?;
+        }
         Request::AssignmentRefresh {
             token,
             mat,
@@ -1037,6 +1079,13 @@ fn handle(
             history_proofs,
         } => {
             check_mat_token(pairing, mat, &token)?;
+            // Old mats still appear in the monitor, but a normal poll must
+            // never make a stale score look fresh.
+            let mut guard = pairing_lock(pairing);
+            if guard.seen.get(&mat).is_none_or(|seen| seen.live.is_none()) {
+                guard.seen.insert(mat, Seen::now(None));
+            }
+            drop(guard);
             let _actions =
                 acquire_actions(actions, stopping, "Secretary is busy; retry assignments")?;
             let c = assignment_connection(path)?;
@@ -1182,6 +1231,7 @@ fn handle(
                 }
             }
             let bytes = serde_json::to_vec(&AssignmentSnapshot {
+                monitor: true,
                 current,
                 assigned,
                 release,
@@ -1258,6 +1308,7 @@ fn handle(
             {
                 let mut guard = pairing_lock(pairing);
                 guard.mats.insert(mat, session.clone());
+                guard.seen.insert(mat, Seen::now(None));
                 write_json(&host_file(path), &*guard)?;
             }
             // Release the secretary lock before streaming the multi-MB snapshot over hall Wi-Fi.
@@ -1289,6 +1340,7 @@ fn handle(
                     return Err("This mat has not paired with the secretary".into());
                 }
                 guard.mats.insert(mat, session.clone());
+                guard.seen.insert(mat, Seen::now(None));
                 write_json(&host_file(path), &*guard)?;
             }
             write_response(stream, true, session.as_bytes()).map_err(message)?;
@@ -1474,6 +1526,7 @@ pub(crate) fn join(address: &str, code: &str, mat: u16, path: PathBuf) -> Result
         sent: Arc::new(Mutex::new(sent)),
         assignment_view_pending: Arc::new(AtomicBool::new(false)),
         receipt_epoch: Arc::new(Mutex::new(None)),
+        monitor_supported: Arc::default(),
     })
 }
 
@@ -1555,6 +1608,32 @@ pub(crate) fn ensure_join_preserves_results(
 }
 
 impl Client {
+    pub(crate) fn monitor_supported(&self) -> bool {
+        self.monitor_supported.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn publish_live(&self, live: Live) -> Result<(), String> {
+        if !self.monitor_supported() {
+            return Ok(());
+        }
+        let token = self
+            .token
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        exchange_with_limit(
+            self.server(),
+            &Request::LiveMat {
+                token,
+                mat: self.mat,
+                live: Box::new(live),
+            },
+            256,
+        )
+        .map_err(RequestFailure::into_message)?;
+        Ok(())
+    }
+
     /// The client of a mat that has already been joined by this app: the tournament file and the
     /// pairing beside it are enough, and a stale session is renewed on the first send.
     pub(crate) fn restored(path: PathBuf) -> Option<Self> {
@@ -1571,6 +1650,7 @@ impl Client {
             sent: Arc::new(Mutex::new(sent)),
             assignment_view_pending: Arc::new(AtomicBool::new(false)),
             receipt_epoch: Arc::new(Mutex::new(None)),
+            monitor_supported: Arc::default(),
         })
     }
 
@@ -1921,6 +2001,8 @@ impl Client {
             Err(error) => return Err(error),
         };
         let snapshot: AssignmentSnapshot = serde_json::from_slice(&bytes).map_err(message)?;
+        self.monitor_supported
+            .store(snapshot.monitor, Ordering::Release);
         let _actions = actions.try_lock().map_err(|_| BRACKET_WAITING.to_owned())?;
         if let Some(officials) = snapshot.report_officials.as_ref() {
             if local.load_report_officials().map_err(message)? != *officials {
@@ -4004,6 +4086,65 @@ pub(super) mod tests {
             .list_divisions_on_mat(2)
             .unwrap()
             .is_empty());
+    }
+
+    #[test]
+    fn authenticated_live_monitor_survives_disconnect_and_never_acks_a_result() {
+        let (_dir, head, host, client, division, bout) = swap_fixture();
+        let actions = Mutex::new(());
+        let live: Live = serde_json::from_value(json!({
+            "division":division.0, "number":7,"onBoard":true,"phase":"running",
+            "device":"Hardware", "link":"Connected", "screen":"tul",
+            "red":{"name":"Sample","club":"Club","remarks":0,"warnings":0,"cells":[88,82,74,60,35]},
+            "votes":{"red":2,"blue":1,"draw":2},"resultsBehind":0,"syncFailed":false
+        }))
+        .unwrap();
+        // New software never sends an unknown command until the head opts in.
+        assert!(!client.monitor_supported());
+        client.publish_live(live.clone()).unwrap();
+        assert!(host.observed_mats()[&2].live.is_none());
+        client.synchronize(&actions, || Ok(())).unwrap();
+        assert!(client.monitor_supported());
+        let mut wrong = client.clone();
+        wrong.token = Arc::new(Mutex::new("not-a-session".into()));
+        assert!(wrong.publish_live(live.clone()).is_err());
+        assert!(host.observed_mats()[&2].live.is_none());
+        client.publish_live(live.clone()).unwrap();
+        let snapshot =
+            serde_json::to_value(host.observed_mats()[&2].live.as_ref().unwrap()).unwrap();
+        assert_eq!(snapshot["red"]["cells"][4], 35);
+        assert!(!fs::read_to_string(host_file(&head))
+            .unwrap()
+            .contains("Sample"));
+        let store = Store::open_read_only(&head).unwrap();
+        let addr = host.info.address.clone();
+        drop(host);
+        finish_fixture_bout(&client, division, bout);
+        assert!(client.publish_live(live.clone()).is_err());
+        assert!(client.send().is_err());
+        let restored = Host::serve(
+            head.clone(),
+            TcpListener::bind(addr).unwrap(),
+            "127.0.0.1".parse().unwrap(),
+        )
+        .unwrap();
+        assert!(restored.observed_mats()[&2].live.is_none());
+        client.publish_live(live).unwrap();
+        assert!(store.load_outbox().unwrap().is_empty());
+        assert_eq!(client.synchronize(&actions, || Ok(())).unwrap(), 1);
+        assert_eq!(client.synchronize(&actions, || Ok(())).unwrap(), 0);
+        assert_eq!(store.load_outbox().unwrap().len(), 1);
+        assert_eq!(
+            store
+                .load_division(division)
+                .unwrap()
+                .1
+                .unwrap()
+                .bout(bout)
+                .unwrap()
+                .winner,
+            Some(Side::Red)
+        );
     }
 
     fn finish_fixture_bout(client: &Client, id: DivisionId, bout: BoutKey) {

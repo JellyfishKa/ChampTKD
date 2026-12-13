@@ -23,6 +23,8 @@
     "allow-lan-rebind-available",
     "allow-sync-lan-results",
     "allow-host-category-overview",
+    "allow-host-mat-monitor",
+    "allow-export-mat-monitor",
     "allow-host-assign-category",
     "allow-host-cancel-category-assignment",
     "allow-host-save-category-format",

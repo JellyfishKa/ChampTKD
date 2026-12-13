@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { pushSecretaryEtaWebhook, type SecretaryDayPlan, type SecretaryInput, type SecretarySummary } from "../api";
-import { buildVkEtaPayload, computeLiveMatSchedule } from "./liveEta";
+import { buildVkEtaPayload, computeLiveMatSchedule, tournamentDay } from "./liveEta";
 import { defaultTulOverheadSeconds, estimateDivisionTime, tulTimings, tulTimeVariation, type TimeEstimate } from "./tulTiming";
 
 const VK_WEBHOOK_STORAGE = "champtkd.vkEtaWebhookUrl";
@@ -20,7 +20,10 @@ function clockAt(minutes: number): string {
   return `${String(Math.floor(minutes / 60)).padStart(2, "0")}:${String(minutes % 60).padStart(2, "0")}`;
 }
 
-export function DayEstimate({ tournamentName = "", divisions, assignments, codes, plan, onChange, busy }: {
+export function DayEstimate({ tournamentName = "", divisions, assignments, codes, plan, onChange, busy, live, stale, date }: {
+  live?: boolean;
+  stale?: boolean;
+  date?: SecretaryInput["date"];
   tournamentName?: string;
   divisions: SecretarySummary["divisions"];
   assignments: SecretaryInput["matByDivision"];
@@ -61,10 +64,21 @@ export function DayEstimate({ tournamentName = "", divisions, assignments, codes
   const required = Math.ceil(busiest.seconds / 60);
   const risk = mats.some(({ seconds, variation }) => seconds + variation > available * 60);
   const overhead = plan.tulOverheadSeconds ?? defaultTulOverheadSeconds;
-  const valid = plan.minutesPerBout > 0 && plan.minutesPerTul > 0 && Number.isInteger(overhead)
+  const validBreak = !plan.breakStart || !plan.breakMinutes || (
+    minutesOf(plan.breakStart) >= minutesOf(plan.start) + plan.openingMinutes
+    && minutesOf(plan.breakStart) + plan.breakMinutes <= minutesOf(plan.end));
+  const valid = validBreak && Number.isInteger(plan.breakMinutes) && plan.breakMinutes >= 0
+    && Number.isInteger(plan.openingMinutes) && plan.openingMinutes >= 0
+    && Number.isInteger(plan.minutesPerBout) && Number.isInteger(plan.minutesPerTul)
+    && plan.minutesPerBout > 0 && plan.minutesPerTul > 0 && Number.isInteger(overhead)
     && overhead >= 0 && overhead <= 3600 && available >= 0;
 
-  const liveSchedule = valid ? computeLiveMatSchedule(divisions, assignments, codes, plan) : [];
+  const today = tournamentDay(date);
+  const liveSchedule = valid ? computeLiveMatSchedule(divisions, assignments, codes, plan, undefined, today) : [];
+  const plannedFinish = (work: number) => {
+    const beforeBreak = minutesOf(plan.start) + plan.openingMinutes + work;
+    return clockAt(plan.breakStart && beforeBreak <= minutesOf(plan.breakStart) ? beforeBreak : workStart + work);
+  };
 
   const copyVkJson = async () => {
     const payload = buildVkEtaPayload(tournamentName, liveSchedule);
@@ -132,7 +146,13 @@ export function DayEstimate({ tournamentName = "", divisions, assignments, codes
           <input type="number" min={0} max={3600} step={1} disabled={busy} value={overhead}
             onChange={(e) => onChange({ ...plan, tulOverheadSeconds: Number(e.target.value) })} />
         </label>
+        <label>{t("secretary.eta.breakStart")}
+          <input type="time" disabled={busy || !plan.breakMinutes} value={plan.breakStart ?? ""}
+            onChange={(e) => onChange({ ...plan, breakStart: e.target.value || undefined })} />
+        </label>
       </div>
+      {plan.breakMinutes > 0 && !plan.breakStart && <p className="secretary-muted">{t("secretary.eta.noBreakStart")}</p>}
+      {!validBreak && <p role="alert">{t("secretary.eta.invalidBreak")}</p>}
       <div className="secretary-day-result" aria-live="polite">
         {divisions.some((division) => (assignments?.[division.id] ?? division.mat) === 0) && <p role="alert">{t("operator.assignment.unassignedPlan")}</p>}
         {valid ? (
@@ -150,8 +170,8 @@ export function DayEstimate({ tournamentName = "", divisions, assignments, codes
                     min: Math.floor((seconds - variation) / 60), max: Math.ceil((seconds + variation) / 60),
                   })}`)}
                 {variation > 0 && ` · ${t("secretary.day.finish", {
-                  from: clockAt(workStart + Math.floor((seconds - variation) / 60)),
-                  to: clockAt(workStart + Math.ceil((seconds + variation) / 60)),
+                  from: plannedFinish(Math.floor((seconds - variation) / 60)),
+                  to: plannedFinish(Math.ceil((seconds + variation) / 60)),
                 })}`}
               </li>
             ))}</ul>
@@ -162,7 +182,15 @@ export function DayEstimate({ tournamentName = "", divisions, assignments, codes
       {valid && liveSchedule.length > 0 && (
         <details open>
           <summary>{t("secretary.eta.title")}</summary>
+          <label className="secretary-pace-switch">
+            <input type="checkbox" disabled={busy} checked={plan.adjustPace !== false}
+              onChange={(e) => onChange({ ...plan, adjustPace: e.target.checked })} />
+            {t("secretary.eta.adjust")}
+          </label>
+          {live && (stale ? <p role="alert">{t("secretary.eta.stale")}</p> : <p>{t("secretary.eta.poll")}</p>)}
           <p className="secretary-muted">{t("secretary.eta.hint")}</p>
+          <details>
+          <summary>{t("secretary.eta.export")}</summary>
           <div className="secretary-actions">
             <button type="button" className="secretary-button" disabled={busy} onClick={() => void copyVkJson()}>
               {t("secretary.eta.copyJson")}
@@ -192,18 +220,19 @@ export function DayEstimate({ tournamentName = "", divisions, assignments, codes
             </button>
           </div>
           {vkStatus && <p role="status">{vkStatus}</p>}
+          </details>
           {liveSchedule.map((matSummary) => (
             <div key={`${matSummary.day}:${matSummary.mat}`}>
               <p>
-                <strong>
-                  {t(multipleDays ? "secretary.eta.matDayHeader" : "secretary.eta.matHeader", {
+                <strong id={`pace-${matSummary.day}-${matSummary.mat}`}>
+                  {t(matSummary.finished ? "secretary.eta.done" : multipleDays ? "secretary.eta.matDayHeader" : "secretary.eta.matHeader", {
                     day: matSummary.day,
                     mat: matSummary.mat,
                     minutes: matSummary.remainingMinutes,
                     finish: matSummary.etaFinish,
                   })}
                 </strong>{" "}
-                {liveSchedule.length > 1 && (
+                {!matSummary.finished && liveSchedule.some((m) => m.day === matSummary.day && m.mat !== matSummary.mat) && (
                   <span className="secretary-muted">
                     ({matSummary.deltaFromFastestMin > 0
                       ? t("secretary.eta.behind", { minutes: matSummary.deltaFromFastestMin })
@@ -211,7 +240,17 @@ export function DayEstimate({ tournamentName = "", divisions, assignments, codes
                   </span>
                 )}
               </p>
-              <div className="secretary-table-wrap">
+              {!matSummary.finished && <p className="secretary-pace">
+                {matSummary.day === today && plan.adjustPace !== false && (
+                  matSummary.paceSamples < 3 ? t("secretary.eta.waitingPace", { samples: matSummary.paceSamples })
+                    : t(matSummary.paceFactor > 1 ? "secretary.eta.slower" : matSummary.paceFactor < 1 ? "secretary.eta.faster" : "secretary.eta.onPace", {
+                      percent: Math.round(Math.abs(matSummary.paceFactor - 1) * 100), samples: matSummary.paceSamples,
+                    }))}
+                {matSummary.idleMinutes >= 10 && <span>{t("secretary.eta.idle", { minutes: matSummary.idleMinutes })}</span>}
+                {matSummary.overrunMinutes > 0 && <strong>{t("secretary.eta.overrun", { minutes: matSummary.overrunMinutes })}</strong>}
+              </p>}
+              <div className="secretary-table-wrap secretary-pace-table" role="region" tabIndex={0}
+                aria-labelledby={`pace-${matSummary.day}-${matSummary.mat}`}>
                 <table className="secretary-table">
                   <thead>
                     <tr>
@@ -232,7 +271,7 @@ export function DayEstimate({ tournamentName = "", divisions, assignments, codes
                             ? t("secretary.eta.statusFinished")
                             : cat.status === "running"
                               ? t("secretary.eta.statusRunning")
-                              : t("secretary.eta.statusUpcoming", { minutes: cat.etaMinutesFromNow })}
+                              : cat.day !== today ? t("secretary.eta.planned") : t("secretary.eta.statusUpcoming", { minutes: cat.etaMinutesFromNow })}
                         </td>
                         <td>{cat.status === "finished" ? "—" : cat.etaStart}</td>
                         <td>

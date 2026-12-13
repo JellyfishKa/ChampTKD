@@ -210,3 +210,39 @@
 .op-manual p[role="alert"] {
   color: var(--op-alert-ink);
 }
+
+.op-right > .op-clock-controls {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  flex: none;
+  padding: 0;
+  border: none;
+  background: var(--op-panel);
+}
+.op-clock-controls .op-handset-primary { margin: 0; }
+.op-sr-only {
+  position: absolute;
+  inline-size: 1px;
+  block-size: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+.op-other-keys { padding: 0; border: 0; }
+.op-handset-more > summary {
+  padding: 8px;
+  margin: 0;
+  font-size: .94rem;
+  font-weight: 600;
+}
+.op-handset-more { margin: 0; }
+.op-all-keys { flex: none; }
+.op-all-keys > summary { cursor: pointer; min-block-size: 40px; }
+@media (max-height: 800px) {
+  .op-panel.op-right { gap: 5px; padding: 8px; overflow-y: auto; }
+  .op-right .op-handset-mode { padding-block: 3px; }
+  .op-right .op-device { padding-block: 4px; }
+  .op-right .op-mini-board { max-block-size: clamp(138px, 26vh, 204px); }
+  .op-right .op-actions { gap: 5px; flex: none; }
+  .op-right > .op-clock-controls { top: -1px; }
+}

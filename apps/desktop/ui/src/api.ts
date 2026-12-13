@@ -456,6 +456,8 @@ export interface SecretaryDayPlan {
   start: string;
   end: string;
   breakMinutes: number;
+  breakStart?: string;
+  adjustPace?: boolean;
   minutesPerBout: number;
   minutesPerTul: number;
   tulOverheadSeconds?: number;
@@ -497,6 +499,8 @@ export function saveSecretaryBoutFormats(formats: Record<string, SecretaryBoutFo
 }
 
 export interface SecretaryDivision {
+  /** Scheduled order. Null is pending, zero is a known result without a usable timestamp. */
+  liveTiming?: { completedAt: (number | null)[]; onBoard: boolean };
   boutFormat?: SecretaryBoutFormat;
   tulTiming?: { meetings: { tuls: 1 | 2; programs: string[][] }[] };
   hasBracket?: boolean;

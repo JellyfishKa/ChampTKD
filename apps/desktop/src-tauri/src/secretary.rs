@@ -9,6 +9,8 @@ pub use legacy_groups::LegacyGroup;
 #[path = "secretary_tul_timing.rs"]
 mod tul_timing;
 pub use tul_timing::TulTiming;
+#[path = "secretary_pace.rs"]
+mod pace;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, OpenOptions};
@@ -140,6 +142,10 @@ pub struct DayPlan {
     start: String,
     end: String,
     break_minutes: u16,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    break_start: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    adjust_pace: Option<bool>,
     minutes_per_bout: u16,
     minutes_per_tul: u16,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -372,6 +378,8 @@ pub struct SecretaryDivision {
     pub bout_format: Option<SecretaryBoutFormat>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tul_timing: Option<TulTiming>,
+    #[serde(skip_deserializing, skip_serializing_if = "Option::is_none")]
+    pub live_timing: Option<pace::LiveTiming>,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -698,6 +706,7 @@ pub(crate) fn load_live_brackets(path: &Path) -> Result<SecretaryDocument, Strin
         .filter(|state| state.on_board)
         .map(|state| state.division);
     let snapshot = store.load_results_snapshot().map_err(report_failure)?;
+    let stamps = pace::timestamps(path, snapshot.revision).map_err(report_failure)?;
     let names: BTreeMap<_, _> = snapshot
         .entries
         .iter()
@@ -728,6 +737,7 @@ pub(crate) fn load_live_brackets(path: &Path) -> Result<SecretaryDocument, Strin
             &snapshot.teams,
         );
         displayed.has_bracket = entry.bracket.is_some();
+        pace::update(displayed, &entry, &stamps, on_board);
         let Some(bracket) = entry.bracket else {
             continue;
         };
@@ -1884,6 +1894,7 @@ fn draft(mut input: SecretaryInput) -> Result<Draft, String> {
                 scored_closed,
                 bout_format: None,
                 tul_timing: None,
+                live_timing: None,
             });
             drawn.push((division, None, list));
             continue;
@@ -1984,6 +1995,7 @@ fn draft(mut input: SecretaryInput) -> Result<Draft, String> {
             scored_closed: false,
             bout_format: SecretaryBoutFormat::of(&division),
             tul_timing: tul_timing::project(&division, bracket.as_ref(), &entries, &teams),
+            live_timing: None,
         });
         drawn.push((division, bracket, None));
     }
@@ -2135,6 +2147,16 @@ fn validate_plan_with_retained_codes(
             .zip(minutes(&plan.end))
             .and_then(|(start, end)| end.checked_sub(start));
         if duration.is_none_or(|duration| duration == 0)
+            || plan.break_start.as_deref().is_some_and(|at| {
+                plan.break_minutes > 0
+                    && minutes(at).is_none_or(|at| {
+                        at < minutes(&plan.start)
+                            .unwrap_or_default()
+                            .saturating_add(plan.opening_minutes)
+                            || at.saturating_add(plan.break_minutes)
+                                > minutes(&plan.end).unwrap_or_default()
+                    })
+            })
             || plan.minutes_per_bout == 0
             || plan.minutes_per_tul == 0
             || plan
@@ -3132,6 +3154,102 @@ mod tests {
     }
 
     #[test]
+    fn live_pace_only_counts_current_results_and_last_timestamp() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("pace.champ");
+        prepare(&path, input(SIGNUPS)).unwrap();
+        let mut store = Store::open(&path).unwrap();
+        let (division, bracket, _) = store
+            .load_division(store.list_divisions().unwrap()[0])
+            .unwrap();
+        let mut played = bracket.unwrap();
+        let unplayed = played.clone();
+        let key = played.pending_bouts()[0];
+        played
+            .decide(
+                key,
+                champ_core::Side::Red,
+                champ_core::WinMethod::ManualEntry,
+            )
+            .unwrap();
+        let timing = || {
+            serde_json::to_value(load_live_brackets(&path).unwrap().preview).unwrap()["divisions"]
+                [0]["liveTiming"]["completedAt"]
+                .clone()
+        };
+        let event = |position: i64, kind: &str| champ_store::OutboxItem {
+            id: format!("sample-{position}"),
+            at: UnixMillis(position * 60_000),
+            division: division.id,
+            bout: key,
+            attempt_seq: 1,
+            journal: String::new(),
+            payload_json: serde_json::json!({"kind":kind}).to_string(),
+        };
+        assert_eq!(timing(), serde_json::json!([null]));
+        store
+            .save_bout_result(
+                &division,
+                &played,
+                &[event(1, "attempt"), event(2, "decided")],
+            )
+            .unwrap();
+        assert_eq!(timing(), serde_json::json!([120000]));
+        store
+            .save_bout_result(&division, &unplayed, &[event(3, "cancelled")])
+            .unwrap();
+        assert_eq!(timing(), serde_json::json!([null]));
+        store
+            .save_bout_result(&division, &played, &[event(4, "decided")])
+            .unwrap();
+        assert_eq!(timing(), serde_json::json!([240000]));
+    }
+
+    #[test]
+    fn live_pace_counts_scored_turns_and_required_reround() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("scored.champ");
+        let mut data = input(SIGNUPS);
+        data.discipline = SecretaryDiscipline::Scored;
+        prepare(&path, data).unwrap();
+        let mut store = Store::open(&path).unwrap();
+        let id = store.list_divisions().unwrap()[0];
+        let list = store.load_division(id).unwrap().2.unwrap();
+        for (i, entrant) in list.entrants.iter().enumerate() {
+            for n in 1..=list.format.strikes {
+                let stamp = champ_store::OutboxItem {
+                    id: format!("strike-{i}-{n}"),
+                    at: UnixMillis(60000 * (i as i64 + 1)),
+                    division: id,
+                    bout: champ_core::BoutKey::Main { round: 0, pair: 0 },
+                    attempt_seq: n,
+                    journal: String::new(),
+                    payload_json:
+                        serde_json::json!({"kind":"strike","entrant":entrant.id,"round_no":1})
+                            .to_string(),
+                };
+                store
+                    .set_strike(
+                        id,
+                        entrant.id,
+                        1,
+                        n,
+                        champ_core::StrikeResult::Points(1),
+                        Some(&stamp),
+                    )
+                    .unwrap();
+            }
+        }
+        let preview = load_live_brackets(&path).unwrap().preview;
+        assert_eq!(preview.divisions[0].scored_played, 4);
+        assert_eq!(preview.divisions[0].performance_count, 8);
+        assert_eq!(
+            serde_json::to_value(&preview.divisions[0]).unwrap()["liveTiming"]["completedAt"],
+            serde_json::json!([60000, 120000, 180000, 240000, null, null, null, null])
+        );
+    }
+
+    #[test]
     fn tul_timing_uses_real_meetings_confirmation_and_round_overrides() {
         let mut data = input("");
         data.signup_rows = (1..=3)
@@ -3809,6 +3927,8 @@ mod tests {
                     end: "15:00".into(),
                     opening_minutes: 15,
                     break_minutes: 45,
+                    break_start: None,
+                    adjust_pace: None,
                     minutes_per_bout: 5,
                     minutes_per_tul: 4,
                     tul_overhead_seconds: None,

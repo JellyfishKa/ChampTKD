@@ -22,6 +22,11 @@ export interface CategoryEtaRow {
 }
 
 export interface MatEtaSummary {
+  paceFactor: number;
+  paceSamples: number;
+  overrunMinutes: number;
+  idleMinutes: number;
+  finished: boolean;
   day: number;
   mat: number;
   remainingMinutes: number;
@@ -58,149 +63,143 @@ export function formatClockMinutes(totalMinutes: number): string {
   return `${String(h).padStart(2, "0")}:${String(m).padStart(2, "0")}`;
 }
 
+function prepare(div: SecretaryDivision, plan: SecretaryDayPlan) {
+  const scored = div.discipline === "scored";
+  const stamps = div.liveTiming?.completedAt;
+  const total = stamps?.length ?? (scored ? div.performanceCount ?? div.athleteCount : div.boutCount);
+  const oldPlayed = scored ? div.scoredPlayed ?? 0 : div.matches?.filter((m) => m.winner).length ?? 0;
+  const played = scored && div.scoredClosed ? total
+    : stamps ? stamps.filter((at) => at !== null).length : Math.min(total, oldPlayed);
+  const remaining = total - played;
+  const status: CategoryEtaStatus = !remaining ? "finished"
+    : played || div.liveTiming?.onBoard ? "running" : "upcoming";
+  const base = estimateDivisionTime(div, plan).seconds / 60;
+  const perBout = total ? base / total : 0;
+  // A two-pattern final is not interchangeable with a one-pattern semifinal.
+  const durations = div.tulTiming?.meetings.map((meeting) =>
+    estimateDivisionTime({ ...div, tulTiming: { meetings: [meeting] } }, plan).seconds / 60);
+  const duration = (i: number) => durations?.[i] ?? perBout;
+  const left = !remaining ? 0 : stamps ? stamps.reduce<number>((sum, at, i) => sum + (at === null ? duration(i) : 0), 0)
+    : remaining * perBout;
+  return { div, total, played, remaining, status, base, left, duration };
+}
+
+type Interval = { start: number; end: number };
+function overlap(a: number, b: number, pause: Interval) {
+  return Math.max(0, Math.min(b, pause.end) - Math.max(a, pause.start));
+}
+function resume(at: number, pause: Interval) {
+  return at >= pause.start && at < pause.end ? pause.end : at;
+}
+
+// Completion-to-completion intervals include changeovers. Use a short robust window;
+// a single walkover, LAN burst or long unexplained pause must not scale a whole day.
+function matPace(items: ReturnType<typeof prepare>[], now: number, pause: Interval, mat: number) {
+  const events = items.flatMap(({ div, duration }) => {
+    if (div.mat !== mat) return [];
+    return (div.liveTiming?.completedAt ?? []).flatMap((stamp, i) => {
+      if (!stamp || stamp < now - 86_400_000 || stamp > now) return [];
+      const date = new Date(stamp);
+      if (date.toDateString() !== new Date(now).toDateString()) return [];
+      return [{ at: date.getHours() * 60 + date.getMinutes() + date.getSeconds() / 60, expected: duration(i) }];
+    });
+  }).sort((a, b) => a.at - b.at);
+  const ratios: number[] = [];
+  for (let i = 1; i < events.length; i++) {
+    const { at, expected } = events[i];
+    const previous = events[i - 1].at;
+    const interval = at - previous - overlap(previous, at, pause);
+    const ratio = interval / expected;
+    if (interval >= 0.25 && ratio >= 0.25 && ratio <= 3) ratios.push(ratio);
+  }
+  const sample = ratios.slice(-9).sort((a, b) => a - b);
+  const mid = Math.floor(sample.length / 2);
+  const median = sample.length < 3 ? 1 : (sample[mid] + sample[Math.floor((sample.length - 1) / 2)]) / 2;
+  return { factor: Math.max(0.5, Math.min(2, median)), samples: sample.length, latest: events.at(-1)?.at };
+}
+
+export function tournamentDay(date: SecretaryInput["date"], now = new Date()): number {
+  if (!date) return 1;
+  const first = Date.UTC(date.year, date.month - 1, date.day);
+  const current = Date.UTC(now.getFullYear(), now.getMonth(), now.getDate());
+  // Day 0 is the eve of the tournament. Never push tomorrow's start to today's clock.
+  return Math.floor((current - first) / 86_400_000) + 1;
+}
+
 export function computeLiveMatSchedule(
   divisions: SecretaryDivision[],
   assignments: SecretaryInput["matByDivision"] | undefined,
   codes: SecretaryInput["categoryCodes"] | undefined,
   plan: SecretaryDayPlan,
   nowClockMinutes?: number,
+  today = 1,
 ): MatEtaSummary[] {
-  const workStart = minutesOf(plan.start) + plan.breakMinutes + plan.openingMinutes;
-  const actualNowMin =
-    nowClockMinutes !== undefined
-      ? nowClockMinutes
-      : (() => {
-          const d = new Date();
-          return d.getHours() * 60 + d.getMinutes();
-        })();
-  const effectiveDay1Start = Math.max(actualNowMin, workStart);
-  const waitBeforeOpening = Math.max(0, workStart - actualNowMin);
-
+  const clock = new Date();
+  const now = nowClockMinutes ?? clock.getHours() * 60 + clock.getMinutes();
+  if (nowClockMinutes !== undefined) clock.setHours(0, now, 0, 0);
+  const opening = minutesOf(plan.start) + plan.openingMinutes;
+  // Earlier plans only stored the length and reserved it before the first bout.
+  const start = plan.breakStart ? minutesOf(plan.breakStart) : opening;
+  const pause = { start, end: start + plan.breakMinutes };
   const grouped = new Map<string, { day: number; mat: number; items: SecretaryDivision[] }>();
   for (const div of divisions) {
     const mat = assignments?.[div.id] ?? div.mat;
     if (!mat || mat <= 0) continue;
     const code = codes?.[div.id] ?? div.code ?? "";
     const day = /^[1-9]\d{4}$/.test(code) ? Number(code[0]) : 1;
-    const key = `${day}:${mat}`;
+    const key = day + ":" + mat;
     const bucket = grouped.get(key) ?? { day, mat, items: [] };
     bucket.items.push(div);
     grouped.set(key, bucket);
   }
 
   const mats: MatEtaSummary[] = [];
+  const finishes = new Map<MatEtaSummary, number>();
   for (const { day, mat, items } of grouped.values()) {
-    const ordered = [...items].sort((a, b) => {
-      const ca = codes?.[a.id] ?? a.code ?? "";
-      const cb = codes?.[b.id] ?? b.code ?? "";
-      if (ca && cb && ca !== cb) return ca.localeCompare(cb);
-      return (a.order ?? 0) - (b.order ?? 0);
-    });
-
-    // Classify every category first so out-of-order running categories are scheduled on the cursor
-    // ahead of waiting upcoming categories.
-    const prepared = ordered.map((div) => {
-      const isScored = div.discipline === "scored";
-      const totalBouts = isScored
-        ? (div.performanceCount ?? div.athleteCount)
-        : div.boutCount;
-      const playedBouts = isScored
-        ? (div.scoredClosed ? totalBouts : Math.min(totalBouts, div.scoredPlayed ?? 0))
-        : div.matches
-          ? div.matches.filter((m) => Boolean(m.winner)).length
-          : 0;
-      const remainingBouts = Math.max(0, totalBouts - playedBouts);
-      const est = estimateDivisionTime(div, plan);
-      const estimatedMinutes = Math.max(1, Math.ceil(est.seconds / 60));
-
-      let status: CategoryEtaStatus;
-      let remainingMinutes: number;
-      if ((isScored && div.scoredClosed) || (totalBouts > 0 && remainingBouts === 0)) {
-        status = "finished";
-        remainingMinutes = 0;
-      } else if (playedBouts > 0) {
-        status = "running";
-        remainingMinutes = Math.max(
-          1,
-          Math.ceil((est.seconds * (remainingBouts / Math.max(1, totalBouts))) / 60),
-        );
-      } else {
-        status = "upcoming";
-        remainingMinutes = estimatedMinutes;
-      }
-      return { div, totalBouts, playedBouts, remainingBouts, estimatedMinutes, status, remainingMinutes };
-    });
-
-    // Future tournament days start at workStart of that day, independent of today's clock.
-    const baseStartMin = day === 1 ? effectiveDay1Start : workStart;
-    const baseOffsetFromNow = day === 1 ? waitBeforeOpening : 0;
-
-    // Assign cursor offsets: running categories execute first, then upcoming categories in mat order.
-    let cursorMin = 0;
-    const etaById = new Map<string, { etaMinutesFromNow: number; etaStart: string; etaEnd: string }>();
-    for (const pass of ["running", "upcoming"] as const) {
-      for (const item of prepared) {
-        if (item.status !== pass) continue;
-        const offsetFromBase = cursorMin;
-        const etaMinutesFromNow = pass === "running" && day === 1 && offsetFromBase === 0
-          ? 0
-          : baseOffsetFromNow + offsetFromBase;
-        const startMin = pass === "running" && day === 1 && offsetFromBase === 0
-          ? actualNowMin
-          : baseStartMin + offsetFromBase;
-        const etaStart = formatClockMinutes(startMin);
-        const etaEnd = formatClockMinutes(startMin + item.remainingMinutes);
-        etaById.set(item.div.id, { etaMinutesFromNow, etaStart, etaEnd });
-        cursorMin += item.remainingMinutes;
-      }
-    }
-
-    const rows: CategoryEtaRow[] = prepared.map((item) => {
-      const timing = etaById.get(item.div.id) ?? {
-        etaMinutesFromNow: 0,
-        etaStart: formatClockMinutes(baseStartMin),
-        etaEnd: formatClockMinutes(baseStartMin),
-      };
+    const prepared = items.map((div) => prepare(div, plan)).sort((a, b) =>
+      Number(Boolean(b.div.liveTiming?.onBoard)) - Number(Boolean(a.div.liveTiming?.onBoard)) ||
+      Number(b.status === "running") - Number(a.status === "running") ||
+      (a.div.order ?? 0) - (b.div.order ?? 0) ||
+      (codes?.[a.div.id] ?? a.div.code ?? "").localeCompare(codes?.[b.div.id] ?? b.div.code ?? ""));
+    const currentDay = day === today;
+    const pace = matPace(prepared, clock.getTime(), pause, mat);
+    const paceFactor = currentDay && plan.adjustPace !== false ? pace.factor : 1;
+    const finished = prepared.every((item) => item.status === "finished");
+    const running = prepared.some((item) => item.status === "running");
+    const anchor = currentDay ? Math.max(now, running ? 0 : opening) : opening;
+    let cursor = anchor;
+    const rows: CategoryEtaRow[] = prepared.map(({ div, status, total, played, remaining, base, left }) => {
+      const work = left * paceFactor;
+      if (work > 0) cursor = resume(cursor, pause);
+      const begin = cursor;
+      cursor += work;
+      if (begin < pause.start && cursor > pause.start) cursor += plan.breakMinutes;
       return {
-        id: item.div.id,
-        code: codes?.[item.div.id] ?? item.div.code ?? item.div.id,
-        name: item.div.name,
-        day,
-        mat,
-        discipline: item.div.discipline ?? "sparring",
-        status: item.status,
-        playedBouts: item.playedBouts,
-        totalBouts: item.totalBouts,
-        remainingBouts: item.remainingBouts,
-        estimatedMinutes: item.estimatedMinutes,
-        remainingMinutes: item.remainingMinutes,
-        etaMinutesFromNow: timing.etaMinutesFromNow,
-        etaStart: timing.etaStart,
-        etaEnd: timing.etaEnd,
+        id: div.id, code: codes?.[div.id] ?? div.code ?? div.id, name: div.name, day, mat,
+        discipline: div.discipline ?? "sparring", status, playedBouts: played, totalBouts: total,
+        remainingBouts: remaining, estimatedMinutes: Math.ceil(base), remainingMinutes: Math.ceil(work),
+        etaMinutesFromNow: status === "finished" ? 0 : Math.max(0, Math.ceil((day - today) * 1440 + begin - now)),
+        etaStart: formatClockMinutes(Math.ceil(begin)), etaEnd: formatClockMinutes(Math.ceil(cursor)),
       };
     });
-
-    mats.push({
-      day,
-      mat,
-      remainingMinutes: cursorMin,
-      etaFinish: formatClockMinutes(baseStartMin + cursorMin),
-      deltaFromFastestMin: 0,
+    const finish = finished ? pace.latest ?? anchor : cursor;
+    const sinceResult = currentDay && !finished && pace.latest !== undefined
+      ? now - pace.latest - overlap(pace.latest, now, pause) : 0;
+    const summary: MatEtaSummary = {
+      day, mat, paceFactor, paceSamples: currentDay ? pace.samples : 0,
+      idleMinutes: Math.max(0, Math.floor(sinceResult)),
+      remainingMinutes: finished ? 0 : Math.ceil(cursor - anchor),
+      overrunMinutes: finished ? 0 : Math.max(0, Math.ceil(cursor - minutesOf(plan.end))),
+      finished, etaFinish: formatClockMinutes(Math.ceil(finish)), deltaFromFastestMin: 0,
       categories: rows,
-    });
+    };
+    mats.push(summary);
+    finishes.set(summary, Math.ceil(finish));
   }
-
   mats.sort((a, b) => a.day - b.day || a.mat - b.mat);
-  // Compute delta vs fastest mat on the same day so the director sees where to move categories.
-  const minByDay = new Map<number, number>();
   for (const m of mats) {
-    const prev = minByDay.get(m.day);
-    if (prev === undefined || m.remainingMinutes < prev) {
-      minByDay.set(m.day, m.remainingMinutes);
-    }
-  }
-  for (const m of mats) {
-    m.deltaFromFastestMin = m.remainingMinutes - (minByDay.get(m.day) ?? m.remainingMinutes);
+    const fastest = Math.min(...mats.filter((other) => other.day === m.day).map((other) => finishes.get(other)!));
+    m.deltaFromFastestMin = finishes.get(m)! - fastest;
   }
   return mats;
 }

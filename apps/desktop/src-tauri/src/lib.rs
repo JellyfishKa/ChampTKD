@@ -7,6 +7,7 @@ pub mod equipment;
 mod lan;
 pub mod logging;
 pub mod mat;
+mod mat_monitor;
 pub mod paths;
 pub mod phone_remotes;
 mod saransk_signup;

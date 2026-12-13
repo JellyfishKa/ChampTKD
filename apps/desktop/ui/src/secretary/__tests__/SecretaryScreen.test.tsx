@@ -451,6 +451,32 @@ test("a row error is localized and a saved tournament can be reopened", async ()
   expect(screen.queryByRole("button", { name: "Draw brackets and save" })).toBeNull();
 });
 
+test("the day plan polls offline results without replacing a manual start time, and stops on departure", async () => {
+  const load = vi.mocked(api.loadSecretaryTournament);
+  const input = { name: "Saved", signups: "demo" };
+  load.mockResolvedValue({ input, preview: summary });
+  const { unmount } = render(<SecretaryScreen onOpened={vi.fn()} />);
+  const plan = await screen.findByRole("button", { name: "Mats and day plan" });
+  vi.useFakeTimers();
+  try {
+    await act(async () => { fireEvent.click(plan); });
+    await act(async () => { fireEvent.change(screen.getByLabelText("Start"), { target: { value: "11:30" } }); });
+    load.mockRejectedValueOnce(new Error("busy"));
+    await act(async () => vi.advanceTimersByTimeAsync(10_000));
+    expect(screen.getByText(/Forecast updates paused/)).toBeInTheDocument();
+    load.mockResolvedValue({ input, preview: { ...summary, divisions: summary.divisions.map((row) => ({
+      ...row, liveTiming: { completedAt: [0, 0, 0], onBoard: false },
+    })) } });
+    await act(async () => vi.advanceTimersByTimeAsync(10_000));
+    expect(screen.getByText(/all events complete/)).toBeInTheDocument();
+    expect(screen.getByLabelText("Start")).toHaveValue("11:30");
+    unmount();
+    const calls = load.mock.calls.length;
+    await act(async () => vi.advanceTimersByTimeAsync(30_000));
+    expect(load).toHaveBeenCalledTimes(calls);
+  } finally { vi.useRealTimers(); }
+});
+
 test("an existing tournament saves day and reporting changes without drawing again", async () => {
   const input = { name: "Saved", signups: "demo" };
   vi.mocked(api.openSecretaryTournament).mockResolvedValue({ input, preview: summary });
@@ -479,7 +505,8 @@ test.each([0, 2])("backup requires confirmation and reports missing journals (%i
   vi.mocked(api.loadSecretaryTournament).mockResolvedValue({ input: { name: "Saved", signups: "" }, preview: summary });
   vi.mocked(api.exportSecretaryTournament).mockResolvedValue({ missingJournals });
   render(<SecretaryScreen onOpened={vi.fn()} />);
-  fireEvent.click(await screen.findByText("Backups and bout journals"));
+  fireEvent.click(await screen.findByText("Tournament, backups and export"));
+  fireEvent.click(screen.getByText("Backups and bout journals"));
   fireEvent.click(screen.getByRole("button", { name: "Backup" }));
   expect(api.exportSecretaryTournament).not.toHaveBeenCalled();
   expect(screen.getByRole("dialog")).toHaveTextContent("adjacent .journals folder");
@@ -672,7 +699,7 @@ test("opening a different tournament clears the previous category search", async
   render(<SecretaryScreen onOpened={vi.fn()} />);
   const search = await screen.findByRole("searchbox", { name: "Find a category by code or name" });
   fireEvent.change(search, { target: { value: "Old category" } });
-  fireEvent.click(screen.getByText("Tournament and settings", { selector: "summary" }));
+  fireEvent.click(screen.getByText("Tournament, backups and export", { selector: "summary" }));
   fireEvent.click(screen.getByRole("button", { name: "Open tournament" }));
   expect(await screen.findByRole("rowheader", { name: "New category" })).toBeVisible();
   expect(search).toHaveValue("");
@@ -686,7 +713,8 @@ test("journal collection reports partial success and clears after switching tour
     .mockResolvedValueOnce({ imported: 4, alreadyPresent: 3, missing: 2, conflicts: 1, invalid: 1, issues: [{ division: 142, file: "bout-00001-1.jnl", kind: "conflict" }] });
   vi.mocked(api.openSecretaryTournament).mockResolvedValue({ input: { ...input, name: "Different cup" }, preview: summary });
   render(<SecretaryScreen onOpened={vi.fn()} />);
-  fireEvent.click(await screen.findByText("Backups and bout journals"));
+  fireEvent.click(await screen.findByText("Tournament, backups and export"));
+  fireEvent.click(screen.getByText("Backups and bout journals"));
   const importButton = screen.getByRole("button", { name: "Import mat journals" });
   await act(async () => { fireEvent.click(importButton); });
   expect(screen.queryByText("Already present")).not.toBeInTheDocument();
@@ -696,7 +724,49 @@ test("journal collection reports partial success and clears after switching tour
   expect(within(region).getByText(/Keep the original mat folder/)).toBeVisible();
   fireEvent.click(screen.getByText("Files to check"));
   expect(screen.getByText("142/bout-00001-1.jnl")).toBeVisible();
-  fireEvent.click(screen.getByText("Tournament and settings"));
   await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Open tournament" })); });
   expect(screen.queryByText("Already present")).not.toBeInTheDocument();
+});
+
+test("draft explains missing participants and keeps the entered name for correction", async () => {
+  render(<SecretaryScreen onOpened={vi.fn()} />);
+  const name = await screen.findByRole("textbox", { name: "Tournament name" });
+  fireEvent.change(name, { target: { value: "Town cup" } });
+  fireEvent.click(screen.getByRole("button", { name: "Create groups" }));
+  expect(screen.getByRole("alert")).toHaveTextContent("Import entries");
+  expect(name).toHaveValue("Town cup");
+  expect(document.querySelector("textarea")).toHaveFocus();
+  expect(api.previewSecretaryTournament).not.toHaveBeenCalled();
+});
+
+test("launch stays on the draft when the draw fails, then opens the selected live mat on retry", async () => {
+  const opened = vi.fn();
+  const prepared = { ...summary, divisions: [{ ...summary.divisions[0], mat: 2 }] };
+  vi.mocked(api.prepareSecretaryTournament).mockRejectedValueOnce("secretary.errors.exists").mockResolvedValueOnce(prepared);
+  render(<SecretaryScreen onOpened={opened} />);
+  fireEvent.click(await screen.findByRole("button", { name: "Load sample entries" }));
+  fireEvent.click(screen.getByRole("button", { name: "Create groups" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Assign to mats" }));
+  fireEvent.click(screen.getByRole("button", { name: "Draw brackets and save" }));
+  await screen.findByRole("alert");
+  expect(screen.queryByRole("button", { name: "Open the mat" })).toBeNull();
+  expect(api.openSecretaryMat).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: "Draw brackets and save" }));
+  const launch = await screen.findByRole("button", { name: "Open the mat" });
+  expect(screen.getByRole("button", { name: "Mat overview" })).toBeEnabled();
+  expect(screen.getByRole("checkbox", { name: "Training handsets" })).not.toBeChecked();
+  fireEvent.click(launch);
+  await vi.waitFor(() => expect(opened).toHaveBeenCalledOnce());
+  expect(api.openSecretaryMat).toHaveBeenCalledWith(2, false);
+});
+
+test("no assigned mats disables live launch and explains how to recover", async () => {
+  vi.mocked(api.loadSecretaryTournament).mockResolvedValue({
+    input: { name: "Saved", signups: "" },
+    preview: { ...summary, divisions: summary.divisions.map(d => ({ ...d, mat: 0 })) },
+  });
+  render(<SecretaryScreen onOpened={vi.fn()} />);
+  expect(await screen.findByRole("button", { name: "Open the mat" })).toBeDisabled();
+  expect(screen.getByText(/Assign a mat to a category/)).toBeVisible();
+  expect(api.openSecretaryMat).not.toHaveBeenCalled();
 });

@@ -18,7 +18,7 @@ import { Bracket, EntrantCard, keyOf, stageOfRound, useStageText } from "./Brack
 import { ContextActions } from "./ContextActions";
 import { Dialog } from "./Dialog";
 import { HostCategoryAssignments } from "./HostCategoryAssignments";
-import { EmulatorPanel } from "./EmulatorPanel";
+import { ClockControls, EmulatorPanel } from "./EmulatorPanel";
 import { EDIT_REFUSALS, ManualPanel } from "./ManualPanel";
 import { MiniBoard } from "./MiniBoard";
 import { PhoneRemotesPanel } from "./PhoneRemotesPanel";
@@ -475,8 +475,6 @@ export function OperatorPanels({
         <section className="op-panel op-centre">
           {/* Printing: the call sheet of the mat's queue, and the selected category's bracket. */}
           <div className="pr-tools">
-            <CallSheetButton />
-            {division && bracket && <PrintBracketButton label={division.label} bracket={bracket} />}
             <button
               type="button"
               className="op-equipment-link"
@@ -488,6 +486,11 @@ export function OperatorPanels({
                   })
                 : t("phones.openButton")}
             </button>
+            <details className="op-match-tools">
+              <summary className="op-equipment-link">{t("operator.layout.printTools")}</summary>
+              <div className="op-print-group">
+            <CallSheetButton />
+            {division && bracket && <PrintBracketButton label={division.label} bracket={bracket} />}
             {/* The check takes the box and the board: not while a bout runs. */}
             {inProgress ? (
               <a className="op-equipment-link" aria-disabled="true" title={t("operator.equipmentBetweenBouts")}>
@@ -503,6 +506,8 @@ export function OperatorPanels({
                 {t("operator.layout.resetPanes")}
               </button>
             )}
+              </div>
+            </details>
           </div>
           {division ? (
             <>
@@ -603,6 +608,7 @@ export function OperatorPanels({
             onPointerDown={(event) => startResize("board", event)}
             onDoubleClick={resetPaneSizes}
           />
+          {handsets && handsetBoard && !scored && <ClockControls commands={commands} />}
           {view.winnerDisplay !== undefined && (
             <button type="button" className="op-button op-winner-display" disabled={busy} onClick={() => {
               if (ready()) void commands.run({ SetWinnerDisplay: { visible: !view.winnerDisplay } });

@@ -92,7 +92,7 @@ function ManualFields({
 
   return (
     <fieldset className="op-handset op-manual" disabled={commands.busy}>
-      <legend>{t("operator.handsets.manual.title")}</legend>
+      <legend className="op-sr-only">{t("operator.handsets.manual.title")}</legend>
       <form
         className="op-manual-cells"
         noValidate
@@ -189,9 +189,13 @@ export function ManualPanel({
   commands: HandsetCommands;
   notice: Notice | null;
 }) {
+  const { t } = useTranslation();
   return (
     <>
-      {board && <ManualFields board={board} commands={commands} notice={notice} />}
+      {board && <details className="op-handset-more op-all-keys">
+        <summary>{t("operator.handsets.manual.title")}</summary>
+        <ManualFields board={board} commands={commands} notice={notice} />
+      </details>}
       <EmulatorPanel board={board} commands={commands} />
     </>
   );

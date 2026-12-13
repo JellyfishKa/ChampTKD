@@ -1,0 +1,79 @@
+.mat-monitor {
+  --mm-line: #c8d3e2;
+  --mm-bg: #fff;
+  --mm-soft: #e8eff8;
+  --mm-caption: #475569;
+  --mm-live: #166534;
+  --mm-alert: #9c3a11;
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+:root[data-theme="dark"] .mat-monitor {
+  --mm-line: #46566b;
+  --mm-bg: #182332;
+  --mm-soft: #223248;
+  --mm-caption: #bdcbe0;
+  --mm-live: #89e6ae;
+  --mm-alert: #ffc696;
+  color: #eef4fc;
+}
+.mat-monitor-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 22rem), 1fr));
+  gap: 12px;
+  align-items: start;
+}
+.mat-card, .mat-history {
+  background: var(--mm-bg);
+  border: 1px solid var(--mm-line);
+  border-radius: 12px;
+  padding: 14px;
+  min-width: 0;
+}
+.mat-card { display: grid; gap: 9px; }
+.mat-monitor p, .mat-monitor h3 { margin: 0; }
+.mat-monitor-head, .mat-status, .mat-eta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  align-items: baseline;
+  font-variant-numeric: tabular-nums;
+}
+.mat-monitor-head { justify-content: space-between; align-items: center; }
+.mat-status > b { margin-inline-start: auto; font-size: 1.2rem; }
+.mat-status h3 { margin-inline-end: auto; }
+.mat-link { font-weight: 650; color: var(--mm-live); }
+.mat-link::before { content: "● "; }
+.mat-card[data-offline="true"] .mat-link, .mat-alert, .mat-monitor [role="alert"] {
+  color: var(--mm-alert);
+  font-weight: 600;
+}
+.mat-sides {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  background: var(--mm-soft);
+  border-radius: 6px;
+  padding: 9px;
+  border-inline: 5px solid;
+  border-inline-color: #da4040 #357aea;
+}
+.mat-sides span { flex: 1; font-weight: 600; }
+.mat-sides span:last-child { text-align: right; }
+.mat-sides strong { font-size: 1.35rem; font-variant-numeric: tabular-nums; }
+.mat-caption { text-align: center; color: var(--mm-caption); font-size: .9rem; }
+.mat-eta { padding-top: 9px; border-top: 1px solid var(--mm-line); }
+.mat-monitor summary { cursor: pointer; font-weight: 600; padding-block: 9px; }
+.mat-judges table { width: 100%; font-variant-numeric: tabular-nums; border-collapse: collapse; }
+.mat-judges caption { text-align: left; color: var(--mm-caption); }
+.mat-judges td, .mat-judges th { text-align: center; padding: 6px 2px; }
+.mat-judges th:first-child { text-align: left; }
+.mat-judges thead, .mat-history li:nth-child(odd) { background: var(--mm-soft); }
+.mat-history select { min-height: 40px; font: inherit; }
+.mat-history ol { padding: 0; max-height: 50vh; overflow-y: auto; }
+.mat-history li { display: flex; flex-wrap: wrap; gap: 6px 14px; padding: 8px; }
+.mat-history time { font-variant-numeric: tabular-nums; }
+.mat-history li span { flex: 1 1 13rem; }

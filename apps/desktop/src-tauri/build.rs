@@ -20,6 +20,8 @@ const COMMANDS: &[&str] = &[
     "lan_rebind_available",
     "sync_lan_results",
     "host_category_overview",
+    "host_mat_monitor",
+    "export_mat_monitor",
     "host_assign_category",
     "host_cancel_category_assignment",
     "host_save_category_format",

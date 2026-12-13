@@ -1,0 +1,284 @@
+import { invoke } from "@tauri-apps/api/core";
+import { useEffect, useMemo, useState } from "react";
+import { useTranslation } from "react-i18next";
+import { loadSecretaryTournament, type SecretaryInput, type SecretarySummary } from "../api";
+import type { BoardScreen, BoardSide, BoutPhase, DeviceKind, RoundLine, Side, Votes } from "../lib/view";
+import { defaultDayPlan } from "./DayEstimate";
+import { computeLiveMatSchedule, tournamentDay } from "./liveEta";
+import "./mat-monitor.css";
+
+export interface MatLive {
+  division: number | null;
+  category: string | null;
+  number: number | null;
+  onBoard: boolean;
+  phase: BoutPhase | null;
+  screen: BoardScreen | null;
+  time: string | null;
+  round: RoundLine | null;
+  tulName: string | null;
+  red: BoardSide | null;
+  blue: BoardSide | null;
+  votes: Votes | null;
+  winner: Side | null;
+  device: DeviceKind;
+  link: "Connected" | "PortOpenSilent" | "Searching" | "DriverMissing" | null;
+  problem: "JournalFailed" | "DeviceRestarted" | "LinkLost" | "Resumed" | "JournalDamaged" | null;
+  resultsBehind: number;
+  syncFailed: boolean;
+}
+
+interface MatStatus {
+  mat: number;
+  local: boolean;
+  online: boolean;
+  lastSeenMs: number | null;
+  live: MatLive | null;
+}
+interface MatEvent extends Pick<MatLive, "division" | "number" | "phase" | "problem" | "votes" | "winner" | "syncFailed" | "resultsBehind"> {
+  atMs: number;
+  mat: number;
+  kind: "connected" | "disconnected" | "bout" | "phase" | "score" | "problem" | "recovered" | "result" | "verdict";
+  link?: MatLive["link"];
+  screen?: BoardScreen | null;
+  redCells?: (number | null)[] | null;
+  blueCells?: (number | null)[] | null;
+  redRemarks?: number | null;
+  blueRemarks?: number | null;
+  redWarnings?: number | null;
+  blueWarnings?: number | null;
+}
+interface Overview { mats: MatStatus[]; events: MatEvent[]; journalError: boolean }
+
+function clock(at: number) {
+  return new Date(at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+}
+
+function Judges({ live }: { live: MatLive }) {
+  const { t } = useTranslation();
+  const tul = live.screen === "tul" || live.screen === "traditional";
+  const red = live.red;
+  const blue = live.blue;
+  if (!red || !blue) return null;
+  const judges = Array.from({ length: tul ? 5 : 4 }, (_, n) => n);
+  return (
+    <details className="mat-judges">
+      <summary>{t("monitor.judges")}</summary>
+      <table>
+        <caption>{t("monitor.cards")}</caption>
+        <thead><tr>
+          <th scope="col">{t("monitor.side")}</th>
+          {judges.map((n) => <th scope="col" key={n}>№{n + 1}</th>)}
+        </tr></thead>
+        <tbody>
+          {([red, blue]).map((side, i) => <tr key={i}>
+            <th scope="row">{t(i ? "monitor.Blue" : "monitor.Red")}</th>
+            {judges.map((n) => {
+              const score = side.cells[n];
+              return <td key={n}>{score == null ? "—" : tul ? (score / 10).toFixed(1) : score}</td>;
+            })}
+          </tr>)}
+        </tbody>
+      </table>
+      {!tul && <p>{t("monitor.penalties", {
+        red: red.remarks + " / " + red.warnings, blue: blue.remarks + " / " + blue.warnings,
+      })}</p>}
+    </details>
+  );
+}
+
+function health(live: MatLive | null) {
+  if (live?.problem) return live.problem;
+  if (live?.link && live.link !== "Connected") return live.link;
+  return null;
+}
+
+function Score({ live }: { live: MatLive }) {
+  const { t } = useTranslation();
+  return <>
+    <p className="mat-status">
+      {live.phase && <strong>{t("operator.bout.phase." + live.phase)}</strong>}
+      {live.number != null && <span>{t("monitor.bout")} №{live.number}</span>}
+      {live.round && <span>{live.round.index != null
+        ? t("monitor.round") + " " + live.round.index + "/" + live.round.count
+        : t("monitor.extra")}</span>}
+      {live.time && <b>{live.time}</b>}
+      {live.tulName && <b>{live.tulName}</b>}
+    </p>
+    {live.red && live.blue && <>
+      <div className="mat-sides">
+        <span>{live.red.name}</span>
+        {live.votes && <strong aria-label={t("monitor.votes")}>
+          {live.votes.red} · {live.votes.draw} · {live.votes.blue}
+        </strong>}
+        <span>{live.blue.name}</span>
+      </div>
+      {live.votes && <p className="mat-caption">{t("monitor.votes")}</p>}
+      {live.winner && <p>{t("monitor.onBoard")} · {live.winner === "Red" ? live.red.name : live.blue.name}</p>}
+      <Judges live={live} />
+    </>}
+  </>;
+}
+
+function EventLine({ event }: { event: MatEvent }) {
+  const { t } = useTranslation();
+  const { votes } = event;
+  const tul = event.screen === "tul" || event.screen === "traditional";
+  const points = (cells: (number | null)[]) => cells.map(v =>
+    v == null ? "—" : tul ? (v / 10).toFixed(1) : v).join(" / ");
+  return <li>
+    <time title={new Date(event.atMs).toLocaleString()}>{clock(event.atMs)}</time>
+    <b>{t("monitor.mat")} {event.mat}</b>
+    <span>
+      {t("monitor.events." + event.kind)}
+      {event.division != null && " · " + t("monitor.division") + " ID " + event.division}
+      {event.link && event.link !== "Connected" && " · " + t("monitor." + event.link)}
+      {event.resultsBehind > 0 && " · " + t("monitor.pending") + " " + event.resultsBehind}
+      {event.number != null && " · №" + event.number}
+      {event.phase && " · " + t("operator.bout.phase." + event.phase)}
+      {event.problem && " · " + t("monitor." + event.problem)}
+      {event.syncFailed && " · " + t("monitor.syncFailed")}
+      {votes && " · " + [votes.red, votes.draw, votes.blue].join(" / ")}
+      {event.redCells && event.blueCells && <details>
+        <summary>{t("monitor.judges")}</summary>
+        <div>{t("monitor.Red")} · {points(event.redCells)}</div>
+        <div>{t("monitor.Blue")} · {points(event.blueCells)}</div>
+        {!tul && event.redRemarks != null && <div>{t("monitor.penalties", {
+          red: [event.redRemarks, event.redWarnings].join("/"),
+          blue: [event.blueRemarks, event.blueWarnings].join("/"),
+        })}</div>}
+      </details>}
+      {event.winner && " · " + t("monitor.onBoard") + " · " + t("monitor." + event.winner)}
+    </span>
+  </li>;
+}
+
+type Plan = { input: SecretaryInput; preview: SecretarySummary | null };
+
+export default function MatMonitor({ input, preview }: Plan) {
+  const { t } = useTranslation();
+  const [data, setData] = useState<Overview | null>(null);
+  const [error, setError] = useState("");
+  const [plan, setPlan] = useState<Plan>({ input, preview });
+  const [planError, setPlanError] = useState(false);
+  const [minute, setMinute] = useState(() => Math.floor(Date.now() / 60000));
+  const [filter, setFilter] = useState("");
+  const [exporting, setExporting] = useState(false);
+  const [notice, setNotice] = useState("");
+  useEffect(() => {
+    let disposed = false;
+    let timer: ReturnType<typeof setTimeout>;
+    async function poll() {
+      try {
+        const next = await invoke<Overview>("host_mat_monitor");
+        if (!next?.mats || !next.events) throw new Error();
+        if (!disposed) {
+          setData(next);
+          setError("");
+          setMinute(Math.floor(Date.now() / 60000));
+        }
+      } catch (reason) {
+        if (!disposed) {
+          setError(reason === "operator.assignment.hostOnly" ? "operator.assignment.hostOnly" : "monitor.unavailable");
+          setData(null);
+        }
+      }
+      if (!disposed) timer = setTimeout(poll, 1500);
+    }
+    void poll();
+    return () => { disposed = true; clearTimeout(timer); };
+  }, []);
+  // Schedule refresh must never replace unsaved drafts in the parent editor.
+  useEffect(() => {
+    let stopped = false;
+    let timer: ReturnType<typeof setTimeout>;
+    async function refreshPlan() {
+      try {
+        const fresh = await loadSecretaryTournament();
+        if (!stopped) {
+          if (fresh) setPlan(fresh);
+          setPlanError(!fresh);
+        }
+      } catch {
+        if (!stopped) setPlanError(true);
+      }
+      if (!stopped) timer = setTimeout(refreshPlan, 15000);
+    }
+    void refreshPlan();
+    return () => { stopped = true; clearTimeout(timer); };
+  }, []);
+  const estimates = useMemo(() => {
+    const now = new Date(minute * 60000);
+    return computeLiveMatSchedule(plan.preview?.divisions ?? [], plan.input.matByDivision,
+      plan.input.categoryCodes, plan.input.dayPlan ?? defaultDayPlan, undefined,
+      tournamentDay(plan.input.date, now));
+  }, [plan, minute]);
+  async function saveLog() {
+    setExporting(true);
+    setNotice("");
+    try {
+      if (await invoke<boolean>("export_mat_monitor")) setNotice("monitor.saved");
+    } catch { setNotice("monitor.failed"); }
+    finally { setExporting(false); }
+  }
+  if (error) return <p role="alert" className="secretary-panel">{t(error)}</p>;
+  if (!data) return <p role="status">{t("monitor.loading")}</p>;
+  const ids = [...new Set([...data.mats.map(m => m.mat), ...estimates.map(e => e.mat)])].sort((a,b) => a-b);
+  const historyIds = [...new Set([...ids, ...data.events.map(e => e.mat)])].sort((a,b) => a-b);
+  const events = data.events.filter(e => !filter || String(e.mat) === filter);
+  const connected = data.mats.filter(m => m.online).length;
+  return <section className="mat-monitor" aria-labelledby="monitor-heading">
+    <div className="mat-monitor-head">
+      <h2 id="monitor-heading">{t("monitor.title")}</h2>
+      <span role="status">{t("monitor.connected", { count: connected, total: ids.length })}</span>
+    </div>
+    {planError && <p role="alert">{t("monitor.oldPlan")}</p>}
+    {data.journalError && <p role="alert">{t("monitor.journalError")}</p>}
+    {!ids.length && <p>{t("monitor.empty")}</p>}
+    <div className="mat-monitor-grid">
+      {ids.map(id => {
+        const mat = data.mats.find(m => m.mat === id);
+        const live = mat?.online ? mat.live : null;
+        const issue = health(live);
+        const finishing = estimates.filter(e => e.mat === id);
+        return <article className="mat-card" key={id} data-offline={!mat?.online}>
+          <div className="mat-status">
+            <h3>{t("monitor.mat")} {id}{mat?.local && " · " + t("monitor.local")}</h3>
+            <span className="mat-link">{t(mat?.online ? "monitor.online" : mat ? "monitor.offline" : "monitor.notJoined")}</span>
+          </div>
+          {mat?.lastSeenMs != null && !mat.online && <p>{t("monitor.last")} {clock(mat.lastSeenMs)}</p>}
+          {mat?.online && !live && <p>{t("monitor.noData")}</p>}
+          {live && <>
+            <p>{live.category ?? t("monitor.wait")}</p>
+            {live.onBoard ? <Score key={String(live.division) + "/" + live.number} live={live} /> :
+              <p>{live.phase ? t("operator.bout.phase." + live.phase) : t("monitor.wait")}</p>}
+            {issue && <p className="mat-alert">{t("monitor." + issue)}</p>}
+            {live.syncFailed && <p className="mat-alert">{t("monitor.syncFailed")}</p>}
+            {live.resultsBehind > 0 && <p className="mat-alert">{t("monitor.pending")} {live.resultsBehind}</p>}
+          </>}
+          {!planError && finishing.map(eta => <div className="mat-eta" key={eta.day}>
+            {finishing.length > 1 && <span>{t("monitor.day")} {eta.day}</span>}
+            {eta.finished ? t("monitor.finished") : <>
+              <span>{t("monitor.finish")} <b>{eta.etaFinish}</b></span>
+              <span>{eta.remainingMinutes} {t("monitor.minutes")}</span>
+              {eta.paceSamples > 0 && <span>{t("monitor.duration")} {Math.round(eta.paceFactor * 100)}%</span>}
+            </>}
+          </div>)}
+        </article>;
+      })}
+    </div>
+    <details className="mat-history">
+      <summary>{t("monitor.log")} · {data.events.length}</summary>
+      <div className="mat-monitor-head">
+        <label>{t("monitor.mat")} <select value={filter} onChange={(e) => setFilter(e.target.value)}>
+          <option value="">{t("monitor.all")}</option>
+          {historyIds.map(id => <option value={id} key={id}>{id}</option>)}
+        </select></label>
+        <button className="secretary-button" type="button" disabled={exporting}
+          onClick={() => void saveLog()}>{t("monitor.export")}</button>
+        {notice && <span role="status">{t(notice)}</span>}
+      </div>
+      <ol>{events.map((event, n) => <EventLine key={[event.atMs, event.mat, event.kind, events.length - n].join("/")} event={event} />)}</ol>
+    </details>
+  </section>;
+}

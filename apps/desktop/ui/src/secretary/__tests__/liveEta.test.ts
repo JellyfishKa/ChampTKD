@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { SecretaryDivision } from "../../api";
 import { defaultDayPlan } from "../DayEstimate";
-import { buildVkEtaPayload, computeLiveMatSchedule } from "../liveEta";
+import { buildVkEtaPayload, computeLiveMatSchedule, tournamentDay } from "../liveEta";
 
 const makeDiv = (overrides: Partial<SecretaryDivision>): SecretaryDivision => ({
   id: "d1",
@@ -74,4 +74,93 @@ describe("liveEta", () => {
     expect(vk.categories).toHaveLength(3);
     expect(vk.mats[0].currentCategoryId).toBe("m1-1");
   });
+});
+
+const at = (minute: number) => new Date().setHours(0, minute, 0, 0);
+const paced = (mat: number, marks: (number | null)[], extra: Partial<SecretaryDivision> = {}) =>
+  makeDiv({ id: String(mat), mat, boutCount: marks.length,
+    liveTiming: { onBoard: false, completedAt: marks.map((m) => m === null ? null : at(m)) }, ...extra });
+const plan = { ...defaultDayPlan, breakMinutes: 0, end: "11:00" };
+
+it("keeps tomorrow's start at the configured clock time, even when today's hour is later", () => {
+  const today = tournamentDay({ year: 2026, month: 12, day: 14 }, new Date(2026, 11, 13, 14));
+  expect(today).toBe(0);
+  const [mat] = computeLiveMatSchedule([paced(1, [null])], undefined, undefined, plan, 14 * 60, today);
+  expect(mat.categories[0]).toMatchObject({ etaStart: "10:00", etaMinutesFromNow: 1200 });
+});
+
+it("does not reserve time for closed scored groups with incomplete timestamps", () => {
+  const closed = paced(1, [null], { discipline: "scored", scoredClosed: true,
+    liveTiming: { onBoard: false, completedAt: [0, 0, null, null] } });
+  const [mat] = computeLiveMatSchedule([closed, paced(1, [null], { id: "next", order: 2 })],
+    undefined, undefined, plan, 650);
+  expect(mat.categories[0]).toMatchObject({ status: "finished", remainingMinutes: 0, etaEnd: "10:50" });
+  expect(mat.categories[1].etaStart).toBe("10:50");
+  expect(mat.remainingMinutes).toBe(5);
+});
+
+it("adapts independently to fast and slow mats without changing the saved plan", () => {
+  const divisions = [paced(1, [600, 603, 606, 609, null, null]), paced(2, [600, 608, 616, 624, null, null])];
+  const [fast, slow] = computeLiveMatSchedule(divisions, undefined, undefined, plan, 650);
+  expect(fast).toMatchObject({ paceFactor: 0.6, paceSamples: 3, remainingMinutes: 6, etaFinish: "10:56", idleMinutes: 41 });
+  expect(slow).toMatchObject({ paceFactor: 1.6, remainingMinutes: 16, etaFinish: "11:06", overrunMinutes: 6, deltaFromFastestMin: 10 });
+  const manual = computeLiveMatSchedule(divisions, undefined, undefined, { ...plan, adjustPace: false }, 650);
+  expect(manual.map((m) => m.remainingMinutes)).toEqual([10, 10]);
+  expect(divisions[0].boutCount).toBe(6);
+});
+
+it("leaves bursts, extended downtime, future results and insufficient samples out of the pace", () => {
+  const [one, two] = computeLiveMatSchedule([
+    paced(1, [600, 600, 603, 606, 670, 673, 700, null]),
+    paced(2, [600, 603, 606, 670, null]),
+  ], undefined, undefined, plan, 680);
+  expect(one).toMatchObject({ paceSamples: 3, paceFactor: 0.6, idleMinutes: 7 });
+  expect(two).toMatchObject({ paceSamples: 2, paceFactor: 1 });
+});
+
+it("uses the last nine intervals and bounds extreme changes in either direction", () => {
+  const [fast, slow] = computeLiveMatSchedule([
+    paced(1, [600, 608, 616, 624, 632, 640, 642, 644, 646, 648, 650, null]),
+    paced(2, [600, 613, 626, 639, null]),
+  ], undefined, undefined, plan, 650);
+  expect(fast).toMatchObject({ paceSamples: 9, paceFactor: 0.5 });
+  expect(slow.paceFactor).toBe(2);
+});
+
+it("subtracts the scheduled break from observations, only reserves the remaining part, and never double counts", () => {
+  const timed = { ...plan, breakStart: "10:15", breakMinutes: 20 };
+  const estimate = (now: number) => computeLiveMatSchedule([paced(1, [600, 605, 610, 636, null])], undefined, undefined, timed, now)[0];
+  expect(estimate(636)).toMatchObject({ paceSamples: 3, paceFactor: 1, etaFinish: "10:41" });
+  const single = (now: number) => computeLiveMatSchedule([paced(1, [null])], undefined, undefined, timed, now)[0];
+  expect(single(610).etaFinish).toBe("10:15");
+  expect(single(611).etaFinish).toBe("10:36");
+  expect(single(630)).toMatchObject({ remainingMinutes: 10, etaFinish: "10:40" });
+  expect(single(630).categories[0].etaStart).toBe("10:35");
+  expect(single(635).etaFinish).toBe("10:40");
+  expect(single(580).categories[0].etaMinutesFromNow).toBe(20);
+});
+
+it("excludes completed patterns, prioritises the actual bout and uses plan order over historical codes", () => {
+  const divisions = [
+    paced(1, [null], { id: "waiting", code: "10101", order: 4 }),
+    paced(1, [null], { id: "first", code: "10103", order: 2 }),
+    paced(1, [null], { id: "active", liveTiming: { onBoard: true, completedAt: [null] }, order: 9 }),
+    paced(1, [600, null], { id: "tul", discipline: "tul", tulTiming: { meetings: [
+      { tuls: 1, programs: [["Chon-Ji"]] }, { tuls: 2, programs: [["Чон-Джи"], ["Дан-Гун"]] },
+    ] } }),
+  ];
+  const [m] = computeLiveMatSchedule(divisions, undefined, undefined, plan, 640);
+  expect(m.categories.map((row) => row.id)).toEqual(["active", "tul", "first", "waiting"]);
+  expect(m.categories[1].remainingMinutes).toBe(2);
+  expect(m.etaFinish).toBe("10:57");
+});
+
+it("isolates days, completed mats, missing timestamps and an unsaved transfer", () => {
+  const result = computeLiveMatSchedule([
+    paced(1, [600, 603, 606, 609, null]), paced(2, [600, 603, 606, 609, null], {code: "20201"}),
+    paced(3, [null], { liveTiming: { completedAt: [0], onBoard: false }}),
+  ], {"1":4}, undefined, plan, 650);
+  expect(result[0]).toMatchObject({ mat: 3, finished: true, remainingMinutes: 0 });
+  expect(result[1]).toMatchObject({ mat: 4, paceSamples: 0, etaFinish: "10:55" });
+  expect(result[2]).toMatchObject({ day: 2, paceSamples: 0, etaFinish: "10:05" });
 });
