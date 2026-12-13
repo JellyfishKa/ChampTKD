@@ -109,14 +109,31 @@ async def open_hall(browser, mat, board, errors):
     return page
 
 
-async def open_phone(browser, mat, number, errors):
+async def load_phone(browser, mat, number, errors):
     width, height = VIEWPORTS[number - 1]
     page = await browser.new_page(
         viewport={"width": width, "height": height}, is_mobile=True, has_touch=True, locale="ru-RU",
     )
     page.set_default_timeout(10000)
     page.on("pageerror", lambda e: errors.append(f"phone {number}: {e}"))
-    await page.goto(mat.base + "/judge.html")
+    failed = []
+
+    def asset_failure(request, reason):
+        if request.resource_type in ("document", "script", "stylesheet"):
+            failed.append(f"{request.url.split('?')[0]}: {reason}")
+
+    page.on("requestfailed", lambda req: asset_failure(req, req.failure))
+    page.on("response", lambda res: asset_failure(res.request, res.status) if res.status >= 400 else None)
+    try:
+        await page.goto(mat.base + "/judge.html")
+        await page.locator(".jg-role-btn").nth(number - 1).wait_for()
+    except Exception as exc:
+        raise AssertionError(f"Phone {number} did not load. Assets: {failed}. Page errors: {errors}") from exc
+    check(not failed, f"Phone {number} failed to load assets: {failed}")
+    return page
+
+
+async def join_phone(page, mat, number):
     await page.locator(".jg-role-btn").nth(number - 1).tap()
     await page.locator(".jg-pin-input").fill(mat.pin)
     async with page.expect_response(mat.base + "/api/join") as joined:
@@ -125,6 +142,15 @@ async def open_phone(browser, mat, number, errors):
     check(response.ok, f"seat {number} join HTTP {response.status}")
     await page.locator(".jg-role-badge").wait_for()
     return page
+
+
+async def open_phones(browser, mat, seats, errors):
+    # All browser contexts share 127.0.0.1. Cold-loading five sets of JS/CSS
+    # together can exceed the server's 16 connections per IP. Load the pages
+    # first, then join concurrently and keep all judges live for the bout.
+    phones = {i: await load_phone(browser, mat, i, errors) for i in seats}
+    await asyncio.gather(*(join_phone(page, mat, i) for i, page in phones.items()))
+    return phones
 
 
 def pad(phone, name, side):
@@ -239,8 +265,7 @@ async def scenario(browser, name, mat):
     tul = name == "tul"
     seats = [1, 2, 3, 4, 5] if tul else [1, 3]
     errors, log = [], []
-    devices = await asyncio.gather(*(open_phone(browser, mat, i, errors) for i in seats))
-    phones = dict(zip(seats, devices))
+    phones = await open_phones(browser, mat, seats, errors)
     duplicate = await phones[1].request.post(mat.base + "/api/join", data={
         "pin": mat.pin, "role": {"kind": "judge", "judge": 1}
     })
@@ -394,8 +419,7 @@ async def scenario(browser, name, mat):
     if not tul:
         # The panel has no points of its own. Both its ready frame after a break
         # and its 0:00 frame at the final signal can look like a cleared bout.
-        phones[2], phones[4] = await asyncio.gather(
-            open_phone(browser, mat, 2, errors), open_phone(browser, mat, 4, errors))
+        phones.update(await open_phones(browser, mat, [2, 4], errors))
         red, blue = [0] * 4, [0] * 4
         await verify_step("four-phones-new-bout")
         await asyncio.gather(*(tap(p, "+1", RED) for p in phones.values()))
@@ -417,7 +441,7 @@ async def scenario(browser, name, mat):
 
 async def rotation(browser, mat, kind):
     errors, requests = [], []
-    phone = await open_phone(browser, mat, 1, errors)
+    phone = (await open_phones(browser, mat, [1], errors))[1]
     phone.on("request", lambda r: requests.append(r.url.split("?")[0].split("/")[-1]))
     start = await mat.send("start", kind=kind)
     check(start["board"]["screen"] == ("teamSparring" if kind == "team" else kind), "Wrong discipline")
