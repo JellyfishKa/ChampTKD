@@ -40,14 +40,8 @@ pub enum PhoneRole {
     Viewer,
 }
 
-/// Live marshalling status for an athlete or team entry, controlled by `CallSheet` phones.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum AttendanceStatus {
-    Called,
-    Present,
-    Absent,
-}
+pub use champ_store::attendance::AttendanceStatus;
+use champ_store::attendance::Mark;
 
 /// Athlete/team card shown on phone tap without leaking personal contact or document data.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -118,10 +112,19 @@ pub struct PhoneCallEntry {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PhoneSnapshot {
+    /// Immutable mat data never goes out with the score stream. Only the
+    /// call-sheet role receives a revision to refresh its selected bracket.
+    #[serde(skip)]
+    pub mat_brackets: Option<champ_mat::views::MatBrackets>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bracket_revision: Option<u64>,
     /// Stable through pauses, round changes and multiple performances of a bout.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub bout_id: Option<String>,
     pub attempt: Option<u64>,
+    /// Private seat generations. Each phone receives just its own in `attempt`.
+    #[serde(skip)]
+    pub judge_attempts: [Option<u64>; 5],
     /// Mat-side scoring gate. Timekeeper controls have their own rules.
     pub judge_locked: bool,
     pub mat: Option<u16>,
@@ -134,10 +137,13 @@ pub struct PhoneSnapshot {
     pub bracket: Option<PhoneBracket>,
     pub athletes: Vec<PhoneAthleteInfo>,
     pub attendance: BTreeMap<String, AttendanceStatus>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub attendance_revisions: Option<BTreeMap<String, u64>>,
 }
 
 impl PhoneSnapshot {
     pub fn observe_bout(&mut self, view: &OperatorView) {
+        self.mat_brackets = Some(view.mat_brackets.clone());
         self.bout_id = view
             .bout
             .as_ref()
@@ -145,7 +151,15 @@ impl PhoneSnapshot {
             .map(|bout| format!("{}:{}", bout.division.0, bout.number));
         self.bout_on_board = self.bout_id.is_some();
         self.attempt = view.phone_attempt;
+        self.judge_attempts = view.judge_attempts;
         self.judge_locked = view.judge_locked;
+    }
+
+    fn attempt_for(&self, role: PhoneRole) -> Option<u64> {
+        match role {
+            PhoneRole::Judge { judge } => self.judge_attempts[judge.index()].or(self.attempt),
+            _ => self.attempt,
+        }
     }
 }
 
@@ -160,6 +174,11 @@ pub struct PhoneSeatInfo {
     pub rtt_ms: Option<u32>,
     pub battery_pct: Option<u8>,
     pub last_press_ms: Option<u64>,
+    /// Only unique presses committed by the mat, over the current connection.
+    pub accepted_presses: u64,
+    /// Mat refusals count requests, not inferred physical taps.
+    pub refused_requests: u64,
+    pub unconfirmed_presses: u64,
 }
 
 /// Public info returned to a phone before joining (`GET /api/info`).
@@ -198,12 +217,16 @@ pub struct PhoneServerStatus {
 
 #[derive(Debug)]
 struct ActiveSeat {
+    owner: std::sync::Arc<()>,
     token: String,
     label: String,
     last_seen: Instant,
     rtt_ms: Option<u32>,
     battery_pct: Option<u8>,
     last_press: Option<Instant>,
+    accepted_presses: u64,
+    refused_requests: u64,
+    unconfirmed_presses: u64,
     // A replay must match the original action, even after the clock changes attempt.
     presses: BTreeMap<(u64, u64), RecordedPress>,
 }
@@ -211,18 +234,29 @@ struct ActiveSeat {
 #[derive(Debug)]
 struct RecordedPress {
     input: Input,
-    committed: bool,
+    state: PressState,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum PressState {
+    Pending,
+    Committed,
+    Unconfirmed,
 }
 
 impl ActiveSeat {
     fn new(token: String, label: String, now: Instant) -> Self {
         Self {
+            owner: std::sync::Arc::new(()),
             token,
             label,
             last_seen: now,
             rtt_ms: None,
             battery_pct: None,
             last_press: None,
+            accepted_presses: 0,
+            refused_requests: 0,
+            unconfirmed_presses: 0,
             presses: BTreeMap::new(),
         }
     }
@@ -239,24 +273,163 @@ pub struct AttendanceDetail {
     pub revision: u64,
 }
 
-#[derive(Debug)]
-pub(crate) struct Mark {
-    pub status: AttendanceStatus,
-    pub changed_ms: u64,
-    pub revision: u64,
-}
-
 /// Owned by the desktop tournament session, shared across phone server restarts.
 /// Only an entry in the published roster can allocate a mark.
 #[derive(Debug, Default, Clone)]
-pub struct AttendanceBook(std::sync::Arc<std::sync::Mutex<BTreeMap<String, Mark>>>);
+pub struct AttendanceBook {
+    marks: std::sync::Arc<std::sync::Mutex<BTreeMap<String, Mark>>>,
+    database: Option<(std::path::PathBuf, Option<u16>)>,
+    pub scope: u64,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AttendanceView {
+    pub scope: u64,
+    pub attendance: BTreeMap<String, AttendanceStatus>,
+    pub revisions: BTreeMap<String, u64>,
+}
+
+fn next_revision(previous: u64) -> u64 {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    NEXT.fetch_max(previous.saturating_add(1), Ordering::Relaxed);
+    NEXT.fetch_add(1, Ordering::Relaxed)
+}
 
 impl AttendanceBook {
     pub(crate) fn lock(&self) -> std::sync::MutexGuard<'_, BTreeMap<String, Mark>> {
-        self.0
+        self.marks
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
+
+    pub fn tournament(path: &std::path::Path, mat: Option<u16>) -> Self {
+        Self {
+            database: Some((path.to_owned(), mat)),
+            scope: next_revision(0),
+            ..Default::default()
+        }
+    }
+
+    pub fn renew_scope(&mut self) {
+        self.scope = next_revision(self.scope);
+    }
+
+    /// Called only when the roster changes, never for individual score frames.
+    pub fn refresh(&self) {
+        let Some((path, mat)) = &self.database else {
+            return;
+        };
+        let mut book = self.lock();
+        match champ_store::attendance::load(path, *mat) {
+            Ok(rows) => {
+                *book = rows
+                    .into_iter()
+                    .map(|m| (format!("{}:{}", m.division, m.entry), m))
+                    .collect()
+            }
+            Err(error) => tracing::warn!(%error, "could not reload call-sheet marks"),
+        }
+    }
+
+    pub fn view(&self, snapshot: &PhoneSnapshot) -> AttendanceView {
+        let book = self.lock();
+        let mut attendance = BTreeMap::new();
+        let mut revisions = BTreeMap::new();
+        for (key, mark) in book.iter() {
+            if identity(snapshot, key) != Some((mark.participant, mark.team)) {
+                continue;
+            }
+            if let Some(status) = mark.status {
+                attendance.insert(key.clone(), status);
+            }
+            revisions.insert(key.clone(), mark.revision);
+        }
+        AttendanceView {
+            scope: self.scope,
+            attendance,
+            revisions,
+        }
+    }
+
+    pub fn change(
+        &self,
+        snapshot: &PhoneSnapshot,
+        key: &str,
+        status: Option<AttendanceStatus>,
+        expected: Option<u64>,
+    ) -> PressCheck {
+        if key.is_empty() || key.len() > MAX_KEY_BYTES {
+            return PressCheck::Forbidden("bad_request");
+        }
+        let Some((participant, team)) = identity(snapshot, key) else {
+            return PressCheck::Forbidden("unknown_athlete");
+        };
+        let mut book = self.lock();
+        let previous = book
+            .get(key)
+            .filter(|m| m.participant == participant && m.team == team);
+        let current = previous.map_or(0, |row| row.revision);
+        if expected.is_some() && previous.and_then(|m| m.status) == status {
+            return PressCheck::Duplicate;
+        }
+        if expected.is_some_and(|r| r != current) {
+            return PressCheck::StaleAttempt;
+        }
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default();
+        let (division, entry) = ids(key).unwrap_or_default();
+        let mark = Mark {
+            division,
+            entry,
+            participant,
+            team,
+            status,
+            revision: next_revision(current),
+            changed_ms: u64::try_from(now.as_millis()).unwrap_or_default(),
+        };
+        if let Some((path, mat)) = &self.database {
+            match champ_store::attendance::update(path, *mat, mark.clone(), current) {
+                Ok(Some(_)) => (),
+                Ok(None) => return PressCheck::StaleAttempt,
+                Err(error) => {
+                    tracing::warn!(%error, division, entry, "call-sheet mark not saved");
+                    return PressCheck::Forbidden("attendance_not_saved");
+                }
+            }
+        }
+        tracing::info!(
+            division,
+            entry,
+            ?status,
+            revision = mark.revision,
+            "call-sheet mark updated"
+        );
+        book.insert(key.to_owned(), mark);
+        PressCheck::Accepted {
+            role: PhoneRole::CallSheet,
+        }
+    }
+}
+
+fn ids(key: &str) -> Option<(i64, i64)> {
+    let (a, b) = key.split_once(':')?;
+    let pair = (a.parse().ok()?, b.parse().ok()?);
+    (format!("{}:{}", pair.0, pair.1) == key).then_some(pair)
+}
+
+fn identity(snapshot: &PhoneSnapshot, key: &str) -> Option<(i64, bool)> {
+    if let Some(directory) = &snapshot.mat_brackets {
+        let (division, entry) = ids(key)?;
+        return directory.attendance_identity(division, entry);
+    }
+    snapshot
+        .athletes
+        .iter()
+        .find(|a| a.key == key)
+        .map(|a| (0, a.team))
 }
 
 #[derive(Debug)]
@@ -293,6 +466,19 @@ pub enum PressCheck {
 }
 
 impl Registry {
+    pub(crate) fn snapshot_for(&self, role: PhoneRole) -> PhoneSnapshot {
+        let mut state = self.snapshot.clone();
+        state.attempt = self.snapshot.attempt_for(role);
+        if role != PhoneRole::CallSheet {
+            state.bracket_revision = None;
+            state.attendance_revisions = None;
+            state
+                .attendance
+                .retain(|key, _| state.athletes.iter().any(|a| a.key == *key));
+        }
+        state
+    }
+
     pub fn new() -> Result<Self, String> {
         let (pin, viewer_pin) = generate_pins()?;
         Ok(Self {
@@ -541,6 +727,12 @@ impl Registry {
             .map(|(role, _)| *role)
     }
 
+    pub(crate) fn press_seat(&self, role: PhoneRole) -> Option<champ_mat::PhoneSeat> {
+        self.seats
+            .get(&role)
+            .map(|seat| champ_mat::PhoneSeat::from_owner(&seat.owner))
+    }
+
     pub fn authorize_press(
         &mut self,
         token: &str,
@@ -551,7 +743,6 @@ impl Registry {
     ) -> PressCheck {
         let allow_tk = self.allow_timekeeper;
         let device_kind = self.snapshot.device_kind;
-        let current_attempt = self.snapshot.attempt;
         let Some((&role, seat)) = self.seats.iter_mut().find(|(_, s)| ct_eq(&s.token, token))
         else {
             return PressCheck::Unauthorized;
@@ -574,8 +765,10 @@ impl Registry {
         if let Some(record) = seat.presses.get(&key) {
             return if record.input != *input {
                 PressCheck::Forbidden("press_conflict")
-            } else if record.committed {
+            } else if record.state == PressState::Committed {
                 PressCheck::Duplicate
+            } else if record.state == PressState::Unconfirmed {
+                PressCheck::Forbidden("press_uncertain")
             } else {
                 PressCheck::Forbidden("press_pending")
             };
@@ -590,7 +783,7 @@ impl Registry {
                 return PressCheck::Forbidden("rachok_controls_timer");
             }
         }
-        if current_attempt != Some(attempt) {
+        if self.snapshot.attempt_for(role) != Some(attempt) {
             return PressCheck::StaleAttempt;
         }
         if seat.presses.len() >= MAX_SESSION_PRESSES {
@@ -600,22 +793,42 @@ impl Registry {
             key,
             RecordedPress {
                 input: input.clone(),
-                committed: false,
+                state: PressState::Pending,
             },
         );
-        seat.last_press = Some(now);
         PressCheck::Accepted { role }
     }
 
     pub fn finish_press(&mut self, token: &str, attempt: u64, seq: u64, committed: bool) {
         if let Some(seat) = self.seats.values_mut().find(|s| ct_eq(&s.token, token)) {
             let key = (attempt, seq);
+            let Some(record) = seat.presses.get_mut(&key) else {
+                return;
+            };
+            if record.state != PressState::Pending {
+                return;
+            }
             if committed {
-                if let Some(record) = seat.presses.get_mut(&key) {
-                    record.committed = true;
-                }
+                record.state = PressState::Committed;
+                seat.last_press = Some(Instant::now());
+                seat.accepted_presses = seat.accepted_presses.saturating_add(1);
             } else {
+                seat.refused_requests = seat.refused_requests.saturating_add(1);
                 seat.presses.remove(&key);
+            }
+        }
+    }
+
+    /// A worker timeout does not establish whether the point was scored. Keep the sequence
+    /// reserved so a delayed retry cannot dispatch it again or falsely mark it successful.
+    pub(crate) fn unconfirmed_press(&mut self, token: &str, attempt: u64, seq: u64) {
+        let Some(seat) = self.seats.values_mut().find(|s| ct_eq(&s.token, token)) else {
+            return;
+        };
+        if let Some(record) = seat.presses.get_mut(&(attempt, seq)) {
+            if record.state == PressState::Pending {
+                record.state = PressState::Unconfirmed;
+                seat.unconfirmed_presses = seat.unconfirmed_presses.saturating_add(1);
             }
         }
     }
@@ -625,6 +838,25 @@ impl Registry {
         token: &str,
         key: String,
         status: Option<AttendanceStatus>,
+        now: Instant,
+    ) -> PressCheck {
+        self.set_attendance_checked(
+            token,
+            key,
+            status,
+            None,
+            self.snapshot.bracket_revision,
+            now,
+        )
+    }
+
+    pub(crate) fn set_attendance_checked(
+        &mut self,
+        token: &str,
+        key: String,
+        status: Option<AttendanceStatus>,
+        expected: Option<u64>,
+        bracket_revision: Option<u64>,
         now: Instant,
     ) -> PressCheck {
         self.prune_expired(now);
@@ -637,39 +869,44 @@ impl Registry {
             return PressCheck::Unauthorized;
         };
         *seen = now;
-        let trimmed = key.trim();
-        if trimmed.is_empty() || trimmed.len() > MAX_KEY_BYTES {
-            return PressCheck::Forbidden("bad_request");
-        }
-        if !self.snapshot.athletes.iter().any(|a| a.key == trimmed) {
-            return PressCheck::Forbidden("unknown_athlete");
-        }
-        // Clock resolution on Windows can merge edits. Use a distinct revision even
-        // after a clear, a server restart, or a switch to an identically numbered entry.
-        use std::sync::atomic::{AtomicU64, Ordering};
-        static NEXT_MARK: AtomicU64 = AtomicU64::new(1);
-        let mut book = self.book.lock();
-        if let Some(value) = status {
-            let at = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap_or_default();
-            book.insert(
-                trimmed.to_owned(),
-                Mark {
-                    status: value,
-                    revision: NEXT_MARK.fetch_add(1, Ordering::Relaxed),
-                    changed_ms: u64::try_from(at.as_millis()).unwrap_or_default(),
-                },
-            );
-            self.snapshot.attendance.insert(trimmed.to_owned(), value);
+        let revision = if self.snapshot.mat_brackets.is_some() {
+            if identity(&self.snapshot, key.trim()).is_none() {
+                return PressCheck::Forbidden("unknown_athlete");
+            }
+            // Even the first mark (revision zero) can arrive after an entry
+            // has been reassigned to a different athlete.
+            if bracket_revision != self.snapshot.bracket_revision {
+                return PressCheck::StaleAttempt;
+            }
+            Some(expected.unwrap_or_default())
         } else {
-            book.remove(trimmed);
-            self.snapshot.attendance.remove(trimmed);
+            expected
+        };
+        self.change_attendance(key.trim(), status, revision)
+    }
+
+    pub(crate) fn change_attendance(
+        &mut self,
+        key: &str,
+        status: Option<AttendanceStatus>,
+        expected: Option<u64>,
+    ) -> PressCheck {
+        let result = self.book.change(&self.snapshot, key, status, expected);
+        if matches!(result, PressCheck::Accepted { .. }) {
+            if let Some(mark) = self.book.lock().get(key) {
+                if let Some(value) = mark.status {
+                    self.snapshot.attendance.insert(key.to_owned(), value);
+                } else {
+                    self.snapshot.attendance.remove(key);
+                }
+                self.snapshot
+                    .attendance_revisions
+                    .get_or_insert_with(BTreeMap::new)
+                    .insert(key.to_owned(), mark.revision);
+            }
+            self.version += 1;
         }
-        self.version += 1;
-        PressCheck::Accepted {
-            role: PhoneRole::CallSheet,
-        }
+        result
     }
 
     pub fn seats_info(&self, now: Instant) -> Vec<PhoneSeatInfo> {
@@ -681,6 +918,9 @@ impl Registry {
                     role,
                     label: seat.label.clone(),
                     online: age < SEAT_STALE_AFTER,
+                    accepted_presses: seat.accepted_presses,
+                    refused_requests: seat.refused_requests,
+                    unconfirmed_presses: seat.unconfirmed_presses,
                     last_seen_ms: u64::try_from(age.as_millis()).unwrap_or(u64::MAX),
                     rtt_ms: seat.rtt_ms,
                     battery_pct: seat.battery_pct,
@@ -732,4 +972,27 @@ fn generate_token() -> Result<String, String> {
         let _ = write!(&mut out, "{b:02x}");
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reconnect_keeps_press_ownership_but_replacing_an_expired_seat_does_not() {
+        let mut reg = Registry::new().unwrap();
+        let role = PhoneRole::Judge {
+            judge: JudgeId::ALL[4],
+        };
+        let pin = reg.pin.clone();
+        let now = Instant::now();
+        let (token, _) = reg.join(&pin, role, None, None, now).unwrap();
+        let original = reg.press_seat(role).unwrap();
+        let later = now + SEAT_EXPIRE_AFTER;
+        reg.reconnect(role, &token, later).unwrap().unwrap();
+        assert_eq!(reg.press_seat(role).unwrap(), original);
+        reg.join(&pin, role, None, None, later + SEAT_EXPIRE_AFTER)
+            .unwrap();
+        assert_ne!(reg.press_seat(role).unwrap(), original);
+    }
 }

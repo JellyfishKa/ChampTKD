@@ -266,6 +266,7 @@ fn timekeeper_works_without_rachok_and_call_sheet_is_read_only() {
         sent.lock().unwrap().last(),
         Some(MatCommand::PhonePress {
             attempt: 11,
+            seat: Some(_),
             input: Input::Timekeeper(TkButton::Start)
         })
     ));
@@ -445,6 +446,63 @@ fn attendance_requires_call_sheet_role_and_survives_snapshot_publish_and_pin_reg
         )),
     );
     assert_eq!(code, 200);
+}
+
+#[test]
+fn worker_timeout_keeps_the_sequence_without_claiming_acceptance_or_failure() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let ip = IpAddr::V4(Ipv4Addr::LOCALHOST);
+    let calls = Arc::new(AtomicUsize::new(0));
+    let sink = calls.clone();
+    let server = PhoneServer::start(
+        SocketAddr::new(ip, 0),
+        ip,
+        vec![ip.to_string()],
+        Arc::new(|_| None),
+        Arc::new(move |_| {
+            if sink.fetch_add(1, Ordering::SeqCst) == 0 {
+                Err("press_uncertain".into())
+            } else {
+                Err("internal message with private data".into())
+            }
+        }),
+    )
+    .unwrap();
+    server.publish_snapshot(PhoneSnapshot {
+        device_kind: Some(DeviceKind::Manual),
+        attempt: Some(11),
+        ..Default::default()
+    });
+    let body = serde_json::json!({"pin":server.pin(),"role":{"kind":"judge","judge":3}});
+    let (status, reply) = http_call(server.port(), "POST", "/api/join", Some(&body.to_string()));
+    assert_eq!(status, 200);
+    let joined: serde_json::Value = serde_json::from_str(&reply).unwrap();
+    let mut tap = serde_json::json!({
+        "token": joined["token"], "seq": 7, "attempt": 11,
+        "input": Input::Judge { judge: JudgeId::ALL[2], button: JudgeButton::Point { side: Side::Red, value: 1 } },
+    });
+    for _ in 0..2 {
+        let (status, body) = http_call(server.port(), "POST", "/api/press", Some(&tap.to_string()));
+        assert_eq!(status, 409);
+        assert!(body.contains("press_uncertain"));
+    }
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    let seat = &server.status().seats[0];
+    assert_eq!(
+        (
+            seat.accepted_presses,
+            seat.refused_requests,
+            seat.unconfirmed_presses
+        ),
+        (0, 0, 1)
+    );
+    assert!(seat.last_press_ms.is_none());
+    tap["seq"] = 8.into();
+    let (status, body) = http_call(server.port(), "POST", "/api/press", Some(&tap.to_string()));
+    assert_eq!(status, 409);
+    assert!(body.contains("mat_refused"));
+    assert!(!body.contains("private"));
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
 }
 
 #[test]

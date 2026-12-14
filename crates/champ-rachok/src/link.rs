@@ -6,13 +6,13 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-use champ_bout::{BoutSetup, DeviceEvent, DeviceInfo, DeviceKind, DeviceRaw, LinkEvent};
+use champ_bout::{DeviceEvent, DeviceInfo, DeviceKind, DeviceRaw, LinkEvent, SoundCue};
 
 use crate::frame::StateFrame;
-use crate::outgoing::setup_frame;
 use crate::parser::{Frame, Parser};
 use crate::queue::EventQueue;
 use crate::tracker::Tracker;
+use crate::tx::{port_label, write_logged, PendingSetup, SetupStatus};
 
 pub const FTDI_USB_IDS: [(u16, u16); 5] = [
     (0x0403, 0x6001),
@@ -29,6 +29,10 @@ pub const SILENCE_LOST_MS: u64 = 3_000;
 /// Longer than any pause inside a send in the recordings, which is what a test holds it to, and far
 /// shorter than the half second between sends. Bytes the parser still holds after this are no frame.
 pub const LINE_QUIET_MS: u64 = 250;
+
+/// Listen across two half-second running ticks and the once-per-second
+/// pause request before treating a manually selected panel as entirely quiet.
+const MANUAL_SILENCE_MS: u64 = 1_250;
 
 const READ_BUFFER: usize = 1024;
 pub(crate) const DEVICE_NAME: &str = "Рачок";
@@ -94,6 +98,10 @@ pub trait Ports: Send {
     /// FTDI VID:PID only.
     fn candidates(&self) -> Vec<String>;
     fn open(&self, name: &str) -> io::Result<Box<dyn Port>>;
+    /// Only a deliberate operator selection can authorize a silent port.
+    fn selected(&self) -> Option<String> {
+        None
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -139,9 +147,10 @@ impl SilenceWatch {
 pub(crate) struct Shared {
     pub(crate) tracker: Tracker,
     pub(crate) status: LinkStatus,
-    pub(crate) setup: Option<BoutSetup>,
-    /// The port the stored setup went to.
-    pub(crate) written_to: Option<String>,
+    pub(crate) setup: Option<PendingSetup>,
+    pub(crate) setup_status: SetupStatus,
+    /// Kept with the command status, even when a failed write retires its bytes.
+    pub(crate) setup_category: Option<crate::PanelCategory>,
     /// A `B2` accepted by `command`, only while `DEVICE_APPLIES_RESTORE` holds.
     pub(crate) restore: Option<PendingRestore>,
 }
@@ -149,6 +158,8 @@ pub(crate) struct Shared {
 /// A restore frame on its way: written once while nothing runs, then checked against the next frames.
 #[derive(Debug, Clone)]
 pub(crate) struct PendingRestore {
+    pub(crate) id: u64,
+    queued_at: Instant,
     bytes: [u8; 21],
     /// The board `bytes` asks for.
     sent: StateFrame,
@@ -158,8 +169,10 @@ pub(crate) struct PendingRestore {
 }
 
 impl PendingRestore {
-    pub(crate) fn new(bytes: [u8; 21], sent: StateFrame) -> PendingRestore {
+    pub(crate) fn new(id: u64, bytes: [u8; 21], sent: StateFrame) -> PendingRestore {
         PendingRestore {
+            id,
+            queued_at: Instant::now(),
             bytes,
             sent,
             written: false,
@@ -185,6 +198,10 @@ struct OpenPort {
     /// Starts clean on every open.
     parser: Parser,
     last_bytes_ms: u64,
+    bytes_read: u64,
+    seen_state: bool,
+    unknown_runs: u64,
+    requests: u64,
     /// The parser has been told of the pause since the last bytes.
     told_quiet: bool,
     /// A short frame seen before this port has won, waiting for a second one.
@@ -193,6 +210,7 @@ struct OpenPort {
 
 pub(crate) struct Reader {
     ports: Box<dyn Ports>,
+    selected: Option<String>,
     queue: Arc<EventQueue>,
     shared: Arc<Mutex<Shared>>,
     stop: Arc<AtomicBool>,
@@ -221,6 +239,7 @@ impl Reader {
         let now = clock.now_ms();
         let watch = SilenceWatch::new(now, &lock(&shared).tracker);
         Reader {
+            selected: ports.selected(),
             ports,
             queue,
             shared,
@@ -239,6 +258,7 @@ impl Reader {
     /// Borrows the reader, so that it outlives a panic in here (`RachokDevice`, `after_panic`).
     pub(crate) fn run(&mut self) {
         while !self.stop.load(Ordering::Relaxed) {
+            self.check_selection();
             self.open_when_due();
             self.write_setup();
             self.write_restore();
@@ -248,6 +268,10 @@ impl Reader {
             }
             self.read_all();
             if self.watch.is_silent(self.now_ms()) && !self.lost_reported {
+                tracing::warn!(
+                    limit_ms = SILENCE_LOST_MS,
+                    "panel traffic overdue while running"
+                );
                 self.lost();
             }
         }
@@ -255,6 +279,35 @@ impl Reader {
 
     fn now_ms(&self) -> u64 {
         self.clock.now_ms()
+    }
+
+    fn check_selection(&mut self) {
+        let selection = self.ports.selected();
+        if self.selected == selection {
+            return;
+        }
+        tracing::info!(
+            from = self.selected.as_deref().map(port_label).unwrap_or("auto"),
+            to = selection.as_deref().map(port_label).unwrap_or("auto"),
+            "panel selection changed"
+        );
+        {
+            let mut shared = lock(&self.shared);
+            // Choosing a port while auto-discovery is waiting is useful. A request
+            // already bound to another explicit selection must not follow it.
+            if self.selected.is_some() && shared.setup.is_some() {
+                shared.interrupt_setup("selection_changed");
+            }
+            shared.cancel_restore("selection_changed");
+        }
+        self.selected = selection;
+        if self.won {
+            self.lost();
+        }
+        self.open.clear();
+        self.tries = 0;
+        self.next_try_ms = 0;
+        self.update_status();
     }
 
     /// The whole candidate list each time, until a port has won: the device may be plugged in while a
@@ -265,27 +318,53 @@ impl Reader {
             return;
         }
         let mut opened = false;
-        for name in self.ports.candidates() {
+        let attempt = self.tries.saturating_add(1);
+        let candidates = self.ports.candidates();
+        if candidates.is_empty() && attempt.is_power_of_two() {
+            tracing::info!(attempt, "panel discovery found no candidates");
+        }
+        for name in candidates {
             if self.open.iter().any(|o| o.name == name) {
                 continue;
             }
-            if let Ok(port) = self.ports.open(&name) {
-                self.open.push(OpenPort {
-                    name,
-                    port,
-                    parser: Parser::new(),
-                    last_bytes_ms: now,
-                    told_quiet: false,
-                    held: Vec::new(),
-                });
-                opened = true;
+            let started = Instant::now();
+            let result = self.ports.open(&name);
+            let elapsed_ms = started.elapsed().as_millis() as u64;
+            match result {
+                Ok(port) => {
+                    tracing::info!(
+                        port = port_label(&name),
+                        attempt,
+                        elapsed_ms,
+                        selected = self.selected.is_some(),
+                        "panel port opened, listening"
+                    );
+                    self.open.push(OpenPort {
+                        name,
+                        port,
+                        parser: Parser::new(),
+                        last_bytes_ms: self.now_ms(),
+                        bytes_read: 0,
+                        seen_state: false,
+                        unknown_runs: 0,
+                        requests: 0,
+                        told_quiet: false,
+                        held: Vec::new(),
+                    });
+                    opened = true;
+                }
+                Err(e) if attempt.is_power_of_two() => {
+                    tracing::warn!(port = port_label(&name), attempt, elapsed_ms,
+                        kind = ?e.kind(), os_code = ?e.raw_os_error(), "panel port open failed");
+                }
+                Err(_) => {}
             }
         }
         if opened {
             lock(&self.shared).tracker.new_connection();
         }
         self.next_try_ms = now + BACKOFF_MS[self.tries.min(BACKOFF_MS.len() - 1)];
-        self.tries += 1;
+        self.tries = attempt;
         self.update_status();
     }
 
@@ -302,28 +381,89 @@ impl Reader {
         lock(&self.shared).status = status;
     }
 
-    /// Between reads, as one `write_all`, when exactly one port is open or one has won. Never to a
-    /// device in a bout: a stored setup waits on a changed port until the device is quiet (07 section 5).
+    /// A single FTDI device can still be an unrelated adapter. In auto mode require
+    /// a checked state on this connection. A manually selected port may remain
+    /// entirely silent at rest, so listen first and allow that case only.
     fn write_setup(&mut self) {
+        let now = self.now_ms();
         let [open] = self.open.as_mut_slice() else {
+            let mut shared = lock(&self.shared);
+            if shared.setup_status != SetupStatus::Written {
+                shared.waiting(SetupStatus::WaitingForPort, "no_unique_port");
+            }
             return;
         };
-        let frame = {
+        let (id, attempt, queued_at, frame) = {
             let mut shared = lock(&self.shared);
-            let Some(setup) = &shared.setup else {
+            let Some(pending) = shared.setup.as_mut() else {
                 return;
             };
-            if shared.written_to.as_deref() == Some(open.name.as_str())
-                || shared.tracker.bout_in_progress()
-            {
+            if pending.written_to.as_deref() == Some(open.name.as_str()) {
+                pending.observe(now, None);
+                shared.setup_status = SetupStatus::Written;
                 return;
             }
-            let frame = setup_frame(setup);
-            shared.written_to = Some(open.name.clone());
-            frame
+            let silent_selected = self.selected.as_deref() == Some(open.name.as_str())
+                && open.bytes_read == 0
+                && open.told_quiet
+                && now.saturating_sub(open.last_bytes_ms) >= MANUAL_SILENCE_MS
+                && pending.attempt == 0;
+            if !open.seen_state && !silent_selected {
+                shared.waiting(SetupStatus::WaitingForPort, "awaiting_panel_state");
+                return;
+            }
+            if shared.tracker.bout_in_progress() {
+                shared.waiting(SetupStatus::WaitingForIdle, "bout_in_progress");
+                return;
+            }
+            if self.selected != self.ports.selected() || self.stop.load(Ordering::Relaxed) {
+                return;
+            }
+            let pending = shared
+                .setup
+                .as_mut()
+                .expect("checked above under same lock");
+            pending.attempt = pending.attempt.saturating_add(1);
+            if silent_selected {
+                tracing::info!(
+                    id = pending.id,
+                    command = "B1",
+                    port = port_label(&open.name),
+                    "using manually selected silent port"
+                );
+            }
+            (
+                pending.id,
+                pending.attempt,
+                pending.queued_at,
+                pending.bytes,
+            )
         };
-        if open.port.write_all(&frame).is_err() {
-            lock(&self.shared).written_to = None;
+        let result = write_logged(
+            &mut *open.port,
+            &open.name,
+            "B1",
+            id,
+            attempt,
+            queued_at,
+            &frame,
+        );
+        {
+            let mut shared = lock(&self.shared);
+            // A cancellation or newer setup can arrive while the driver is writing.
+            if let Some(pending) = shared.setup.as_mut().filter(|p| p.id == id) {
+                if result.is_ok() {
+                    pending.written(&open.name, self.clock.now_ms());
+                    shared.setup_status = SetupStatus::Written;
+                } else {
+                    shared.setup = None;
+                    shared.setup_status = SetupStatus::WriteFailed;
+                }
+            } else {
+                tracing::warn!(id, command = "B1", "panel command retired during write");
+            }
+        }
+        if result.is_err() {
             self.port_failed(0);
         }
     }
@@ -331,6 +471,13 @@ impl Reader {
     /// After a caught panic: every port closed and looked for again after `backoff_ms`, the silence
     /// watch started over. `Lost` has gone out from the caller.
     pub(crate) fn after_panic(&mut self, backoff_ms: u64) {
+        {
+            let mut shared = lock(&self.shared);
+            if shared.setup.is_some() {
+                shared.interrupt_setup("reader_panic");
+            }
+            shared.cancel_restore("reader_panic");
+        }
         self.open.clear();
         self.won = false;
         self.tries = 1;
@@ -343,23 +490,28 @@ impl Reader {
 
     /// `B2` once, to the won port only, and never while a bout runs on the device.
     fn write_restore(&mut self) {
-        if !self.won {
+        if !self.won || !self.open[0].seen_state || self.stop.load(Ordering::Relaxed) {
             return;
         }
-        let bytes = {
+        let (id, queued_at, bytes) = {
             let mut shared = lock(&self.shared);
             let in_progress = shared.tracker.bout_in_progress();
             let Some(pending) = shared.restore.as_mut().filter(|p| !p.written) else {
                 return;
             };
             if in_progress {
+                shared.cancel_restore("bout_in_progress");
+                return;
+            }
+            if self.selected != self.ports.selected() {
+                shared.cancel_restore("selection_changed");
                 return;
             }
             pending.written = true;
-            pending.bytes
+            (pending.id, pending.queued_at, pending.bytes)
         };
-        if self.open[0].port.write_all(&bytes).is_err() {
-            lock(&self.shared).restore = None;
+        let open = &mut self.open[0];
+        if write_logged(&mut *open.port, &open.name, "B2", id, 1, queued_at, &bytes).is_err() {
             self.port_failed(0);
         }
     }
@@ -374,10 +526,22 @@ impl Reader {
             return;
         };
         if pending.shown_by(f) {
+            tracing::info!(
+                command = "B2",
+                id = pending.id,
+                missed = pending.missed,
+                "observed panel state matches restore fields"
+            );
             shared.restore = None;
             return;
         }
         pending.missed += 1;
+        tracing::warn!(
+            command = "B2",
+            id = pending.id,
+            missed = pending.missed,
+            "observed panel state differs from restore fields"
+        );
         if pending.missed >= champ_bout::guesses::RESTORE_CHECK_FRAMES {
             shared.restore = None;
             events.push(DeviceEvent::Link(LinkEvent::Restarted));
@@ -388,12 +552,22 @@ impl Reader {
         let mut buf = [0u8; READ_BUFFER];
         let mut at = 0;
         while at < self.open.len() {
+            let started = Instant::now();
             match self.open[at].port.read(&mut buf) {
                 Ok(0) => self.nothing_read(at),
                 Ok(n) => {
                     let now = self.now_ms();
                     self.read_at = now;
                     let open = &mut self.open[at];
+                    if open.bytes_read == 0 {
+                        tracing::info!(
+                            port = port_label(&open.name),
+                            len = n,
+                            elapsed_ms = started.elapsed().as_millis() as u64,
+                            "first bytes from panel candidate"
+                        );
+                    }
+                    open.bytes_read = open.bytes_read.saturating_add(n as u64);
                     open.last_bytes_ms = now;
                     open.told_quiet = false;
                     let mut frames = Vec::new();
@@ -410,7 +584,11 @@ impl Reader {
                 {
                     self.nothing_read(at);
                 }
-                Err(_) => {
+                Err(e) => {
+                    let open = &self.open[at];
+                    tracing::warn!(port = port_label(&open.name), bytes_read = open.bytes_read,
+                        elapsed_ms = started.elapsed().as_millis() as u64,
+                        kind = ?e.kind(), os_code = ?e.raw_os_error(), "panel read failed");
                     self.port_failed(at);
                     continue;
                 }
@@ -444,6 +622,43 @@ impl Reader {
         let mut won_here = false;
         let mut at = at;
         for frame in frames {
+            let open = &mut self.open[at];
+            match &frame {
+                Frame::State(_) if !open.seen_state => {
+                    open.seen_state = true;
+                    tracing::info!(port = port_label(&open.name), "first valid panel state");
+                }
+                Frame::Unknown(bytes) => {
+                    open.unknown_runs = open.unknown_runs.saturating_add(1);
+                    if open.unknown_runs.is_power_of_two() {
+                        tracing::warn!(
+                            port = port_label(&open.name),
+                            len = bytes.len(),
+                            count = open.unknown_runs,
+                            "unrecognized panel input"
+                        );
+                    }
+                }
+                Frame::PcRequest => {
+                    open.requests = open.requests.saturating_add(1);
+                    if open.requests.is_power_of_two() {
+                        tracing::info!(
+                            port = port_label(&open.name),
+                            count = open.requests,
+                            "panel PC request, proof of life only"
+                        );
+                    }
+                }
+                Frame::Sound(code)
+                    if SoundCue::from_device_code(*code) == Some(SoundCue::FrameFromPc) =>
+                {
+                    tracing::info!(
+                        port = port_label(&open.name),
+                        "panel FrameFromPc cue, not an acknowledgement"
+                    );
+                }
+                _ => {}
+            }
             if !self.won {
                 let held = &mut self.open[at].held;
                 match frame {
@@ -476,6 +691,11 @@ impl Reader {
     /// The others close; `Connected` goes out at the frame that proved the port.
     fn win(&mut self, at: usize) {
         let winner = self.open.swap_remove(at);
+        tracing::info!(
+            port = port_label(&winner.name),
+            state_seen = winner.seen_state,
+            "panel link recognized"
+        );
         let description = format!("{DEVICE_NAME}, {}", winner.name);
         self.open = vec![winner];
         self.won = true;
@@ -495,11 +715,25 @@ impl Reader {
         {
             let mut shared = lock(&self.shared);
             shared.tracker.on_frame(frame, now, &mut events);
+            if matches!(frame, Frame::State(_)) {
+                let Shared { tracker, setup, .. } = &mut *shared;
+                if let Some(pending) = setup {
+                    pending.observe(now, tracker.state());
+                }
+            }
+            let restarted = events.contains(&DeviceEvent::Link(LinkEvent::Restarted));
+            if restarted {
+                shared.cancel_restore("panel_restart");
+            }
             Self::check_restore(&mut shared, frame, &mut events);
             // A power cut erased the names and the preset: the stored setup goes again once the
             // device is quiet, on the same port too.
-            if events.contains(&DeviceEvent::Link(LinkEvent::Restarted)) {
-                shared.written_to = None;
+            if restarted {
+                tracing::warn!("panel restart detected");
+                if let Some(pending) = &mut shared.setup {
+                    pending.written_to = None;
+                    shared.setup_status = SetupStatus::Queued;
+                }
             }
             if !matches!(frame, Frame::Unknown(_)) {
                 self.watch.on_frame(now, &shared.tracker);
@@ -519,6 +753,11 @@ impl Reader {
         if self.won {
             self.lost();
         } else {
+            if let Some(pending) = lock(&self.shared).setup.as_mut() {
+                if pending.written_to.as_deref() == Some(self.open[at].name.as_str()) {
+                    pending.disconnected();
+                }
+            }
             self.open.remove(at);
             self.update_status();
         }
@@ -527,6 +766,22 @@ impl Reader {
     /// Goes out once. A won port is closed and looked for again; before a win (a state resumed from
     /// the journal with a silent port) the search just goes on.
     fn lost(&mut self) {
+        tracing::warn!(
+            port = self
+                .open
+                .first()
+                .map(|o| port_label(&o.name))
+                .unwrap_or("-"),
+            recognized = self.won,
+            "panel link lost"
+        );
+        {
+            let mut shared = lock(&self.shared);
+            shared.cancel_restore("link_lost");
+            if let Some(pending) = &mut shared.setup {
+                pending.disconnected();
+            }
+        }
         if self.won {
             // What the parser still held is the last of this connection.
             let mut frames = Vec::new();
@@ -572,6 +827,7 @@ mod tests {
         Bytes(Vec<u8>),
         Silence(u64),
         Fail,
+        RejectWrite,
         /// As the first step: this open fails, as for a port not plugged in yet.
         Refuse,
     }
@@ -609,7 +865,7 @@ mod tests {
                     Err(io::ErrorKind::TimedOut.into())
                 }
                 Some(Fail) => Err(io::ErrorKind::BrokenPipe.into()),
-                Some(Refuse) | None => {
+                Some(Refuse | Script::RejectWrite) | None => {
                     std::thread::sleep(Duration::from_millis(READ_TIMEOUT_MS));
                     Ok(0)
                 }
@@ -618,6 +874,9 @@ mod tests {
 
         fn write_all(&mut self, bytes: &[u8]) -> io::Result<()> {
             self.written.lock().unwrap().push(bytes.to_vec());
+            if matches!(self.script.front(), Some(Script::RejectWrite)) {
+                return Err(io::Error::from_raw_os_error(5));
+            }
             Ok(())
         }
     }
@@ -626,6 +885,7 @@ mod tests {
     struct FakePorts {
         ports: Mutex<Vec<(String, VecDeque<Vec<Script>>)>>,
         written: Written,
+        selected: Option<String>,
     }
 
     impl FakePorts {
@@ -638,6 +898,7 @@ mod tests {
                         .collect(),
                 ),
                 written: Written::default(),
+                selected: None,
             })
         }
         fn one(name: &str, script: Vec<Script>) -> Box<FakePorts> {
@@ -657,6 +918,10 @@ mod tests {
     }
 
     impl Ports for FakePorts {
+        fn selected(&self) -> Option<String> {
+            self.selected.clone()
+        }
+
         fn candidates(&self) -> Vec<String> {
             let ports = self.ports.lock().unwrap();
             ports.iter().map(|(name, _)| name.clone()).collect()
@@ -1007,6 +1272,9 @@ mod tests {
         let seen = [seen, wait_for(&mut d, lost)].concat();
         assert!(seen.iter().any(connected));
         wait_for(&mut d, connected);
+        // The dashboard must be able to confirm the same idle B0 after the
+        // cable was reattached, without requiring anyone to press a key.
+        wait_for(&mut d, |e| matches!(e, DeviceEvent::State(_)));
     }
 
     #[test]
@@ -1074,6 +1342,142 @@ mod tests {
         wait_for(&mut d, |e| {
             matches!(e, DeviceEvent::Raw(DeviceRaw::Unknown { .. }))
         });
+    }
+
+    #[test]
+    fn no_setup_on_an_unproven_adapter_or_two_short_requests() {
+        for script in [vec![], vec![Bytes(vec![0xB2, 0xB3, 0xB2, 0xB3])]] {
+            let (ports, written) = FakePorts::recording("COM8", script);
+            let mut d = RachokDevice::start_with(ports, None);
+            d.command(DeviceCommand::SetupBout(setup())).unwrap();
+            drain_for(&mut d, LINE_QUIET_MS + 100);
+            assert_eq!(d.setup_status(), SetupStatus::WaitingForPort);
+            assert_eq!(setups_in(&written), 0);
+        }
+    }
+
+    #[test]
+    fn silent_manually_selected_port_allows_one_write_but_no_ack() {
+        let (mut ports, written) = FakePorts::recording("COM8", vec![]);
+        ports.selected = Some("COM8".to_owned());
+        let mut d = RachokDevice::start_with(ports, None);
+        d.command(DeviceCommand::SetupBout(setup())).unwrap();
+        wait_until(|| d.setup_status() == SetupStatus::Written);
+        assert_eq!(setups_in(&written), 1);
+        assert!(matches!(d.link_status(), LinkStatus::PortOpenSilent { .. }));
+    }
+
+    #[test]
+    fn a_manual_port_is_listened_to_for_at_least_one_running_tick() {
+        let (mut ports, written) =
+            FakePorts::recording("COM8", vec![Silence(500), Bytes(running_sends(4))]);
+        ports.selected = Some("COM8".to_owned());
+        let mut d = RachokDevice::start_with(ports, None);
+        d.command(DeviceCommand::SetupBout(setup())).unwrap();
+        wait_for(&mut d, running);
+        wait_until(|| d.setup_status() == SetupStatus::WaitingForIdle);
+        assert_eq!(setups_in(&written), 0);
+    }
+
+    #[test]
+    fn a_manual_port_switch_retires_the_old_request_until_reissued() {
+        struct Switchable {
+            host: Box<FakePorts>,
+            choice: crate::serial::SelectedPorts,
+        }
+        impl Ports for Switchable {
+            fn selected(&self) -> Option<String> {
+                self.choice.selected()
+            }
+            fn candidates(&self) -> Vec<String> {
+                self.selected().into_iter().collect()
+            }
+            fn open(&self, name: &str) -> io::Result<Box<dyn Port>> {
+                self.host.open(name)
+            }
+        }
+        let host = FakePorts::many([("COM8", vec![]), ("COM9", vec![Bytes(idle_send())])]);
+        let written = host.written.clone();
+        let choice = crate::serial::SelectedPorts::new(Some("COM8".to_owned()));
+        let ports = Box::new(Switchable {
+            host,
+            choice: choice.clone(),
+        });
+        let mut d = RachokDevice::start_with(ports, None);
+        d.command(DeviceCommand::SetupBout(setup())).unwrap();
+        wait_until(|| d.setup_status() == SetupStatus::WaitingForPort);
+        choice.select(Some("COM9".to_owned()));
+        wait_for(&mut d, connected);
+        assert_eq!(d.setup_status(), SetupStatus::Uncertain);
+        assert_eq!(setups_in(&written), 0);
+        d.command(DeviceCommand::SetupBout(setup())).unwrap();
+        wait_until(|| d.setup_status() == SetupStatus::Written);
+        assert_eq!(setups_in(&written), 1);
+    }
+
+    #[test]
+    fn failed_write_is_visible_and_reconnect_does_not_repeat_it() {
+        let ports = FakePorts::sequence(
+            "COM9",
+            vec![
+                vec![Bytes(idle_send()), Script::RejectWrite],
+                vec![Bytes(idle_send())],
+            ],
+        );
+        let written = ports.written.clone();
+        let mut d = RachokDevice::start_with(ports, None);
+        let mut bout = setup();
+        bout.category = "10102 · Туль".into();
+        d.command(DeviceCommand::SetupBout(bout)).unwrap();
+        wait_for(&mut d, lost);
+        wait_for(&mut d, connected);
+        drain_for(&mut d, 100);
+        assert_eq!(d.setup_status(), SetupStatus::WriteFailed);
+        assert_eq!(
+            d.setup_category(),
+            Some(crate::PanelCategory {
+                full: 10102,
+                local: 2
+            })
+        );
+        assert_eq!(setups_in(&written), 1);
+        let mut new_bout = setup();
+        new_bout.category = "10202 · Туль".into();
+        d.command(DeviceCommand::SetupBout(new_bout)).unwrap();
+        wait_until(|| d.setup_status() == SetupStatus::Written);
+        assert_eq!(setups_in(&written), 2);
+        assert_eq!(
+            d.setup_category(),
+            Some(crate::PanelCategory {
+                full: 10202,
+                local: 2
+            })
+        );
+        d.cancel_setup();
+        assert_eq!(d.setup_category(), None);
+    }
+
+    #[test]
+    fn cancelled_or_rejected_meeting_never_reaches_a_late_port() {
+        for reject in [false, true] {
+            let (ports, written) =
+                FakePorts::recording("COM6", vec![Silence(200), Bytes(idle_send())]);
+            let mut d = RachokDevice::start_with(ports, None);
+            d.command(DeviceCommand::SetupBout(setup())).unwrap();
+            let expected = if reject {
+                let mut invalid = setup();
+                invalid.rounds = 0;
+                assert!(d.command(DeviceCommand::SetupBout(invalid)).is_err());
+                SetupStatus::Refused
+            } else {
+                d.cancel_setup();
+                SetupStatus::Idle
+            };
+            wait_for(&mut d, connected);
+            drain_for(&mut d, 100);
+            assert_eq!(d.setup_status(), expected);
+            assert_eq!(setups_in(&written), 0);
+        }
     }
 
     #[test]

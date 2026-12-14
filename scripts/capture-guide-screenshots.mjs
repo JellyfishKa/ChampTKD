@@ -124,7 +124,7 @@ const TUL_BOARD = {
   screen: "tul",
   header: {
     mat: 1,
-    category: "Юниорки 14–15 лет, туль II дан",
+    category: "Туль, Юниорки, 14–15 лет, II дан",
     position: { stage: { kind: "final" }, index: 1, count: 1 },
   },
   team: false,
@@ -172,7 +172,7 @@ const CALL_SHEET = [
     onBoard: false,
   },
   {
-    category: "Юниорки 14–15 лет, туль II дан",
+    category: "Туль, Юниорки, 14–15 лет, II дан",
     boutNumber: 14,
     stage: "Final",
     redName: "Ковалёва А. С.",
@@ -205,7 +205,7 @@ const OPERATOR_VIEW = {
   divisions: [
     {
       id: 1,
-      label: "Юниоры 14–15 лет, до 60 кг",
+      label: "Спарринг, Юниоры, 14–15 лет, до 60 кг",
       state: "Running",
       played: 2,
       bouts: 5,
@@ -215,7 +215,7 @@ const OPERATOR_VIEW = {
     },
     {
       id: 2,
-      label: "Юниорки 14–15 лет, туль II дан",
+      label: "Туль, Юниорки, 14–15 лет, II дан",
       state: "Drawn",
       played: 0,
       bouts: 3,
@@ -225,7 +225,7 @@ const OPERATOR_VIEW = {
     },
     {
       id: 3,
-      label: "Мужчины 18+, до 71 кг",
+      label: "Спарринг, Мужчины, 18+, до 71 кг",
       state: "Drawn",
       played: 0,
       bouts: 7,
@@ -236,7 +236,7 @@ const OPERATOR_VIEW = {
   ],
   selectedDivision: {
     id: 1,
-    label: "Юниоры 14–15 лет, до 60 кг",
+    label: "Спарринг, Юниоры, 14–15 лет, до 60 кг",
     bracket: {
       rounds: [
         [
@@ -348,7 +348,7 @@ const PHONE_SERVER_STATUS = {
     },
     {
       role: { kind: "timekeeper" },
-      label: "iPad mini (Секундометрист)",
+      label: "iPad mini (Арбитр)",
       online: true,
       lastSeenMs: 280,
       rttMs: 11,
@@ -388,7 +388,7 @@ const SECRETARY_WORKSPACE = {
     signups:
       "Соколов Дмитрий Андреевич;2011;М;58.4;СК «Олимп»;Москва;Иванов А.П.;1 дан\n" +
       "Морозов Илья Викторович;2011;М;59.1;СК «Титан»;Московская обл.;Петров С.В.;1 дан\n" +
-      "Волков Алексей Николаевич;2012;М;57.8;СК «Витязь»;Тульская обл.;Смирнов К.А.;1 гып\n" +
+      "Волков Алексей Николаевич;2012;М;57.8;СК «Витязь»;Тульская обл.;Смирнов К.А.;1 гуп\n" +
       "Лебедев Кирилл Павлович;2011;М;59.5;СК «Авангард»;Калужская обл.;Кузнецов В.И.;1 дан\n" +
       "Ковалёва Анна Сергеевна;2011;Ж;51.2;СК «Витязь»;Тульская обл.;Смирнов К.А.;2 дан\n" +
       "Орлова Елена Петровна;2012;Ж;50.4;СК «Авангард»;Калужская обл.;Кузнецов В.И.;2 дан",
@@ -408,14 +408,15 @@ const SECRETARY_WORKSPACE = {
     athletes: [
       { id: 1, name: "Соколов Дмитрий Андреевич", club: "СК «Олимп»", region: "Москва", coach: "Иванов А.П.", weightGrams: 58400, admitted: true, qualification: "1 дан" },
       { id: 2, name: "Морозов Илья Викторович", club: "СК «Титан»", region: "Московская обл.", coach: "Петров С.В.", weightGrams: 59100, admitted: true, qualification: "1 дан" },
-      { id: 3, name: "Волков Алексей Николаевич", club: "СК «Витязь»", region: "Тульская обл.", coach: "Смирнов К.А.", weightGrams: 57800, admitted: true, qualification: "1 гып" },
+      { id: 3, name: "Волков Алексей Николаевич", club: "СК «Витязь»", region: "Тульская обл.", coach: "Смирнов К.А.", weightGrams: 57800, admitted: true, qualification: "1 гуп" },
       { id: 4, name: "Лебедев Кирилл Павлович", club: "СК «Авангард»", region: "Калужская обл.", coach: "Кузнецов В.И.", weightGrams: 59500, admitted: true, qualification: "1 дан" },
       { id: 5, name: "Ковалёва Анна Сергеевна", club: "СК «Витязь»", region: "Тульская обл.", coach: "Смирнов К.А.", weightGrams: 51200, admitted: true, qualification: "2 дан" },
       { id: 6, name: "Орлова Елена Петровна", club: "СК «Авангард»", region: "Калужская обл.", coach: "Кузнецов В.И.", weightGrams: 50400, admitted: true, qualification: "2 дан" },
     ],
     divisions: [
       {
-        id: "1", name: "Юниоры 14–15 лет, до 60 кг", code: "10101", athleteCount: 8, boutCount: 7, mat: 1, discipline: "sparring", hasBracket: true,
+        id: "1", name: "Спарринг, Юниоры, 14–15 лет, до 60 кг", code: "10101", athleteCount: 8, boutCount: 7, mat: 1, discipline: "sparring", hasBracket: true,
+        boutFormat: { kind: "sparring", rounds: 2, roundSeconds: 120 },
         matches: [
           { number: 10, round: 1, red: "Соколов Д. А.", blue: "Фёдоров Р. И.", redId: 1, blueId: 2, canSwap: false, winner: "Соколов Д. А." },
           { number: 11, round: 1, red: "Громов Е. В.", blue: "Морозов И. В.", redId: 3, blueId: 4, canSwap: false, winner: "Морозов И. В." },
@@ -425,31 +426,36 @@ const SECRETARY_WORKSPACE = {
         ],
       },
       {
-        id: "2", name: "Юниорки 14–15 лет, туль II дан", code: "10102", athleteCount: 6, boutCount: 5, mat: 1, discipline: "tul", hasBracket: true,
+        id: "2", name: "Туль, Юниорки, 14–15 лет, II дан", code: "10102", athleteCount: 6, boutCount: 5, mat: 1, discipline: "tul", hasBracket: true,
+        boutFormat: { kind: "tul", tuls: 1 },
         matches: [
           { number: 14, round: 2, red: "Ковалёва А. С.", blue: "Орлова Е. П.", redId: 5, blueId: 6, canSwap: true },
         ],
       },
       {
-        id: "3", name: "Мужчины 18+, до 71 кг", code: "10201", athleteCount: 10, boutCount: 9, mat: 2, discipline: "sparring", hasBracket: true,
+        id: "3", name: "Спарринг, Мужчины, 18+, до 71 кг", code: "10201", athleteCount: 10, boutCount: 9, mat: 2, discipline: "sparring", hasBracket: true,
+        boutFormat: { kind: "sparring", rounds: 2, roundSeconds: 120 },
         matches: [
           { number: 15, round: 1, red: "Кузнецов М. О.", blue: "Павлов С. Е.", redId: 7, blueId: 8, canSwap: true },
         ],
       },
       {
-        id: "4", name: "Юноши 11–13 лет, до 45 кг", code: "10202", athleteCount: 12, boutCount: 11, mat: 2, discipline: "sparring", hasBracket: true,
+        id: "4", name: "Спарринг, Юноши, 11–13 лет, до 45 кг", code: "10202", athleteCount: 12, boutCount: 11, mat: 2, discipline: "sparring", hasBracket: true,
+        boutFormat: { kind: "sparring", rounds: 2, roundSeconds: 120 },
         matches: [
           { number: 21, round: 1, red: "Тихонов А. Д.", blue: "Романов Н. П.", redId: 9, blueId: 10, canSwap: true },
         ],
       },
       {
-        id: "5", name: "Женщины 18+, до 62 кг", code: "10301", athleteCount: 6, boutCount: 5, mat: 3, discipline: "sparring", hasBracket: true,
+        id: "5", name: "Спарринг, Женщины, 18+, до 62 кг", code: "10301", athleteCount: 6, boutCount: 5, mat: 3, discipline: "sparring", hasBracket: true,
+        boutFormat: { kind: "sparring", rounds: 2, roundSeconds: 120 },
         matches: [
           { number: 31, round: 1, red: "Белова Е. А.", blue: "Зайцева М. И.", redId: 11, blueId: 12, canSwap: true },
         ],
       },
       {
-        id: "6", name: "Юниоры 14–15 лет, туль I дан", code: "10302", athleteCount: 6, boutCount: 5, mat: 3, discipline: "tul", hasBracket: true,
+        id: "6", name: "Туль, Юниоры, 14–15 лет, I дан", code: "10302", athleteCount: 6, boutCount: 5, mat: 3, discipline: "tul", hasBracket: true,
+        boutFormat: { kind: "tul", tuls: 1 },
         matches: [
           { number: 36, round: 1, red: "Миронов В. С.", blue: "Егоров И. К.", redId: 13, blueId: 14, canSwap: true },
         ],

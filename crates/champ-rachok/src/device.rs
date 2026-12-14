@@ -20,6 +20,7 @@ use crate::link::{
 use crate::queue::{EventQueue, LatencyStats, QUEUE_CAPACITY};
 use crate::serial::SerialPorts;
 use crate::tracker::Tracker;
+use crate::tx::{next_id, PendingSetup, SetupStatus};
 
 pub struct RachokDevice {
     queue: Arc<EventQueue>,
@@ -130,7 +131,8 @@ impl RachokDevice {
             tracker,
             status: LinkStatus::Searching,
             setup: None,
-            written_to: None,
+            setup_status: SetupStatus::Idle,
+            setup_category: None,
             restore: None,
         }));
         let stop = Arc::new(AtomicBool::new(false));
@@ -143,10 +145,7 @@ impl RachokDevice {
                         return;
                     }
                     let backoff_ms = PANIC_BACKOFF_MS[panics.min(PANIC_BACKOFF_MS.len() - 1)];
-                    eprintln!(
-                        "{DEVICE_NAME}: the reader stopped on a panic; link lost, \
-                         starting again in {backoff_ms} ms"
-                    );
+                    tracing::error!(backoff_ms, "panel reader panicked, reconnecting");
                     lock(&shared).tracker.resume_after_reader_panic();
                     reader.after_panic(backoff_ms);
                     queue.push(DeviceEvent::Link(LinkEvent::Lost));
@@ -170,25 +169,69 @@ impl RachokDevice {
     /// `B2` under `applies_restore`: only while nothing runs, cut by `encode_restore`, written once by
     /// the reader and checked against the next frames (`link::PendingRestore`).
     fn restore(&mut self, state: &BoutState) -> Result<(), DeviceError> {
+        let id = next_id();
         if !self.applies_restore {
             // Capture check 1 has not been run, see `DEVICE_APPLIES_RESTORE`: `B2` is never sent.
             // After a power cut the operator continues by hand (`ManualDevice::take_over`).
+            tracing::warn!(
+                command = "B2",
+                id,
+                reason = "restore_disabled",
+                "panel command refused"
+            );
             return Err(DeviceError::Unsupported);
         }
         let mut shared = lock(&self.shared);
+        shared.cancel_restore("superseded");
         if shared.tracker.bout_in_progress() {
+            tracing::warn!(
+                command = "B2",
+                id,
+                reason = "bout_in_progress",
+                "panel command refused"
+            );
             return Err(DeviceError::BoutInProgress);
         }
         let sent = device_frame(state);
         // A value equal to `B3` would end the frame early.
-        let bytes = encode_restore(&sent).ok_or(DeviceError::Unsupported)?;
-        shared.restore = Some(PendingRestore::new(bytes, sent));
+        let Some(bytes) = encode_restore(&sent) else {
+            tracing::warn!(
+                command = "B2",
+                id,
+                reason = "invalid_field",
+                "panel command refused"
+            );
+            return Err(DeviceError::Unsupported);
+        };
+        tracing::info!(
+            command = "B2",
+            id,
+            len = bytes.len(),
+            "panel command queued"
+        );
+        shared.restore = Some(PendingRestore::new(id, bytes, sent));
         Ok(())
     }
 
     /// For the equipment check screen.
     pub fn link_status(&self) -> LinkStatus {
         lock(&self.shared).status.clone()
+    }
+
+    /// State of the current B1 request. A driver write does not prove application.
+    pub fn setup_status(&self) -> SetupStatus {
+        lock(&self.shared).setup_status
+    }
+
+    /// Mapping for this request, not evidence that the panel displayed a number.
+    pub fn setup_category(&self) -> Option<crate::PanelCategory> {
+        lock(&self.shared).setup_category
+    }
+
+    /// Retire the meeting's pending writes and any automatic restart replay.
+    /// A write already handed to the driver cannot be recalled.
+    pub fn cancel_setup(&self) {
+        lock(&self.shared).cancel_setup("meeting_closed");
     }
 
     /// From the read that completed a frame to `poll` returning its event, over all events so far.
@@ -213,18 +256,50 @@ impl JudgingDevice for RachokDevice {
     }
 
     /// A setup is stored here and written by the thread. The gate and `expect_mode` go under one lock:
-    /// a refused setup changes nothing, and no frame can come between the two.
+    /// a refused setup never changes the tracker or leaves a stale command to send later.
     fn command(&mut self, cmd: DeviceCommand) -> Result<(), DeviceError> {
         match cmd {
             DeviceCommand::SetupBout(setup) => {
+                let id = next_id();
                 let mut shared = lock(&self.shared);
+                shared.cancel_setup("superseded");
+                shared.setup_category = crate::PanelCategory::from_label(&setup.category);
+                if let Some(category) = shared.setup_category {
+                    tracing::info!(
+                        command = "B1", id, category = category.full,
+                        panel_category = category.local, shortened = true,
+                        mapping = %format_args!("{:05} -> {:02}", category.full, category.local),
+                        "panel category uses only the last two digits"
+                    );
+                }
                 if shared.tracker.bout_in_progress() {
+                    shared.setup_status = SetupStatus::Refused;
+                    tracing::warn!(
+                        command = "B1",
+                        id,
+                        reason = "bout_in_progress",
+                        category = crate::outgoing::category_code(&setup.category).unwrap_or("-"),
+                        bout = setup.bout_number,
+                        "panel command refused"
+                    );
                     return Err(DeviceError::BoutInProgress);
                 }
-                setup.validate()?;
+                if let Err(error) = setup.validate() {
+                    shared.setup_status = SetupStatus::Refused;
+                    tracing::warn!(
+                        command = "B1",
+                        id,
+                        reason = "invalid_setup",
+                        category = crate::outgoing::category_code(&setup.category).unwrap_or("-"),
+                        bout = setup.bout_number,
+                        ?error,
+                        "panel command refused"
+                    );
+                    return Err(error.into());
+                }
                 shared.tracker.expect_mode(setup.mode);
-                shared.setup = Some(setup);
-                shared.written_to = None;
+                shared.setup = Some(PendingSetup::new(id, &setup));
+                shared.setup_status = SetupStatus::Queued;
                 Ok(())
             }
             DeviceCommand::RestoreState(state) => self.restore(&state),
@@ -239,6 +314,7 @@ impl JudgingDevice for RachokDevice {
 impl Drop for RachokDevice {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
+        lock(&self.shared).cancel_setup("reader_stopped");
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
         }

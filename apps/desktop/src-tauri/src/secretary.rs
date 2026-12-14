@@ -241,6 +241,10 @@ impl SecretaryPlan {
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SecretaryPreview {
+    /// Runtime only. A reopened secretary may already have paired laptops even
+    /// when nobody has opened the connection details in this window yet.
+    #[serde(skip_deserializing, skip_serializing_if = "std::ops::Not::not")]
+    pub paired_mats: bool,
     #[serde(default)]
     pub weight_warnings: Vec<SecretaryWeightWarning>,
     #[serde(default)]
@@ -845,6 +849,7 @@ fn staged_sparring_seconds(division: &Division, bracket: Option<&Bracket>) -> Op
 /// Refresh displayed pairs and their editability from the canonical bracket.
 pub(crate) fn load_live_brackets(path: &Path) -> Result<SecretaryDocument, String> {
     let mut document = load(path)?;
+    document.preview.paired_mats = crate::lan::has_paired_mats(path);
     let store = Store::open(path).map_err(report_failure)?;
     let active_division = store
         .load_mat_state()
@@ -876,6 +881,7 @@ pub(crate) fn load_live_brackets(path: &Path) -> Result<SecretaryDocument, Strin
         else {
             continue;
         };
+        displayed.name = champ_mat::setup::category_title(&entry.division, champ_mat::Lang::Ru);
         displayed.bout_format = SecretaryBoutFormat::of(&entry.division);
         displayed.format_lock = if on_board
             || matches!(
@@ -2013,7 +2019,7 @@ fn draft(mut input: SecretaryInput) -> Result<Draft, String> {
         if let Some(format) = input.bout_formats.get(&id) {
             format.apply(&mut division)?;
         }
-        let name = division_name(&division, &scheme, category)?;
+        let name = champ_mat::setup::category_title(&division, champ_mat::Lang::Ru);
         let entrants: Vec<_> = division
             .entrants
             .iter()
@@ -2219,6 +2225,7 @@ fn draft(mut input: SecretaryInput) -> Result<Draft, String> {
         })
         .unwrap_or_default();
     let preview = SecretaryPreview {
+        paired_mats: false,
         weight_warnings: signup_weight_warnings(
             &input,
             &entries,
@@ -3181,71 +3188,6 @@ fn demo_scheme(entries: &[AthleteEntry]) -> CategoryScheme {
         name: "Спарринг и туль".into(),
         age_groups,
     }
-}
-
-fn division_name(
-    division: &Division,
-    scheme: &CategoryScheme,
-    category: CategoryId,
-) -> Result<String, String> {
-    if let Some(name) = &division.name {
-        return Ok(name.clone());
-    }
-    let group = scheme
-        .age_groups
-        .iter()
-        .find(|group| group.categories.iter().any(|item| item.id == category))
-        .ok_or(FAILED)?;
-    let belt = if division
-        .qual
-        .and_then(|qual| qual.from)
-        .is_some_and(|qual| Qualification::dan(1).is_some_and(|dan| qual >= dan))
-    {
-        " · даны"
-    } else {
-        " · гупы"
-    };
-    let special = match (division.mode, division.discipline) {
-        (Mode::Team, Discipline::Tul) => Some("командный туль"),
-        (Mode::Team, Discipline::Sparring(_)) => Some("командный спарринг"),
-        (Mode::Pair, Discipline::Traditional) => Some("традиционный спарринг"),
-        (_, Discipline::Breaking) => Some("разбивание"),
-        (_, Discipline::PowerMeter) => Some("сила удара"),
-        (_, Discipline::ChildPower) => Some("детская сила удара"),
-        (_, Discipline::SpecialTechnique) => Some("спецтехника"),
-        _ => None,
-    };
-    if let Some(programme) = special {
-        return Ok(format!("{}{belt} · {programme}", group.name));
-    }
-    if division.discipline == Discipline::Tul {
-        return Ok(format!("{}{belt} · туль", group.name));
-    }
-    let weight = division.weight.ok_or(FAILED)?;
-    let kilograms = |weight: Weight| {
-        let grams = weight.as_grams();
-        let whole = grams / 1000;
-        let remainder = grams % 1000;
-        if remainder == 0 {
-            whole.to_string()
-        } else {
-            let fraction = format!("{remainder:03}");
-            format!("{whole},{}", fraction.trim_end_matches('0'))
-        }
-    };
-    let limit = if let Some(upto) = weight.upto {
-        format!("до {} кг", kilograms(upto))
-    } else if let Some(over) = weight.over {
-        format!("свыше {} кг", kilograms(over))
-    } else {
-        "любой вес".into()
-    };
-    let programme = match division.discipline {
-        Discipline::Sparring(SparringVariant::FullLight) => " · фул-лайт",
-        Discipline::Sparring(SparringVariant::LightLow) => " · лайт-лоу",
-        _ => "",
-    };
-    Ok(format!("{}{belt}{programme} · {limit}", group.name))
 }
 
 fn report_failure(error: impl std::fmt::Display) -> String {

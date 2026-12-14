@@ -579,6 +579,30 @@ impl Store {
         roster: (&[Delegation], &[AthleteEntry], &[Team]),
         canonical_history: &[(DivisionId, Vec<OutboxItem>)],
     ) -> Result<(), StoreError> {
+        self.receive_assignments_with_marks(
+            mat,
+            removed,
+            incoming,
+            metadata,
+            stale_codes,
+            roster,
+            canonical_history,
+            None,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn receive_assignments_with_marks(
+        &mut self,
+        mat: u16,
+        removed: &[DivisionId],
+        incoming: &[AssignmentDivision],
+        metadata: &[AssignmentMetadata],
+        stale_codes: &[(DivisionId, String)],
+        roster: (&[Delegation], &[AthleteEntry], &[Team]),
+        canonical_history: &[(DivisionId, Vec<OutboxItem>)],
+        marks: Option<&[crate::attendance::Mark]>,
+    ) -> Result<(), StoreError> {
         self.write(|c| {
             if c.query_row("SELECT EXISTS(SELECT 1 FROM mat_state WHERE on_board=1)", [], |r| r.get::<_, bool>(0))? {
                 return Err(StoreError::Corrupt("active bout cannot change assignments".into()));
@@ -645,7 +669,12 @@ impl Store {
                 c.execute("DELETE FROM mat_state WHERE division_id=?1 AND on_board=0", [id.0])?;
             }
             for (division, bracket, scored, revision) in incoming {
+                let already_here = c.query_row("SELECT EXISTS(SELECT 1 FROM division WHERE id=?1 AND mat_id=?2)",
+                    (division.id.0, mat), |r| r.get::<_,bool>(0))?;
                 mapping::write_division(c, division)?;
+                if let Some(rows) = marks.filter(|_| !already_here) {
+                    crate::attendance::receive(c, division.id.0, rows)?;
+                }
                 mapping::write_bracket(c, division.id, bracket.as_ref())?;
                 mapping::write_scored(c, division.id, scored.as_ref())?;
                 if revision.0 > 0 {

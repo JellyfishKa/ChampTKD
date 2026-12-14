@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { SecretaryDivision } from "../../api";
 import { defaultDayPlan } from "../DayEstimate";
-import { buildVkEtaPayload, computeLiveMatSchedule, tournamentDay } from "../liveEta";
+import { buildVkEtaPayload, computeLiveMatSchedule, tournamentDay, tulFinishAlerts } from "../liveEta";
 
 const makeDiv = (overrides: Partial<SecretaryDivision>): SecretaryDivision => ({
   id: "d1",
@@ -117,9 +117,23 @@ it("does not reserve time for closed scored groups with incomplete timestamps", 
     liveTiming: { onBoard: false, completedAt: [0, 0, null, null] } });
   const [mat] = computeLiveMatSchedule([closed, paced(1, [null], { id: "next", order: 2 })],
     undefined, undefined, plan, 650);
-  expect(mat.categories[0]).toMatchObject({ status: "finished", remainingMinutes: 0, etaEnd: "10:50" });
-  expect(mat.categories[1].etaStart).toBe("10:50");
+  expect(mat.categories[1]).toMatchObject({ status: "finished", remainingMinutes: 0, etaEnd: "10:50" });
+  expect(mat.categories[0].etaStart).toBe("10:50");
   expect(mat.remainingMinutes).toBe(5);
+});
+
+it("alerts at 25 minutes for today's active tul block and suggests only unstarted tul", () => {
+  const active = paced(1, [605, null, null, null, null, null], { discipline: "tul" });
+  const spare = paced(2, Array(9).fill(null), { discipline: "tul" });
+  const sparring = paced(1, Array(15).fill(null), { id: "s", order: 0 });
+  const calculate = (minutesPerTul: number, move = false) => computeLiveMatSchedule(
+    [sparring, active, spare], move ? { "2": 1 } : undefined, undefined, { ...plan, minutesPerTul }, 630);
+  expect(calculate(5)[0].categories[0].discipline).toBe("tul");
+  expect(tulFinishAlerts(calculate(6), 1)).toEqual([]);
+  expect(tulFinishAlerts(calculate(5), 1)).toEqual([{ mat: 1, minutes: 25, donor: 2 }]);
+  expect(tulFinishAlerts(calculate(5), 2)).toEqual([]);
+  expect(tulFinishAlerts(calculate(5, true), 1)).toEqual([]);
+  expect(tulFinishAlerts(calculate(4), 1)[0].minutes).toBe(20);
 });
 
 it("adapts independently to fast and slow mats without changing the saved plan", () => {

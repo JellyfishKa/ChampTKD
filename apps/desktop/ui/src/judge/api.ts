@@ -50,6 +50,7 @@ export interface PhoneCallEntry {
 }
 
 export interface PhoneSnapshot {
+  bracketRevision?: number;
   boutId?: string;
   attempt?: number | null;
   judgeLocked?: boolean;
@@ -63,6 +64,33 @@ export interface PhoneSnapshot {
   bracket?: PhoneBracket | null;
   athletes?: PhoneAthleteInfo[];
   attendance?: Record<string, AttendanceStatus>;
+  attendanceRevisions?: Record<string, number>;
+}
+
+export interface MatBracketReply {
+  choices: [string, string][];
+  division: string | null;
+  bracket: PhoneBracket | null;
+  athletes: PhoneAthleteInfo[];
+  attendance: Record<string, AttendanceStatus>;
+}
+
+export async function fetchMatBracket(
+  token: string,
+  division: string | null,
+  signal: AbortSignal,
+): Promise<MatBracketReply> {
+  const res = await fetch("/api/mat-bracket", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ token, division }),
+    signal,
+    cache: "no-store",
+  });
+  if (!res.ok) {
+    throw new PressRejectedError(res.status === 401 ? "unauthorized" : "network", res.status);
+  }
+  return res.json() as Promise<MatBracketReply>;
 }
 
 export interface PublicMatInfo {
@@ -172,6 +200,8 @@ export async function setAttendance(
   token: string,
   key: string,
   status: AttendanceStatus | null,
+  revision?: number,
+  bracketRevision?: number,
 ): Promise<void> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 4000);
@@ -179,7 +209,7 @@ export async function setAttendance(
     const res = await fetch("/api/attendance", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ token, key, status }),
+      body: JSON.stringify({ token, key, status, revision, bracketRevision }),
       signal: controller.signal,
     });
     if (res.ok) return;

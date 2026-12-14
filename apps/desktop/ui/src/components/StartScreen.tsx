@@ -172,6 +172,9 @@ export function LanJoin({ onStarted, disabled = false, onJoiningChange }: {
     } catch (error) {
       switch (error) {
         case "A bout is still on the board": setJoinError("lan.activeBout"); break;
+        case "operator.assignment.onBoard": setJoinError("operator.assignment.onBoard"); break;
+        case "A category transfer is pending; resume the existing mat copy or cancel the transfer":
+          setJoinError("operator.assignment.joinPending"); break;
         case "Invalid pairing code": setJoinError("lan.invalidCode"); break;
         case "Too many invalid pairing attempts; wait 30 seconds": setJoinError("lan.tooManyAttempts"); break;
         case "This mat has no assigned groups": setJoinError("lan.noGroups"); break;

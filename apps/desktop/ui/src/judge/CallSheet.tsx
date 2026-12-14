@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import type ruCopy from "../locales/judge-ru.json";
 import {
+  fetchMatBracket,
   setAttendance,
   PressRejectedError,
   type AttendanceStatus,
@@ -8,6 +9,7 @@ import {
   type PhoneBracket,
   type PhoneBracketCell,
   type PhoneCallEntry,
+  type MatBracketReply,
 } from "./api";
 import "./judge-callsheet.css";
 
@@ -32,6 +34,34 @@ function attendanceLabel(status: AttendanceStatus, copy: Copy): string {
   if (status === "called") return copy.callSheetV2.called;
   if (status === "present") return copy.callSheetV2.present;
   return copy.callSheetV2.absent;
+}
+
+interface MarkActions {
+  online: boolean;
+  busyKeys: Set<string>;
+  mark: (key: string, value: AttendanceStatus | null) => Promise<void>;
+  error: { key: string; text: string } | null;
+}
+
+function MarkButtons({ athleteKey, name, status, copy, actions }: {
+  athleteKey: string;
+  name: string;
+  status?: AttendanceStatus;
+  copy: Copy;
+  actions: MarkActions;
+}) {
+  return (
+    <div className="jg-cs-att-row" role="group" aria-label={name}>
+      {(["called", "present", "absent"] as const).map(kind => (
+        <button key={kind} type="button" className="jg-cs-att-btn" data-kind={kind}
+          aria-pressed={status === kind} data-active={status === kind}
+          disabled={!actions.online || actions.busyKeys.has(athleteKey)}
+          onClick={() => void actions.mark(athleteKey, status === kind ? null : kind)}>
+          {attendanceLabel(kind, copy)}
+        </button>
+      ))}
+    </div>
+  );
 }
 
 function stageLabel(stage: string, copy: Copy) {
@@ -88,11 +118,13 @@ function SheetDialog({ label, onClose, children }: {
 export function AthleteInfoModal({
   selected,
   attendance,
+  actions,
   copy,
   onClose,
 }: {
   selected: SelectedAthlete | null;
   attendance: Record<string, AttendanceStatus>;
+  actions?: MarkActions;
   copy: Copy;
   onClose: () => void;
 }) {
@@ -151,6 +183,12 @@ export function AthleteInfoModal({
             )}
           </dd>
         </dl>
+        {actions && (
+          <>
+            <MarkButtons athleteKey={athlete.key} name={athlete.name} status={st} copy={copy} actions={actions} />
+            {actions.error?.key === athlete.key && <p role="alert">{actions.error.text}</p>}
+          </>
+        )}
       </div>
     </SheetDialog>
   );
@@ -326,8 +364,112 @@ export function BracketModal({
   );
 }
 
+/** Keep browsing separate from the operator's call list. Scores do not
+ * invalidate this request. A queue refresh, transfer or result does. */
+function MatBracketBrowser({
+  token, revision, online, copy, attendance, onUnauthorized, requested, onRequest,
+  actions, authoritative,
+}: {
+  token: string;
+  revision: number;
+  actions: MarkActions;
+  authoritative: boolean;
+  online: boolean;
+  copy: Copy;
+  attendance: Record<string, AttendanceStatus>;
+  onUnauthorized?: () => void;
+  requested: string | null;
+  onRequest: (division: string | null) => void;
+}) {
+  const [reply, setReply] = useState<(MatBracketReply & {
+    revision: number;
+    requested: string | null;
+  }) | null>(null);
+  const [failed, setFailed] = useState(false);
+  const [retry, setRetry] = useState(0);
+  const [selected, setSelected] = useState<SelectedAthlete | null>(null);
+  const unauthorized = useRef(onUnauthorized);
+  useLayoutEffect(() => { unauthorized.current = onUnauthorized; }, [onUnauthorized]);
+
+  useEffect(() => {
+    if (!online) return;
+    let active = true;
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 5000);
+    fetchMatBracket(token, requested, controller.signal).then((next) => {
+      if (!active) return;
+      setFailed(false);
+      setReply({ ...next, revision, requested });
+      setSelected((prev) => {
+        if (!prev) return null;
+        const athlete = next.athletes.find((a) => a.key === prev.athlete.key);
+        return athlete ? { ...prev, athlete, category: next.bracket?.category } : null;
+      });
+      if (requested && requested !== next.division) onRequest(null);
+    }).catch((error: unknown) => {
+      if (!active) return;
+      if (error instanceof PressRejectedError && error.code === "unauthorized") {
+        unauthorized.current?.();
+        return;
+      }
+      setFailed(true);
+    }).finally(() => clearTimeout(timeout));
+    return () => {
+      active = false;
+      clearTimeout(timeout);
+      controller.abort();
+    };
+  }, [online, token, revision, requested, retry, onRequest]);
+
+  const labels = copy.callSheetV2;
+  // Current servers stream all marks for this mat, including removals. Never
+  // revive a cleared mark from an older bracket response.
+  const marks = authoritative ? attendance : { ...reply?.attendance, ...attendance };
+  const switching = !reply || reply.revision !== revision || reply.requested !== requested;
+  return (
+    <>
+      {reply && reply.choices.length > 0 && (
+        <label className="jg-cs-category">
+          {labels.matCategories}
+          <select
+            value={requested ?? ""}
+            disabled={!online}
+            onChange={(event) => {
+              setSelected(null);
+              setFailed(false);
+              onRequest(event.target.value || null);
+            }}
+          >
+            <option value="">{labels.followMat}</option>
+            {reply.choices.map(([id, name]) => <option key={id} value={id}>{name}</option>)}
+          </select>
+        </label>
+      )}
+      {failed ? (
+        <div role="alert" className="jg-cs-hint">
+          {labels.loadFailed}{" "}
+          <button type="button" className="jg-small-btn" disabled={!online}
+            onClick={() => { setFailed(false); setRetry((value) => value + 1); }}>
+            {labels.retry}
+          </button>
+        </div>
+      ) : switching ? (
+        <p role="status" className="jg-cs-hint">{online ? labels.loading : copy.reconnecting}</p>
+      ) : (
+        <LiveBracketPanel bracket={reply.bracket} athletes={reply.athletes}
+          attendance={marks} copy={copy} onSelectAthlete={setSelected} />
+      )}
+      <AthleteInfoModal selected={failed || switching ? null : selected} attendance={marks} copy={copy}
+        actions={actions}
+        onClose={() => setSelected(null)} />
+    </>
+  );
+}
+
 export function CallSheetView({
   readOnly = false,
+  bracketRevision,
+  attendanceRevisions,
   token,
   entries,
   bracket,
@@ -339,6 +481,8 @@ export function CallSheetView({
   onUnauthorized,
 }: {
   readOnly?: boolean;
+  bracketRevision?: number;
+  attendanceRevisions?: Record<string, number>;
   token: string;
   entries: PhoneCallEntry[];
   bracket: PhoneBracket | null;
@@ -350,8 +494,10 @@ export function CallSheetView({
   onUnauthorized?: () => void;
 }) {
   const [tab, setTab] = useState<"call" | "bracket">("call");
+  const [requested, setRequested] = useState<string | null>(null);
   const [selected, setSelected] = useState<SelectedAthlete | null>(null);
   const [busyKeys, setBusyKeys] = useState<Set<string>>(() => new Set());
+  const [markError, setMarkError] = useState<MarkActions["error"]>(null);
   const prevAthletesRef = useRef(athletes);
   const activeToken = useRef<string | null>(null);
 
@@ -371,6 +517,8 @@ export function CallSheetView({
   const athleteMap = new Map(athletes.map((a) => [a.key, a]));
 
   const mark = async (key: string, status: AttendanceStatus | null) => {
+    if (!online || readOnly || busyKeys.has(key)) return;
+    setMarkError(null);
     onNotice(null);
     setBusyKeys((cur) => {
       const next = new Set(cur);
@@ -378,18 +526,20 @@ export function CallSheetView({
       return next;
     });
     try {
-      await setAttendance(token, key, status);
+      await setAttendance(token, key, status, attendanceRevisions ? attendanceRevisions[key] ?? 0 : undefined, bracketRevision);
     } catch (error) {
       // A late response from a previous login must not affect its replacement.
       if (activeToken.current !== token) return;
       if (error instanceof PressRejectedError && error.code === "unauthorized") {
         onUnauthorized?.();
       } else {
-        onNotice(
-          error instanceof PressRejectedError && error.code === "unknown_athlete"
-            ? copy.rosterChanged
-            : copy.errors.network,
-        );
+        const code = error instanceof PressRejectedError ? error.code : "";
+        const text = code === "unknown_athlete" ? copy.rosterChanged
+          : code === "attendance_changed" ? copy.attendanceChanged
+          : code === "attendance_not_saved" ? copy.attendanceNotSaved
+          : copy.errors.network;
+        setMarkError({ key, text });
+        onNotice(text);
       }
     } finally {
       setBusyKeys((cur) => {
@@ -401,6 +551,7 @@ export function CallSheetView({
     }
   };
 
+  const actions = { online, busyKeys, mark, error: markError };
   const openCorner = (
     entry: PhoneCallEntry,
     key: string | undefined,
@@ -461,7 +612,12 @@ export function CallSheetView({
         {tab === "call" && entries.length > 0 && (
           <p className="jg-cs-hint">{readOnly ? copy.viewerHint : copy.markHint}</p>
         )}
-        {tab === "bracket" ? (
+        {tab === "bracket" && !readOnly && bracketRevision != null ? (
+          <MatBracketBrowser token={token} revision={bracketRevision} online={online}
+            copy={copy} attendance={attendance} onUnauthorized={onUnauthorized}
+            actions={actions} authoritative={attendanceRevisions != null}
+            requested={requested} onRequest={setRequested} />
+        ) : tab === "bracket" ? (
           <LiveBracketPanel
             bracket={bracket}
             athletes={athletes}
@@ -496,7 +652,6 @@ export function CallSheetView({
                     const club = corner === "red" ? entry.redClub : entry.blueClub;
                     const key = corner === "red" ? entry.redKey : entry.blueKey;
                     const st = key ? attendance[key] : undefined;
-                    const disabled = !online || !key || busyKeys.has(key);
                     return (
                       <div
                         key={corner}
@@ -518,22 +673,7 @@ export function CallSheetView({
                         </div>
                         {club && <div className="jg-call-club">{club}</div>}
                         {!readOnly && key && (
-                          <div className="jg-cs-att-row">
-                            {(["called", "present", "absent"] as const).map((kind) => (
-                              <button
-                                key={kind}
-                                type="button"
-                                className="jg-cs-att-btn"
-                                data-kind={kind}
-                                aria-pressed={st === kind}
-                                data-active={st === kind}
-                                disabled={disabled}
-                                onClick={() => void mark(key, st === kind ? null : kind)}
-                              >
-                                {attendanceLabel(kind, copy)}
-                              </button>
-                            ))}
-                          </div>
+                          <MarkButtons athleteKey={key} name={name} status={st} copy={copy} actions={actions} />
                         )}
                       </div>
                     );
@@ -548,6 +688,7 @@ export function CallSheetView({
       <AthleteInfoModal
         selected={selected}
         attendance={attendance}
+        actions={!readOnly && selected && athleteMap.has(selected.athlete.key) ? actions : undefined}
         copy={copy}
         onClose={() => setSelected(null)}
       />

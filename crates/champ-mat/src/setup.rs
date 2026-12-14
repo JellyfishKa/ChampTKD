@@ -52,9 +52,44 @@ fn rule_set(d: &Division) -> RuleSet {
     }
 }
 
+/// The public code stays stable when moving a division. Within each day keep
+/// the chief secretary's sequence inside the two programme blocks.
+pub fn queue_order(d: &Division) -> (u8, u8, u32, champ_core::DivisionId) {
+    let day = d
+        .code
+        .as_deref()
+        .filter(|s| s.len() == 5 && s.bytes().all(|b| b.is_ascii_digit()))
+        .map_or(1, |s| (s.as_bytes()[0] - b'0').max(1));
+    let block = match d.discipline {
+        Discipline::Tul => 0,
+        Discipline::Sparring(_) | Discipline::Traditional => 1,
+        _ => 2,
+    };
+    (day, block, d.seq, d.id)
+}
+
 /// Category title with the discipline, including when a custom title is set.
 pub fn category_label(d: &Division, lang: Lang) -> String {
-    with_code(d, label(d, lang, true))
+    with_code(d, category_title(d, lang))
+}
+
+/// The same title without the public code, for screens with a separate code field.
+pub fn category_title(d: &Division, lang: Lang) -> String {
+    label(d, lang, true)
+}
+
+fn programme(d: &Division, lang: Lang) -> &'static str {
+    match (d.mode, d.discipline, lang) {
+        (champ_core::Mode::Team, Discipline::Tul, Lang::Ru) => "Командный туль",
+        (champ_core::Mode::Team, Discipline::Sparring(_), Lang::Ru) => "Командный спарринг",
+        (champ_core::Mode::Team, Discipline::Tul, Lang::En) => "Team tul",
+        (champ_core::Mode::Team, Discipline::Sparring(_), Lang::En) => "Team sparring",
+        (_, Discipline::Sparring(SparringVariant::FullLight), Lang::Ru) => "Спарринг (фул-лайт)",
+        (_, Discipline::Sparring(SparringVariant::LightLow), Lang::Ru) => "Спарринг (лайт-лоу)",
+        (_, Discipline::Sparring(SparringVariant::FullLight), Lang::En) => "Sparring (full light)",
+        (_, Discipline::Sparring(SparringVariant::LightLow), Lang::En) => "Sparring (light low)",
+        _ => discipline_text(d.discipline, lang),
+    }
 }
 
 /// The category on the hall's board: `d.name` when set, else as `category_label` without the
@@ -70,28 +105,68 @@ fn with_code(d: &Division, label: String) -> String {
 }
 
 fn label(d: &Division, lang: Lang, with_discipline: bool) -> String {
-    if let Some(name) = &d.name {
-        if with_discipline {
-            let discipline = discipline_text(d.discipline, lang);
-            let normalized = name.to_lowercase();
-            let needle = discipline.to_lowercase();
-            let already_labeled = normalized.match_indices(&needle).any(|(index, word)| {
-                normalized[..index]
-                    .chars()
-                    .next_back()
-                    .is_none_or(|character| !character.is_alphanumeric())
-                    && normalized[index + word.len()..]
-                        .chars()
-                        .next()
-                        .is_none_or(|character| !character.is_alphanumeric())
-            });
-            if !already_labeled {
-                return format!("{discipline} · {name}");
+    if let Some(name) = d.name.as_deref().map(str::trim).filter(|n| !n.is_empty()) {
+        // Keep custom subgroup/festival names. Move the standalone discipline in
+        // older titles to the front without changing what is stored in the draw.
+        let name = name
+            .replace("гып", "гуп")
+            .replace("Гып", "Гуп")
+            .replace("ГЫП", "ГУП");
+        if !with_discipline {
+            return name;
+        }
+        let title = programme(d, lang);
+        let short = discipline_text(d.discipline, lang);
+        let legacy = match d.discipline {
+            Discipline::PowerMeter => "Силомер",
+            Discipline::ChildPower => "Детская сила",
+            _ => "",
+        };
+        let separators = [' ', ',', '·', '—', '–', ':'];
+        for tag in [title, short, legacy].into_iter().filter(|s| !s.is_empty()) {
+            let lower = tag.to_lowercase();
+            for (index, _) in name.char_indices() {
+                let Some(word) = name.get(index..index + tag.len()) else {
+                    continue;
+                };
+                if word.to_lowercase() != lower {
+                    continue;
+                }
+                let head = &name[..index];
+                let tail = &name[index + tag.len()..];
+                if head.ends_with(char::is_alphanumeric) || tail.starts_with(char::is_alphanumeric)
+                {
+                    continue;
+                }
+                if index == 0 && title == tag {
+                    return name;
+                }
+                // Ignore a parenthesis pair around the discipline, and only
+                // remove a stand-alone hyphen. In "-52 kg" the sign is meaningful.
+                let (head, tail) = match (
+                    head.trim_end().strip_suffix('('),
+                    tail.trim_start().strip_prefix(')'),
+                ) {
+                    (Some(before), Some(after)) => (before, after),
+                    _ => (head, tail),
+                };
+                let before = head.trim_end_matches(separators);
+                let after = tail.trim_start_matches(separators);
+                let before = before.strip_suffix('-').unwrap_or(before).trim_end();
+                let after = after.strip_prefix("- ").unwrap_or(after).trim_start();
+                return [title, before, after]
+                    .into_iter()
+                    .filter(|s| !s.is_empty())
+                    .collect::<Vec<_>>()
+                    .join(" · ");
             }
         }
-        return name.clone();
+        return format!("{title} · {name}");
     }
     let mut parts: Vec<String> = Vec::new();
+    if with_discipline {
+        parts.push(programme(d, lang).to_string());
+    }
     if let Some(sex) = d.sex {
         parts.push(sex_text(sex, lang).to_string());
     }
@@ -101,11 +176,8 @@ fn label(d: &Division, lang: Lang, with_discipline: bool) -> String {
     if let Some(qual) = &d.qual {
         parts.push(qual_range_text(qual, lang));
     }
-    if let Some(weight) = &d.weight {
+    if let Some(weight) = d.weight.as_ref().filter(|_| d.discipline.needs_weight()) {
         parts.push(weight_text(weight, lang));
-    }
-    if with_discipline {
-        parts.push(discipline_text(d.discipline, lang).to_string());
     }
     parts.retain(|p| !p.is_empty());
     parts.join(", ")
@@ -134,7 +206,7 @@ fn age_text(age: &AgeRange, lang: Lang) -> String {
 
 fn qual_text(q: Qualification, lang: Lang) -> String {
     match (q.kind(), lang) {
-        (QualKind::Gup(n), Lang::Ru) => format!("{n} гып"),
+        (QualKind::Gup(n), Lang::Ru) => format!("{n} гуп"),
         (QualKind::Dan(n), Lang::Ru) => format!("{n} дан"),
         (QualKind::Gup(n), Lang::En) => format!("{n} gup"),
         (QualKind::Dan(n), Lang::En) => format!("{n} dan"),
@@ -183,7 +255,11 @@ fn weight_text(w: &WeightClass, lang: Lang) -> String {
             format!("{word} {} {kg}", kg_text(u.as_grams(), lang))
         }
         (Some(o), None) => {
-            let word = if lang == Lang::Ru { "св." } else { "over" };
+            let word = if lang == Lang::Ru {
+                "свыше"
+            } else {
+                "over"
+            };
             format!("{word} {} {kg}", kg_text(o.as_grams(), lang))
         }
         (None, None) => String::new(),
@@ -196,8 +272,8 @@ fn discipline_text(disc: Discipline, lang: Lang) -> &'static str {
         (Discipline::Tul, Lang::Ru) => "Туль",
         (Discipline::Traditional, Lang::Ru) => "Традиционный спарринг",
         (Discipline::Breaking, Lang::Ru) => "Разбивание",
-        (Discipline::PowerMeter, Lang::Ru) => "Силомер",
-        (Discipline::ChildPower, Lang::Ru) => "Детская сила",
+        (Discipline::PowerMeter, Lang::Ru) => "Сила удара",
+        (Discipline::ChildPower, Lang::Ru) => "Детская сила удара",
         (Discipline::SpecialTechnique, Lang::Ru) => "Спецтехника",
         (Discipline::Sparring(_), Lang::En) => "Sparring",
         (Discipline::Tul, Lang::En) => "Tul",
@@ -532,6 +608,25 @@ mod tests {
         );
         d.name = Some("ТУЛЬ — юниоры".into());
         assert_eq!(category_label(&d, Lang::Ru), "10110 · ТУЛЬ — юниоры");
+        d.name = Some("Юниоры 14–17 лет · 6 гып · туль".into());
+        assert_eq!(
+            category_label(&d, Lang::Ru),
+            "10110 · Туль · Юниоры 14–17 лет · 6 гуп"
+        );
+        assert!(d.name.as_ref().unwrap().ends_with("гып · туль"));
+    }
+
+    #[test]
+    fn custom_titles_preserve_weight_signs_and_normalize_legacy_labels() {
+        let mut d = sparring(&[1, 2]);
+        d.name = Some("Юниоры · Спарринг -52 кг".into());
+        assert_eq!(category_title(&d, Lang::Ru), "Спарринг · Юниоры · -52 кг");
+        d.discipline = Discipline::Tul;
+        d.name = Some("Юниоры (туль)".into());
+        assert_eq!(category_title(&d, Lang::Ru), "Туль · Юниоры");
+        d.discipline = Discipline::PowerMeter;
+        d.name = Some("Силомер · Юноши".into());
+        assert_eq!(category_title(&d, Lang::Ru), "Сила удара · Юноши");
     }
 
     #[test]
@@ -551,11 +646,11 @@ mod tests {
         d.name = None;
         assert_eq!(
             category_label(&d, Lang::En),
-            "Men, 12-13 y, 30-35.5 kg, Sparring"
+            "Sparring, Men, 12-13 y, 30-35.5 kg"
         );
         assert_eq!(
             category_label(&d, Lang::Ru),
-            "Мужчины, 12-13 лет, 30-35,5 кг, Спарринг"
+            "Спарринг, Мужчины, 12-13 лет, 30-35,5 кг"
         );
     }
 }

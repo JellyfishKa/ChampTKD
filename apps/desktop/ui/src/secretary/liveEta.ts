@@ -22,6 +22,8 @@ export interface CategoryEtaRow {
 }
 
 export interface MatEtaSummary {
+  /** Includes scheduled pauses and the mat's measured pace. */
+  tulMinutesLeft?: number;
   currentCategoryId: string | null;
   paceFactor: number;
   paceSamples: number;
@@ -127,6 +129,22 @@ export function tournamentDay(date: SecretaryInput["date"], now = new Date()): n
   return Math.floor((current - first) / 86_400_000) + 1;
 }
 
+export function programmeBlock(d: Pick<SecretaryDivision, "discipline">) {
+  return d.discipline === "tul" ? 0 : d.discipline === "scored" ? 2 : 1;
+}
+
+export function tulFinishAlerts(schedule: MatEtaSummary[], today: number) {
+  const active = schedule.filter(m => m.day === today && m.tulMinutesLeft &&
+    m.categories.some(c => c.discipline === "tul" && (c.playedBouts || c.status === "running")));
+  return active.filter(m => m.tulMinutesLeft! <= 25).map(m => {
+    const donor = schedule.filter(other => other.day === today && other.mat !== m.mat &&
+      (other.tulMinutesLeft ?? 0) > m.tulMinutesLeft! &&
+      other.categories.some(c => c.discipline === "tul" && c.status === "upcoming" && c.remainingBouts))
+      .sort((a, b) => b.tulMinutesLeft! - a.tulMinutesLeft!)[0];
+    return { mat: m.mat, minutes: m.tulMinutesLeft!, donor: donor?.mat };
+  });
+}
+
 export function computeLiveMatSchedule(
   divisions: SecretaryDivision[],
   assignments: SecretaryInput["matByDivision"] | undefined,
@@ -159,6 +177,8 @@ export function computeLiveMatSchedule(
   for (const { day, mat, items } of grouped.values()) {
     const prepared = items.map((div) => prepare(div, plan)).sort((a, b) =>
       Number(Boolean(b.div.liveTiming?.onBoard)) - Number(Boolean(a.div.liveTiming?.onBoard)) ||
+      Number(a.status === "finished") - Number(b.status === "finished") ||
+      programmeBlock(a.div) - programmeBlock(b.div) ||
       Number(b.status === "running") - Number(a.status === "running") ||
       (a.div.order ?? 0) - (b.div.order ?? 0) ||
       (codes?.[a.div.id] ?? a.div.code ?? "").localeCompare(codes?.[b.div.id] ?? b.div.code ?? ""));
@@ -169,18 +189,23 @@ export function computeLiveMatSchedule(
     const running = prepared.some((item) => item.status === "running");
     const anchor = currentDay ? Math.max(now, running ? 0 : opening) : opening;
     let cursor = anchor;
+    let tulMinutesLeft: number | undefined;
     const rows: CategoryEtaRow[] = prepared.map(({ div, status, total, played, remaining, base, left }) => {
       const work = left * paceFactor;
       if (work > 0) cursor = resume(cursor, pause);
       const begin = cursor;
       cursor += work;
       if (begin < pause.start && cursor > pause.start) cursor += plan.breakMinutes;
+      if (remaining && div.discipline === "tul") {
+        tulMinutesLeft = Math.max(1, Math.ceil(cursor - (currentDay && running ? now : anchor)));
+      }
       return {
         id: div.id, code: codes?.[div.id] ?? div.code ?? div.id, name: div.name, day, mat,
         discipline: div.discipline ?? "sparring", status, playedBouts: played, totalBouts: total,
         remainingBouts: remaining, estimatedMinutes: Math.ceil(base), remainingMinutes: Math.ceil(work),
         etaMinutesFromNow: status === "finished" ? 0 : Math.max(0, Math.ceil((day - today) * 1440 + begin - now)),
-        etaStart: formatClockMinutes(Math.ceil(begin)), etaEnd: formatClockMinutes(Math.ceil(cursor)),
+        etaStart: formatClockMinutes(Math.ceil(remaining ? begin : anchor)),
+        etaEnd: formatClockMinutes(Math.ceil(remaining ? cursor : anchor)),
       };
     });
     const finish = finished ? pace.latest ?? anchor : cursor;
@@ -191,7 +216,7 @@ export function computeLiveMatSchedule(
       currentDay && div.mat === mat && div.liveTiming?.onBoard && status === "running");
     const summary: MatEtaSummary = {
       currentCategoryId: active.length === 1 ? active[0].div.id : null,
-      day, mat, paceFactor, paceSamples: currentDay ? pace.samples : 0,
+      day, mat, paceFactor, paceSamples: currentDay ? pace.samples : 0, tulMinutesLeft,
       idleMinutes: Math.max(0, Math.floor(sinceResult)),
       remainingMinutes: finished ? 0 : Math.ceil(cursor - anchor),
       overrunMinutes: finished ? 0 : Math.max(0, Math.ceil(cursor - minutesOf(plan.end))),

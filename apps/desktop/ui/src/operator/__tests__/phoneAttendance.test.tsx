@@ -11,6 +11,35 @@ vi.mock("../../api", async (importActual) => ({
 
 beforeAll(() => initI18n("ru"));
 
+test("offline override requires the exact live score comparison and allows keeping the current card", async () => {
+  vi.mocked(getPhoneServerStatus).mockResolvedValue(null);
+  const onConfirmSource = vi.fn();
+  const onClearHybrid = vi.fn();
+  const change = {
+    judge: 5 as const, attempt: 44, source: "Default" as const, tul: true,
+    before: [24, 48] as [number, number], after: [28, 52] as [number, number],
+  };
+  const panel = (attempt: number) => (
+    <PhoneRemotesPanel deviceKind="Hardware" hybridJudges={["Default", "Default", "Default", "Default", "Phone"]}
+      sourceChanges={[{ ...change, attempt }]} onConfirmSource={onConfirmSource} onClearHybrid={onClearHybrid} />
+  );
+  const { rerender } = render(panel(44));
+  const review = screen.getByRole("button", { name: /Сверить оценки судьи №5/ });
+  fireEvent.click(review);
+  expect(screen.getByRole("button", { name: /Вернуть всем/ })).toBeDisabled();
+  expect(screen.getByRole("status")).toHaveTextContent("2.4 / 4.8");
+  expect(screen.getByRole("status")).toHaveTextContent("2.8 / 5.2");
+  fireEvent.click(screen.getByText("Оставить как есть"));
+  expect(onClearHybrid).not.toHaveBeenCalled();
+  expect(onConfirmSource).not.toHaveBeenCalled();
+  fireEvent.click(review);
+  rerender(panel(45));
+  expect(screen.queryByText("Сменить источник и заменить оценки")).toBeNull();
+  fireEvent.click(review);
+  await act(async () => { fireEvent.click(screen.getByText("Сменить источник и заменить оценки")); });
+  expect(onConfirmSource).toHaveBeenCalledExactlyOnceWith({ ...change, attempt: 45 });
+});
+
 test("alternate addresses require manual entry and a returning phone needs a new disconnect confirmation", async () => {
   const snapshot: PhoneServerStatus = {
     running: true, port: 7878, url: "http://localhost:7878/", addresses: ["localhost", "127.0.0.1"],

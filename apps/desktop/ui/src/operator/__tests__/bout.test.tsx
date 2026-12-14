@@ -79,6 +79,58 @@ const withPrompt = (view: OperatorView, prompt: Prompt, id = 7): OperatorView =>
 const before = (a: Node, b: Node) => (a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0;
 const enter = (init: KeyboardEventInit = {}) => fireEvent.keyDown(window, { key: "Enter", ...init });
 
+test("final recovery blocks both Enter and the primary button for exactly two minutes", () => {
+  vi.useFakeTimers();
+  try {
+    const { send, unmount } = renderPanels({ ...selected, finalRecovery: {
+      division: selected.bout!.division, interlude: null, untilMs: Date.now() + 120000,
+    } });
+    expect(primary()).toHaveTextContent("2:00");
+    act(() => vi.advanceTimersByTime(119000));
+    expect(primary()).toBeDisabled();
+    expect(primary()).toHaveTextContent("0:01");
+    enter();
+    fireEvent.click(primary());
+    expect(send).not.toHaveBeenCalled();
+    act(() => vi.advanceTimersByTime(1000));
+    expect(primary()).toBeEnabled();
+    expect(send).not.toHaveBeenCalled();
+    unmount();
+  } finally { vi.useRealTimers(); }
+});
+
+test("a short interlude offers the next pair without postponing or starting the final", () => {
+  vi.useFakeTimers();
+  try {
+    const key = { Main: { round: 2, pair: 1 } };
+    const { send, unmount } = renderPanels({ ...selected, extraPair: {
+      division: 2, key, untilMs: Date.now() + 85000,
+    } });
+    expect(primary()).toBeEnabled();
+    expect(send).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: /Вызвать ещё одну пару/ }));
+    expect(send).toHaveBeenCalledWith({ SelectBout: { division: 2, key, confirmed: false } });
+    act(() => vi.advanceTimersByTime(85000));
+    expect(screen.queryByRole("button", { name: /Вызвать ещё одну пару/ })).toBeNull();
+    expect(send).toHaveBeenCalledTimes(1);
+    unmount();
+  } finally { vi.useRealTimers(); }
+});
+
+test("the interlude hint expires without a refresh or an automatic start", () => {
+  vi.useFakeTimers();
+  try {
+    const { send, unmount } = renderPanels({ ...selected, finalRecovery: {
+      division: selected.divisions[0].id, interlude: selected.bout!.division, untilMs: Date.now() + 2000,
+    } });
+    expect(screen.getByText(/Пока финалисты отдыхают/)).toBeVisible();
+    act(() => vi.advanceTimersByTime(2000));
+    expect(screen.queryByText(/Пока финалисты отдыхают/)).toBeNull();
+    expect(send).not.toHaveBeenCalled();
+    unmount();
+  } finally { vi.useRealTimers(); }
+});
+
 test("operator_red_is_left", () => {
   renderPanels(running);
   // The officials' timers: red's column first, as the operator sits.
@@ -299,6 +351,23 @@ test("restart_banner_offers_takeover", () => {
   expect(send).toHaveBeenCalledWith("TakeOverManually");
 });
 
+test("the referee confirms a stopped panel for this attempt only", () => {
+  const { send, unmount } = renderPanels({ ...restarted,
+    panelResume: { attempt: 44, timer: { minutes: 1, seconds: 8 }, round: 1 },
+  });
+  const banner = screen.getByTestId("banner");
+  expect(banner).toHaveTextContent("1:12");
+  expect(banner).toHaveTextContent("1:08");
+  expect(send).not.toHaveBeenCalled();
+  fireEvent.click(within(banner).getByRole("button", { name: "Продолжить с пультами" }));
+  expect(send).toHaveBeenCalledWith({ ResumePanel: { attempt: 44 } });
+  unmount();
+  const pending = { ...restarted };
+  delete pending.panelResume;
+  renderPanels(pending);
+  expect(screen.queryByRole("button", { name: "Продолжить с пультами" })).toBeNull();
+});
+
 test("time_dialog_starts_from_last_time", async () => {
   const view: OperatorView = { ...running, hints: [{ SetTheTime: { from: { minutes: 1, seconds: 12 } } }] };
   const { send } = renderPanels(view);
@@ -438,6 +507,23 @@ test("undo_of_an_unplayed_bout_explains_both_effects", () => {
   const dialog = screen.getByRole("dialog");
   expect(dialog).toHaveTextContent("Если есть подтверждённый результат");
   expect(dialog).toHaveTextContent("Текущий бой будет снят с табло");
+});
+
+test("a failed panel write offers an explicit retry scoped to this attempt", () => {
+  const { send, unmount } = renderPanels({
+    ...setUp,
+    hints: [{ PanelSetup: { status: "WriteFailed", retry: 47, category: { full: 10102, local: 2 } } }],
+  });
+  expect(screen.getByRole("status")).toHaveTextContent("Ошибка записи в порт");
+  expect(screen.getByRole("status")).toHaveTextContent("Категория 10102 · Для панели 02");
+  expect(send).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: "Отправить настройки текущего боя" }));
+  expect(send).toHaveBeenCalledExactlyOnceWith({ RetryPanelSetup: { attempt: 47 } });
+  unmount();
+  renderPanels({ ...setUp, hints: [{ PanelSetup: { status: "Written", retry: null } }] });
+  expect(screen.getByRole("status")).toHaveTextContent("Настройки отправлены в порт");
+  expect(screen.getByRole("status")).not.toHaveTextContent("Для панели");
+  expect(screen.queryByText("Отправить настройки текущего боя")).toBeNull();
 });
 
 test("setup_hint_names_the_mode", () => {

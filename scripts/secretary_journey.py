@@ -18,6 +18,21 @@ def run(page, url):
     assert page.get_by_role("rowheader", name="Юниоры до 60 кг", exact=True).first.is_visible()
     press(save)
     page.get_by_text("Турнир сохранён. Сетки готовы.", exact=True).wait_for()
+    # A desk worker on a small laptop can narrow the list and undo the
+    # filter without changing any assignment or starting the mat.
+    page.get_by_text("Фильтры и форматы", exact=True).click()
+    filters = page.locator(".secretary-queue-options")
+    mat = filters.get_by_label("Показать ковёр")
+    discipline = filters.get_by_label("Дисциплина")
+    mat.select_option("1")
+    discipline.select_option("sparring")
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    mat.select_option("0")
+    assert not page.locator(".secretary-queue-filters ~ .secretary-table-wrap").first.locator("tbody tr").count()
+    mat.select_option("")
+    discipline.select_option("")
+    filters.locator("summary").click()
+    assert page.get_by_role("rowheader", name="Юниоры до 60 кг", exact=True).first.is_visible()
     press("Открыть ковёр")
     page.locator(".op-right").first.wait_for()
     for name in ("Артём Соколов", "Михаил Зорин"):

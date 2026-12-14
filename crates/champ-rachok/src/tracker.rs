@@ -474,8 +474,10 @@ fn moved_since_journal(last: &BoutState, f: &StateFrame) -> bool {
 /// between boxes, so every decision reads frames.
 #[derive(Debug, Default)]
 pub struct Tracker {
-    /// The state last sent; a state goes out only when it differs.
+    /// State last sent. On a new connection we also publish the first real B0,
+    /// even when the previous connection or the journal showed the same cards.
     last: Option<BoutState>,
+    awaiting_first_b0: bool,
     /// The frame before this one and when it came.
     previous: Option<(StateFrame, u64)>,
     expected: Option<Mode>,
@@ -641,8 +643,9 @@ impl Tracker {
         self.unknown_dropped
     }
 
-    /// A port was opened: the cap on unknown bytes is per connection. All else carries on.
+    /// Keep the previous state for reset detection, not as evidence of a fresh board.
     pub fn new_connection(&mut self) {
+        self.awaiting_first_b0 = true;
         self.unknown_sent = 0;
         self.unknown_dropped = 0;
     }
@@ -650,6 +653,9 @@ impl Tracker {
     /// Called when nothing arrived: frames stop in a break and once the first technical runs, so what
     /// time alone decides must be seen without one.
     pub fn tick(&mut self, at_ms: u64, out: &mut Vec<DeviceEvent>) {
+        if self.awaiting_first_b0 {
+            return;
+        }
         let Some((f, _)) = self.previous else {
             return;
         };
@@ -716,6 +722,9 @@ impl Tracker {
     }
 
     fn publish_first_technical(&mut self, out: &mut Vec<DeviceEvent>) {
+        if self.awaiting_first_b0 {
+            return;
+        }
         self.round_phase = RoundPhase::FirstTechnical;
         if let Some(mut state) = self.last.clone() {
             state.round_kind = RoundKind::FirstTechnical;
@@ -760,6 +769,7 @@ impl Tracker {
     }
 
     fn on_state(&mut self, f: &StateFrame, at_ms: u64, out: &mut Vec<DeviceEvent>) {
+        let first = std::mem::take(&mut self.awaiting_first_b0);
         let reset = self.is_reset(f);
         if reset {
             out.push(DeviceEvent::Link(LinkEvent::Restarted));
@@ -850,6 +860,11 @@ impl Tracker {
             show_tally(&mut state, self.tally.settle(f, at_ms));
         } else {
             self.tally = TallyCells::default();
+        }
+        // All comparisons with the preceding session are complete. A repeated
+        // first frame is evidence of a live panel, not another judge press.
+        if first {
+            self.last = None;
         }
         self.publish(state, out);
     }
@@ -1091,6 +1106,43 @@ mod tests {
             f.frame(fr(2, 0, 2), 20);
         }
         assert_eq!(f.states().len(), 1);
+    }
+
+    #[test]
+    fn first_b0_after_reopen_is_fresh_even_on_the_same_idle_board() {
+        let mut f = Feed::new();
+        let idle = fr(2, 0, 2);
+        f.frame(idle, 0);
+        let saved = f.last().clone();
+        for from_journal in [false, true] {
+            if from_journal {
+                f.t = Tracker::resume(saved.clone());
+            }
+            f.out.clear();
+            f.t.new_connection();
+            f.tick(2500);
+            f.t.on_frame(&Frame::TulCounters(vec![0; 60]), f.at, &mut f.out);
+            assert!(f.states().is_empty(), "a counter is not a fresh board");
+            f.frame(idle, 1).frame(idle, 20).tick(100);
+            assert_eq!(f.states(), [&saved]);
+        }
+    }
+
+    #[test]
+    fn reopened_tul_does_not_duplicate_a_deduction_or_mask_a_reset() {
+        let mut f = Feed::new();
+        let mut tul = fr(0, 1, 0x37);
+        tul.a.cells = [100; 5];
+        tul.b.cells = [100; 5];
+        tul.a.cells[0] = 98;
+        f.frame(tul, 0);
+        let saved = f.last().clone();
+        f.t.new_connection();
+        f.frame(tul, 200).frame(tul, 10);
+        assert_eq!(f.states(), [&saved, &saved]);
+        f.t.new_connection();
+        f.frame(fr(2, 0, 2), 500);
+        assert!(f.out.contains(&DeviceEvent::Link(LinkEvent::Restarted)));
     }
 
     #[test]

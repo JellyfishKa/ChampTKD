@@ -4,7 +4,7 @@ use std::ops::{Deref, DerefMut};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-use champ_bout::{BoutState, DeviceEvent, JudgeId, JudgingDevice, LinkEvent, Mode, JUDGE_COUNT};
+use champ_bout::{BoutState, DeviceEvent, DeviceRaw, JudgeId, JudgingDevice, Mode, JUDGE_COUNT};
 use champ_mat::{BoardView, LinkLine};
 use champ_rachok::serial::{ftdi_connected_without_port, port_names, SelectedPorts};
 use champ_rachok::RachokDevice;
@@ -12,6 +12,9 @@ use serde::Serialize;
 
 use crate::board_window::MonitorInfo;
 use crate::mat::{link_line, CommandError};
+
+mod handsets;
+pub use handsets::{HandsetAction, HandsetCheck};
 
 const LAMP_ON_FOR: Duration = Duration::from_millis(1_250);
 const PORT_REFRESH: Duration = Duration::from_secs(3);
@@ -29,6 +32,7 @@ pub struct EquipmentStatus {
     pub port_override: Option<String>,
     pub ports: Vec<String>,
     pub active_judges: Vec<JudgeId>,
+    pub handset_check: HandsetCheck,
     pub test_picture: bool,
     pub simulation_allowed: bool,
     pub winner_display: crate::settings::WinnerDisplay,
@@ -73,29 +77,38 @@ pub enum PresentedBoard {
 struct JudgeLamps {
     last_frame: Option<BoutState>,
     last_change: [Option<Instant>; JUDGE_COUNT],
+    check: HandsetCheck,
 }
 
 impl JudgeLamps {
+    fn reset(&mut self, reason: &str) {
+        self.check.reset(reason);
+        self.last_frame = None;
+        self.last_change.fill(None);
+    }
+
     fn observe(&mut self, event: &DeviceEvent, now: Instant) {
         match event {
             DeviceEvent::State(frame) => {
-                if let Some(previous) = self
+                if self
                     .last_frame
                     .as_ref()
-                    .filter(|last| last.mode == frame.mode && last.round == frame.round)
+                    .is_some_and(|last| !handsets::same_round(last, frame))
                 {
-                    for judge in JudgeId::ALL {
-                        let i = judge.index();
-                        if previous.red.points[i] != frame.red.points[i]
-                            || previous.blue.points[i] != frame.blue.points[i]
-                        {
-                            self.last_change[i] = Some(now);
-                        }
-                    }
+                    self.reset("mode or round changed");
                 }
+                let changed = self
+                    .last_frame
+                    .as_ref()
+                    .and_then(|last| handsets::changed_judge(last, frame));
+                if let Some(judge) = changed {
+                    self.last_change[judge.index()] = Some(now);
+                }
+                self.check.observe(frame, changed, now);
                 self.last_frame = Some(frame.clone());
             }
-            DeviceEvent::Link(LinkEvent::Lost | LinkEvent::Restarted) => *self = Self::default(),
+            DeviceEvent::Link(_) => self.reset("link changed"),
+            DeviceEvent::Raw(DeviceRaw::EventsDropped { .. }) => self.reset("input dropped"),
             _ => {}
         }
     }
@@ -277,16 +290,18 @@ impl EquipmentState {
     pub(crate) fn claim_hardware(&mut self) {
         self.stop_probe();
         self.hardware_link = Some(LinkLine::Searching);
-        self.lamps = JudgeLamps::default();
     }
 
     pub(crate) fn release_hardware(&mut self) {
         if self.hardware_link.take().is_some() {
-            self.lamps = JudgeLamps::default();
+            self.lamps.reset("hardware released");
         }
     }
 
     pub(crate) fn observe_hardware(&mut self, link: LinkLine, event: Option<&DeviceEvent>) {
+        if self.hardware_link.as_ref() != Some(&link) {
+            self.lamps.reset("port changed");
+        }
         self.hardware_link = Some(link);
         if let Some(event) = event {
             self.lamps.observe(event, Instant::now());
@@ -305,11 +320,38 @@ impl EquipmentState {
         self.lamps.active_at(Instant::now())
     }
 
+    pub(crate) fn handset_check(&mut self) -> HandsetCheck {
+        self.lamps.check.expire(Instant::now());
+        self.lamps.check.clone()
+    }
+
+    pub(crate) fn check_handsets(
+        &mut self,
+        action: HandsetAction,
+        expected: Option<JudgeId>,
+    ) -> Result<(), CommandError> {
+        self.require_idle()?;
+        // Consume buffered frames before arming a step. An earlier press must
+        // never be credited to a judge who has not been prompted yet.
+        self.drain_probe();
+        self.lamps.check.act(action, expected, Instant::now())
+    }
+
+    fn drain_probe(&mut self) -> LinkLine {
+        if let Some(probe) = self.probe.as_mut() {
+            while let Some(event) = probe.poll() {
+                self.lamps.observe(&event, Instant::now());
+            }
+            return link_line(probe.link_status());
+        }
+        LinkLine::Searching
+    }
+
     /// The reader is closed when the lock is released, not here.
     pub(crate) fn stop_probe(&mut self) {
+        self.lamps.reset("reader stopped");
         if let Some(probe) = self.probe.take() {
             self.stopped.push(probe);
-            self.lamps = JudgeLamps::default();
         }
     }
 
@@ -321,19 +363,16 @@ impl EquipmentState {
             self.stop_probe();
             return LinkLine::Searching;
         }
-        let probe = self
-            .probe
+        self.probe
             .get_or_insert_with(|| RachokDevice::start_with(Box::new(ports.clone()), None));
-        while let Some(event) = probe.poll() {
-            self.lamps.observe(&event, Instant::now());
-        }
-        link_line(probe.link_status())
+        self.drain_probe()
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use champ_bout::LinkEvent;
 
     #[test]
     fn the_test_board_follows_hardware_mode_and_clears_on_link_loss() {

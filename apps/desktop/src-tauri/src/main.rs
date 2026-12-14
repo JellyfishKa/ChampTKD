@@ -177,6 +177,7 @@ fn main() {
             commands::lan_rebind_available,
             commands::sync_lan_results,
             commands::host_category_overview,
+            commands::category_preview,
             commands::host_mat_monitor,
             commands::export_mat_monitor,
             commands::export_competition_logs,
@@ -230,6 +231,7 @@ fn main() {
             commands::equipment_status,
             commands::set_equipment_picture,
             commands::simulate_handset,
+            commands::check_handsets,
             commands::set_port_override,
             commands::finish_equipment_check,
             commands::test_sound,
@@ -239,6 +241,8 @@ fn main() {
             commands::set_phone_server_options,
             commands::kick_phone_role,
             commands::clear_phone_attendance,
+            commands::get_phone_attendance,
+            commands::set_phone_attendance,
             commands::regenerate_phone_pin
         ])
         .build(context);

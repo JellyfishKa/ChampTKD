@@ -24,14 +24,14 @@ function sendCommand() {
 
 test("panel_hidden_on_real_tournament", () => {
   render(<OperatorPanels view={viewOf("Hardware")} send={sendCommand()} />);
-  expect(screen.queryByRole("group", { name: "Пульт секундометриста" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("group", { name: "Пульт арбитра" })).not.toBeInTheDocument();
   expect(screen.queryByText("Учебный режим")).not.toBeInTheDocument();
   expect(screen.queryByText("Ручной режим")).not.toBeInTheDocument();
 });
 
 test("panel_on_in_training", () => {
   render(<OperatorPanels view={viewOf("Emulator")} send={sendCommand()} />);
-  expect(screen.getByRole("group", { name: "Пульт секундометриста" })).toBeInTheDocument();
+  expect(screen.getByRole("group", { name: "Пульт арбитра" })).toBeInTheDocument();
   fireEvent.click(screen.getByText("Пульты судей и нарушения"));
   expect(screen.getAllByRole("group", { name: /^Пульт судьи/ })).toHaveLength(4);
 });
@@ -39,7 +39,7 @@ test("panel_on_in_training", () => {
 test("press_sends_input", async () => {
   const send = sendCommand();
   render(<OperatorPanels view={viewOf("Emulator")} send={send} />);
-  const timekeeper = screen.getByRole("group", { name: "Пульт секундометриста" });
+  const timekeeper = screen.getByRole("group", { name: "Пульт арбитра" });
   await act(async () => { fireEvent.click(within(timekeeper).getByRole("button", { name: "Пуск" })); });
   expect(send).toHaveBeenCalledExactlyOnceWith({ Press: { Timekeeper: "Start" } });
 });

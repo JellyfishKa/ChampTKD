@@ -5,6 +5,7 @@
 //! call-sheet viewers — both standalone (without Rachok) and in hybrid combinations with Rachok.
 #![forbid(unsafe_code)]
 
+pub mod brackets;
 pub mod qr;
 pub mod server;
 pub mod state;

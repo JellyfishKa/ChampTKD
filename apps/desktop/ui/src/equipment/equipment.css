@@ -61,6 +61,16 @@
   list-style: none;
 }
 
+.equipment-handset-test {
+  margin-block: 12px;
+  padding-block: 12px;
+  border-block: 1px solid #d7e0eb;
+  overflow-wrap: anywhere;
+}
+
+.equipment-handset-test p { margin: 4px 0 0; }
+.equipment-handset-test button { max-width: 100%; }
+
 .equipment-lamps li {
   display: flex;
   align-items: center;

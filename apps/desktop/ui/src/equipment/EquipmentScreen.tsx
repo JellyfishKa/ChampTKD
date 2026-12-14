@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
+  checkHandsets,
   chooseBoardMonitor,
   finishEquipmentCheck,
   getEquipmentStatus,
@@ -22,7 +23,7 @@ import CompactSwitch from "../components/CompactSwitch";
 import ThemeSwitch from "../components/ThemeSwitch";
 import { PhoneRemotesPanel } from "../operator/PhoneRemotesPanel";
 import type { JudgeId } from "../lib/view";
-import { EQUIPMENT_JUDGES, type EquipmentStatus } from "./equipment";
+import { EQUIPMENT_JUDGES, type EquipmentStatus, type HandsetAction, type HandsetCheck } from "./equipment";
 import "./equipment.css";
 
 interface EquipmentActions {
@@ -31,10 +32,63 @@ interface EquipmentActions {
   onPreview: (on: boolean) => void;
   onTestPicture: (on: boolean) => void;
   onPress: (judge: JudgeId) => void;
+  onCheck?: (action: HandsetAction, expected: JudgeId | null) => void;
   onPort: (port: string | null) => void;
   onWinnerDisplay?: (display: WinnerDisplay) => void;
   onDeviceMode?: (device: DeviceChoice) => void;
   onAnimations?: (animations: boolean) => void;
+}
+
+function HandsetTest({ check, disabled, onCheck }: {
+  check: HandsetCheck;
+  disabled: boolean;
+  onCheck: NonNullable<EquipmentActions["onCheck"]>;
+}) {
+  const { t } = useTranslation();
+  const { total, phase, confirmed, skipped, expected, actual } = check;
+  const unconfirmed = EQUIPMENT_JUDGES.slice(0, total).filter((id) => !confirmed.includes(id));
+  const canStart = phase === "ready" || phase === "done";
+  const canRetry = phase === "timeout" || phase === "mismatch";
+  const prompt = phase === "waiting" ? (total === 5 ? "pressTul" : "pressSparring") : phase;
+  const act = (action: HandsetAction) => onCheck(action, expected);
+  return (
+    <div className="equipment-handset-test">
+      <div role="status" aria-atomic="true">
+        <strong>{t(`equipment.pass.${prompt}`, { judge: expected, actual, total })}</strong>
+        {phase !== "ready" && (
+          <p>
+            {t("equipment.pass.confirmed", { received: confirmed.length, total, ids: confirmed.join(", ") || "—" })}
+          </p>
+        )}
+        {unconfirmed.length > 0 && <p>{t("equipment.pass.unconfirmed", { ids: unconfirmed.join(", ") })}</p>}
+        {skipped.length > 0 && <p>{t("equipment.pass.skipped", { ids: skipped.join(", ") })}</p>}
+      </div>
+      {(phase === "ready" || canRetry) && <p>{t(total === 5 ? "equipment.pass.tul" : "equipment.pass.sparring")}</p>}
+      <div className="equipment-controls">
+        {canStart && (
+          <button type="button" disabled={disabled} onClick={() => act("start")}>
+            {t(phase === "done" ? "equipment.pass.restart" : "equipment.pass.start")}
+          </button>
+        )}
+        {phase === "matched" && (
+          <button type="button" disabled={disabled} onClick={() => act("next")}>
+            {t("equipment.pass.next", { judge: Number(expected) + 1 })}
+          </button>
+        )}
+        {canRetry && (
+          <>
+            <button type="button" disabled={disabled} onClick={() => act("retry")}>
+              {t("equipment.pass.retry", { judge: expected })}
+            </button>
+            <button type="button" disabled={disabled} onClick={() => act("skip")}>
+              {t("equipment.pass.skip", { judge: expected })}
+            </button>
+          </>
+        )}
+        {!canStart && <button type="button" disabled={disabled} onClick={() => act("stop")}>{t("equipment.pass.stop")}</button>}
+      </div>
+    </div>
+  );
 }
 
 export function EquipmentPanel({
@@ -45,6 +99,7 @@ export function EquipmentPanel({
   onPreview,
   onTestPicture,
   onPress,
+  onCheck,
   onPort,
   onWinnerDisplay,
   onDeviceMode,
@@ -91,13 +146,18 @@ export function EquipmentPanel({
         </p>
         <p>{t("equipment.checkHandsets")}</p>
         <ul className="equipment-lamps" aria-label={t("equipment.handsets")}>
-          {EQUIPMENT_JUDGES.map((judge) => (
+          {EQUIPMENT_JUDGES.slice(0, status.handsetCheck?.total || EQUIPMENT_JUDGES.length).map((judge) => (
             <li key={judge} data-testid="judge-lamp" data-active={status.activeJudges.includes(judge)}>
               <span className="equipment-lamp" aria-hidden="true" />
               {t("equipment.judge", { judge })}
             </li>
           ))}
         </ul>
+        {onCheck && status.handsetCheck && status.simulationAllowed && (
+          status.handsetCheck.total > 0
+            ? <HandsetTest check={status.handsetCheck} disabled={busy} onCheck={onCheck} />
+            : <p>{t("equipment.pass.noScores")}</p>
+        )}
         <details>
           <summary>{t("equipment.more")}</summary>
           <label className="equipment-field">
@@ -206,7 +266,7 @@ let checkGeneration = 0;
 let closingCheck: Promise<unknown> = Promise.resolve();
 
 /** Refusals told in their own words, by kind, as the operator's screen does; others in general words. */
-const REFUSALS = ["BoutRunning", "PortUnavailable", "PortReconnectFailed", "SettingsNotSaved"];
+const REFUSALS = ["BoutRunning", "PortUnavailable", "PortReconnectFailed", "SettingsNotSaved", "HandsetCheckChanged"];
 
 export function refusalText(error: unknown): string {
   return isCommandError(error) && REFUSALS.includes(error.kind)
@@ -313,6 +373,7 @@ export default function EquipmentScreen() {
           onPreview={(on) => run(() => showBoardPreview(on))}
           onTestPicture={(on) => run(() => setEquipmentPicture(on))}
           onPress={(judge) => run(() => simulateHandset(judge))}
+          onCheck={(action, expected) => run(() => checkHandsets(action, expected))}
           onPort={(port) => run(() => setPortOverride(port))}
           onWinnerDisplay={(display) => run(() => setWinnerDisplay(display))}
           onDeviceMode={(device) => run(() => setDeviceMode(device))}

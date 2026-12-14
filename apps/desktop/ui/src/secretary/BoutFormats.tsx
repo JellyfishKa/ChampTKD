@@ -12,16 +12,17 @@ function formatBadge(format: SecretaryBoutFormat | undefined, t: TFunction): str
   return format.later ? `${base} · ${t("secretary.boutFormats.stages.staged")}` : base;
 }
 
-export default function BoutFormats({ divisions, busy, onSave, onDirtyChange }: {
+export default function BoutFormats({ divisions, busy, onSave, onDirtyChange, initial }: {
+  initial?: SecretaryDivision;
   divisions: SecretaryDivision[];
   busy: boolean;
   onDirtyChange?: (dirty: boolean) => void;
   onSave: (formats: Record<string, SecretaryBoutFormat>) => void;
 }) {
   const { t } = useTranslation();
-  const [kind, setKind] = useState<SecretaryBoutFormat["kind"]>("tul");
-  const [mat, setMat] = useState("");
-  const [categoryIds, setCategoryIds] = useState<string[]>([]);
+  const [kind, setKind] = useState<SecretaryBoutFormat["kind"]>(initial?.boutFormat?.kind ?? "tul");
+  const [mat, setMat] = useState(initial ? String(initial.mat) : "");
+  const [categoryIds, setCategoryIds] = useState<string[]>(initial ? [initial.id] : []);
   const disciplines = divisions.filter(({ boutFormat }) => boutFormat?.kind === kind);
   const mats = Array.from(new Set(disciplines.map(({ mat }) => mat))).sort((a, b) => a - b);
   const categories = disciplines.filter((division) => !mat || String(division.mat) === mat);

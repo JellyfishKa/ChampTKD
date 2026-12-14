@@ -90,7 +90,7 @@
     {
       "bouts": 1,
       "id": 5,
-      "label": "Мужчины, 14-15 лет, Туль",
+      "label": "Туль, Мужчины, 14-15 лет",
       "onBoard": true,
       "played": 0,
       "scored": false,
@@ -151,7 +151,7 @@
       "thirdPlace": null
     },
     "id": 5,
-    "label": "Мужчины, 14-15 лет, Туль",
+    "label": "Туль, Мужчины, 14-15 лет",
     "scored": null
   },
   "tulPicker": [

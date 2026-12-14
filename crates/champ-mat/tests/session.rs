@@ -300,6 +300,534 @@ fn red_won_on_the_board() -> Mat {
 
 // ---- the tests ----
 
+fn prep_finals(next: Discipline, overlap: bool) -> Mat {
+    let mut store = Store::open_in_memory().unwrap();
+    for (id, seq, discipline, base) in [
+        (1, 1, Discipline::Sparring(SparringVariant::Standard), 100),
+        (2, 2, Discipline::Tul, 200),
+        (3, 3, next, 300),
+    ] {
+        let entrants = ids(base, 4);
+        let mut d = division(id, seq, discipline, &entrants);
+        if id == 3 && overlap {
+            for entry in &mut d.entrants {
+                entry.participant = Participant::Athlete(EntryId(entry.id.0 - 100));
+            }
+        }
+        d.code = Some(format!("101{id:02}"));
+        save(&mut store, &d, &drawn(&entrants));
+    }
+    let mut mat = open(store);
+    assert_eq!(mat.session.selected().unwrap().0, DivisionId(2));
+    for _ in 0..2 {
+        mat.cmd(MatCommand::AwardVictory {
+            winner: Side::Red,
+            by: WinBy::NoShow,
+        })
+        .unwrap();
+    }
+    mat
+}
+
+fn festival_store(size: i64) -> Store {
+    let mut store = Store::open_in_memory().unwrap();
+    let entries = ids(400, size);
+    let entrants: Vec<_> = entries
+        .iter()
+        .map(|&id| DrawEntrant {
+            id,
+            key: None,
+            seed: None,
+        })
+        .collect();
+    let bracket = champ_core::draw_festival(&entrants, 7).unwrap().0;
+    let mut d = division(1, 1, Discipline::Tul, &entries);
+    d.tul_format = TulFormat::Festival;
+    save(&mut store, &d, &bracket);
+    store
+}
+
+#[test]
+fn queue_rest_for_a_festival_part_is_specific_to_its_pair() {
+    let mut mat = open(festival_store(8));
+    let select = |key| MatCommand::SelectBout {
+        division: DivisionId(1),
+        key,
+        confirmed: false,
+    };
+    for pair in 0..2 {
+        mat.cmd(select(BoutKey::Main { round: 3, pair })).unwrap();
+        mat.cmd(MatCommand::AwardVictory {
+            winner: Side::Red,
+            by: WinBy::NoShow,
+        })
+        .unwrap();
+    }
+    let part_final = BoutKey::Main { round: 2, pair: 0 };
+    // The next ready pair belongs to a different subgroup in this draw.
+    let other = BoutKey::Main { round: 3, pair: 2 };
+    assert_eq!(mat.session.selected(), Some((DivisionId(1), Some(other))));
+    assert!(mat.session.operator_view().final_recovery.is_none());
+    mat.cmd(select(part_final)).unwrap();
+    let rest = mat.session.operator_view().final_recovery.unwrap();
+    assert_eq!(rest.until_ms, at(120_010).0);
+    assert_eq!(rest.interlude, None);
+    mat.cmd(select(BoutKey::Main { round: 3, pair: 2 }))
+        .unwrap();
+    assert!(mat.session.operator_view().final_recovery.is_none());
+    mat.cmd(select(part_final)).unwrap();
+    assert_eq!(mat.session.operator_view().final_recovery, Some(rest));
+    award_key(&mut mat, BoutKey::Main { round: 3, pair: 2 });
+    assert_eq!(
+        mat.session.selected(),
+        Some((DivisionId(1), Some(part_final)))
+    );
+    assert!(mat.session.operator_view().final_recovery.is_none());
+}
+
+fn award_key(mat: &mut Mat, key: BoutKey) {
+    mat.cmd(MatCommand::SelectBout {
+        division: DivisionId(1),
+        key,
+        confirmed: false,
+    })
+    .unwrap();
+    mat.cmd(MatCommand::AwardVictory {
+        winner: Side::Red,
+        by: WinBy::NoShow,
+    })
+    .unwrap();
+}
+
+#[test]
+fn queue_rest_does_not_block_the_other_final_in_the_same_festival() {
+    let mut mat = open(festival_store(6));
+    let semis = bracket_of(&mat.session, 1).pending_bouts();
+    assert_eq!(semis.len(), 2);
+    for key in semis {
+        award_key(&mut mat, key);
+    }
+    assert_eq!(mat.session.selected(), Some((DivisionId(1), Some(SEMI_0))));
+    assert!(mat.session.operator_view().final_recovery.is_none());
+    mat.cmd(MatCommand::SelectBout {
+        division: DivisionId(1),
+        key: SEMI_1,
+        confirmed: false,
+    })
+    .unwrap();
+    let rest = mat.session.operator_view().final_recovery.unwrap();
+    assert_eq!(rest.until_ms, at(120_010).0);
+    assert_eq!(rest.interlude, None);
+}
+
+#[test]
+fn queue_recognizes_a_part_winner_advancing_through_a_bye() {
+    let mut mat = open(festival_store(12));
+    for pair in [0, 1, 2] {
+        for side in 0..2 {
+            award_key(
+                &mut mat,
+                BoutKey::Main {
+                    round: 4,
+                    pair: 2 * pair + side,
+                },
+            );
+        }
+        award_key(&mut mat, BoutKey::Main { round: 3, pair });
+        if pair == 1 {
+            award_key(&mut mat, SEMI_0);
+        }
+    }
+    assert_eq!(mat.session.selected(), Some((DivisionId(1), Some(FINAL))));
+    assert_eq!(
+        mat.session.operator_view().final_recovery.unwrap().until_ms,
+        at(120_010).0
+    );
+}
+
+#[test]
+fn queue_bronze_is_an_interlude_and_does_not_restart_the_finals_clock() {
+    let mut store = Store::open_in_memory().unwrap();
+    let entries = ids(400, 4);
+    let mut b = drawn(&entries);
+    b.set_third_place_match(true).unwrap();
+    save(&mut store, &division(1, 1, Discipline::Tul, &entries), &b);
+    let mut mat = open(store);
+    for key in [SEMI_0, SEMI_1, BoutKey::ThirdPlace] {
+        award_key(&mut mat, key);
+    }
+    assert_eq!(mat.session.selected(), Some((DivisionId(1), Some(FINAL))));
+    assert!(mat.session.operator_view().final_recovery.is_none());
+}
+
+#[test]
+fn queue_recognizes_each_festival_part_and_the_final_between_part_winners() {
+    let mut store = festival_store(8);
+    let later = ids(500, 4);
+    save(
+        &mut store,
+        &division(2, 2, Discipline::Tul, &later),
+        &drawn(&later),
+    );
+    let mut mat = open(store);
+    let award = MatCommand::AwardVictory {
+        winner: Side::Red,
+        by: WinBy::NoShow,
+    };
+    for pair in 0..2 {
+        for side in 0..2 {
+            let key = BoutKey::Main {
+                round: 3,
+                pair: 2 * pair + side,
+            };
+            mat.cmd(MatCommand::SelectBout {
+                division: DivisionId(1),
+                key,
+                confirmed: false,
+            })
+            .unwrap();
+            mat.cmd(award.clone()).unwrap();
+        }
+        let final_key = BoutKey::Main { round: 2, pair };
+        assert_eq!(mat.session.selected().unwrap().0, DivisionId(2));
+        assert_eq!(
+            mat.session.operator_view().final_recovery.unwrap().division,
+            DivisionId(1)
+        );
+        mat.cmd(award.clone()).unwrap();
+        assert_eq!(
+            mat.session.selected(),
+            Some((DivisionId(1), Some(final_key)))
+        );
+        mat.cmd(award.clone()).unwrap();
+    }
+    // Both intervening semis of division 2 have finished. Its own final
+    // is the next available bout before the overall festival final.
+    assert_eq!(mat.session.selected(), Some((DivisionId(2), Some(FINAL))));
+    mat.cmd(award).unwrap();
+    assert_eq!(mat.session.selected(), Some((DivisionId(1), Some(FINAL))));
+    assert!(mat.session.operator_view().final_recovery.is_none());
+}
+
+#[test]
+fn queue_interleaves_just_one_bout_then_returns_to_the_final() {
+    let mut mat = prep_finals(Discipline::Tul, false);
+    assert_eq!(mat.session.selected().unwrap().0, DivisionId(3));
+    let plan = mat.session.operator_view().final_recovery.unwrap();
+    assert_eq!(plan.division, DivisionId(2));
+    assert_eq!(plan.interlude, Some(DivisionId(3)));
+    mat.cmd(MatCommand::AwardVictory {
+        winner: Side::Blue,
+        by: WinBy::NoShow,
+    })
+    .unwrap();
+    assert_eq!(mat.session.selected(), Some((DivisionId(2), Some(FINAL))));
+    assert!(mat.session.operator_view().final_recovery.is_none());
+    assert_eq!(mat.session.store().load_outbox().unwrap().len(), 3);
+}
+
+#[test]
+fn queue_short_interlude_can_call_one_more_pair_and_return_to_original_final() {
+    let mut mat = prep_finals(Discipline::Tul, false);
+    let award = MatCommand::AwardVictory {
+        winner: Side::Red,
+        by: WinBy::NoShow,
+    };
+    mat.session.handle(award.clone(), at(35_010)).unwrap();
+    assert_eq!(mat.session.selected(), Some((DivisionId(2), Some(FINAL))));
+    let extra = mat.session.operator_view().extra_pair.unwrap();
+    assert_eq!(
+        (extra.division, extra.key, extra.until_ms),
+        (DivisionId(3), SEMI_1, at(120_010).0)
+    );
+    mat.session
+        .handle(
+            MatCommand::SelectBout {
+                division: extra.division,
+                key: extra.key,
+                confirmed: false,
+            },
+            at(36_010),
+        )
+        .unwrap();
+    assert!(mat.session.operator_view().extra_pair.is_none());
+    mat.session.handle(award, at(73_010)).unwrap();
+    assert_eq!(mat.session.selected(), Some((DivisionId(2), Some(FINAL))));
+    assert!(mat.session.operator_view().extra_pair.is_none());
+    mat.session.handle(MatCommand::Refresh, at(73_100)).unwrap();
+    assert_eq!(mat.session.selected(), Some((DivisionId(2), Some(FINAL))));
+}
+
+#[test]
+fn queue_extra_pair_skips_a_new_final_and_rests_both_sets_of_finalists() {
+    let award = MatCommand::AwardVictory {
+        winner: Side::Red,
+        by: WinBy::NoShow,
+    };
+    for overlapping in [false, true] {
+        let mut store = Store::open_in_memory().unwrap();
+        let first = ids(100, 4);
+        save(
+            &mut store,
+            &division(1, 1, Discipline::Tul, &first),
+            &drawn(&first),
+        );
+        // A single short semifinal leaves a new final first in the search.
+        let second = ids(200, 3);
+        let b = drawn(&second);
+        let winner = b.bout_entrants(first_pending(&b)).unwrap().0.unwrap();
+        save(&mut store, &division(2, 2, Discipline::Tul, &second), &b);
+        let third = ids(300, 4);
+        let b = drawn(&third);
+        let mut d = division(3, 3, Discipline::Tul, &third);
+        if overlapping {
+            // The first candidate also contains the winner from division 2.
+            let red = b.bout_entrants(SEMI_0).unwrap().0.unwrap();
+            d.entrants
+                .iter_mut()
+                .find(|row| row.id == red)
+                .unwrap()
+                .participant = Participant::Athlete(EntryId(winner.0));
+        }
+        save(&mut store, &d, &b);
+        let mut mat = open(store);
+        mat.cmd(award.clone()).unwrap();
+        mat.cmd(award.clone()).unwrap();
+        assert_eq!(mat.session.selected().unwrap().0, DivisionId(2));
+        mat.session.handle(award.clone(), at(15_000)).unwrap();
+        assert_eq!(mat.session.selected(), Some((DivisionId(1), Some(FINAL))));
+        let extra = mat.session.operator_view().extra_pair.unwrap();
+        assert_eq!(extra.division, DivisionId(3));
+        assert_eq!(extra.key, if overlapping { SEMI_1 } else { SEMI_0 });
+        mat.session
+            .handle(
+                MatCommand::SelectBout {
+                    division: extra.division,
+                    key: extra.key,
+                    confirmed: false,
+                },
+                at(16_000),
+            )
+            .unwrap();
+        mat.session.handle(award.clone(), at(30_000)).unwrap();
+        assert_eq!(mat.session.selected(), Some((DivisionId(1), Some(FINAL))));
+        assert!(mat.session.operator_view().extra_pair.is_none());
+        mat.session.handle(MatCommand::Refresh, at(31_000)).unwrap();
+        assert_eq!(mat.session.selected(), Some((DivisionId(1), Some(FINAL))));
+    }
+}
+
+#[test]
+fn queue_extra_pair_stays_on_the_same_mat_day_and_discipline() {
+    let mut store = Store::open_in_memory().unwrap();
+    for (id, mat, code, size, discipline) in [
+        (1, 1, "10101", 4, Discipline::Tul),
+        (2, 1, "10102", 3, Discipline::Tul),
+        (3, 2, "10203", 4, Discipline::Tul),
+        (4, 1, "20104", 4, Discipline::Tul),
+        (
+            5,
+            1,
+            "10105",
+            4,
+            Discipline::Sparring(SparringVariant::Standard),
+        ),
+    ] {
+        let entries = ids(id * 100, size);
+        let mut d = division(id, id as u32, discipline, &entries);
+        d.code = Some(code.into());
+        store
+            .receive_assignments(
+                mat,
+                &[],
+                &[(d, Some(drawn(&entries)), None, Default::default())],
+                &[],
+                &[],
+                (&[], &[], &[]),
+                &[],
+            )
+            .unwrap();
+    }
+    let mut mat = open(store);
+    for _ in 0..3 {
+        mat.cmd(MatCommand::AwardVictory {
+            winner: Side::Red,
+            by: WinBy::NoShow,
+        })
+        .unwrap();
+    }
+    assert_eq!(mat.session.selected(), Some((DivisionId(1), Some(FINAL))));
+    assert!(mat.session.operator_view().extra_pair.is_none());
+}
+
+#[test]
+fn queue_two_pending_finals_cannot_use_the_same_athlete_as_an_interlude() {
+    let mut mat = prep_finals(Discipline::Tul, true);
+    // The operator selected both semis manually. Like a newly received draw,
+    // they bypassed the automatic choice of an independent replacement.
+    for key in [SEMI_0, SEMI_1] {
+        mat.cmd(MatCommand::SelectBout {
+            division: DivisionId(3),
+            key,
+            confirmed: false,
+        })
+        .unwrap();
+        mat.session
+            .handle(
+                MatCommand::AwardVictory {
+                    winner: Side::Red,
+                    by: WinBy::NoShow,
+                },
+                at(15_000),
+            )
+            .unwrap();
+    }
+    mat.session.handle(MatCommand::Refresh, at(15_001)).unwrap();
+    assert_eq!(mat.session.selected(), Some((DivisionId(3), Some(FINAL))));
+    let rest = mat.session.operator_view().final_recovery.unwrap();
+    assert_eq!(
+        (rest.division, rest.until_ms),
+        (DivisionId(3), at(135_000).0)
+    );
+    assert!(rest.interlude.is_none());
+    assert!(mat.session.operator_view().extra_pair.is_none());
+    // On a receiving mat the previous final may still be selected when
+    // the latest semifinal reaches the local history.
+    mat.cmd(MatCommand::SelectBout {
+        division: DivisionId(2),
+        key: FINAL,
+        confirmed: false,
+    })
+    .unwrap();
+    mat.session.handle(MatCommand::Refresh, at(15_002)).unwrap();
+    let updated = mat.session.operator_view().final_recovery.unwrap();
+    assert_eq!(updated.division, DivisionId(2));
+    assert_eq!(updated.until_ms, rest.until_ms);
+    assert!(updated.interlude.is_none());
+}
+
+#[test]
+fn queue_no_extra_pair_after_a_normal_length_interlude() {
+    let mut mat = prep_finals(Discipline::Tul, false);
+    mat.session
+        .handle(
+            MatCommand::AwardVictory {
+                winner: Side::Blue,
+                by: WinBy::NoShow,
+            },
+            at(120_010),
+        )
+        .unwrap();
+    assert_eq!(mat.session.selected(), Some((DivisionId(2), Some(FINAL))));
+    assert!(mat.session.operator_view().extra_pair.is_none());
+}
+
+#[test]
+fn queue_cancellation_restores_the_original_clock_and_invalidates_the_old_suggestion() {
+    let mut mat = prep_finals(Discipline::Tul, false);
+    let plan = mat.session.operator_view().final_recovery.unwrap();
+    mat.cmd(MatCommand::SelectBout {
+        division: DivisionId(3),
+        key: SEMI_1,
+        confirmed: false,
+    })
+    .unwrap();
+    assert!(mat.session.operator_view().final_recovery.is_none());
+    mat.cmd(MatCommand::AwardVictory {
+        winner: Side::Red,
+        by: WinBy::NoShow,
+    })
+    .unwrap();
+    mat.cmd(MatCommand::UndoResult { confirmed: true }).unwrap();
+    mat.session.handle(MatCommand::Refresh, at(55_000)).unwrap();
+    mat.cmd(MatCommand::SelectBout {
+        division: DivisionId(2),
+        key: FINAL,
+        confirmed: false,
+    })
+    .unwrap();
+    assert_eq!(
+        mat.session.operator_view().final_recovery.unwrap().until_ms,
+        plan.until_ms
+    );
+    mat.cmd(MatCommand::ReopenBout {
+        key: SEMI_1,
+        confirmed: true,
+    })
+    .unwrap();
+    mat.cmd(MatCommand::SelectBout {
+        division: DivisionId(3),
+        key: SEMI_0,
+        confirmed: false,
+    })
+    .unwrap();
+    assert!(mat.session.operator_view().final_recovery.is_none());
+}
+
+#[test]
+fn queue_importing_an_older_result_cannot_consume_the_local_finalists_rest() {
+    let mut mat = prep_finals(Discipline::Tul, false);
+    let local_clock = mat.session.operator_view().final_recovery.unwrap().until_ms;
+    // The local outbox received the other mat's earlier result after our semis.
+    mat.session
+        .handle(
+            MatCommand::AwardVictory {
+                winner: Side::Red,
+                by: WinBy::NoShow,
+            },
+            at(-180_000),
+        )
+        .unwrap();
+    mat.session.handle(MatCommand::Refresh, at(20_000)).unwrap();
+    mat.session
+        .handle(
+            MatCommand::SelectBout {
+                division: DivisionId(2),
+                key: FINAL,
+                confirmed: false,
+            },
+            at(20_000),
+        )
+        .unwrap();
+    assert_eq!(
+        mat.session.operator_view().final_recovery.unwrap().until_ms,
+        local_clock
+    );
+}
+
+#[test]
+fn queue_expired_rest_does_not_restart_on_refresh() {
+    let mut mat = prep_finals(Discipline::Sparring(SparringVariant::Standard), false);
+    assert!(mat.session.operator_view().final_recovery.is_some());
+    mat.session
+        .handle(MatCommand::Refresh, at(120_010))
+        .unwrap();
+    assert!(mat.session.operator_view().final_recovery.is_none());
+    assert_eq!(mat.session.selected(), Some((DivisionId(2), Some(FINAL))));
+}
+
+#[test]
+fn queue_reserves_two_minutes_and_does_not_send_sparring_ahead_of_tul() {
+    let mat = prep_finals(Discipline::Sparring(SparringVariant::Standard), false);
+    assert_eq!(mat.session.selected(), Some((DivisionId(2), Some(FINAL))));
+    let plan = mat.session.operator_view().final_recovery.unwrap();
+    assert!(plan.interlude.is_none());
+    assert_eq!(plan.until_ms, at(120_010).0);
+}
+
+#[test]
+fn queue_never_calls_a_finalist_as_a_replacement() {
+    let mat = prep_finals(Discipline::Tul, true);
+    assert_eq!(mat.session.selected(), Some((DivisionId(2), Some(FINAL))));
+    assert!(mat
+        .session
+        .operator_view()
+        .final_recovery
+        .unwrap()
+        .interlude
+        .is_none());
+}
+
 #[test]
 fn next_bout_is_selected_on_open() {
     let mat = open(two_divisions());
@@ -2354,6 +2882,233 @@ fn an_old_absolute_journal_path_in_a_moved_folder_is_found_by_name() {
 }
 
 #[test]
+fn restart_restores_hybrid_cards_before_accepting_panel_frames() {
+    for paired_before_show in [true, false] {
+        let (crash, mut session) = Crashable::new();
+        let judge = JudgeId::ALL[0];
+        let phone = MatCommand::SetJudgeSource {
+            judge,
+            source: JudgeSource::Phone,
+        };
+        if paired_before_show {
+            session.handle(phone.clone(), at(5)).unwrap();
+        }
+        session.handle(MatCommand::ShowOnBoard, at(10)).unwrap();
+        crash.pump(&mut session, idle(), 20);
+        crash.pump(&mut session, board([1, 1, 0, 0], [0; 4], true), 30);
+        if !paired_before_show {
+            session.handle(phone, at(35)).unwrap();
+        }
+        crash
+            .fake
+            .push_event(DeviceEvent::Link(LinkEvent::Restarted));
+        let mut ready = idle();
+        ready.round = 1;
+        crash.pump(&mut session, ready, 40);
+        let attempt = session.operator_view().panel_resume.unwrap().attempt;
+        session
+            .handle(MatCommand::ResumePanel { attempt }, at(45))
+            .unwrap();
+        let live = board([0, 1, 0, 0], [0; 4], true);
+        crash.pump(&mut session, live.clone(), 50);
+        let point = || {
+            MatCommand::Press(Input::Judge {
+                judge,
+                button: JudgeButton::Point {
+                    side: Side::Red,
+                    value: 3,
+                },
+            })
+        };
+        session.handle(point(), at(55)).unwrap();
+        let saved = session.frame().unwrap().clone();
+        let expected = if paired_before_show { 3 } else { 4 };
+        assert_eq!(saved.red.points[..2], [expected, 2]);
+        drop(session);
+
+        let mut session = crash.reopen(at(100));
+        assert!(session.hybrid_config().is_overridden(judge));
+        session
+            .handle(MatCommand::PhoneDisconnected(None), at(105))
+            .unwrap();
+        crash.pump(&mut session, live, 110);
+        assert_eq!(session.frame(), Some(&saved));
+        assert_eq!(session.journal().unwrap().last_state(), Some(&saved));
+        session.handle(point(), at(120)).unwrap();
+        assert_eq!(session.frame().unwrap().red.points[..2], [expected + 3, 2]);
+    }
+}
+
+#[test]
+fn restart_preserves_double_zero_phone_tul_card_but_not_an_empty_start_board() {
+    for stage in [None, Some(0), Some(1)] {
+        let crash = Crashable::with(fill_tul);
+        let mut session = crash.reopen(at(0));
+        let judge = JudgeId::ALL[4];
+        session.handle(MatCommand::ShowOnBoard, at(10)).unwrap();
+        crash.pump(&mut session, tul_board(0, [0; 5], [0; 5]), 20);
+        session
+            .handle(
+                MatCommand::SetJudgeSource {
+                    judge,
+                    source: JudgeSource::Phone,
+                },
+                at(25),
+            )
+            .unwrap();
+        if let Some(seconds) = stage {
+            crash.pump(&mut session, tul_board(seconds, [100; 5], [100; 5]), 30);
+            for (performer, time) in [(Side::Red, 40), (Side::Blue, 41)] {
+                session
+                    .handle(
+                        MatCommand::Press(Input::Judge {
+                            judge,
+                            button: JudgeButton::Tul {
+                                performer,
+                                button: champ_bout::TulButton::B3,
+                            },
+                        }),
+                        at(time),
+                    )
+                    .unwrap();
+            }
+        }
+        let saved = session.journal().unwrap().last_state().unwrap();
+        assert_eq!((saved.red.points[4], saved.blue.points[4]), (0, 0));
+        drop(session);
+
+        let mut session = crash.reopen(at(100));
+        crash.pump(&mut session, tul_board(1, [100; 5], [100; 5]), 110);
+        let live = session.frame().unwrap();
+        let expected = if stage.is_some() { 0 } else { 100 };
+        assert_eq!(
+            (live.red.points[4], live.blue.points[4]),
+            (expected, expected)
+        );
+        assert_eq!(session.journal().unwrap().last_state(), Some(live));
+    }
+}
+
+#[test]
+fn restart_restores_both_phone_tul_passes_and_their_total() {
+    let crash = Crashable::with(fill_tul);
+    let mut session = crash.reopen(at(0));
+    let judge = JudgeId::ALL[4];
+    session.handle(MatCommand::ShowOnBoard, at(10)).unwrap();
+    crash.pump(&mut session, tul_board(0, [100; 5], [100; 5]), 20);
+    session
+        .handle(
+            MatCommand::SetJudgeSource {
+                judge,
+                source: JudgeSource::Phone,
+            },
+            at(25),
+        )
+        .unwrap();
+    for pass in 1..=2 {
+        let time = i64::from(pass) * 30;
+        crash.pump(&mut session, tul_board(pass, [100; 5], [100; 5]), time);
+        session
+            .handle(
+                MatCommand::Press(Input::Judge {
+                    judge,
+                    button: JudgeButton::Tul {
+                        performer: Side::Blue,
+                        button: champ_bout::TulButton::B1,
+                    },
+                }),
+                at(time + 5),
+            )
+            .unwrap();
+    }
+    drop(session);
+    let mut session = crash.reopen(at(100));
+    crash.pump(&mut session, tul_board(2, [100; 5], [100; 5]), 110);
+    assert_eq!(session.frame().unwrap().blue.points[4], 98);
+    crash.pump(&mut session, tul_board(3, [200; 5], [200; 5]), 120);
+    assert_eq!(session.frame().unwrap().blue.points[4], 196);
+}
+
+#[test]
+fn tul_total_after_power_loss_in_either_pass_includes_physical_and_phone_deductions() {
+    for interrupted in [1, 2] {
+        let crash = Crashable::with(fill_tul);
+        let mut mat = crash.reopen(at(0));
+        mat.handle(MatCommand::ShowOnBoard, at(10)).unwrap();
+        crash.pump(&mut mat, tul_board(0, [100; 5], [100; 5]), 20);
+        let judge = JudgeId::ALL[4];
+        mat.handle(
+            MatCommand::SetJudgeSource {
+                judge,
+                source: JudgeSource::Phone,
+            },
+            at(21),
+        )
+        .unwrap();
+        for stage in 1..=2 {
+            let t = i64::from(stage) * 100;
+            crash.pump(&mut mat, tul_board(stage, [100; 5], [100; 5]), t);
+            crash.pump(
+                &mut mat,
+                tul_board(stage, [96, 100, 100, 100, 100], [100; 5]),
+                t + 1,
+            );
+            mat.handle(
+                MatCommand::Press(Input::Judge {
+                    judge,
+                    button: JudgeButton::Tul {
+                        performer: Side::Blue,
+                        button: champ_bout::TulButton::B1,
+                    },
+                }),
+                at(t + 2),
+            )
+            .unwrap();
+            if interrupted == stage {
+                crash
+                    .fake
+                    .push_event(DeviceEvent::Link(LinkEvent::Restarted));
+                crash.pump(&mut mat, tul_board(0, [0; 5], [0; 5]), t + 5);
+                if stage == 2 {
+                    assert!(mat.operator_view().panel_resume.is_none());
+                }
+                crash.pump(&mut mat, tul_board(stage, [100; 5], [100; 5]), t + 6);
+                let attempt = mat.operator_view().panel_resume.unwrap().attempt;
+                mat.handle(MatCommand::ResumePanel { attempt }, at(t + 7))
+                    .unwrap();
+                assert_eq!(mat.frame().unwrap().red.points[0], 96);
+                assert_eq!(mat.frame().unwrap().blue.points[4], 98);
+                drop(mat);
+                mat = crash.reopen(at(t + 10));
+                crash.pump(
+                    &mut mat,
+                    tul_board(stage, [98, 100, 100, 100, 100], [100; 5]),
+                    t + 15,
+                );
+                assert_eq!(mat.frame().unwrap().red.points[0], 94);
+                assert_eq!(mat.frame().unwrap().blue.points[4], 98);
+            }
+        }
+        // The panel has no memory of the deductions before the power cut.
+        // The repeated result packet must not replace the corrected total.
+        for t in [300, 305] {
+            crash.pump(
+                &mut mat,
+                tul_board(3, [198, 200, 200, 200, 0], [200, 200, 200, 200, 0]),
+                t,
+            );
+            let total = mat.frame().unwrap();
+            assert_eq!(total.red.points, [190, 200, 200, 200, 200]);
+            assert_eq!(total.blue.points, [200, 200, 200, 200, 196]);
+            assert_eq!(
+                (total.votes.red, total.votes.draw, total.votes.blue),
+                (1, 3, 1)
+            );
+        }
+    }
+}
+
+#[test]
 fn restart_mid_bout_continues_the_journal() {
     let (crash, session) = crashable_mid_bout();
     let on_board = session.on_board().unwrap();
@@ -2726,6 +3481,233 @@ fn box_restarted() -> (Mat, BoutState) {
     mat.fake.push(idle());
     mat.session.pump(at(30));
     (mat, mid)
+}
+
+#[test]
+fn restarted_panel_keeps_judges_and_counts_new_presses_only_once() {
+    let (mut mat, mid) = box_restarted();
+    let attempt = mat.session.operator_view().panel_resume.unwrap().attempt;
+    mat.cmd(MatCommand::ResumePanel { attempt }).unwrap();
+    assert!(matches!(
+        mat.cmd(MatCommand::ResumePanel { attempt }),
+        Err(MatError::PanelResumeUnavailable)
+    ));
+    assert_eq!(mat.session.device().kind(), DeviceKind::Hardware);
+    assert!(mat.session.operator_view().panel_carry_active);
+    assert_eq!(mat.session.frame().unwrap().red, mid.red);
+    assert_eq!(mat.session.frame().unwrap().blue, mid.blue);
+    let mut new = board([0, 2, 1, 0], [1, 0, 0, 0], true);
+    new.red.remarks = 3;
+    mat.frame(new.clone());
+    mat.frame(new);
+    let merged = mat.session.frame().unwrap();
+    assert_eq!(merged.red.points, [2, 3, 1, 0, 0]);
+    assert_eq!(merged.blue.points, [1, 1, 0, 0, 0]);
+    assert_eq!(merged.red.remarks, 3);
+    assert_eq!(merged.votes, champ_bout::votes(merged));
+    // Cancel a post-recovery press without subtracting from the old score.
+    mat.frame(board([0, 1, 1, 0], [0; 4], true));
+    assert_eq!(mat.session.frame().unwrap().red.points, [2, 2, 1, 0, 0]);
+    mat.frame(board([0, 1, 1, 0], [0; 4], false));
+    mat.cmd(confirm(Side::Red, WinBy::Votes)).unwrap();
+    assert_eq!(mat.session.store().load_outbox().unwrap().len(), 1);
+    mat.cmd(MatCommand::ShowOnBoard).unwrap();
+    mat.frame(idle());
+    assert_eq!(mat.session.frame().unwrap().red.points, [0; 5]);
+    assert!(!mat.session.operator_view().panel_carry_active);
+}
+
+#[test]
+fn resuming_second_round_keeps_round_number_and_ignores_wrong_mode_for_scoring() {
+    let mut mat = open(two_divisions());
+    mat.cmd(MatCommand::ShowOnBoard).unwrap();
+    mat.frame(idle());
+    let mut second = board([2, 0, 1, 0], [1, 0, 0, 0], true);
+    second.round = 2;
+    mat.frame(second.clone());
+    mat.fake.push_event(DeviceEvent::Link(LinkEvent::Restarted));
+    let mut setup = idle();
+    setup.round = 1;
+    mat.frame(setup);
+    let attempt = mat.session.operator_view().panel_resume.unwrap().attempt;
+    mat.cmd(MatCommand::ResumePanel { attempt }).unwrap();
+    assert_eq!(mat.session.frame().unwrap().round, 2);
+    mat.frame(board([0, 0, 0, 1], [0; 4], true));
+    assert_eq!(mat.session.frame().unwrap().round, 2);
+    let before = snapshots(&mat.session).len();
+    mat.frame(tul_board(1, [96; 5], [100; 5]));
+    assert_eq!(mat.session.frame().unwrap().mode, champ_bout::Mode::Tul);
+    assert_eq!(snapshots(&mat.session).len(), before);
+    mat.frame(board([0, 0, 0, 2], [0; 4], true));
+    assert_eq!(mat.session.frame().unwrap().red.points, [2, 0, 1, 2, 0]);
+    assert_eq!(mat.session.frame().unwrap().round, 2);
+}
+
+#[test]
+fn captured_tul_after_resume_does_not_reduce_the_next_performance() {
+    let mut store = Store::open_in_memory().unwrap();
+    let entrants = ids(500, 2);
+    let mut d = division(5, 1, Discipline::Tul, &entrants);
+    d.tuls_per_meeting = TulsPerMeeting::Two;
+    save(&mut store, &d, &drawn(&entrants));
+    let mut mat = open(store);
+    mat.session = mat.session.with_explicit_hardware_tul();
+    mat.cmd(MatCommand::ShowOnBoard).unwrap();
+    mat.frame(tul_board(0, [0; 5], [0; 5]));
+    mat.frame(tul_board(1, [96; 5], [98; 5]));
+    mat.fake.push_event(DeviceEvent::Link(LinkEvent::Restarted));
+    mat.frame(tul_board(0, [0; 5], [0; 5]));
+    let attempt = mat.session.operator_view().panel_resume.unwrap().attempt;
+    mat.cmd(MatCommand::ResumePanel { attempt }).unwrap();
+    mat.frame(tul_board(1, [98; 5], [100; 5]));
+    mat.cmd(MatCommand::CaptureTul).unwrap();
+    mat.frame(tul_board(1, [98; 5], [100; 5]));
+    assert!(matches!(
+        mat.cmd(MatCommand::CaptureTul),
+        Err(MatError::TulCaptureUnavailable)
+    ));
+    mat.frame(tul_board(0, [0; 5], [0; 5]));
+    assert!(!mat.session.operator_view().panel_carry_active);
+    mat.frame(tul_board(1, [100; 5], [92; 5]));
+    mat.cmd(MatCommand::CaptureTul).unwrap();
+    let cards: Vec<_> = mat.session.journal().unwrap().captured_tuls().collect();
+    assert_eq!(cards.len(), 2);
+    assert_eq!(cards[0].red, [94; 5]);
+    assert_eq!(cards[1].red, [100; 5]);
+    assert_eq!(cards[1].blue, [92; 5]);
+}
+
+#[test]
+fn panel_restart_rejects_stale_unconfirmed_and_nonempty_frames() {
+    let (mut mat, mid) = box_restarted();
+    assert!(matches!(
+        mat.cmd(MatCommand::SwitchDevice(champ_mat::DeviceChoice::Manual)),
+        Err(MatError::BoutRunning)
+    ));
+    // Reselecting the current semifinal is a no-op. Changing to the already
+    // completed division must not silently discard the interrupted bout.
+    mat.cmd(MatCommand::SelectDivision {
+        division: DivisionId(2),
+        confirmed: false,
+    })
+    .unwrap();
+    assert!(matches!(
+        mat.cmd(MatCommand::SelectDivision {
+            division: DivisionId(1),
+            confirmed: false
+        }),
+        Err(MatError::NeedsConfirmation)
+    ));
+    let attempt = mat.session.operator_view().panel_resume.unwrap().attempt;
+    mat.frame(board([1; 4], [0; 4], true));
+    assert!(mat.session.operator_view().panel_resume.is_none());
+    assert!(matches!(
+        mat.cmd(confirm(Side::Red, WinBy::Votes)),
+        Err(MatError::PanelResumeUnavailable)
+    ));
+    mat.frame(idle());
+    assert!(matches!(
+        mat.cmd(MatCommand::ResumePanel { attempt }),
+        Err(MatError::PanelResumeUnavailable)
+    ));
+    assert_eq!(
+        mat.session.banner(),
+        Some(Banner::DeviceRestarted { last: mid })
+    );
+    assert!(mat.session.store().load_outbox().unwrap().is_empty());
+}
+
+#[test]
+fn carry_survives_app_restart_and_second_panel_power_cycle() {
+    let (crash, mut mat) = crashable_mid_bout();
+    crash
+        .fake
+        .push_event(DeviceEvent::Link(LinkEvent::Restarted));
+    crash.pump(&mut mat, idle(), 40);
+    let attempt = mat.operator_view().panel_resume.unwrap().attempt;
+    mat.handle(MatCommand::ResumePanel { attempt }, at(42))
+        .unwrap();
+    let new = board([2, 0, 1, 0], [0; 4], true);
+    crash.pump(&mut mat, new.clone(), 55);
+    drop(mat);
+    let mut mat = crash.reopen(at(100));
+    assert!(mat.operator_view().panel_carry_active);
+    crash.pump(&mut mat, new, 110);
+    assert_eq!(mat.frame().unwrap().red.points, [3, 1, 1, 0, 0]);
+    crash
+        .fake
+        .push_event(DeviceEvent::Link(LinkEvent::Restarted));
+    crash.pump(&mut mat, idle(), 120);
+    let attempt = mat.operator_view().panel_resume.unwrap().attempt;
+    mat.handle(MatCommand::ResumePanel { attempt }, at(130))
+        .unwrap();
+    crash.pump(&mut mat, board([1, 0, 0, 0], [0; 4], true), 140);
+    assert_eq!(mat.frame().unwrap().red.points, [4, 1, 1, 0, 0]);
+}
+
+#[test]
+fn a_second_reset_without_a_restart_frame_preserves_the_new_score() {
+    for restart_app in [false, true] {
+        let (crash, mut mat) = crashable_mid_bout();
+        crash
+            .fake
+            .push_event(DeviceEvent::Link(LinkEvent::Restarted));
+        crash.pump(&mut mat, idle(), 40);
+        let attempt = mat.operator_view().panel_resume.unwrap().attempt;
+        mat.handle(MatCommand::ResumePanel { attempt }, at(42))
+            .unwrap();
+        crash.pump(&mut mat, board([2, 0, 1, 0], [0; 4], true), 55);
+        if restart_app {
+            drop(mat);
+            mat = crash.reopen(at(100));
+        } else {
+            crash.fake.push_event(DeviceEvent::Link(LinkEvent::Lost));
+            crash
+                .fake
+                .push_event(DeviceEvent::Link(LinkEvent::Connected(crash.fake.info())));
+        }
+        crash.pump(&mut mat, idle(), 110);
+        assert!(matches!(mat.banner(), Some(Banner::DeviceRestarted { .. })));
+        let attempt = mat.operator_view().panel_resume.unwrap().attempt;
+        mat.handle(MatCommand::ResumePanel { attempt }, at(120))
+            .unwrap();
+        assert_eq!(mat.frame().unwrap().red.points, [3, 1, 1, 0, 0]);
+    }
+}
+
+#[test]
+fn resume_after_tul_panel_restart_rebases_deductions_instead_of_resetting_to_ten() {
+    let mut mat = open(tul_store());
+    mat.cmd(MatCommand::ShowOnBoard).unwrap();
+    mat.frame(tul_board(0, [100; 5], [100; 5]));
+    mat.frame(tul_board(
+        1,
+        [40, 98, 100, 100, 100],
+        [100, 98, 100, 100, 100],
+    ));
+    mat.fake.push_event(DeviceEvent::Link(LinkEvent::Restarted));
+    mat.frame(idle());
+    assert!(mat.session.operator_view().panel_resume.is_none());
+    mat.frame(tul_board(0, [100; 5], [100; 5]));
+    let attempt = mat.session.operator_view().panel_resume.unwrap().attempt;
+    mat.cmd(MatCommand::ResumePanel { attempt }).unwrap();
+    for _ in 0..2 {
+        mat.frame(tul_board(
+            1,
+            [98, 100, 100, 100, 100],
+            [100, 100, 100, 100, 98],
+        ));
+        let frame = mat.session.frame().unwrap();
+        assert_eq!(frame.red.points, [38, 98, 100, 100, 100]);
+        assert_eq!(frame.blue.points, [100, 98, 100, 100, 98]);
+        assert_eq!(
+            (frame.votes.red, frame.votes.draw, frame.votes.blue),
+            (1, 3, 1)
+        );
+    }
+    mat.frame(tul_board(2, [100; 5], [100; 5]));
+    assert_eq!(mat.session.frame().unwrap().red.points, [100; 5]);
+    assert!(!mat.session.operator_view().panel_carry_active);
 }
 
 #[test]

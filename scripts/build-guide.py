@@ -18,7 +18,7 @@ CHAPTERS = {
     GUIDE / "README.md": ("home", "С чего начать"),
     GUIDE / "01-quick-start.md": ("start", "Первый запуск"),
     GUIDE / "02-secretary.md": ("secretary", "Секретариат"),
-    GUIDE / "03-mat-and-hardware.md": ("mat", "Оператор ковра"),
+    GUIDE / "03-mat-and-hardware.md": ("mat", "Арбитр ковра"),
     GUIDE / "04-phone-judges.md": ("judges", "Телефоны судей"),
     GUIDE / "05-network-and-troubleshooting.md": ("network", "Сеть и восстановление"),
     GUIDE / "06-at-the-mat.md": ("desk", "Памятка для печати"),

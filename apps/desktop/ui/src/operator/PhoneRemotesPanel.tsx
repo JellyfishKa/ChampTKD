@@ -11,7 +11,7 @@ import {
   type PhoneRole,
   type PhoneServerStatus,
 } from "../api";
-import type { DeviceKind, JudgeId, JudgeSource } from "../lib/view";
+import type { DeviceKind, JudgeId, JudgeSource, JudgeSourceChange } from "../lib/view";
 import "./phone-remotes.css";
 
 const JUDGES: JudgeId[] = [1, 2, 3, 4, 5];
@@ -19,6 +19,8 @@ const JUDGES: JudgeId[] = [1, 2, 3, 4, 5];
 export function PhoneRemotesPanel({
   deviceKind,
   hybridJudges,
+  sourceChanges = [],
+  onConfirmSource,
   onSetJudgeSource,
   onClearHybrid,
   onSwitchToSoftware,
@@ -26,6 +28,8 @@ export function PhoneRemotesPanel({
 }: {
   deviceKind?: DeviceKind;
   hybridJudges?: JudgeSource[];
+  sourceChanges?: JudgeSourceChange[];
+  onConfirmSource?: (change: JudgeSourceChange) => Promise<void> | void;
   onSetJudgeSource?: (judge: JudgeId, source: JudgeSource) => Promise<void> | void;
   onClearHybrid?: () => Promise<void> | void;
   onSwitchToSoftware?: () => Promise<void> | void;
@@ -36,6 +40,11 @@ export function PhoneRemotesPanel({
   const [selectedIp, setSelectedIp] = useState<string>("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [review, setReview] = useState<JudgeSourceChange | null>(null);
+  const keepScoreRef = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (review) keepScoreRef.current?.focus();
+  }, [review]);
   const [confirming, setConfirming] = useState<{ action: string; pin: string; label?: string } | null>(null);
   const actionSeqRef = useRef(0);
   const inActionRef = useRef(false);
@@ -103,6 +112,23 @@ export function PhoneRemotesPanel({
 
   const isHardware = deviceKind === "Hardware";
   const hasAnyHybrid = hybridJudges?.some((s) => s === "Phone") ?? false;
+  const affected = sourceChanges.filter((change) => change.source === "Default");
+  const currentReview = review && sourceChanges.some((c) =>
+    c.attempt === review.attempt && c.judge === review.judge && c.source === review.source &&
+    c.tul === review.tul && c.before.join() === review.before.join() && c.after.join() === review.after.join(),
+  );
+  const requestSource = (judge: JudgeId, source: JudgeSource) => {
+    const change = sourceChanges.find((c) => c.judge === judge && c.source === source);
+    if (change) {
+      setConfirming(null);
+      setReview(change);
+      setError(null);
+    } else if (onSetJudgeSource) {
+      void runCallback(() => onSetJudgeSource(judge, source));
+    }
+  };
+  const score = (values: [number, number]) =>
+    values.map((value) => review?.tul ? (value / 10).toFixed(1) : String(value)).join(" / ");
   const addresses = status?.addresses ?? [];
   const primaryIp = addresses[0] ?? "";
   const activeIp = selectedIp && addresses.includes(selectedIp) ? selectedIp : primaryIp;
@@ -183,11 +209,49 @@ export function PhoneRemotesPanel({
           </button>
         )}
         {isHardware && hasAnyHybrid && onClearHybrid && (
-          <button type="button" className="ph-btn" disabled={busy} onClick={() => void runCallback(onClearHybrid)}>
+          <button type="button" className="ph-btn" disabled={busy || affected.length > 0} onClick={() => void runCallback(onClearHybrid)}>
             {t("phones.clearHybrid")}
           </button>
         )}
       </div>
+
+      {isHardware && affected.length > 0 && (
+        <div className="ph-source-review">
+          <span>{t("phones.scoresKept")}</span>
+          <div className="ph-pin-row">
+            {affected.map(({ judge }) => (
+              <button type="button" className="ph-btn" key={judge} disabled={busy}
+                onClick={() => requestSource(judge, "Default")}>
+                {t("phones.reviewJudge", { judge })}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+      {review && (
+        <div className="ph-source-review">
+          <div role="status">
+            {currentReview ? t("phones.reviewChange", {
+              judge: review.judge, before: score(review.before), after: score(review.after),
+              source: t(review.source === "Phone" ? "phones.sourcePhone" : "phones.sourceRachok"),
+            }) : t("operator.bout.notice.JudgeScoreChanged")}
+          </div>
+          <div className="ph-pin-row">
+            <button type="button" ref={keepScoreRef} className="ph-btn" disabled={busy} onClick={() => setReview(null)}>
+              {t("phones.keepScore")}
+            </button>
+            {currentReview && onConfirmSource && (
+              <button type="button" className="ph-btn ph-btn-danger" disabled={busy}
+                onClick={() => {
+                  setReview(null);
+                  void runCallback(() => onConfirmSource(review));
+                }}>
+                {t("phones.replaceScore")}
+              </button>
+            )}
+          </div>
+        </div>
+      )}
 
       {error && (
         <p className="op-failed" role="alert">
@@ -329,6 +393,12 @@ export function PhoneRemotesPanel({
                               battery: seat.batteryPct !== null ? `${seat.batteryPct}%` : "—",
                             })
                           : t("phones.seatEmpty")}
+                        {seat && seat.acceptedPresses !== undefined && (
+                          <div>{t("phones.pressTotals", { accepted: seat.acceptedPresses, refused: seat.refusedRequests ?? 0 })}</div>
+                        )}
+                        {!!seat?.unconfirmedPresses && (
+                          <strong>{t("phones.unconfirmed", { total: seat.unconfirmedPresses })}</strong>
+                        )}
                       </div>
                     </div>
                   </div>
@@ -343,7 +413,7 @@ export function PhoneRemotesPanel({
                         type="button"
                         className="ph-btn"
                         disabled={busy}
-                        onClick={() => void runCallback(() => onSetJudgeSource(judge, source === "Phone" ? "Default" : "Phone"))}
+                        onClick={() => requestSource(judge, source === "Phone" ? "Default" : "Phone")}
                       >
                         {t(source === "Phone" ? "phones.useRachok" : "phones.usePhone")}
                       </button>

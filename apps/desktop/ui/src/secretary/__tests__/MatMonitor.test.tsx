@@ -102,6 +102,7 @@ test("all-mats host is labelled in cards, filters and events, stale scores survi
     events: [
       { mat: 0, kind: "connected", atMs: 1000 },
       { mat: 1, kind: "offBoard", atMs: 2000, division: 1 },
+      { mat: 2, kind: "transfer", atMs: 3000, division: 1, transfer: { requestedBy: 2, fromMat: 1, toMat: 2 } },
     ],
     journalError: false,
   };
@@ -115,6 +116,10 @@ test("all-mats host is labelled in cards, filters and events, stale scores survi
     fireEvent.click(screen.getByText(/Журнал событий/));
     const history = screen.getByRole("list");
     expect(history).toHaveTextContent("10101 · Test A");
+    for (const mat of ["1", "2"]) {
+      fireEvent.change(screen.getByRole("combobox"), { target: { value: mat } });
+      expect(history).toHaveTextContent("Перенос категории · Ковёр 1 → Ковёр 2");
+    }
     expect(screen.getByRole("option", { name: "Головной компьютер" })).toHaveValue("0");
     fireEvent.change(screen.getByRole("combobox"), { target: { value: "0" } });
     expect(within(history).getByRole("listitem")).toHaveTextContent("Головной компьютер");

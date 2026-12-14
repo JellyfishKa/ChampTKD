@@ -578,7 +578,7 @@ dependencies = [
 
 [[package]]
 name = "champ-bout"
-version = "1.2.4"
+version = "1.2.5"
 dependencies = [
  "proptest",
  "serde",
@@ -588,7 +588,7 @@ dependencies = [
 
 [[package]]
 name = "champ-core"
-version = "1.2.4"
+version = "1.2.5"
 dependencies = [
  "encoding_rs",
  "proptest",
@@ -601,7 +601,7 @@ dependencies = [
 
 [[package]]
 name = "champ-mat"
-version = "1.2.4"
+version = "1.2.5"
 dependencies = [
  "champ-bout",
  "champ-core",
@@ -616,10 +616,11 @@ dependencies = [
 
 [[package]]
 name = "champ-phone"
-version = "1.2.4"
+version = "1.2.5"
 dependencies = [
  "champ-bout",
  "champ-mat",
+ "champ-store",
  "getrandom 0.4.3",
  "serde",
  "serde_json",
@@ -628,18 +629,19 @@ dependencies = [
 
 [[package]]
 name = "champ-rachok"
-version = "1.2.4"
+version = "1.2.5"
 dependencies = [
  "champ-bout",
  "champ-store",
  "proptest",
  "serialport",
  "tempfile",
+ "tracing",
 ]
 
 [[package]]
 name = "champ-store"
-version = "1.2.4"
+version = "1.2.5"
 dependencies = [
  "champ-bout",
  "champ-core",
@@ -655,7 +657,7 @@ dependencies = [
 
 [[package]]
 name = "champtkd-desktop"
-version = "1.2.4"
+version = "1.2.5"
 dependencies = [
  "calamine",
  "champ-bout",

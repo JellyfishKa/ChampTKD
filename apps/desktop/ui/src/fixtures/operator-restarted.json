@@ -113,7 +113,7 @@
     "onBoard": true,
     "phase": "paused"
   },
-  "canUndo": false,
+  "canUndo": true,
   "device": {
     "kind": "Hardware",
     "link": {
@@ -126,7 +126,7 @@
     {
       "bouts": 1,
       "id": 1,
-      "label": "Мужчины, 14-15 лет, Спарринг",
+      "label": "Спарринг, Мужчины, 14-15 лет",
       "onBoard": false,
       "played": 1,
       "scored": false,
@@ -136,7 +136,7 @@
     {
       "bouts": 3,
       "id": 2,
-      "label": "Мужчины, 14-15 лет, Спарринг",
+      "label": "Спарринг, Мужчины, 14-15 лет",
       "onBoard": true,
       "played": 0,
       "scored": false,
@@ -145,6 +145,14 @@
     }
   ],
   "hints": [],
+  "panelResume": {
+    "attempt": 1,
+    "round": 2,
+    "timer": {
+      "minutes": 2,
+      "seconds": 0
+    }
+  },
   "primaryAction": {
     "action": "none"
   },
@@ -249,7 +257,7 @@
       "thirdPlace": null
     },
     "id": 2,
-    "label": "Мужчины, 14-15 лет, Спарринг",
+    "label": "Спарринг, Мужчины, 14-15 лет",
     "scored": null
   }
 }

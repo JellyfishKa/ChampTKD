@@ -323,12 +323,14 @@ fn hybrid_stress_concurrent_phone_threads_under_rachok_frames_and_hot_takeover()
             .unwrap();
             for i in 0..50u8 {
                 if i == 25 && judge_idx == 0 {
-                    // Mid-bout toggle Judge 1 back to Rachok and then back to Phone.
-                    h.command(MatCommand::SetJudgeSource {
-                        judge,
-                        source: JudgeSource::Default,
-                    })
-                    .unwrap();
+                    // The running panel and phone differ, so a blind toggle would lose points.
+                    assert!(matches!(
+                        h.command(MatCommand::SetJudgeSource {
+                            judge,
+                            source: JudgeSource::Default,
+                        }),
+                        Err(champ_mat::MatError::JudgeScoreChanged)
+                    ));
                     h.command(MatCommand::SetJudgeSource {
                         judge,
                         source: JudgeSource::Phone,
@@ -515,7 +517,7 @@ fn hybrid_tul_fifth_judge_on_phone_combines_with_four_rachok_judges() {
     }
 
     // Both hardware corners return to 10.0. Phone scores survive until an actual replay.
-    let first = session.operator_view().phone_attempt.unwrap();
+    let first = session.operator_view().judge_attempts[4].unwrap();
     tul_frame.red.points = [100, 100, 100, 100, 0];
     tul_frame.blue.points = [100, 100, 100, 100, 0];
     rachok.push(tul_frame.clone());
@@ -536,9 +538,10 @@ fn hybrid_tul_fifth_judge_on_phone_combines_with_four_rachok_judges() {
     rachok.push(BoutState::blank(Mode::Tul));
     rachok.push(tul_frame);
     session.pump(UnixMillis(1_762_300_012_000));
-    let second = session.operator_view().phone_attempt.unwrap();
+    let second = session.operator_view().judge_attempts[4].unwrap();
     assert_ne!(first, second);
     let press = |attempt| MatCommand::PhonePress {
+        seat: None,
         attempt,
         input: Input::Judge {
             judge: JudgeId::ALL[4],
@@ -558,10 +561,20 @@ fn hybrid_tul_fifth_judge_on_phone_combines_with_four_rachok_judges() {
         panic!("lost Tul after replay")
     };
     assert_eq!((red.cells[4], blue.cells[4]), (Some(98), Some(100)));
-    session
-        .handle(
+    assert!(matches!(
+        session.handle(
             MatCommand::ClearHybridOverrides,
             UnixMillis(1_762_300_015_000),
+        ),
+        Err(champ_mat::MatError::JudgeScoreChanged)
+    ));
+    let change = session.operator_view().source_changes[0];
+    assert_eq!(change.before, [98, 100]);
+    assert_eq!(change.judge, JudgeId::ALL[4]);
+    session
+        .handle(
+            MatCommand::ConfirmJudgeSource(change),
+            UnixMillis(1_762_300_015_100),
         )
         .unwrap();
     assert!(session

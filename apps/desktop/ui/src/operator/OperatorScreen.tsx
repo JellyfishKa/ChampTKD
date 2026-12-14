@@ -12,6 +12,7 @@ import { CallSheetButton } from "../print/CallSheet";
 import { PrintBracketButton } from "../print/PrintBracket";
 import type { BoutKey, BracketCell, DivisionRow, MatCommand, OperatorView, Side } from "../lib/view";
 import { Banner, DeviceLine } from "./Banner";
+import { AttendanceContext, AttendanceControl, useMatAttendance } from "./Attendance";
 import { BoutJournal } from "./BoutJournal";
 import { BoutPanel, boutInProgress, type Commands, type Notice } from "./BoutPanel";
 import { BracketEditor } from "../secretary/BracketEditor";
@@ -42,7 +43,12 @@ const TOLD: string[] = [
   "JournalNotWriting",
   "BoardNotCleared",
   "BoutRunning",
+  "JudgeScoreChanged",
+  "JudgeSourceLocked",
+  "SetupRetryUnavailable",
+  "PanelResumeUnavailable",
   "NothingToConfirm",
+  "AssignedElsewhere",
   "WinnerDisplayUnavailable",
   "RuleTimer",
   "NoAnswer",
@@ -416,6 +422,7 @@ export function OperatorPanels({
   };
   // Stable while the division is the same: the bracket is drawn again only when it changes.
   const divisionId = division?.id ?? null;
+  const attendance = useMatAttendance(bracket ? divisionId : null);
   const pickBout = useCallback(
     (cell: BracketCell) => {
       if (divisionId === null || !ready()) return;
@@ -488,6 +495,28 @@ export function OperatorPanels({
     const r = bracket.rounds.findIndex((round) => round.some((c) => keyOf(c) === keyOf(cell)));
     return stageText(cell.position?.stage ?? stageOfRound(r, bracket.rounds.length));
   };
+  const printTools = (
+    <div className="op-print-group">
+      <CallSheetButton />
+      {division && bracket && <PrintBracketButton label={division.label} bracket={bracket} />}
+      {/* The check takes the box and the board: not while a bout runs. */}
+      {inProgress ? (
+        <a className="op-equipment-link" aria-disabled="true" title={t("operator.equipmentBetweenBouts")}>
+          {t("route.equipment")}
+        </a>
+      ) : (
+        <a className="op-equipment-link" href="#/equipment">
+          {t("route.equipment")}
+        </a>
+      )}
+      {hasCustomPanes && (
+        <button type="button" className="op-equipment-link" onClick={resetPaneSizes}>
+          {t("operator.layout.resetPanes")}
+        </button>
+      )}
+    </div>
+  );
+
   const failure = notice?.where === "bracket" && (
     <div className="op-failed" role="alert">
       {notice.text}
@@ -502,6 +531,10 @@ export function OperatorPanels({
           banner={view.banner}
           resultsBehind={view.resultsBehind}
           busy={busy}
+          panelResume={view.panelResume}
+          onResumePanel={attempt => {
+            if (ready()) void run({ ResumePanel: { attempt } }, undefined, "bout");
+          }}
           onTakeOver={() => {
             if (ready()) void run("TakeOverManually", undefined, "bout");
           }}
@@ -540,28 +573,10 @@ export function OperatorPanels({
                   })
                 : t("phones.openButton")}
             </button>
-            <details className="op-match-tools">
+            {(!inProgress || scored) && <details className="op-match-tools">
               <summary className="op-equipment-link">{t("operator.layout.printTools")}</summary>
-              <div className="op-print-group">
-            <CallSheetButton />
-            {division && bracket && <PrintBracketButton label={division.label} bracket={bracket} />}
-            {/* The check takes the box and the board: not while a bout runs. */}
-            {inProgress ? (
-              <a className="op-equipment-link" aria-disabled="true" title={t("operator.equipmentBetweenBouts")}>
-                {t("route.equipment")}
-              </a>
-            ) : (
-              <a className="op-equipment-link" href="#/equipment">
-                {t("route.equipment")}
-              </a>
-            )}
-            {hasCustomPanes && (
-              <button type="button" className="op-equipment-link" onClick={resetPaneSizes}>
-                {t("operator.layout.resetPanes")}
-              </button>
-            )}
-              </div>
-            </details>
+              {printTools}
+            </details>}
           </div>
           {division ? (
             <>
@@ -574,6 +589,8 @@ export function OperatorPanels({
                     {t("operator.bracket.sub", { entrants, played: row.played, bouts: row.bouts })}
                   </div>
                 )}
+                {bracket && <AttendanceControl key={division.id} source={attendance} label={division.label}
+                  onClose={() => { dialogClosedAt.current = performance.now(); }} />}
                 {bracket && (
                   <button
                     type="button"
@@ -591,7 +608,9 @@ export function OperatorPanels({
               {bracket ? (
                 <>
                   <div className="op-hint">{t("operator.bracket.hint")}</div>
-                  <Bracket bracket={bracket} onSelect={pickBout} onOpen={openDetails} busy={busy} onContext={requestContext} />
+                  <AttendanceContext.Provider value={attendance.view}>
+                    <Bracket bracket={bracket} onSelect={pickBout} onOpen={openDetails} busy={busy} onContext={requestContext} />
+                  </AttendanceContext.Provider>
                 </>
               ) : scored ? (
                 <ScoredPanel
@@ -692,7 +711,7 @@ export function OperatorPanels({
                   </button>
                 </section>
               )}
-              <BoutPanel view={view} commands={commands} notice={notice?.where === "bout" ? notice : null} />
+              <BoutPanel view={view} commands={commands} printTools={inProgress ? printTools : null} notice={notice?.where === "bout" ? notice : null} />
               {view.device.kind === "Emulator" && <EmulatorPanel board={handsetBoard} commands={commands} />}
               {view.device.kind === "Manual" && (
                 <ManualPanel
@@ -728,6 +747,10 @@ export function OperatorPanels({
           <PhoneRemotesPanel
             deviceKind={view.device.kind}
             hybridJudges={view.hybridJudges}
+            sourceChanges={view.sourceChanges}
+            onConfirmSource={(change) =>
+              runPhoneCommand("The mat refused ConfirmJudgeSource", () => send({ ConfirmJudgeSource: change }))
+            }
             onSetJudgeSource={(judge, source) =>
               runPhoneCommand("The mat refused SetJudgeSource", () => send({ SetJudgeSource: { judge, source } }))
             }

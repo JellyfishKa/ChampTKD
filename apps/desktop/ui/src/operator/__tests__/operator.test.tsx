@@ -417,7 +417,7 @@ test.runIf(process.env.PERF === "1")("sixty_four_entrants_render_within_the_budg
 test("division_list_shows_states", () => {
   const row = (over: Partial<DivisionRow>): DivisionRow => ({
     id: 1,
-    label: "Мужчины, 14-15 лет, Спарринг",
+    label: "Спарринг, Мужчины, 14-15 лет",
     state: "Drawn",
     played: 0,
     bouts: 7,
@@ -440,15 +440,21 @@ test("division_list_shows_states", () => {
     "На табло, сыграно 3 из 7",
     "Сыграно 2 из 7",
     "Ждёт, боёв: 7",
-    "Закончена, места определены",
     "Сетка ещё не готова",
     "Идут выступления",
+    "Закончена, места определены",
   ]);
   const [first, second] = screen.getAllByTestId("division");
   expect(first).toHaveAttribute("aria-current", "true");
   expect(second).not.toHaveAttribute("aria-current");
   fireEvent.click(second);
   expect(picked.map((r) => r.id)).toEqual([2]);
+  const completed = screen.getByText("Завершённые").closest("details")!;
+  expect(completed).not.toHaveAttribute("open");
+  expect(completed.querySelector("summary")).toHaveTextContent("1");
+  fireEvent.click(completed.querySelector("summary")!);
+  fireEvent.click(completed.querySelector("button")!);
+  expect(picked.map((r) => r.id)).toEqual([2, 4]);
 });
 
 test("picking_another_division_selects_it", () => {
@@ -485,7 +491,7 @@ test("the_small_board_has_red_on_the_left", () => {
 
 test("the_bracket_header_counts_entrants_and_bouts", () => {
   renderPanels(withBracket);
-  expect(screen.getByTestId("bracket-title")).toHaveTextContent("Мужчины, 14-15 лет, Спарринг");
+  expect(screen.getByTestId("bracket-title")).toHaveTextContent("Спарринг, Мужчины, 14-15 лет");
   expect(screen.getByTestId("bracket-sub")).toHaveTextContent("Участников: 6 · сыграно 2 из 6");
 });
 

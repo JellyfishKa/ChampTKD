@@ -17,6 +17,13 @@ use serde::{Deserialize, Serialize};
 const MAX_SPARRING_POINTS: u8 = 99;
 const WARNINGS_TO_DISQUALIFY: u8 = 3;
 
+fn blank_tul_board(state: &BoutState) -> bool {
+    state.mode.is_tul_like()
+        && state.timer == champ_bout::ClockTime::ZERO
+        && state.red.points == [0; JUDGE_COUNT]
+        && state.blue.points == [0; JUDGE_COUNT]
+}
+
 /// Where a judge's card comes from on a mat.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum JudgeSource {
@@ -25,6 +32,17 @@ pub enum JudgeSource {
     Default,
     /// Overridden by a connected phone remote (or screen fallback) even while Rachok is active.
     Phone,
+}
+
+/// Exact change shown to the operator. A confirmation is valid only while these values match.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct JudgeSourceChange {
+    pub attempt: u64,
+    pub judge: JudgeId,
+    pub source: JudgeSource,
+    pub before: [u8; 2],
+    pub after: [u8; 2],
+    pub tul: bool,
 }
 
 /// Per-seat source routing for all five judges.
@@ -57,6 +75,8 @@ pub struct HybridOverlay {
     config: HybridConfig,
     /// Last raw (unmerged) frame received from the underlying device.
     last_base: Option<BoutState>,
+    /// Merged journal frame used only to detect a phase change on the first live frame.
+    restored: Option<BoutState>,
     /// Overridden sparring points `[Red, Blue][judge_idx]`.
     sparring_points: [[u8; JUDGE_COUNT]; 2],
     /// Like the engine's first-technical windows, independent per corner and handset.
@@ -93,7 +113,7 @@ impl HybridOverlay {
         let prev = self.config.judges[judge.index()];
         self.config.set(judge, source);
         if prev != JudgeSource::Phone && source == JudgeSource::Phone {
-            self.seed_judge_from_base(judge);
+            self.seed_judge_from_base(judge, false);
         }
         self.merge_current()
     }
@@ -107,11 +127,71 @@ impl HybridOverlay {
     /// Resets per-bout accumulated phone scores (called when a new bout is placed on the board).
     pub fn reset_bout(&mut self) {
         self.last_base = None;
+        self.restored = None;
         self.expires = Default::default();
         self.sparring_points = [[0; JUDGE_COUNT]; 2];
         self.tul_cards = [[JudgeTulScore::default(); JUDGE_COUNT]; 2];
         self.tul_first_pass = None;
         self.tul_captured = false;
+    }
+
+    pub(crate) fn restoring(&self) -> bool {
+        self.restored.is_some()
+    }
+
+    /// Replay seat assignments and the merged cards. A journal snapshot can seed a
+    /// phone, but must never stand in for the physical card during a source change.
+    pub(crate) fn replay(journal: &champ_bout::Journal) -> Self {
+        use champ_bout::{Mode, OperatorAction, RecordBody, TUL_RESULT_STAGE};
+
+        if !journal.records().iter().any(|r| {
+            matches!(
+                r.body,
+                RecordBody::Operator(OperatorAction::JudgeSourceChanged { phone: true, .. })
+            )
+        }) {
+            return Self::default();
+        }
+        let mut overlay = Self::default();
+        for record in journal.records() {
+            match &record.body {
+                RecordBody::Operator(OperatorAction::JudgeSourceChanged {
+                    judge, phone, ..
+                }) => {
+                    let source = if *phone {
+                        JudgeSource::Phone
+                    } else {
+                        JudgeSource::Default
+                    };
+                    overlay.set_source(*judge, source);
+                }
+                RecordBody::Operator(OperatorAction::TulCaptured { .. }) => {
+                    overlay.mark_tul_captured();
+                }
+                RecordBody::Snapshot { state, .. } => {
+                    // Track pass boundaries, including the first pass of a two-tul total.
+                    overlay.apply_base(state.clone());
+                    if matches!(state.mode, Mode::Tul | Mode::TeamTul)
+                        && state.timer.seconds == TUL_RESULT_STAGE
+                    {
+                        // Totals on the result screen are not single-pass deductions.
+                        continue;
+                    }
+                    for judge in JudgeId::ALL {
+                        if overlay.is_overridden(judge) {
+                            overlay.seed_restored_judge(judge);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        if overlay.any_overridden() {
+            overlay.restored = overlay.last_base.take();
+            overlay
+        } else {
+            Self::default()
+        }
     }
 
     pub(crate) fn mark_tul_captured(&mut self) {
@@ -180,7 +260,8 @@ impl HybridOverlay {
     /// Applies an incoming frame from the underlying device, resetting phone cards if the device
     /// started a new phase/round/tul, and returns the merged state.
     pub fn apply_base(&mut self, base: BoutState) -> BoutState {
-        if let Some(prev) = self.last_base.as_ref() {
+        let restored = self.restored.take();
+        if let Some(prev) = self.last_base.as_ref().or(restored.as_ref()) {
             let tul_advance_to_second =
                 matches!(base.mode, champ_bout::Mode::Tul | champ_bout::Mode::TeamTul)
                     && prev.mode == base.mode
@@ -231,10 +312,18 @@ impl HybridOverlay {
     /// Applies a judge button press from a phone (or operator screen) to an overridden seat and
     /// returns the updated merged `BoutState` (or `None` if ignored by phase/mode rules).
     pub fn press(&mut self, judge: JudgeId, button: JudgeButton) -> Option<BoutState> {
+        self.try_press(judge, button).ok()
+    }
+
+    pub(crate) fn try_press(
+        &mut self,
+        judge: JudgeId,
+        button: JudgeButton,
+    ) -> Result<BoutState, &'static str> {
         if !self.config.is_overridden(judge) {
-            return None;
+            return Err("judge_not_phone");
         }
-        let base = self.last_base.as_ref()?;
+        let base = self.last_base.as_ref().ok_or("panel_no_frame")?;
         let idx = judge.index();
         if base.mode.is_tul_like() {
             // Block late phone presses on the Tul/TeamTul result stage (0:03), matching the emulator.
@@ -242,71 +331,79 @@ impl HybridOverlay {
                 && base.timer.minutes == 0
                 && base.timer.seconds == 3
             {
-                return None;
+                return Err("tul_finished");
             }
             // Level 0 (0.2 / 0.5 / Gross) matches individual Tul and Team/Traditional level 1.
             let level_idx = 0usize;
-            let changed = match button {
+            match button {
                 JudgeButton::Tul { performer, button } => {
                     let b = tul_button_index(button);
                     let card = &mut self.tul_cards[performer.index()][idx];
-                    card.presses[level_idx][b] = card.presses[level_idx][b].saturating_add(1);
-                    true
+                    card.presses[level_idx][b] = card.presses[level_idx][b]
+                        .checked_add(1)
+                        .ok_or("score_limit")?;
                 }
                 JudgeButton::TulCancel { performer, button } => {
                     let b = tul_button_index(button);
                     let card = &mut self.tul_cards[performer.index()][idx];
-                    if card.presses[level_idx][b] > 0 {
-                        card.presses[level_idx][b] -= 1;
-                        true
-                    } else {
-                        false
-                    }
+                    card.presses[level_idx][b] = card.presses[level_idx][b]
+                        .checked_sub(1)
+                        .ok_or("no_phone_deduction")?;
                 }
-                _ => false,
-            };
-            if !changed {
-                return None;
+                _ => return Err("wrong_mode"),
             }
         } else {
             // Sparring / TeamSparring: Judge 5 never votes; ignore presses during breaks or extra pauses.
-            if judge == JudgeId::ALL[4] || base.flags.in_break || base.flags.extra_timer_running {
-                return None;
+            if judge == JudgeId::ALL[4] {
+                return Err("judge_not_voting");
             }
-            let changed = match button {
+            if base.flags.in_break || base.flags.extra_timer_running {
+                return Err("scoring_paused");
+            }
+            match button {
                 JudgeButton::Point { side, value } if (1..=3).contains(&value) => {
                     let cell = &mut self.sparring_points[side.index()][idx];
                     let next = cell.saturating_add(value).min(MAX_SPARRING_POINTS);
-                    let did = next != *cell;
+                    if next == *cell {
+                        return Err("score_limit");
+                    }
                     *cell = next;
-                    did
                 }
                 JudgeButton::Cancel { side, value } if (1..=3).contains(&value) => {
                     let cell = &mut self.sparring_points[side.index()][idx];
                     let next = cell.saturating_sub(value);
-                    let did = next != *cell;
+                    if next == *cell {
+                        return Err("nothing_to_cancel");
+                    }
                     *cell = next;
-                    did
                 }
-                _ => false,
-            };
-            if !changed {
-                return None;
+                JudgeButton::Cancel { .. } | JudgeButton::Point { .. } => return Err("bad_value"),
+                _ => return Err("wrong_mode"),
             }
         }
-        self.merge_current()
+        self.merge_current().ok_or("panel_no_frame")
     }
 
-    fn seed_judge_from_base(&mut self, judge: JudgeId) {
+    /// A merged phone card can legitimately have two gross errors. Only
+    /// the fully blank start frame is unscored when restoring that card.
+    pub(crate) fn seed_restored_judge(&mut self, judge: JudgeId) {
+        self.seed_judge_from_base(judge, true);
+    }
+
+    fn seed_judge_from_base(&mut self, judge: JudgeId, restored: bool) {
         let Some(base) = self.last_base.as_ref() else {
             return;
         };
         let idx = judge.index();
         if base.mode.is_tul_like() {
-            let absent_handset = base.red.points[idx] == 0 && base.blue.points[idx] == 0;
+            let unscored = if restored {
+                blank_tul_board(base)
+            } else {
+                base.red.points[idx] == 0 && base.blue.points[idx] == 0
+            };
             for side in [Side::Red, Side::Blue] {
                 let current = base.side(side).points[idx];
-                let deduction = if absent_handset {
+                let deduction = if unscored {
                     0
                 } else {
                     TUL_START_TENTHS.saturating_sub(current)
@@ -322,7 +419,7 @@ impl HybridOverlay {
         }
     }
 
-    fn merge_current(&self) -> Option<BoutState> {
+    pub(crate) fn merge_current(&self) -> Option<BoutState> {
         let base = self.last_base.as_ref()?;
         if !self.config.any_overridden() {
             return Some(base.clone());
@@ -340,11 +437,7 @@ impl HybridOverlay {
             return Some(base.clone());
         }
         let mut merged = base.clone();
-        let blank_tul = merged.mode.is_tul_like()
-            && merged.red.points == [0; JUDGE_COUNT]
-            && merged.blue.points == [0; JUDGE_COUNT]
-            && merged.timer.minutes == 0
-            && merged.timer.seconds == 0;
+        let blank_tul = blank_tul_board(&merged);
 
         let is_tul_result_stage = matches!(
             merged.mode,
@@ -388,8 +481,9 @@ impl HybridOverlay {
     }
 
     fn has_tul_press(&self, idx: usize) -> bool {
-        self.tul_cards[0][idx].presses != [[0; 3]; 2]
-            || self.tul_cards[1][idx].presses != [[0; 3]; 2]
+        self.tul_cards
+            .iter()
+            .any(|side| side[idx].restored_deduction != 0 || side[idx].presses != [[0; 3]; 2])
     }
 }
 

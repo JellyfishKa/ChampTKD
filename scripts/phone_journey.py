@@ -63,7 +63,7 @@ def run(page, url):
         assert first["attempt"] == 12 and first["token"] == "demo-token"
         assert first["input"] == {"Judge": {"judge": 2, "button": {"Point": {"side": "Red", "value": 2}}}}
         refused = send("+1 · СИНИЙ", 409)
-        page.get_by_text(re.compile("Бой сменился")).wait_for()
+        page.get_by_text(re.compile("Сменился бой, этап или изменился источник оценок")).wait_for()
         assert refused["seq"] == first["seq"] + 1
         cancel = send("Снять 1 балл · КРАСНЫЙ")
         assert cancel["seq"] == refused["seq"] + 1 and len(presses) == 4
@@ -84,7 +84,7 @@ def run(page, url):
         assert len(presses) == 8
 
         scene("callsheet", ".jg-cs-name-btn")
-        for label in ("На месте", "Отсутствует"):
+        for label in ("Найден", "Отсутствует"):
             with page.expect_response(attendance_url):
                 button(label).first.click()
         page.get_by_text(re.compile("Список изменился")).wait_for()

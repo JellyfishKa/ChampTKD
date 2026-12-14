@@ -1,6 +1,6 @@
 import { fireEvent, render, screen, within } from "@testing-library/react";
 import { initI18n } from "../../i18n";
-import type { EquipmentStatus } from "../equipment";
+import type { EquipmentStatus, HandsetCheck } from "../equipment";
 import { EquipmentPanel } from "../EquipmentScreen";
 
 const base: EquipmentStatus = {
@@ -56,6 +56,49 @@ test("lamp_lights_on_a_judges_change", () => {
   expect(lamps.every((lamp) => lamp.dataset.active === "false")).toBe(true);
   rerender(<EquipmentPanel status={{ ...base, activeJudges: [3] }} {...actions} />);
   expect(lamps.filter((lamp) => lamp.dataset.active === "true")).toEqual([lamps[2]]);
+});
+
+test("hardware test waits for scores and keeps confirmed, skipped and missing handsets separate", () => {
+  const onCheck = vi.fn();
+  const initial: HandsetCheck = {
+    total: 0, phase: "ready", expected: null, actual: null, confirmed: [], skipped: [],
+  };
+  const panel = (check: Partial<HandsetCheck>) => (
+    <EquipmentPanel
+      {...actions}
+      onCheck={onCheck}
+      status={{ ...base, boardOn: null, activeJudges: [1], handsetCheck: { ...initial, ...check } }}
+    />
+  );
+  const { rerender } = render(panel({}));
+  expect(screen.queryByRole("button", { name: "Проверить пульты" })).toBeNull();
+  rerender(panel({ total: 5 }));
+  expect(screen.getByText("Без подтверждения · 1, 2, 3, 4, 5")).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "Проверить пульты" }));
+  expect(onCheck).toHaveBeenLastCalledWith("start", null);
+  rerender(panel({ total: 5, phase: "waiting", expected: 1 }));
+  expect(screen.getByText(/Пульт №1.*Снимите оценку за красного.*15 секунд/)).toBeInTheDocument();
+  rerender(panel({ total: 5, phase: "matched", expected: 1, actual: 1, confirmed: [1] }));
+  fireEvent.click(screen.getByRole("button", { name: "К пульту №2" }));
+  expect(onCheck).toHaveBeenLastCalledWith("next", 1);
+  rerender(panel({ total: 5, phase: "mismatch", expected: 2, actual: 4, confirmed: [1] }));
+  expect(screen.getByText(/Ждали пульт №2, изменилась оценка судьи №4/)).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "Повторить №2" }));
+  expect(onCheck).toHaveBeenLastCalledWith("retry", 2);
+  rerender(panel({ total: 5, phase: "timeout", expected: 2, confirmed: [1] }));
+  fireEvent.click(screen.getByRole("button", { name: "Пропустить №2" }));
+  expect(onCheck).toHaveBeenLastCalledWith("skip", 2);
+  rerender(panel({ total: 5, phase: "done", confirmed: [1, 3, 5], skipped: [2, 4] }));
+  expect(screen.getByText("Отклик 3 из 5 · 1, 3, 5")).toBeInTheDocument();
+  expect(screen.getByText("Без подтверждения · 2, 4")).toBeInTheDocument();
+  expect(screen.getByText("Пропущены · 2, 4")).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "Проверить заново" }));
+  expect(onCheck).toHaveBeenLastCalledWith("start", null);
+  rerender(panel({ total: 4, phase: "waiting", expected: 1 }));
+  expect(screen.getAllByTestId("judge-lamp")).toHaveLength(4);
+  expect(screen.getByText(/Пульт №1.*балл/)).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "Остановить проверку" }));
+  expect(onCheck).toHaveBeenLastCalledWith("stop", 1);
 });
 
 test("simulation_off_during_a_bout", () => {

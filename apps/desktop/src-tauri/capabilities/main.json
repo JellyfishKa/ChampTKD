@@ -24,6 +24,7 @@
     "allow-lan-rebind-available",
     "allow-sync-lan-results",
     "allow-host-category-overview",
+    "allow-category-preview",
     "allow-host-mat-monitor",
     "allow-export-mat-monitor",
     "allow-export-competition-logs",
@@ -77,6 +78,7 @@
     "allow-equipment-status",
     "allow-set-equipment-picture",
     "allow-simulate-handset",
+    "allow-check-handsets",
     "allow-set-port-override",
     "allow-finish-equipment-check",
     "allow-test-sound",
@@ -86,6 +88,8 @@
     "allow-set-phone-server-options",
     "allow-kick-phone-role",
     "allow-clear-phone-attendance",
+    "allow-get-phone-attendance",
+    "allow-set-phone-attendance",
     "allow-regenerate-phone-pin"
   ]
 }

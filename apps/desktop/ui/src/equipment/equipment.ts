@@ -8,6 +8,17 @@ export interface MonitorInfo {
   height: number;
 }
 
+export type HandsetAction = "start" | "next" | "retry" | "skip" | "stop";
+
+export interface HandsetCheck {
+  total: 0 | 4 | 5;
+  phase: "ready" | "waiting" | "matched" | "mismatch" | "timeout" | "done";
+  expected: JudgeId | null;
+  actual: JudgeId | null;
+  confirmed: JudgeId[];
+  skipped: JudgeId[];
+}
+
 export interface EquipmentStatus {
   link: LinkLine;
   driverMissing: boolean;
@@ -19,6 +30,7 @@ export interface EquipmentStatus {
   portOverride: string | null;
   ports: string[];
   activeJudges: JudgeId[];
+  handsetCheck?: HandsetCheck;
   testPicture: boolean;
   simulationAllowed: boolean;
   winnerDisplay?: WinnerDisplay;

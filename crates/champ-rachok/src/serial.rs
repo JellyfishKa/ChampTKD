@@ -18,14 +18,20 @@ pub struct SerialPorts;
 
 /// All serial ports for the explicit override; automatic detection still uses FTDI candidates.
 pub fn port_names() -> Vec<String> {
-    let mut names: Vec<_> = serialport::available_ports()
-        .unwrap_or_default()
+    let mut names: Vec<_> = available_ports()
         .into_iter()
         .map(|port| port.port_name)
         .collect();
     names.sort_unstable();
     names.dedup();
     names
+}
+
+fn available_ports() -> Vec<serialport::SerialPortInfo> {
+    serialport::available_ports().unwrap_or_else(|e| {
+        tracing::warn!(kind = ?e.kind(), "panel port enumeration failed");
+        Vec::new()
+    })
 }
 
 /// The override is shared with the equipment check and read at each discovery pass.
@@ -44,12 +50,15 @@ impl SelectedPorts {
 
 impl Ports for SelectedPorts {
     fn candidates(&self) -> Vec<String> {
-        let selected = self
-            .0
+        self.selected()
+            .map_or_else(|| SerialPorts.candidates(), |port| vec![port])
+    }
+
+    fn selected(&self) -> Option<String> {
+        self.0
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .clone();
-        selected.map_or_else(|| SerialPorts.candidates(), |port| vec![port])
+            .clone()
     }
 
     fn open(&self, name: &str) -> io::Result<Box<dyn Port>> {
@@ -112,7 +121,7 @@ pub fn ftdi_connected_without_port() -> bool {
 
 impl Ports for SerialPorts {
     fn candidates(&self) -> Vec<String> {
-        let ports = serialport::available_ports().unwrap_or_default();
+        let ports = available_ports();
         ports
             .into_iter()
             .filter(|port| match &port.port_type {
@@ -134,22 +143,71 @@ impl Ports for SerialPorts {
             .timeout(Duration::from_millis(READ_TIMEOUT_MS))
             .open()?;
         port.write_request_to_send(false)?;
-        Ok(Box::new(SerialLine(port)))
+        Ok(Box::new(SerialLine {
+            port,
+            reset_error: None,
+        }))
     }
 }
 
-struct SerialLine(Box<dyn SerialPort>);
+struct SerialLine {
+    port: Box<dyn SerialPort>,
+    reset_error: Option<io::Error>,
+}
+
+/// Keep the driver's write error even if restoring the read timeout also fails.
+/// A completed write followed by a reset failure must not trigger a repeat.
+fn timed_write<W: io::Write>(
+    line: &mut W,
+    mut bytes: &[u8],
+    mut timeout: impl FnMut(&mut W, u64) -> io::Result<()>,
+) -> (io::Result<()>, Option<io::Error>) {
+    if let Err(e) = timeout(line, WRITE_TIMEOUT_MS) {
+        tracing::error!(kind = ?e.kind(), os_code = ?e.raw_os_error(),
+            timeout_ms = WRITE_TIMEOUT_MS, "panel write timeout setup failed");
+        return (Err(e), None);
+    }
+    let len = bytes.len();
+    let result = loop {
+        if bytes.is_empty() {
+            break Ok(());
+        }
+        match line.write(bytes) {
+            Ok(0) => break Err(io::Error::from(io::ErrorKind::WriteZero)),
+            Ok(n) => bytes = &bytes[n..],
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e) => break Err(e),
+        }
+    };
+    if let Err(e) = &result {
+        tracing::error!(written = len - bytes.len(), len, kind = ?e.kind(),
+            os_code = ?e.raw_os_error(), "panel driver write interrupted");
+    }
+    let reset_error = timeout(line, READ_TIMEOUT_MS).err();
+    if let Some(e) = &reset_error {
+        tracing::error!(kind = ?e.kind(), os_code = ?e.raw_os_error(),
+            timeout_ms = READ_TIMEOUT_MS, "panel read timeout reset failed, reopening");
+    }
+    (result, reset_error)
+}
 
 impl Port for SerialLine {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        io::Read::read(&mut self.0, buf)
+        if self.reset_error.is_some() {
+            return Err(io::ErrorKind::BrokenPipe.into());
+        }
+        io::Read::read(&mut self.port, buf)
     }
 
     fn write_all(&mut self, bytes: &[u8]) -> io::Result<()> {
-        self.0
-            .set_timeout(Duration::from_millis(WRITE_TIMEOUT_MS))?;
-        let written = io::Write::write_all(&mut self.0, bytes);
-        self.0.set_timeout(Duration::from_millis(READ_TIMEOUT_MS))?;
+        if self.reset_error.is_some() {
+            return Err(io::ErrorKind::BrokenPipe.into());
+        }
+        let (written, reset_error) = timed_write(&mut self.port, bytes, |port, ms| {
+            port.set_timeout(Duration::from_millis(ms))
+                .map_err(io::Error::from)
+        });
+        self.reset_error = reset_error;
         written
     }
 }
@@ -157,6 +215,43 @@ impl Port for SerialLine {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn partial_write_error_survives_timeout_reset_failure() {
+        let mut buf = [0; 2];
+        let (written, reset_error) = timed_write(&mut &mut buf[..], &[1, 2, 3], |_, ms| {
+            if ms == READ_TIMEOUT_MS {
+                Err(io::Error::from_raw_os_error(5))
+            } else {
+                Ok(())
+            }
+        });
+        assert_eq!(written.unwrap_err().kind(), io::ErrorKind::WriteZero);
+        assert_eq!(buf, [1, 2]);
+        assert_eq!(reset_error.unwrap().raw_os_error(), Some(5));
+    }
+
+    #[test]
+    fn timeout_failure_before_and_after_a_write_have_different_results() {
+        let mut output = Vec::new();
+        let (before, _) = timed_write(
+            &mut output,
+            &[1, 2],
+            |_, _| Err(io::ErrorKind::Other.into()),
+        );
+        assert!(before.is_err());
+        assert!(output.is_empty());
+        let (after, reset) = timed_write(&mut output, &[1, 2], |_, ms| {
+            if ms == READ_TIMEOUT_MS {
+                Err(io::ErrorKind::Other.into())
+            } else {
+                Ok(())
+            }
+        });
+        after.unwrap();
+        assert!(reset.is_some());
+        assert_eq!(output, [1, 2]);
+    }
 
     #[test]
     fn pnputil_finds_ftdi() {

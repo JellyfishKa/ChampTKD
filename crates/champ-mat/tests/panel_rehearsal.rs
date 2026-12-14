@@ -541,7 +541,7 @@ fn phone_judge(r: &mut Rig) -> JudgeId {
 
 fn phone_press(r: &mut Rig, attempt: u64, judge: JudgeId, ok: bool) {
     let operator = r.mat.operator_view();
-    if operator.phone_attempt == Some(attempt) {
+    if operator.judge_attempts[judge.index()] == Some(attempt) {
         assert_eq!(operator.judge_locked, !ok);
     }
     let button = if r.engine.state().mode == Mode::Tul {
@@ -558,6 +558,7 @@ fn phone_press(r: &mut Rig, attempt: u64, judge: JudgeId, ok: bool) {
     let before = r.mat.frame().cloned();
     let result = r.mat.handle(
         MatCommand::PhonePress {
+            seat: None,
             attempt,
             input: Input::Judge { judge, button },
         },
@@ -566,13 +567,31 @@ fn phone_press(r: &mut Rig, attempt: u64, judge: JudgeId, ok: bool) {
     if ok {
         result.unwrap();
     } else {
-        assert!(matches!(result, Err(champ_mat::MatError::NotOnBoard)));
+        let Err(champ_mat::MatError::PhoneRejected(reason)) = result else {
+            panic!("expected a specific refusal for an active bout, got {result:?}");
+        };
+        if operator.judge_attempts[judge.index()] != Some(attempt) {
+            assert_eq!(reason, "stale_attempt");
+        } else {
+            assert!(
+                matches!(
+                    reason,
+                    "tul_saved"
+                        | "tul_finished"
+                        | "bout_finished"
+                        | "round_break"
+                        | "clock_stopped"
+                        | "scoring_paused"
+                ),
+                "{reason}"
+            );
+        }
         assert_eq!(r.mat.frame(), before.as_ref());
     }
 }
 
 fn attempt(r: &Rig) -> u64 {
-    r.mat.operator_view().phone_attempt.unwrap()
+    r.mat.operator_view().judge_attempts[0].unwrap()
 }
 
 #[test]
@@ -695,7 +714,7 @@ fn first_technical_rig() -> Rig {
 #[test]
 fn phone_first_technical_has_no_countdown() {
     let mut r = first_technical_rig();
-    let active = attempt(&r);
+    let active = r.mat.operator_view().judge_attempts[1].unwrap();
     r.seconds(2);
     phone_press(&mut r, active, JudgeId::ALL[1], true);
     assert!(
@@ -712,7 +731,7 @@ fn phone_first_technical_has_no_countdown() {
 #[test]
 fn first_technical_two_phone_judges_keep_the_decision() {
     let mut r = first_technical_rig();
-    let active = attempt(&r);
+    let active = r.mat.operator_view().judge_attempts[1].unwrap();
     phone_press(&mut r, active, JudgeId::ALL[1], true);
     assert!(r.mat.operator_view().judge_locked);
     r.seconds(2);

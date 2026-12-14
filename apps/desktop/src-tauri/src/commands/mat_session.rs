@@ -82,6 +82,7 @@ impl AppState {
         lock(&self.lan_client).take();
         self.phone_remotes.stop();
         drop(self.take_mat());
+        self.phone_remotes.detach_tournament();
         equipment::lock(&self.equipment).closing_mat();
         lock(&self.notice).take();
         Ok(copy)

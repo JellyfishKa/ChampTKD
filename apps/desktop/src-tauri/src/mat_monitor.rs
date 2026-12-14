@@ -230,6 +230,17 @@ pub(crate) struct Seen {
     pub(crate) live: Option<Live>,
 }
 impl Seen {
+    pub(crate) fn online(&self) -> bool {
+        self.when.is_some_and(|at| at.elapsed() < TIMEOUT)
+    }
+
+    pub(crate) fn on_board(&self) -> Option<i64> {
+        self.live
+            .as_ref()
+            .filter(|live| live.on_board && self.online())
+            .and_then(|live| live.division)
+    }
+
     pub(crate) fn now(live: Option<Live>) -> Self {
         Self {
             when: Some(Instant::now()),
@@ -263,6 +274,7 @@ enum Kind {
     /// Old monitors used this for the winner shown on the board, not a saved result.
     Result,
     Verdict,
+    Transfer,
 }
 
 // Do not compare the label or club: renaming an athlete is not a score change.
@@ -299,6 +311,16 @@ struct Event {
     blue_remarks: Option<u8>,
     red_warnings: Option<u8>,
     blue_warnings: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    transfer: Option<TransferDetails>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct TransferDetails {
+    from_mat: u16,
+    to_mat: u16,
+    requested_by: u16,
 }
 
 #[derive(Serialize)]
@@ -503,10 +525,10 @@ impl Monitor {
         self.flush();
     }
 
-    fn record(&mut self, mat: u16, kind: Kind, live: Option<&Live>) {
+    fn make_event(mat: u16, kind: Kind, live: Option<&Live>) -> Event {
         let red = live.and_then(|s| s.red.as_ref());
         let blue = live.and_then(|s| s.blue.as_ref());
-        let event = Event {
+        Event {
             mat,
             kind,
             at_ms: now_ms(),
@@ -526,7 +548,12 @@ impl Monitor {
             blue_remarks: blue.map(|side| side.remarks),
             red_warnings: red.map(|side| side.warnings),
             blue_warnings: blue.map(|side| side.warnings),
-        };
+            transfer: None,
+        }
+    }
+
+    fn record(&mut self, mat: u16, kind: Kind, live: Option<&Live>) {
+        let event = Self::make_event(mat, kind, live);
         self.journal.events.push_front(event.clone());
         self.journal.events.truncate(DISPLAY_EVENTS);
         self.pending.push(event);
@@ -541,7 +568,7 @@ impl Monitor {
         for (mat, seen) in remote {
             let old = previous.remove(&mat);
             let was_online = old.as_ref().is_some_and(|s| s.online);
-            let online = seen.when.is_some_and(|at| at.elapsed() < TIMEOUT);
+            let online = seen.online();
             let before = old.as_ref().and_then(|s| s.live.as_ref());
             let live = seen.live.as_ref();
             if was_online != online {
@@ -641,17 +668,47 @@ impl Monitor {
         }
     }
 
+    // The audit rows are committed atomically in the tournament, including
+    // moves made while the monitor was closed. Never export session tokens.
+    fn transfer_events(&self, limit: i64) -> ArchiveResult<Vec<Event>> {
+        if !self.path.try_exists()? {
+            return Ok(Vec::new());
+        }
+        let db = Connection::open_with_flags(&self.path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        db.busy_timeout(Duration::from_millis(75))?;
+        Ok(crate::category_assignment::transfers(&db, None, 0, limit)?
+            .into_iter()
+            .map(|transfer| {
+                let mut event = Self::make_event(transfer.requested_by, Kind::Transfer, None);
+                event.at_ms = transfer.at_ms;
+                event.division = Some(transfer.division);
+                event.transfer = Some(TransferDetails {
+                    from_mat: transfer.from_mat,
+                    to_mat: transfer.to_mat,
+                    requested_by: transfer.requested_by,
+                });
+                event
+            })
+            .collect())
+    }
+
     pub(crate) fn overview(&self) -> Overview {
+        let transfers = self.transfer_events(DISPLAY_EVENTS as i64);
+        let journal_error = self.journal_error || transfers.is_err();
+        let mut events = Vec::new();
+        let mut moves = transfers.unwrap_or_default().into_iter().peekable();
+        for event in &self.journal.events {
+            while moves.peek().is_some_and(|row| row.at_ms >= event.at_ms) {
+                events.extend(moves.next());
+            }
+            events.push(event.clone());
+        }
+        events.extend(moves);
+        events.truncate(DISPLAY_EVENTS);
         Overview {
             mats: self.mats.values().cloned().collect(),
-            events: self
-                .journal
-                .events
-                .iter()
-                .take(DISPLAY_EVENTS)
-                .cloned()
-                .collect(),
-            journal_error: self.journal_error,
+            events,
+            journal_error,
         }
     }
     pub(crate) fn export(&mut self, path: &Path) -> Result<(), String> {
@@ -700,13 +757,20 @@ impl Monitor {
             serde_json::to_writer(&mut out, &self.journal.tournament)?;
             out.write_all(br#","events":["#)?;
             let mut first = true;
-            let mut emit = |event: &Event| -> ArchiveResult<()> {
+            let mut write = |event: &Event| -> ArchiveResult<()> {
                 if !first {
                     out.write_all(b",")?;
                 }
                 first = false;
                 serde_json::to_writer(&mut out, event)?;
                 Ok(())
+            };
+            let mut moves = self.transfer_events(-1)?.into_iter().peekable();
+            let mut emit = |event: &Event| -> ArchiveResult<()> {
+                while let Some(row) = moves.next_if(|row| row.at_ms >= event.at_ms) {
+                    write(&row)?;
+                }
+                write(event)
             };
             // A temporarily read-only archive can still be exported with all uncommitted samples.
             for event in self.pending.iter().rev() {
@@ -720,6 +784,9 @@ impl Monitor {
                     return Err("Unresolved legacy mat journal".into());
                 }
                 read_events(&conn, -1, |event| emit(&event))?;
+            }
+            for event in moves {
+                write(&event)?;
             }
             out.write_all(b"]}")?;
             out.flush()?;
@@ -745,6 +812,32 @@ mod tests {
             "votes":{"red":4,"draw":0,"blue":0},"device":"Hardware",
             "link":"Connected","resultsBehind":0,"syncFailed":false
         })).unwrap()
+    }
+
+    #[test]
+    fn transfer_event_has_both_mats_and_the_initiator_without_secrets_or_duplicates() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = crate::lan::tests::prepared(dir.path(), "cup.champ", 2, json!({}));
+        let id = champ_store::Store::open(&path)
+            .unwrap()
+            .list_divisions_on_mat(2)
+            .unwrap()[0];
+        crate::category_assignment::move_from(&path, id, Some(3), false, Some(2), None).unwrap();
+        let mut monitor = Monitor::default();
+        monitor.select(&path);
+        let data = serde_json::to_value(monitor.overview()).unwrap();
+        assert_eq!(data["events"][0]["kind"], "transfer");
+        assert_eq!(data["events"][0]["division"], id.0);
+        assert_eq!(
+            data["events"][0]["transfer"],
+            json!({"requestedBy":0,"fromMat":2,"toMat":3})
+        );
+        assert!(data["events"][0]["atMs"].as_u64().unwrap() > 0);
+        assert!(!data.to_string().contains("revision"));
+        let out = dir.path().join("monitor.json");
+        monitor.export_full(&out).unwrap();
+        let full: serde_json::Value = serde_json::from_slice(&fs::read(out).unwrap()).unwrap();
+        assert_eq!(full["events"], data["events"]);
     }
 
     #[test]

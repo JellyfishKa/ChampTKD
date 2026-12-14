@@ -1,6 +1,7 @@
 //! Full realistic multi-discipline tournament simulation ("from draw to podium + ZIP backup"):
 //! Plays through a complete tournament covering:
-//! 1. Individual Sparring (8 entrants, full 7-bout bracket to Gold/Silver/2x Bronze):
+//! 1. Individual and team Tul with DrawTul + 5th Judge on Phone and an interleaved team semifinal.
+//! 2. Individual Sparring (8 entrants, full 7-bout bracket to Gold/Silver/2x Bronze):
 //!    - Normal 4-judge decision via software Emulator (no Rachok)
 //!    - 3-warning disqualification flow
 //!    - Tied regular rounds -> Extra round -> First Technical Action
@@ -8,7 +9,6 @@
 //!    - Mid-bout hot TakeOverManually + Medical rule timer
 //!    - Early NoShow victory
 //!    - Full Championship Final + medal verification
-//! 2. Individual Tul (6 entrants, full bracket to podium) with DrawTul + 5th Judge on Phone.
 //! 3. PowerMeter (scored discipline, 6 entrants): strikes -> tie -> OpenReround -> SetScoredClosed
 //!    -> Leaders scoreboard verification.
 //! 4. End-of-day portable ZIP backup (`pack_archive`) -> restore (`unpack_archive`) -> verify
@@ -101,11 +101,23 @@ fn simulate_full_realistic_tournament_from_draw_to_podium_and_zip_backup() {
     let dir = TempDir::new().unwrap();
     let db = dir.path().join("cup2026.champ");
     let journals = dir.path().join("cup2026.champ.journals");
-    create_training_tournament(&db, Lang::Ru, 2026).unwrap();
+    // Give the standalone training draw day-one codes so the competition queue
+    // applies even though the fixture was authored with sparring first.
+    let mut store = create_training_tournament(&db, Lang::Ru, 2026).unwrap();
+    let ids = store.list_divisions().unwrap();
+    let [sparring_div, full_light, tul_div, team_tul, ..] = ids[..] else {
+        panic!("missing training brackets");
+    };
+    for &id in &ids {
+        let (mut d, bracket, list) = store.load_division(id).unwrap();
+        d.code = Some(format!("101{:02}", d.seq));
+        store
+            .save_division(&d, bracket.as_ref(), list.as_ref())
+            .unwrap();
+    }
 
     let rachok = SimRachok::default();
     let rachok_factory_ref = rachok.clone();
-    let store = Store::open(&db).unwrap();
     let mut emu = Emulator::new(BoutSetup::sparring(ROUND_PRESETS[0])).unwrap();
     emu.power_on(Ticks(0));
 
@@ -128,17 +140,116 @@ fn simulate_full_realistic_tournament_from_draw_to_podium_and_zip_backup() {
     assert!(all_divs.len() >= 7, "expected all training disciplines");
 
     // =========================================================================
-    // 1. SPARRING STANDARD (8 entrants -> 7 bouts: 4 QF + 2 SF + 1 Final)
+    // 1. INDIVIDUAL AND TEAM TUL (6 athletes and 4 teams)
     // =========================================================================
-    let sparring_div = all_divs[0].id;
+    let final_key = champ_core::BoutKey::Main { round: 1, pair: 0 };
+    assert_eq!(session.selected().unwrap().0, tul_div);
+    session
+        .handle(MatCommand::SwitchDevice(DeviceChoice::Hardware), tick(100))
+        .unwrap();
     session
         .handle(
-            MatCommand::SelectDivision {
-                division: sparring_div,
-                confirmed: false,
+            MatCommand::SetJudgeSource {
+                judge: JudgeId::ALL[4],
+                source: JudgeSource::Phone,
             },
             tick(100),
         )
+        .unwrap();
+
+    // After four individual meetings, play exactly one team semifinal.
+    // The remaining team meetings follow the individual final.
+    for (idx, expected) in [
+        tul_div, tul_div, tul_div, tul_div, team_tul, tul_div, team_tul, team_tul,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let (division, key) = session.selected().unwrap();
+        assert_eq!(division, expected);
+        assert_eq!(key.unwrap() == final_key, matches!(idx, 5 | 7));
+        if idx == 4 {
+            let rest = session.operator_view().final_recovery.unwrap();
+            assert_eq!(rest.division, tul_div);
+            assert_eq!(rest.interlude, Some(team_tul));
+        }
+        if idx == 7 {
+            // No other tul pair remains. Wait instead of starting sparring.
+            let rest = session.operator_view().final_recovery.unwrap();
+            assert_eq!(rest.division, team_tul);
+            assert_eq!(rest.interlude, None);
+            session.pump(tick(120_000));
+        }
+        session.handle(MatCommand::ShowOnBoard, tick(100)).unwrap();
+        // Exercise DrawTul + 5th judge phone scoring on the first Tul meeting.
+        if idx == 0 {
+            let _ = session.handle(
+                MatCommand::DrawTul {
+                    pass_no: 1,
+                    seed: 777,
+                },
+                tick(100),
+            );
+            rachok.push(BoutState::blank(Mode::Tul));
+            let mut tf = BoutState::blank(Mode::Tul);
+            tf.round = 1;
+            tf.timer = ClockTime {
+                minutes: 0,
+                seconds: 1,
+            };
+            tf.flags.main_timer_running = true;
+            tf.red.points = [96, 94, 96, 94, 0];
+            tf.blue.points = [92, 94, 92, 94, 0];
+            rachok.push(tf);
+            session.pump(tick(100));
+            session
+                .handle(
+                    MatCommand::Press(Input::Judge {
+                        judge: JudgeId::ALL[4],
+                        button: JudgeButton::Tul {
+                            performer: Side::Blue,
+                            button: TulButton::B1,
+                        },
+                    }),
+                    tick(100),
+                )
+                .unwrap();
+            assert!(matches!(
+                session.board_view(),
+                BoardView::Tul { red, blue, .. } if red.cells[4] == Some(100) && blue.cells[4] == Some(98)
+            ));
+        }
+        // Confirm the meeting already on the board. The early victory
+        // shortcut is unavailable for team tul.
+        session
+            .handle(
+                MatCommand::ConfirmResult {
+                    winner: Side::Red,
+                    by: WinBy::Operator,
+                },
+                tick(100),
+            )
+            .unwrap();
+    }
+    for id in [tul_div, team_tul] {
+        assert_eq!(
+            session
+                .operator_view()
+                .divisions
+                .iter()
+                .find(|d| d.id == id)
+                .unwrap()
+                .state,
+            DivisionState::Finished
+        );
+    }
+
+    // =========================================================================
+    // 2. SPARRING STANDARD (8 entrants -> 7 bouts: 4 QF + 2 SF + 1 Final)
+    // =========================================================================
+    assert_eq!(session.selected().unwrap().0, sparring_div);
+    session
+        .handle(MatCommand::SwitchDevice(DeviceChoice::Emulator), tick(100))
         .unwrap();
 
     // --- QF 1: Normal software-only (Emulator) bout won by Red ---
@@ -382,6 +493,23 @@ fn simulate_full_realistic_tournament_from_draw_to_podium_and_zip_backup() {
         .into_iter()
         .enumerate()
     {
+        if idx == 2 {
+            let rest = session.operator_view().final_recovery.unwrap();
+            assert_eq!(rest.division, sparring_div);
+            assert_eq!(rest.interlude, Some(full_light));
+            assert_eq!(session.selected().unwrap().0, full_light);
+            session.handle(MatCommand::ShowOnBoard, tick(100)).unwrap();
+            session
+                .handle(
+                    MatCommand::AwardVictory {
+                        winner: Side::Red,
+                        by: WinBy::Operator,
+                    },
+                    tick(120_000),
+                )
+                .unwrap();
+            assert_eq!(session.selected(), Some((sparring_div, Some(final_key))));
+        }
         let key = next_ready_bout(&session, sparring_div)
             .unwrap_or_else(|| panic!("expected remaining sparring bout #{idx}"));
         session
@@ -437,116 +565,6 @@ fn simulate_full_realistic_tournament_from_draw_to_podium_and_zip_backup() {
     assert_eq!(places[1].place, Place::Exact(2));
     assert_eq!(places[2].place, Place::SharedThird);
     assert_eq!(places[3].place, Place::SharedThird);
-
-    // =========================================================================
-    // 2. INDIVIDUAL TUL (6 entrants -> complete bracket + Hybrid 5th Judge)
-    // =========================================================================
-    let tul_div = all_divs
-        .iter()
-        .find(|d| d.label.to_lowercase().contains("туль"))
-        .unwrap()
-        .id;
-    session
-        .handle(
-            MatCommand::SelectDivision {
-                division: tul_div,
-                confirmed: false,
-            },
-            tick(100),
-        )
-        .unwrap();
-    session
-        .handle(MatCommand::SwitchDevice(DeviceChoice::Hardware), tick(100))
-        .unwrap();
-    session
-        .handle(
-            MatCommand::SetJudgeSource {
-                judge: JudgeId::ALL[4],
-                source: JudgeSource::Phone,
-            },
-            tick(100),
-        )
-        .unwrap();
-
-    let mut tul_bouts_played = 0usize;
-    while let Some(key) = next_ready_bout(&session, tul_div) {
-        session
-            .handle(
-                MatCommand::SelectBout {
-                    division: tul_div,
-                    key,
-                    confirmed: false,
-                },
-                tick(100),
-            )
-            .unwrap();
-        session.handle(MatCommand::ShowOnBoard, tick(100)).unwrap();
-        // Exercise DrawTul + 5th judge phone scoring on the first Tul meeting.
-        if tul_bouts_played == 0 {
-            let _ = session.handle(
-                MatCommand::DrawTul {
-                    pass_no: 1,
-                    seed: 777,
-                },
-                tick(100),
-            );
-            rachok.push(BoutState::blank(Mode::Tul));
-            let mut tf = BoutState::blank(Mode::Tul);
-            tf.round = 1;
-            tf.timer = ClockTime {
-                minutes: 0,
-                seconds: 1,
-            };
-            tf.flags.main_timer_running = true;
-            tf.red.points = [96, 94, 96, 94, 0];
-            tf.blue.points = [92, 94, 92, 94, 0];
-            rachok.push(tf);
-            session.pump(tick(100));
-            session
-                .handle(
-                    MatCommand::Press(Input::Judge {
-                        judge: JudgeId::ALL[4],
-                        button: JudgeButton::Tul {
-                            performer: Side::Blue,
-                            button: TulButton::B1,
-                        },
-                    }),
-                    tick(100),
-                )
-                .unwrap();
-            assert!(matches!(
-                session.board_view(),
-                BoardView::Tul { red, blue, .. } if red.cells[4] == Some(100) && blue.cells[4] == Some(98)
-            ));
-        }
-        session
-            .handle(
-                MatCommand::AwardVictory {
-                    winner: Side::Red,
-                    by: WinBy::Operator,
-                },
-                tick(100),
-            )
-            .unwrap();
-        tul_bouts_played += 1;
-    }
-    assert!(
-        tul_bouts_played >= 3,
-        "Tul division {:?} must play at least 3 meetings, played {tul_bouts_played}; selected_div={:?}, tul_row={:?}",
-        tul_div,
-        session.operator_view().selected_division.as_ref().map(|d| (d.id, d.label.clone())),
-        session.operator_view().divisions.iter().find(|d| d.id == tul_div)
-    );
-    assert_eq!(
-        session
-            .operator_view()
-            .divisions
-            .iter()
-            .find(|d| d.id == tul_div)
-            .unwrap()
-            .state,
-        DivisionState::Finished
-    );
 
     // =========================================================================
     // 3. POWER METER (Scored discipline: strikes -> tie -> reround -> close)

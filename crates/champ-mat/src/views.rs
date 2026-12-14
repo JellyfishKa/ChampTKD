@@ -510,8 +510,13 @@ pub enum PrimaryAction {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct OperatorView {
+    /// Mat-scoped, immutable source for on-demand phone requests. Never sent to a webview.
+    #[serde(skip)]
+    pub mat_brackets: MatBrackets,
     #[serde(skip)]
     pub phone_attempt: Option<u64>,
+    #[serde(skip)]
+    pub judge_attempts: [Option<u64>; 5],
     /// Blocks judge keys only. A timekeeper can still resume a paused bout.
     #[serde(skip)]
     pub judge_locked: bool,
@@ -531,6 +536,14 @@ pub struct OperatorView {
     pub prompts: Vec<PromptView>,
     pub rule_timers: RuleTimersView,
     pub primary_action: PrimaryAction,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub final_recovery: Option<crate::queue::FinalRecovery>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub extra_pair: Option<crate::queue::ExtraPair>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub panel_resume: Option<crate::session::PanelResumeOffer>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub panel_carry_active: bool,
     /// `UndoResult` has something to take back.
     pub can_undo: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -543,6 +556,8 @@ pub struct OperatorView {
     pub team_match: Option<TeamMatchView>,
     #[serde(skip_serializing_if = "is_default_hybrid")]
     pub hybrid_judges: [JudgeSource; 5],
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub source_changes: Vec<crate::hybrid::JudgeSourceChange>,
 }
 
 fn is_default_hybrid(judges: &[JudgeSource; 5]) -> bool {
@@ -587,7 +602,18 @@ impl MatSession {
         let data = self.view_data();
         let rule_clock = self.rule_clock();
         OperatorView {
+            mat_brackets: MatBrackets {
+                data: self.shared_view_data(),
+                lang: self.lang(),
+                selected: self.selected(),
+                on_board: self.on_board(),
+            },
+            final_recovery: self.final_recovery(),
+            extra_pair: self.extra_pair(),
+            panel_resume: self.panel_resume_offer(),
+            panel_carry_active: self.panel_carry_active(),
             phone_attempt: self.phone_attempt(),
+            judge_attempts: champ_bout::JudgeId::ALL.map(|judge| self.judge_attempt(judge)),
             judge_locked: self.judge_locked(),
             tournament_name: data.name.clone(),
             device: DeviceLine {
@@ -629,6 +655,7 @@ impl MatSession {
             tul_capture: self.tul_capture_status(),
             team_match: self.team_match_view(data),
             hybrid_judges: self.hybrid_config().judges,
+            source_changes: self.source_changes(),
         }
     }
 
@@ -1055,10 +1082,19 @@ impl MatSession {
         else {
             return PrimaryAction::None;
         };
-        let refused = self
-            .hints()
-            .iter()
-            .any(|h| matches!(h, Hint::SetupNotSent(_) | Hint::SetUpTheBox(_)));
+        let refused = self.hints().iter().any(|h| {
+            matches!(
+                h,
+                Hint::SetupNotSent(_)
+                    | Hint::SetUpTheBox(_)
+                    | Hint::PanelSetup {
+                        status: crate::SetupStatus::WriteFailed
+                            | crate::SetupStatus::Uncertain
+                            | crate::SetupStatus::Refused,
+                        ..
+                    }
+            )
+        });
         if refused && !self.bout_played() {
             return set_up_box(setup);
         }
@@ -1147,15 +1183,100 @@ impl MatSession {
 
     fn division_detail(&self, data: &ViewData) -> Option<DivisionDetail> {
         let (division, selected_key) = self.selected()?;
-        let cached = data.division(division)?;
-        let roster = data.roster(&cached.division);
-        let on_board = self
-            .on_board()
+        data.detail(division, self.lang(), selected_key, self.on_board())
+    }
+}
+
+/// Reuse precisely the mat's queue. A refresh replaces the underlying Arc,
+/// including for assignment changes with the same IDs and athlete edits.
+#[derive(Clone)]
+pub struct MatBrackets {
+    data: std::sync::Arc<ViewData>,
+    lang: Lang,
+    selected: Option<(DivisionId, Option<BoutKey>)>,
+    on_board: Option<(DivisionId, BoutKey)>,
+}
+
+impl std::fmt::Debug for MatBrackets {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MatBrackets")
+            .field("count", &self.data.divisions.len())
+            .finish()
+    }
+}
+
+impl PartialEq for MatBrackets {
+    fn eq(&self, other: &Self) -> bool {
+        std::sync::Arc::ptr_eq(&self.data, &other.data)
+            && self.lang == other.lang
+            && self.selected == other.selected
+            && self.on_board == other.on_board
+    }
+}
+
+impl Eq for MatBrackets {}
+
+impl MatBrackets {
+    /// Validate a marshalling action against the actual queue rather than the
+    /// short public code, the selected bout or the athlete's display name.
+    pub fn attendance_identity(&self, division: i64, entry: i64) -> Option<(i64, bool)> {
+        let cached = self.data.division(DivisionId(division))?;
+        cached.bracket.as_ref()?;
+        let entrant = cached.division.entrants.iter().find(|e| e.id.0 == entry)?;
+        Some(match entrant.participant {
+            Participant::Athlete(id) => (id.0, false),
+            Participant::Team(id) => (id.0, true),
+        })
+    }
+
+    pub fn choices(&self) -> Vec<(String, String)> {
+        self.data
+            .divisions
+            .iter()
+            .filter(|c| c.bracket.is_some())
+            .map(|c| {
+                (
+                    c.division.id.0.to_string(),
+                    category_label(&c.division, self.lang),
+                )
+            })
+            .collect()
+    }
+
+    pub fn current(&self) -> Option<String> {
+        self.on_board
+            .map(|(id, _)| id)
+            .or(self.selected.map(|(id, _)| id))
+            .map(|id| id.0.to_string())
+    }
+
+    pub fn get(&self, key: &str) -> Option<DivisionDetail> {
+        let id = DivisionId(key.parse().ok()?);
+        self.data.division(id)?.bracket.as_ref()?;
+        let selected = self
+            .selected
+            .filter(|(d, _)| *d == id)
+            .and_then(|(_, key)| key);
+        self.data.detail(id, self.lang, selected, self.on_board)
+    }
+}
+
+impl ViewData {
+    fn detail(
+        &self,
+        division: DivisionId,
+        lang: Lang,
+        selected_key: Option<BoutKey>,
+        on_board: Option<(DivisionId, BoutKey)>,
+    ) -> Option<DivisionDetail> {
+        let cached = self.division(division)?;
+        let roster = self.roster(&cached.division);
+        let on_board = on_board
             .filter(|(id, _)| *id == division)
             .map(|(_, key)| key);
         Some(DivisionDetail {
             id: division,
-            label: category_label(&cached.division, self.lang()),
+            label: category_label(&cached.division, lang),
             bracket: cached
                 .bracket
                 .as_ref()
@@ -1202,7 +1323,11 @@ pub(crate) struct ViewData {
 }
 
 impl ViewData {
-    pub(crate) fn load(store: &Store, ids: Vec<DivisionId>) -> Result<ViewData, StoreError> {
+    pub(crate) fn load(
+        store: &Store,
+        ids: Vec<DivisionId>,
+        mat: Option<u16>,
+    ) -> Result<ViewData, StoreError> {
         let mut divisions = Vec::new();
         for id in ids {
             let (division, bracket, list) = store.load_division(id)?;
@@ -1212,7 +1337,12 @@ impl ViewData {
                 list,
             });
         }
-        divisions.sort_by_key(|c| (c.division.seq, c.division.id));
+        // Standalone, unnumbered training programs keep their authored sequence.
+        if mat.is_some() || divisions.iter().any(|c| c.division.code.is_some()) {
+            divisions.sort_by_key(|c| crate::setup::queue_order(&c.division));
+        } else {
+            divisions.sort_by_key(|c| (c.division.seq, c.division.id));
+        }
         let name = match store.load_settings() {
             Ok(settings) => settings.name,
             Err(StoreError::NotFound(_)) => String::new(),
@@ -2398,7 +2528,7 @@ impl MatSession {
             Some(mat) => store.list_divisions_on_mat(mat)?,
             None => store.list_divisions()?,
         };
-        let data = ViewData::load(store, ids)?;
+        let data = ViewData::load(store, ids, mat)?;
         let on_board = store
             .load_mat_state()?
             .filter(|state| state.on_board)
@@ -2750,6 +2880,41 @@ mod tests {
     use champ_bout::{UnixMillis, ROUND_PRESETS};
 
     use super::*;
+
+    #[test]
+    fn bracket_directory_works_without_a_selected_bout_and_reloads_same_ids() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store =
+            crate::create_training_tournament(&dir.path().join("brackets.champ"), Lang::En, 11)
+                .unwrap();
+        let ids = store.list_divisions().unwrap();
+        let load = |store: &Store| MatBrackets {
+            data: ViewData::load(store, vec![ids[0], ids[2]], Some(2))
+                .unwrap()
+                .into(),
+            lang: Lang::En,
+            selected: None,
+            on_board: None,
+        };
+        let first = load(&store);
+        assert_eq!(first, first.clone());
+        assert_eq!(first.current(), None);
+        assert_eq!(first.choices().len(), 2);
+        assert!(first.get(&ids[1].0.to_string()).is_none());
+        let key = ids[2].0.to_string();
+        let old = first.get(&key).unwrap();
+        assert!(old.bracket.is_some());
+        let (mut div, bracket, scores) = store.load_division(ids[2]).unwrap();
+        div.name = Some("Updated division".into());
+        store
+            .save_division(&div, bracket.as_ref(), scores.as_ref())
+            .unwrap();
+        let second = load(&store);
+        assert_ne!(first, second);
+        drop(store);
+        assert_eq!(first.get(&key).unwrap().label, old.label);
+        assert_ne!(second.get(&key).unwrap().label, old.label);
+    }
 
     fn tul_setup() -> BoutSetup {
         BoutSetup::sparring(ROUND_PRESETS[0])

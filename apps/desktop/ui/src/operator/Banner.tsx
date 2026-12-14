@@ -1,5 +1,5 @@
 import { useTranslation } from "react-i18next";
-import type { Banner as BannerData, ClockTime, DeviceLine as DeviceData } from "../lib/view";
+import type { Banner as BannerData, ClockTime, DeviceLine as DeviceData, OperatorView } from "../lib/view";
 
 export function clockText(time: ClockTime): string {
   return `${time.minutes}:${String(time.seconds).padStart(2, "0")}`;
@@ -7,18 +7,21 @@ export function clockText(time: ClockTime): string {
 
 /**
  * What went wrong with the device or the journal, across the whole screen, in plain words. None of
- * it stops the bout: the small board and the bracket stay as they are. The device's restart offers
- * the manual take-over; it stays while the judges go on with the reset box.
+ * it obscures the bracket. A panel reset requires an explicit recovery choice.
  */
 export function Banner({
   banner,
   resultsBehind,
   onTakeOver,
+  panelResume,
+  onResumePanel,
   busy,
 }: {
   banner: BannerData;
   resultsBehind: number;
   onTakeOver: () => void;
+  panelResume?: OperatorView["panelResume"];
+  onResumePanel?: (attempt: number) => void;
   busy: boolean;
 }) {
   const { t } = useTranslation();
@@ -42,7 +45,12 @@ export function Banner({
     text = countdown
       ? t("operator.banner.DeviceRestarted.textTime", { time: clockText(last.timer) })
       : t("operator.banner.DeviceRestarted.text");
-    note = t("operator.banner.DeviceRestarted.keep");
+    note = panelResume
+      ? t(countdown ? "operator.banner.DeviceRestarted.checkClock" : "operator.banner.DeviceRestarted.checkTul",
+        { time: clockText(panelResume.timer), round: panelResume.round })
+      : t((last.mode === "Tul" || last.mode === "TeamTul") && last.timer.seconds === 2
+        ? "operator.banner.DeviceRestarted.secondTul"
+        : "operator.banner.DeviceRestarted.keep");
     action = t("operator.banner.DeviceRestarted.takeOver");
   } else if ("Resumed" in banner) {
     tone = "calm";
@@ -67,11 +75,15 @@ export function Banner({
         <div className="op-banner-text">{text}</div>
         {note && <div className="op-banner-text">{note}</div>}
       </div>
-      {action && (
+      {action && <div className="op-recovery-actions">
+        {panelResume && onResumePanel && <button type="button" className="op-button op-banner-button"
+          onClick={() => onResumePanel(panelResume.attempt)} disabled={busy}>
+          {t("operator.banner.DeviceRestarted.resumePanel")}
+        </button>}
         <button type="button" className="op-button op-banner-button" onClick={onTakeOver} disabled={busy}>
           {action}
         </button>
-      )}
+      </div>}
     </div>
   );
 }

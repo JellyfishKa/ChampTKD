@@ -27,6 +27,13 @@ pub enum OperatorAction {
     },
     ResultCancelled,
     Manual(ManualAction),
+    /// Points in panel units (tenths for tul), red first. No remote identifiers or credentials.
+    JudgeSourceChanged {
+        judge: JudgeId,
+        phone: bool,
+        before: Option<[u8; 2]>,
+        after: Option<[u8; 2]>,
+    },
     TulCaptureStarted,
     TulCaptured {
         stage: u8,
@@ -49,6 +56,12 @@ pub enum OperatorAction {
         red: i64,
         blue: i64,
     },
+    /// Software carry-over only. The physical unit still counts from zero.
+    PanelResumed {
+        saved: Box<BoutState>,
+        panel: Box<BoutState>,
+    },
+    PanelCarryEnded,
 }
 
 /// How a tul was chosen, as `champ_core::TulSelection`: kept in the journal so that a drawn tul

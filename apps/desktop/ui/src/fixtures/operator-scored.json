@@ -14,7 +14,7 @@
     {
       "bouts": 0,
       "id": 8,
-      "label": "Мужчины, 14-15 лет, Силомер",
+      "label": "Сила удара, Мужчины, 14-15 лет",
       "onBoard": false,
       "played": 0,
       "scored": true,
@@ -38,7 +38,7 @@
   "selectedDivision": {
     "bracket": null,
     "id": 8,
-    "label": "Мужчины, 14-15 лет, Силомер",
+    "label": "Сила удара, Мужчины, 14-15 лет",
     "scored": {
       "powerMeter": true,
       "rerounds": [],

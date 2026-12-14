@@ -69,6 +69,34 @@ impl HardwareDevice for Rachok {
     fn link_line(&self) -> LinkLine {
         link_line(self.device.link_status())
     }
+
+    fn setup_status(&self) -> champ_mat::SetupStatus {
+        use champ_mat::SetupStatus as Status;
+        use champ_rachok::SetupStatus::*;
+        match self.device.setup_status() {
+            Idle => Status::Idle,
+            Queued => Status::Queued,
+            WaitingForPort => Status::WaitingForPort,
+            WaitingForIdle => Status::WaitingForIdle,
+            Written => Status::Written,
+            WriteFailed => Status::WriteFailed,
+            Refused => Status::Refused,
+            Uncertain => Status::Uncertain,
+        }
+    }
+
+    fn setup_category(&self) -> Option<champ_mat::PanelCategory> {
+        self.device
+            .setup_category()
+            .map(|code| champ_mat::PanelCategory {
+                full: code.full,
+                local: code.local,
+            })
+    }
+
+    fn cancel_setup(&self) {
+        self.device.cancel_setup();
+    }
 }
 
 /// `DriverMissing` needs the system's device list, which the box's reader does not see.
@@ -276,7 +304,16 @@ fn open_session(
         SystemClock.now(),
         place.queue_mat,
     )
-    .map(MatSession::with_explicit_hardware_tul)
+    .and_then(|session| {
+        let session = session.with_explicit_hardware_tul();
+        if place.training || place.db.with_extension("mat").is_file() {
+            return Ok(session);
+        }
+        let path = place.db.clone();
+        let mut session = session.with_remote_owner(move |mat| crate::lan::was_shared(&path, mat));
+        session.handle(MatCommand::Refresh, SystemClock.now())?;
+        Ok(session)
+    })
 }
 
 /// Opens the store, the device and the session; called again by the worker after a fault.

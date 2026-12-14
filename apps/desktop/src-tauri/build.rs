@@ -21,6 +21,7 @@ const COMMANDS: &[&str] = &[
     "lan_rebind_available",
     "sync_lan_results",
     "host_category_overview",
+    "category_preview",
     "host_mat_monitor",
     "export_mat_monitor",
     "export_competition_logs",
@@ -74,6 +75,7 @@ const COMMANDS: &[&str] = &[
     "equipment_status",
     "set_equipment_picture",
     "simulate_handset",
+    "check_handsets",
     "set_port_override",
     "finish_equipment_check",
     "test_sound",
@@ -83,6 +85,8 @@ const COMMANDS: &[&str] = &[
     "set_phone_server_options",
     "kick_phone_role",
     "clear_phone_attendance",
+    "get_phone_attendance",
+    "set_phone_attendance",
     "regenerate_phone_pin",
 ];
 

@@ -38,7 +38,8 @@ interface MatStatus {
 interface MatEvent extends Pick<MatLive, "division" | "number" | "phase" | "problem" | "votes" | "winner" | "syncFailed" | "resultsBehind"> {
   atMs: number;
   mat: number;
-  kind: "connected" | "disconnected" | "bout" | "offBoard" | "phase" | "score" | "problem" | "recovered" | "result" | "verdict";
+  kind: "connected" | "disconnected" | "bout" | "offBoard" | "phase" | "score" | "problem" | "recovered" | "result" | "verdict" | "transfer";
+  transfer?: { fromMat: number; toMat: number; requestedBy: number };
   link?: MatLive["link"];
   screen?: BoardScreen | null;
   redCells?: (number | null)[] | null;
@@ -174,6 +175,7 @@ function Score({ live }: { live: MatLive }) {
 
 function EventLine({ event, divisionName }: { event: MatEvent; divisionName?: string }) {
   const { t } = useTranslation();
+  const place = (mat: number) => t(mat ? "operator.assignment.matNumber" : "operator.assignment.unassigned", { mat });
   const { votes } = event;
   const tul = event.screen === "tul" || event.screen === "traditional";
   const points = (cells: (number | null)[]) => cells.map(v =>
@@ -183,6 +185,7 @@ function EventLine({ event, divisionName }: { event: MatEvent; divisionName?: st
     <b>{event.mat === 0 ? t("monitor.host") : t("monitor.mat") + " " + event.mat}</b>
     <span>
       {t("monitor.events." + event.kind)}
+      {event.transfer && <> · {place(event.transfer.fromMat)} → {place(event.transfer.toMat)}</>}
       {event.division != null && " · " + (divisionName ?? `${t("monitor.division")} #${event.division}`)}
       {event.link && event.link !== "Connected" && " · " + t("monitor." + event.link)}
       {event.resultsBehind > 0 && " · " + t("monitor.pending") + " " + event.resultsBehind}
@@ -290,8 +293,10 @@ export default function MatMonitor({ input, preview }: Plan) {
   if (error && !data) return <p role="alert" className="secretary-panel">{t(error)}</p>;
   if (!data) return <p role="status">{t("monitor.loading")}</p>;
   const ids = [...new Set([...data.mats.map(m => m.mat), ...estimates.map(e => e.mat)])].sort((a,b) => a-b);
-  const historyIds = [...new Set([...ids, ...data.events.map(e => e.mat)])].sort((a,b) => a-b);
-  const events = data.events.filter(e => !filter || String(e.mat) === filter);
+  const participants = (e: MatEvent) => e.transfer
+    ? [e.mat, ...[e.transfer.fromMat, e.transfer.toMat].filter(Boolean)] : [e.mat];
+  const historyIds = [...new Set([...ids, ...data.events.flatMap(participants)])].sort((a,b) => a-b);
+  const events = data.events.filter(e => !filter || participants(e).includes(Number(filter)));
   const connected = data.mats.filter(m => m.online).length;
   return <section className="mat-monitor" aria-labelledby="monitor-heading">
     <div className="mat-monitor-head">

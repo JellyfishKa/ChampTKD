@@ -334,10 +334,21 @@ pub(crate) fn pending_restart(journal: &Journal) -> Option<(BoutState, usize)> {
             RecordBody::Snapshot { state, .. } if going_on(state) => Some((i, state.clone())),
             _ => None,
         })?;
-    let restart = records[at..]
+    // Resuming with unchanged cards does not require a second snapshot.
+    // A later process restart must not offer that same power cut again.
+    let from = records[at..]
+        .iter()
+        .rposition(|r| {
+            matches!(
+                r.body,
+                RecordBody::Operator(OperatorAction::PanelResumed { .. })
+            )
+        })
+        .map_or(at, |offset| at + offset + 1);
+    let restart = records[from..]
         .iter()
         .position(|r| matches!(r.body, RecordBody::Link(LinkEvent::Restarted)))?;
-    Some((state, at + restart))
+    Some((state, from + restart))
 }
 
 /// The journal manual entry takes over from: its first `until` records without the restarts, so

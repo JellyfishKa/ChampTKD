@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import type { BoardPresentation, EquipmentStatus } from "./equipment/equipment";
+import type { BoardPresentation, EquipmentStatus, HandsetAction } from "./equipment/equipment";
 import type {
   BoutKey,
   BracketView,
@@ -66,6 +66,9 @@ export interface PhoneSeatInfo {
   rttMs: number | null;
   batteryPct: number | null;
   lastPressMs: number | null;
+  acceptedPresses?: number;
+  refusedRequests?: number;
+  unconfirmedPresses?: number;
 }
 
 export interface PhoneServerStatus {
@@ -120,6 +123,19 @@ export function clearPhoneAttendance(key: string, revision: number): Promise<Pho
   return invoke("clear_phone_attendance", { key, revision });
 }
 
+export type MatMark = "called" | "present" | "absent";
+export interface MatAttendance {
+  scope: number;
+  division: string | null;
+  athletes: { key: string; name: string; club: string; team: boolean; drawNumber?: number | null }[];
+  attendance: Record<string, MatMark>;
+  revisions: Record<string, number>;
+}
+export const getPhoneAttendance = () => invoke<MatAttendance>("get_phone_attendance");
+export const setPhoneAttendance = (scope: number, key: string, status: MatMark | null, revision: number) =>
+  invoke<MatAttendance>("set_phone_attendance", { scope, key, status, revision });
+export const onPhoneAttendance = (refresh: () => void) => listen("phone-attendance-changed", refresh);
+
 export function regeneratePhonePin(): Promise<PhoneServerStatus> {
   return invoke<PhoneServerStatus>("regenerate_phone_pin");
 }
@@ -154,7 +170,14 @@ export function exportDiagnosticsLogs(): Promise<string | null> {
 
 export interface HostCategory {
   id: number;
+  secretary?: { key: string; version: string };
   assignmentRevision?: string | null;
+  released?: boolean;
+  pendingTo?: number | null;
+  transfer?: {
+    seq: number; atMs: number; fromMat: number; toMat: number; requestedBy: number;
+    revision: string; previousRevision: string | null;
+  };
   label: string;
   mat: number | null;
   participants: number;
@@ -166,15 +189,29 @@ export interface HostCategory {
 }
 
 export interface HostCategoryOverview {
+  /** Network operators may inspect other mats and request a category only for their own. */
+  client?: boolean;
   currentMat: number | null;
   divisions: HostCategory[];
   mats: { mat: number; categories: number; participants: number }[];
 }
-export function getHostCategoryOverview(): Promise<HostCategoryOverview | null> { return invoke("host_category_overview"); }
-export function assignHostCategory(division: number, mat: number | null, confirmed: boolean, source: number | null, expectedRevision?: string): Promise<HostCategoryOverview> {
-  return invoke("host_assign_category", { division, mat, confirmed, expectedMat: source ?? 0, expectedRevision });
+export interface CategoryPreview {
+  mat: number | null;
+  bracket: import("./lib/view").BracketView | null;
+  entries: { name: string; club: string }[];
 }
-export function cancelHostCategoryAssignment(division: number): Promise<void> { return invoke("host_cancel_category_assignment", { division }); }
+export function getCategoryPreview(division: number): Promise<CategoryPreview> {
+  return invoke("category_preview", { division });
+}
+export function getHostCategoryOverview(secretary?: boolean): Promise<HostCategoryOverview | null> {
+  return invoke("host_category_overview", { secretary });
+}
+export function assignHostCategory(division: number, mat: number | null, confirmed: boolean, source: number | null, expectedRevision?: string, secretaryVersion?: string): Promise<HostCategoryOverview> {
+  return invoke("host_assign_category", { division, mat, confirmed, expectedMat: source ?? 0, expectedRevision, secretaryVersion });
+}
+export function cancelHostCategoryAssignment(division: number, secretaryVersion?: string): Promise<void> {
+  return invoke("host_cancel_category_assignment", { division, secretaryVersion });
+}
 export function saveHostCategoryFormat(division: number, format: SecretaryBoutFormat): Promise<HostCategoryOverview> {
   return invoke("host_save_category_format", { division, format });
 }
@@ -470,6 +507,7 @@ export interface SecretaryDayPlan {
 }
 
 export interface SecretarySummary {
+  pairedMats?: boolean;
   weightWarnings?: { fullName: string; declaredCategory: string; measuredKg: number }[];
   autoPlaced?: { participant: SecretaryParticipant; name: string; chosen: string; candidates: { id: string; name: string }[] }[];
   groupingWarnings?: { kind: "singleEntrant" | "possibleDuplicate"; names: string[]; category: string | null }[];
@@ -722,6 +760,10 @@ export function getBoutProtocol(division: DivisionId, key: BoutKey): Promise<Pro
 
 export function getEquipmentStatus(): Promise<EquipmentStatus> {
   return invoke<EquipmentStatus>("equipment_status");
+}
+
+export function checkHandsets(action: HandsetAction, expected: JudgeId | null): Promise<void> {
+  return invoke("check_handsets", { action, expected });
 }
 
 export function chooseBoardMonitor(name: string | null): Promise<void> {

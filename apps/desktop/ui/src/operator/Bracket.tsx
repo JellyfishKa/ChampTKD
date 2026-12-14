@@ -3,6 +3,7 @@ import { memo, useEffect, useRef } from "react";
 import { useTranslation } from "react-i18next";
 import type { BracketCell, BracketView, EntrantLine, Place, Side, StageView } from "../lib/view";
 import { bracketName } from "./names";
+import { AttendanceBadge } from "./Attendance";
 
 /** A bout's key as a string, to compare keys and to key React's lists. */
 export function keyOf(cell: BracketCell): string {
@@ -98,6 +99,7 @@ export function EntrantCard({
           {name}
         </span>
         <span className="op-entrant-club" title={person.club}>
+          <AttendanceBadge person={person} />
           {person.club}
         </span>
         {full && person.coach && <span className="op-entrant-club">{t("operator.details.coach", { name: person.coach })}</span>}
@@ -288,7 +290,7 @@ export function BracketTree({ bracket, onSelect, onOpen, busy = false, readOnly 
   }, [currentKey]);
 
   return (
-    <div ref={box} className="op-bracket-scroll" data-testid="bracket" tabIndex={-1}>
+    <div ref={box} className="op-bracket-scroll" data-testid="bracket" tabIndex={readOnly ? 0 : -1}>
       <div
         className="op-bracket"
         style={{

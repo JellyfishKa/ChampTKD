@@ -14,6 +14,7 @@ pub use store::{
     ResultsSnapshot, SecretaryProtestImpact, SecretaryProtestRecord, Store, StoreError,
 };
 
+pub mod attendance;
 pub mod backup;
 pub mod bout_journal;
 

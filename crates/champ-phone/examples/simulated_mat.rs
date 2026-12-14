@@ -88,6 +88,8 @@ enum Request {
     Frame { red: [u8; 5], blue: [u8; 5] },
     Drop,
     Reconnect,
+    PowerCycle,
+    ResumePanel { attempt: u64 },
     View,
     Pause,
     Resume,
@@ -162,6 +164,8 @@ impl Run {
                     | Request::Frame { .. }
                     | Request::Finish
                     | Request::Pause
+                    | Request::PowerCycle
+                    | Request::ResumePanel { .. }
                     | Request::Resume
                     | Request::Next
                     | Request::Save
@@ -308,6 +312,25 @@ impl Run {
                 self.raw = None;
                 self.finished = false;
             }
+            Request::PowerCycle => {
+                let f = self.raw.as_mut().ok_or("no bout")?;
+                if self.finished || f.mode != Mode::Sparring {
+                    return Err("no live sparring".into());
+                }
+                f.flags.main_timer_running = false;
+                f.red.points = [0; 5];
+                f.blue.points = [0; 5];
+                self.sim
+                    .0
+                    .lock()
+                    .unwrap()
+                    .events
+                    .push_back(DeviceEvent::Link(LinkEvent::Restarted));
+                self.send_frame(mat);
+            }
+            Request::ResumePanel { attempt } => {
+                dispatch(mat, MatCommand::ResumePanel { attempt })?;
+            }
             Request::Drop | Request::Reconnect => {
                 let mut wire = self.sim.0.lock().unwrap();
                 wire.disconnected = matches!(r, Request::Drop);
@@ -346,6 +369,8 @@ impl Run {
         Ok(json!({
             "attempt": v.phone_attempt,
             "judgeLocked": v.judge_locked,
+            "panelResume": v.panel_resume,
+            "panelCarryActive": v.panel_carry_active,
             "board": mat.board_view(),
             "red": mat.frame().map(|f| f.red.points),
             "blue": mat.frame().map(|f| f.blue.points),

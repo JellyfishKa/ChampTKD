@@ -20,6 +20,7 @@ export function DivisionList({
   overview,
   menuId,
   onManage,
+  onPreview,
   onOverview,
   onOpenMat,
   undoBanner,
@@ -29,6 +30,7 @@ export function DivisionList({
   overview?: HostCategoryOverview;
   menuId?: number;
   onManage?: (category: HostCategory, target: ContextTarget) => void;
+  onPreview?: (category: HostCategory) => void;
   onOverview?: (anchor: HTMLElement) => void;
   onOpenMat?: () => void;
   undoBanner?: ReactNode;
@@ -54,6 +56,7 @@ export function DivisionList({
       : category?.state === "Finished" ? { key: "finished", tone: "done" }
         : { key: category?.started ? "started" : category?.state === "Draft" ? "draft" : "planned", tone: "plain" };
     const finished = state.tone === "done";
+    const preview = !row && category?.mat && onPreview ? () => onPreview(category) : undefined;
     const manage = category && onManage
       ? (anchor: HTMLElement, x = 0, y = 0) => onManage(category, { anchor, x, y })
       : undefined;
@@ -63,9 +66,9 @@ export function DivisionList({
         className={`op-division${row?.selected ? " op-division-selected" : ""}${finished ? " op-division-finished" : ""}`}
         aria-current={row?.selected ? "true" : undefined}
         data-testid="division"
-        onClick={(event) => row ? onPick(row) : manage?.(event.currentTarget)}
-        aria-haspopup={!row && manage ? "menu" : undefined}
-        aria-expanded={!row && manage ? menuId === id : undefined}
+        onClick={(event) => row ? onPick(row) : preview ? preview() : manage?.(event.currentTarget)}
+        aria-haspopup={preview ? "dialog" : !row && manage ? "menu" : undefined}
+        aria-expanded={!row && !preview && manage ? menuId === id : undefined}
         onContextMenu={manage && ((event) => {
           event.preventDefault();
           manage(event.currentTarget, event.clientX, event.clientY);
@@ -87,7 +90,7 @@ export function DivisionList({
     return (
       <div className="op-division-entry" key={id}>
         {button}
-        {row && manage && <button
+        {(row || preview) && manage && <button
           className="op-division-actions"
           type="button"
           aria-label={t("operator.assignment.actionsFor", { category: label })}
@@ -103,6 +106,26 @@ export function DivisionList({
     );
   }
 
+  function grouped(entries: { row?: DivisionRow; category?: HostCategory }[]) {
+    const active: ReactNode[] = [];
+    const completed: ReactNode[] = [];
+    for (const { row, category } of entries) {
+      const current = row ?? category;
+      const list = current?.state === "Finished" && !current.onBoard ? completed : active;
+      list.push(renderCategory(row, category));
+    }
+    return <>
+      {active}
+      {completed.length > 0 && <details className="op-division-folder op-division-completed">
+        <summary>
+          <span>{t("operator.assignment.completed")}</span>
+          <span className="op-division-count">{completed.length}</span>
+        </summary>
+        <div className="op-division-folder-rows">{completed}</div>
+      </details>}
+    </>;
+  }
+
   // Local rows carry live state and are already in the running order of the mat.
   const renderFolder = (mat: number | null, forceOpen = false) => {
     const categories = categoriesByMat.get(mat) ?? [];
@@ -115,9 +138,15 @@ export function DivisionList({
       })
       : [];
     const entries = local
-      ? [...localRows.map((row) => renderCategory(row, byId.get(row.id))),
-        ...categories.filter((category) => !rowsById.has(category.id)).map((category) => renderCategory(undefined, category))]
-      : categories.map((category) => renderCategory(rowsById.get(category.id), category));
+      ? [...localRows.map((row) => {
+          const category = byId.get(row.id);
+          return { row: !overview?.client && category?.formatLocked ? undefined : row, category };
+        }),
+        ...categories.filter((category) => !rowsById.has(category.id)).map((category) => ({ category }))]
+      : categories.map((category) => ({
+          row: !overview?.client && !category.formatLocked ? rowsById.get(category.id) : undefined,
+          category,
+        }));
     const label = mat === null ? t("operator.assignment.unassigned") : t("operator.assignment.matNumber", { mat });
     return (
       <details className="op-division-folder" key={mat ?? "unassigned"} open={local || forceOpen}
@@ -127,7 +156,7 @@ export function DivisionList({
           <span className="op-division-count" aria-label={t("operator.assignment.categoryCount", { count: entries.length })}>{entries.length}</span>
         </summary>
         <div className="op-division-folder-rows">
-          {entries.length ? entries : <div className="op-empty">{t("operator.divisions.none")}</div>}
+          {entries.length ? grouped(entries) : <div className="op-empty">{t("operator.divisions.none")}</div>}
         </div>
       </details>
     );
@@ -170,10 +199,10 @@ export function DivisionList({
         {overview ? (
           activeFilter === "all" ? <>
             {overview.mats.map(({ mat }) => renderFolder(mat))}
-            {renderFolder(null)}
+            {!overview.client && renderFolder(null)}
           </> : renderFolder(activeFilter, true)
         ) : rows.length
-          ? rows.map((row) => renderCategory(row))
+          ? grouped(rows.map((row) => ({ row })))
           : <div className="op-empty">{t("operator.divisions.none")}</div>}
       </div>
     </nav>

@@ -1,5 +1,5 @@
 import type { TFunction } from "i18next";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type {
   BoardView,
@@ -256,7 +256,7 @@ function TimeDialog({ from, onSet, onClose }: { from: ClockTime; onSet: (time: C
  * large main button (Enter), and the undo (Ctrl+Z, always asked first). A prompt never hides the
  * main button: it sits above it, and the operator decides.
  */
-export function BoutPanel({ view, commands, notice }: { view: OperatorView; commands: Commands; notice: Notice | null }) {
+export function BoutPanel({ view, commands, notice, printTools }: { view: OperatorView; commands: Commands; notice: Notice | null; printTools?: React.ReactNode }) {
   const { t } = useTranslation();
   const { run, busy, ready, dialogClosed } = commands;
   const [chosen, setChosen] = useState<{ prompt: PromptId; winner: Side } | null>(null);
@@ -274,6 +274,23 @@ export function BoutPanel({ view, commands, notice }: { view: OperatorView; comm
   const choice = chosen && chosenPrompt ? { prompt: chosenPrompt.prompt, winner: chosen.winner } : null;
   const main = mainOf(view, names, choice, choosing?.prompt ?? null, t);
   const action = view.primaryAction;
+  const recovery = view.finalRecovery;
+  const extra = view.extraPair;
+  const until = extra?.untilMs ?? recovery?.untilMs;
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    if (!until) return;
+    const timer = window.setInterval(() => {
+      const current = Date.now();
+      setNow(current);
+      if (current >= until) window.clearInterval(timer);
+    }, 250);
+    return () => window.clearInterval(timer);
+  }, [until]);
+  const remaining = until ? Math.max(0, Math.min(120, Math.ceil((until - now) / 1000))) : 0;
+  const waiting = remaining > 0 && recovery?.division === bout?.division && main.command === "ShowOnBoard";
+  const interlude = remaining > 0 && recovery && recovery.interlude === bout?.division
+    ? view.divisions.find(d => d.id === recovery.division) : undefined;
   const storedAs = !choice && action.action === "confirmWinner" ? action.storedAs : null;
 
   const timeHint = view.hints.find((h) => typeof h === "object" && "SetTheTime" in h);
@@ -312,7 +329,7 @@ export function BoutPanel({ view, commands, notice }: { view: OperatorView; comm
   };
 
   const act = () => {
-    if (main.command && ready()) void run(main.command, main.confirmed);
+    if (!waiting && main.command && ready()) void run(main.command, main.confirmed);
   };
   const askToUndo = () => {
     if (view.canUndo && ready()) setAskUndo(true);
@@ -360,6 +377,9 @@ export function BoutPanel({ view, commands, notice }: { view: OperatorView; comm
             if (ready()) void run({ DismissPrompt: id });
           }}
           onSetTime={() => setTimeClosedFor(null)}
+          onRetrySetup={(attempt) => {
+            if (ready()) void run({ RetryPanelSetup: { attempt } });
+          }}
         />
       </div>
 
@@ -369,18 +389,38 @@ export function BoutPanel({ view, commands, notice }: { view: OperatorView; comm
         </div>
       )}
 
+      {view.panelCarryActive && <div className="op-notice" role="status">
+        {t("operator.banner.DeviceRestarted.active")}
+      </div>}
+      {interlude && <div className="op-notice" role="status">
+        {t("operator.bout.primary.beforeFinal", { category: interlude.label })}
+      </div>}
+      {extra && remaining > 0 && main.command === "ShowOnBoard" && (
+        <button type="button" className="op-button" disabled={busy}
+          onClick={() => {
+            if (ready() && Date.now() < extra.untilMs) void run({
+              SelectBout: { division: extra.division, key: extra.key, confirmed: false },
+            });
+          }}>
+          {t("operator.bout.primary.extraPair", {
+            category: view.divisions.find(d => d.id === extra.division)?.label ?? extra.division,
+          })}
+        </button>
+      )}
       <button
         type="button"
-        className={`op-main${main.command ? "" : " op-main-off"}`}
+        className={`op-main${main.command && !waiting ? "" : " op-main-off"}`}
         data-testid="primary-action"
-        disabled={busy || !main.command}
+        disabled={busy || !main.command || waiting}
         onClick={act}
       >
         <span className="op-main-words">
-          <span className="op-main-label">{main.label}</span>
+          <span className="op-main-label">{waiting
+            ? t("operator.bout.primary.finalBreak", { time: `${Math.floor(remaining / 60)}:${String(remaining % 60).padStart(2, "0")}` })
+            : main.label}</span>
           <span className="op-main-sub">{main.sub}</span>
         </span>
-        {main.command && <span className="op-key op-key-on">Enter</span>}
+        {main.command && !waiting && <span className="op-key op-key-on">Enter</span>}
       </button>
       {storedAs && (
         <div className="op-stored-as" data-testid="stored-as">
@@ -409,7 +449,7 @@ export function BoutPanel({ view, commands, notice }: { view: OperatorView; comm
         </button>
       )}
 
-      {(canAward || !view.canUndo) && (
+      {(canAward || !view.canUndo || printTools) && (
         <details
           className="op-bout-tools"
           key={JSON.stringify([bout?.division, bout?.key])}
@@ -429,6 +469,7 @@ export function BoutPanel({ view, commands, notice }: { view: OperatorView; comm
               </button>
             )}
           </div>
+          {printTools}
         </details>
       )}
 

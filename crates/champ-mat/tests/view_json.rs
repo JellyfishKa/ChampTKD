@@ -152,8 +152,9 @@ fn hybrid_two_tuls_show_live_votes_below_four_after_a_direct_return_to_ten() {
     let full = [100, 100, 100, 100, 0];
     mat.frame(tul_board(1, full, full));
     let phone_deduction = |mat: &mut Mat| {
-        let attempt = mat.session.operator_view().phone_attempt.unwrap();
+        let attempt = mat.session.operator_view().judge_attempts[judge.index()].unwrap();
         mat.cmd(MatCommand::PhonePress {
+            seat: None,
             attempt,
             input: Input::Judge {
                 judge,
@@ -1315,7 +1316,8 @@ fn hybrid_team_board_counts_phone_votes_through_the_last_panel_clear() {
         mat.frame(frame.clone());
         assert_eq!(mat.session.frame().unwrap().red.points[0], 0);
         mat.cmd(MatCommand::PhonePress {
-            attempt: mat.session.operator_view().phone_attempt.unwrap(),
+            seat: None,
+            attempt: mat.session.operator_view().judge_attempts[judge.index()].unwrap(),
             input: Input::Judge {
                 judge,
                 button: JudgeButton::Point {
@@ -2017,7 +2019,13 @@ fn fixtures() -> Vec<(&'static str, Value)> {
     let mut mat = sparring_running();
     mat.event(DeviceEvent::Link(LinkEvent::Restarted));
     mat.frame(idle());
-    out.push(("operator-restarted", mat.operator_json()));
+    let mut restarted = mat.operator_json();
+    // The generation counter is process-wide. Other tests create boards
+    // concurrently, so only its shape and nonzero value are stable here.
+    let attempt = &mut restarted["panelResume"]["attempt"];
+    assert!(attempt.as_u64().is_some_and(|id| id > 0));
+    *attempt = Value::from(1);
+    out.push(("operator-restarted", restarted));
 
     let mut store = tul_store(TulsPerMeeting::Two);
     let (mut division, bracket, _) = store.load_division(DivisionId(5)).unwrap();

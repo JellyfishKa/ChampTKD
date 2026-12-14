@@ -21,9 +21,35 @@ pub enum LinkLine {
     },
 }
 
+/// A completed write is not an acknowledgement from the panel.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub enum SetupStatus {
+    Idle,
+    Queued,
+    WaitingForPort,
+    WaitingForIdle,
+    Written,
+    WriteFailed,
+    Refused,
+    Uncertain,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct PanelCategory {
+    pub full: u32,
+    pub local: u8,
+}
+
 /// The box as the desktop shell wraps it; `champ-mat` never names the adapter itself.
 pub trait HardwareDevice: JudgingDevice + Send {
     fn link_line(&self) -> LinkLine;
+    fn setup_status(&self) -> SetupStatus {
+        SetupStatus::Idle
+    }
+    fn setup_category(&self) -> Option<PanelCategory> {
+        None
+    }
+    fn cancel_setup(&self) {}
 }
 
 /// Opens the box anew, for a switch back to it and after a restart of the program. The journal of

@@ -286,11 +286,11 @@ test("press queue preserves strict FIFO order on slow Wi-Fi", async () => {
   expect(screen.queryByText(/Ожидают подтверждения/)).not.toBeInTheDocument();
 });
 
-test("lost press acknowledgements survive pause attempt transitions and reset when the bout changes", async () => {
+test("a source switch discards queued presses but preserves unconfirmed taps for this bout", async () => {
   const role = { kind: "judge", judge: 1 };
   const info = {
-    mat: 1, tournament: "Retry Cup", deviceKind: "Manual", occupiedJudges: [],
-    locked: false, allowTimekeeper: true, timekeeperOccupied: false, hybridJudges: [],
+    mat: 1, tournament: "Retry Cup", deviceKind: "Hardware", occupiedJudges: [],
+    locked: false, allowTimekeeper: true, timekeeperOccupied: false, hybridJudges: ["Phone"],
   };
   const side = { club: "A", cells: [0, 0, 0, 0, null], remarks: 0, warnings: 0, total: null };
   const state = {
@@ -313,11 +313,11 @@ test("lost press acknowledgements survive pause attempt transitions and reset wh
   fireEvent.click(screen.getByRole("button", { name: "Подключиться" }));
   const button = (await screen.findAllByRole("button", { name: /^\+1 ·/ }))[0];
   const es = FakeEventSource.instances[FakeEventSource.instances.length - 1];
-  const update = (attempt: number, boardOverrides: Record<string, unknown> = {}) => act(() => {
+  const update = (attempt: number, boardOverrides: Record<string, unknown> = {}, source = "Phone") => act(() => {
     es.onmessage?.(new MessageEvent("message", {
       data: JSON.stringify({
         role,
-        state: { ...state, attempt, board: { ...state.board, ...boardOverrides } },
+        state: { ...state, attempt, hybridJudges: [source], board: { ...state.board, ...boardOverrides } },
         allowTimekeeper: true,
       }),
     }));
@@ -342,6 +342,7 @@ test("lost press acknowledgements survive pause attempt transitions and reset wh
     if (url !== "/api/press") return Response.json(info);
     const { attempt, seq } = JSON.parse(String(init?.body));
     attempts.push(attempt);
+    if (attempt === 16) return Response.json({ error: "seat_released" }, { status: 409 });
     return attempt === 13 ? delayed : Response.json({ ok: true, seq });
   }));
   await act(async () => {
@@ -349,17 +350,24 @@ test("lost press acknowledgements survive pause attempt transitions and reset wh
     fireEvent.click(button);
   });
   expect(attempts).toEqual([13]);
-  // New bout on board resets unconfirmed count and rotates queue scope.
-  update(14, { red: { ...side, name: "NextRed" } });
+  // The operator hands this seat to the panel and back without changing bouts.
+  update(14, {}, "Default");
+  expect(button).toBeDisabled();
+  update(15);
   await act(async () => { fireEvent.click(button); });
-  expect(attempts).toEqual([13, 14]);
+  expect(attempts).toEqual([13, 15]);
   await act(async () => {
     finishOld(Response.json({ error: "stale_attempt" }, { status: 409 }));
     await vi.advanceTimersByTimeAsync(1000);
   });
-  expect(attempts).toEqual([13, 14]);
+  expect(attempts).toEqual([13, 15]);
+  expect(screen.getByText(/Без подтверждения · 1/)).toBeVisible();
+  update(16, { red: { ...side, name: "NextRed" } });
   expect(screen.queryByText(/Без подтверждения|Ожидают подтверждения/)).not.toBeInTheDocument();
   expect(button).toBeEnabled();
+  await act(async () => { fireEvent.click(button); });
+  expect(screen.getByText(/передано другому телефону/)).toBeVisible();
+  expect(attempts).toEqual([13, 15, 16]);
 });
 
 test("STOP still needs timekeeper confirmation when judge scoring is locked", async () => {
@@ -390,7 +398,7 @@ test("STOP still needs timekeeper confirmation when judge scoring is locked", as
   }));
   render(<JudgeApp />);
   await screen.findByText("Clock Cup");
-  fireEvent.click(screen.getByRole("button", { name: /Секундометрист/ }));
+  fireEvent.click(screen.getByRole("button", { name: /Арбитр/ }));
   fireEvent.change(screen.getByLabelText(/PIN-код/), { target: { value: "1111" } });
   await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Подключиться" })); });
   const es = FakeEventSource.instances[FakeEventSource.instances.length - 1];
@@ -580,8 +588,8 @@ test("coach uses a separate code, sees final and bronze without attendance actio
   expect(await screen.findByText(/Финал/)).toBeInTheDocument();
   expect(screen.queryByText(/3rd/)).not.toBeInTheDocument();
   expect(post).toHaveBeenCalledWith({ pin: "7744", role });
-  expect(screen.queryAllByRole("button", { name: /На месте|Нет|Вызван/ })).toHaveLength(0);
-  expect(screen.getByText("На месте")).toBeVisible();
+  expect(screen.queryAllByRole("button", { name: /Найден|Нет|Вызван/ })).toHaveLength(0);
+  expect(screen.getByText("Найден")).toBeVisible();
   history.replaceState(null, "", "/");
 });
 
@@ -609,7 +617,7 @@ test("!allowTimekeeper locks TimekeeperView, disarms confirmStop, and shows time
   }));
   render(<JudgeApp />);
   await screen.findByText("Clock Lock Cup");
-  fireEvent.click(screen.getByRole("button", { name: /Секундометрист/ }));
+  fireEvent.click(screen.getByRole("button", { name: /Арбитр/ }));
   fireEvent.change(screen.getByLabelText(/PIN-код/), { target: { value: "1111" } });
   await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Подключиться" })); });
 
@@ -623,7 +631,7 @@ test("!allowTimekeeper locks TimekeeperView, disarms confirmStop, and shows time
     }));
   });
 
-  expect(screen.getByText("Оператор отключил пульт секундометриста с телефона.")).toBeVisible();
+  expect(screen.getByText("Арбитр отключил управление боем с телефона.")).toBeVisible();
   expect(screen.queryByRole("button", { name: "Подтвердить СТОП" })).toBeNull();
   for (const name of ["СТАРТ", "ПАУЗА", "СТОП", "Врач", "+ Замечание · КРАСНЫЙ", "+ Предупреждение · СИНИЙ"]) {
     expect(screen.getByRole("button", { name })).toBeDisabled();
@@ -646,9 +654,9 @@ test("too_many_attempts error text and disabled timekeeper badge on join screen"
   }));
   render(<JudgeApp />);
   await screen.findByText("Rate Limit Cup");
-  const tkBtn = screen.getByRole("button", { name: /Секундометрист/ });
+  const tkBtn = screen.getByRole("button", { name: /Арбитр/ });
   expect(tkBtn).toBeDisabled();
-  expect(tkBtn).toHaveTextContent("Отключено оператором");
+  expect(tkBtn).toHaveTextContent("Отключено арбитром");
   fireEvent.change(screen.getByLabelText(/PIN-код/), { target: { value: "0000" } });
   await act(async () => {
     fireEvent.click(screen.getByRole("button", { name: "Подключиться" }));
@@ -698,14 +706,14 @@ test("bracketOpen and nested athlete modal reset when kicked, and stale_attempt 
 
   // Stale attempt notice must survive immediate SSE attempt update
   await act(async () => { fireEvent.click(screen.getAllByRole("button", { name: /^\+1 ·/ })[0]); });
-  expect(screen.getByText(/Бой сменился/)).toBeVisible();
+  expect(screen.getByText(/изменился источник оценок/)).toBeVisible();
   const es = FakeEventSource.instances[FakeEventSource.instances.length - 1];
   act(() => {
     es.onmessage?.(new MessageEvent("message", {
       data: JSON.stringify({ role, state: { ...state, attempt: 12 }, allowTimekeeper: true }),
     }));
   });
-  expect(screen.getByText(/Бой сменился/)).toBeVisible();
+  expect(screen.getByText(/изменился источник оценок/)).toBeVisible();
 
   // Open bracket and nested athlete modal, then kick
   fireEvent.click(screen.getByRole("button", { name: "Сетка" }));
@@ -714,7 +722,7 @@ test("bracketOpen and nested athlete modal reset when kicked, and stale_attempt 
   expect(await screen.findByText("Kim")).toBeInTheDocument();
 
   act(() => { es.emit("kicked"); });
-  expect(await screen.findByRole("alert")).toHaveTextContent(/Оператор освободил ваше место/);
+  expect(await screen.findByRole("alert")).toHaveTextContent(/Арбитр освободил ваше место/);
   expect(screen.queryByText("Junior -60")).not.toBeInTheDocument();
 
   // Reconnect: bracket modal stays closed, and opening it does not reopen stale athlete modal
@@ -794,14 +802,14 @@ test.each([401, 409])("late attendance %i after leaving does not affect a new lo
     await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Подключиться" })); });
   };
   await connect();
-  fireEvent.click(screen.getAllByRole("button", { name: "На месте" })[0]);
+  fireEvent.click(screen.getAllByRole("button", { name: "Найден" })[0]);
   fireEvent.click(screen.getByRole("button", { name: "Выйти" }));
   fireEvent.click(screen.getByRole("button", { name: "Выйти?" }));
   await connect();
   await act(async () => {
     respond(Response.json({ error: status === 401 ? "unauthorized" : "unknown_athlete" }, { status }));
   });
-  expect(screen.getAllByRole("button", { name: "На месте" })[0]).toBeEnabled();
+  expect(screen.getAllByRole("button", { name: "Найден" })[0]).toBeEnabled();
   expect(screen.queryByText(/Список изменился|Нет связи с ноутбуком/)).not.toBeInTheDocument();
 });
 
@@ -847,7 +855,7 @@ test("callSheet clears AthleteInfoModal on category switch and kicks cleanly on 
 
   // 401 on attendance kicks cleanly instead of showing network error
   await act(async () => {
-    fireEvent.click(screen.getAllByRole("button", { name: "На месте" })[0]);
+    fireEvent.click(screen.getAllByRole("button", { name: "Найден" })[0]);
   });
-  expect(await screen.findByRole("alert")).toHaveTextContent(/Оператор освободил ваше место/);
+  expect(await screen.findByRole("alert")).toHaveTextContent(/Арбитр освободил ваше место/);
 });

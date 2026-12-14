@@ -1,0 +1,11 @@
+.op-attendance-open { display: inline-flex; gap: .45rem; align-items: center; }
+.op-attendance-badge, .op-attendance-open span { font-weight: 700; padding-inline: .3em; margin-inline-end: .3em; border-radius: .25em; }
+.op-entrant .op-attendance-badge[data-status=called], .op-attendance-list select[data-status=called] { background: #dceafe; color: #113d76; }
+.op-entrant .op-attendance-badge[data-status=present], .op-attendance-list select[data-status=present] { background: #d6f5e5; color: #0a5432; }
+.op-entrant .op-attendance-badge[data-status=absent], .op-attendance-open span, .op-attendance-list select[data-status=absent] { background: #ffe0df; color: #831e21; }
+.op-attendance-list { list-style: none; margin: 0; padding: 0; }
+.op-attendance-list label { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; padding-block: .45rem; border-block-end: 1px solid var(--op-line); }
+.op-attendance-list span { flex: 1 1 12rem; overflow-wrap: anywhere; }
+.op-attendance-list small { display: block; color: var(--op-muted); }
+.op-attendance-list select { font: inherit; border: 1px solid var(--op-line); border-radius: .4rem; padding: .35rem; min-block-size: 36px; }
+@media (pointer: coarse) { .op-attendance-list select { min-block-size: 44px; } }

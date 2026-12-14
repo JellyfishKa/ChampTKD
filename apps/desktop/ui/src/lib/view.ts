@@ -118,9 +118,13 @@ export type Banner =
   | { JournalDamaged: DamagedJournal };
 
 export const HINT_UNITS = ["StaleBoard"] as const;
+export type PanelSetupStatus =
+  | "Queued" | "WaitingForPort" | "WaitingForIdle" | "Written" | "WriteFailed" | "Refused" | "Uncertain";
 export type Hint =
   | (typeof HINT_UNITS)[number]
   | { SetupNotSent: DeviceError }
+  | { PhoneDisconnected: { judge: JudgeId } }
+  | { PanelSetup: { status: PanelSetupStatus; retry: number | null; category?: { full: number; local: number } } }
   | { SetUpTheBox: SetupDifference[] }
   | { SetTheTime: { from: ClockTime } };
 
@@ -424,6 +428,10 @@ export type PrimaryAction =
   | { action: "none" };
 
 export interface OperatorView {
+  finalRecovery?: { division: number; untilMs: number; interlude: number | null };
+  extraPair?: { division: DivisionId; key: BoutKey; untilMs: number };
+  panelResume?: { attempt: number; timer: ClockTime; round: number };
+  panelCarryActive?: boolean;
   device: DeviceLine;
   banner: Banner | null;
   resultsBehind: number;
@@ -440,9 +448,18 @@ export interface OperatorView {
   tulCapture?: { captured: number; required: number; canCapture: boolean };
   teamMatch?: TeamMatchView;
   hybridJudges?: JudgeSource[];
+  sourceChanges?: JudgeSourceChange[];
 }
 
 export type JudgeSource = "Default" | "Phone";
+export type JudgeSourceChange = {
+  attempt: number;
+  judge: JudgeId;
+  source: JudgeSource;
+  before: [number, number];
+  after: [number, number];
+  tul: boolean;
+};
 
 // ---- commands (`MatCommand`: serde's external tagging, snake_case fields) ----
 
@@ -534,11 +551,14 @@ export type MatCommand =
     }
   | { SwitchDevice: DeviceChoice }
   | { SetJudgeSource: { judge: JudgeId; source: JudgeSource } }
+  | { ConfirmJudgeSource: JudgeSourceChange }
+  | { RetryPanelSetup: { attempt: number } }
   | "ClearHybridOverrides"
   | { OpenReround: { division: DivisionId; contested_place: number; basis: ReroundBasis; target_boards: number | null } }
   | { SetScoredClosed: { division: DivisionId; closed: boolean } }
   | { ShowLeaders: { division: DivisionId } }
   | "TakeOverManually"
+  | { ResumePanel: { attempt: number } }
   | { SetTime: ClockTime }
   | { DismissPrompt: PromptId };
 
@@ -563,6 +583,7 @@ export const KNOWN_LITERALS: ReadonlySet<string> = new Set<string>([
   ...BOUT_PHASES, ...PLACE_UNITS, ...SETUP_ERROR_UNITS, ...DEVICE_ERROR_UNITS,
   ...LINK_LINE_UNITS, ...BANNER_UNITS, ...HINT_UNITS, ...BOARD_SCREENS, ...STAGE_KINDS,
   ...ACTIONS, "ThirdPlace", "Refused", "Void", "Hand", "Foot",
+  "Default", "Phone", "Queued", "WaitingForPort", "WaitingForIdle", "Written", "WriteFailed", "Uncertain",
 ]);
 
 /** Fields whose strings are free text: names, clubs, titles, ports, paths, clock faces. */
@@ -573,6 +594,7 @@ export const FREE_TEXT_FIELDS: ReadonlySet<string> = new Set([
 
 /** Every key a view may carry: field names and the variant names of externally tagged enums. */
 export const KNOWN_KEYS: ReadonlySet<string> = new Set([
+  "panelResume", "panelCarryActive", "finalRecovery", "extraPair", "untilMs", "interlude",
   // boards
   "screen", "tournament", "next", "header", "mat", "category", "position", "stage", "index", "count",
   "kind", "denominator", "name", "club", "time", "round", "paused", "inBreak", "red", "blue", "votes",
@@ -593,7 +615,8 @@ export const KNOWN_KEYS: ReadonlySet<string> = new Set([
   // externally tagged variants and their fields
   "Main", "pair", "Exact", "Range", "from", "to", "Connected", "PortOpenSilent", "port",
   "DeviceRestarted", "Resumed", "JournalDamaged", "last", "damaged", "kept", "lost_from",
-  "SetupNotSent", "SetUpTheBox", "SetTheTime", "InvalidSetup", "Mode", "RoundTime", "Rounds",
+  "SetupNotSent", "PanelSetup", "retry", "status", "full", "local", "SetUpTheBox", "SetTheTime", "InvalidSetup", "Mode", "RoundTime", "Rounds",
+  "sourceChanges", "hybridJudges", "attempt", "before", "after", "source", "tul", "PhoneDisconnected",
   "expected", "expected_code", "shown", "minutes", "seconds",
   "RoundSecondsOutOfRange", "RoundsOutOfRange", "BreakSecondsOutOfRange",
   "TeamSparringNeedsFiveRounds", "TulsPerMeetingOutOfRange", "TooManyMissingMembers",

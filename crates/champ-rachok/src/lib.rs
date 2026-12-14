@@ -10,6 +10,7 @@ pub mod parser;
 pub mod queue;
 pub mod serial;
 pub mod tracker;
+mod tx;
 
 pub use device::RachokDevice;
 pub use frame::{
@@ -19,7 +20,7 @@ pub use link::{
     LineClock, LinkStatus, ManualLineClock, Port, Ports, SilenceWatch, SystemLineClock, BACKOFF_MS,
     FTDI_USB_IDS, LINE_QUIET_MS, READ_TIMEOUT_MS, SILENCE_LOST_MS,
 };
-pub use outgoing::{encode_text, setup_frame, SETUP_FRAME_LEN};
+pub use outgoing::{encode_text, setup_frame, PanelCategory, SETUP_FRAME_LEN};
 pub use parser::{Frame, Parser};
 pub use queue::{EventQueue, LatencyStats, QUEUE_CAPACITY};
 pub use serial::SerialPorts;
@@ -27,3 +28,4 @@ pub use tracker::{
     Tracker, BLINK_WINDOW_MS, FIRST_TECHNICAL_SETTLED_MS, TALLY_SETTLE_MS,
     TRADITIONAL_BLINK_WINDOW_MS,
 };
+pub use tx::SetupStatus;

@@ -17,7 +17,7 @@
         "warnings": 0
       },
       "header": {
-        "category": "Мужчины, 14-15 лет, 4 гып",
+        "category": "Мужчины, 14-15 лет, 4 гуп",
         "mat": 3,
         "position": {
           "count": 1,
@@ -97,7 +97,7 @@
     {
       "bouts": 1,
       "id": 5,
-      "label": "Мужчины, 14-15 лет, 4 гып, Туль",
+      "label": "Туль, Мужчины, 14-15 лет, 4 гуп",
       "onBoard": true,
       "played": 0,
       "scored": false,
@@ -162,7 +162,7 @@
       "thirdPlace": null
     },
     "id": 5,
-    "label": "Мужчины, 14-15 лет, 4 гып, Туль",
+    "label": "Туль, Мужчины, 14-15 лет, 4 гуп",
     "scored": null
   }
 }

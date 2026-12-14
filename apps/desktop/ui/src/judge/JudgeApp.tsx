@@ -510,7 +510,7 @@ export default function JudgeApp() {
         .then(() => settled(false))
         .catch((err) => {
           if (scope !== deliveryScope.current) return;
-          settled(!(err instanceof PressRejectedError));
+          settled(!(err instanceof PressRejectedError) || err.code === "press_uncertain" || err.code === "press_pending");
           const code = err instanceof Error ? err.message : "network";
           if (code === "unauthorized") {
             handleKicked();
@@ -745,7 +745,10 @@ export default function JudgeApp() {
 
       {role.kind === "callSheet" || role.kind === "viewer" ? (
         <CallSheetView
+          key={session.token}
           readOnly={role.kind === "viewer"}
+          bracketRevision={state.bracketRevision}
+          attendanceRevisions={state.attendanceRevisions}
           token={session.token}
           entries={state.callSheet}
           bracket={state.bracket ?? null}

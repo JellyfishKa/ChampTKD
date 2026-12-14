@@ -11,6 +11,24 @@ const NAME_WIDTH: usize = 20;
 /// `B0h` to `B6h` are frame bytes on this line; a field value must stay below them.
 const FIELD_LIMIT: u32 = 0xB0;
 
+/// The complete DPPNN code belongs to the laptop. The recorded B1 format has
+/// a single numeric field, so the two-digit local number is sent as one value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PanelCategory {
+    pub full: u32,
+    pub local: u8,
+}
+
+impl PanelCategory {
+    pub(crate) fn from_label(category: &str) -> Option<Self> {
+        let code = category_code(category)?;
+        Some(Self {
+            full: code.parse().ok()?,
+            local: code[3..].parse().ok()?,
+        })
+    }
+}
+
 /// `B1`, 20 bytes name 1, 20 bytes name 2, plus, category, bout, minutes, seconds, rounds or mode,
 /// break, 0, `B3`. Names are `name`, line feed, `club`, cut to 20 bytes, as the old program did.
 pub fn setup_frame(setup: &BoutSetup) -> [u8; SETUP_FRAME_LEN] {
@@ -25,7 +43,7 @@ pub fn setup_frame(setup: &BoutSetup) -> [u8; SETUP_FRAME_LEN] {
         NAME_WIDTH,
     ));
     f[41] = u8::from(setup.category.contains('+'));
-    f[42] = field(first_number(&setup.category));
+    f[42] = category_field(&setup.category);
     f[43] = field(u32::from(setup.bout_number));
     // Firmware writes a non-zero time straight into the running timer (07 section 5), so no time
     // goes out until the capture proves that an idle device takes it safely.
@@ -56,14 +74,24 @@ fn field(n: u32) -> u8 {
     }
 }
 
-/// The first run of digits, 0 if none or too long to matter.
-fn first_number(category: &str) -> u32 {
-    let digits: String = category
-        .chars()
-        .skip_while(|c| !c.is_ascii_digit())
-        .take_while(char::is_ascii_digit)
-        .collect();
-    digits.parse().unwrap_or(0)
+/// Only the five-digit DPPNN prefix identifies a tournament category. A year
+/// inside a free-form name or a weight is not a DPPNN code.
+pub(crate) fn category_code(category: &str) -> Option<&str> {
+    let prefix = category
+        .trim_start()
+        .split(|c: char| !c.is_ascii_digit())
+        .next()?;
+    (prefix.len() == 5).then_some(prefix)
+}
+
+fn category_field(category: &str) -> u8 {
+    if let Some(code) = PanelCategory::from_label(category) {
+        return code.local;
+    }
+    let number = category
+        .split(|c: char| !c.is_ascii_digit())
+        .find(|s| !s.is_empty());
+    field(number.and_then(|s| s.parse().ok()).unwrap_or(0))
 }
 
 /// cp1251 for this line: ASCII and Cyrillic mapped, the rest `?`, cut to `width`, padded with 00.
@@ -107,6 +135,46 @@ mod tests {
         s.bout_number = 12;
         s.category = "63".into();
         s
+    }
+
+    #[test]
+    fn dppnn_keeps_day_and_mat_off_the_wire_even_when_two_codes_share_a_number() {
+        let mut s = setup();
+        s.category = "2".into();
+        let reference = setup_frame(&s);
+        for full in [10102, 10202, 20102, 95002] {
+            s.category = format!("{full} · Туль");
+            let pair = PanelCategory::from_label(&s.category).unwrap();
+            assert_eq!(pair, PanelCategory { full, local: 2 });
+            let frame = setup_frame(&s);
+            assert_eq!(frame[42], pair.local);
+            assert_eq!(frame, reference);
+        }
+        for legacy in ["2", "+63 кг", "Мужчины 10102", "101020", ""] {
+            assert_eq!(PanelCategory::from_label(legacy), None);
+        }
+    }
+
+    #[test]
+    fn dppnn_uses_only_the_local_number_and_keeps_legacy_fields() {
+        for (label, expected) in [
+            ("10101 · Туль", 1),
+            ("10102 · Туль", 2),
+            ("  90199", 99),
+            ("10100", 0),
+            ("101012", 0),
+            ("Мужчины 10101", 0),
+            ("42", 42),
+            ("+63 кг", 63),
+            ("+179", 0),
+        ] {
+            let mut s = setup();
+            s.category = label.into();
+            let f = setup_frame(&s);
+            assert_eq!(f[42], expected, "{label}");
+            assert_eq!(f[43], 12);
+            assert_eq!(&f[44..47], &[0, 0, 0]);
+        }
     }
 
     #[test]

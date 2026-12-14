@@ -72,6 +72,19 @@ def exercise(browser, url, output, baseline):
             if width in (1024,1366):
                 page.screenshot(path=output / f"{key}.png")
     if not baseline:
+        page.set_viewport_size({"width": 1024, "height": 600})
+        first = page.locator(".secretary-queue-format").first
+        first.wait_for()
+        box = first.bounding_box()
+        assert box["y"] + box["height"] <= 600, "First category settings must be visible without scrolling"
+        assert "Туль" in first.inner_text(), "Tul should precede sparring even if stored out of order"
+        first.click()
+        dialog = page.get_by_role("dialog", name="Настройки боёв")
+        dialog.wait_for()
+        assert dialog.locator("input[name=categories]:checked").evaluate_all("els => els.map(el => el.value)") == ["2"]
+        page.keyboard.press("Escape")
+        dialog.wait_for(state="detached")
+        print("Secretary: first category visible, tul before sparring and exact format preselection OK", flush=True)
         for width, height in SIZES:
             page.set_viewport_size({"width":width, "height":height})
             page.goto(url + f"/?width={width}&scene=secretary-journey#/secretary")
@@ -289,7 +302,7 @@ def check_languages(page, url, output):
     page.set_viewport_size({"width": 360, "height": 640})
     page.goto(url + "/judge.html?scene=phone-join")
     page.get_by_role("button", name="EN", exact=True).click()
-    timekeeper = page.get_by_role("button", name="Timekeeper / Referee Taken", exact=True)
+    timekeeper = page.get_by_role("button", name="Mat referee Taken", exact=True)
     timekeeper.wait_for()
     assert timekeeper.is_disabled()
     page.get_by_label("4-digit PIN from the mat laptop").fill("4829")

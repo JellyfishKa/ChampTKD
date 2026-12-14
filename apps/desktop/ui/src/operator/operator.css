@@ -274,6 +274,10 @@
 }
 
 .op-division-folder-rows { padding: 0 3px 3px; }
+.op-division-completed { margin-block-start: 4px; color: var(--op-muted); }
+.op-division-completed > summary { min-height: 36px; box-sizing: border-box; }
+.op-category-preview { display: flex; max-height: 56vh; min-height: 0; }
+.op-category-preview .op-bracket-scroll { min-width: 0; }
 
 .op-division {
   display: block;
@@ -879,6 +883,23 @@ button.op-pair {
 
 .op-banner .op-banner-button {
   background: var(--op-panel);
+}
+
+.op-recovery-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  max-inline-size: min(45%, 290px);
+}
+.op-recovery-actions .op-button {
+  flex: 1 1 100%;
+  min-block-size: 36px;
+  max-inline-size: 100%;
+  white-space: normal;
+}
+.op-recovery-actions .op-button:not(:only-child):first-child {
+  background: var(--op-ink);
+  color: var(--op-panel);
 }
 
 .op-device {
@@ -1490,6 +1511,7 @@ button.op-pair {
   .op-divisions .op-panel-title { padding-block: 0; font-size: 15px; }
   .op-division-list { display: flex; flex-direction: row; gap: 6px; overflow: auto; }
   .op-division-list:not(.op-division-list-grouped) > .op-division-entry { flex: 0 0 220px; }
+  .op-division-list:not(.op-division-list-grouped) > .op-division-completed { flex: 0 0 220px; overflow: auto; }
   .op-divisions-host { max-block-size: min(270px, 35vh); }
   .op-division-list-grouped { flex-direction: column; }
   .op-division { min-height: 48px; }

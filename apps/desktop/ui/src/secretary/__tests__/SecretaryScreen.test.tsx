@@ -5,8 +5,84 @@ import bracket32 from "../../fixtures/print/bracket-32.json";
 import { initI18n } from "../../i18n";
 import type { BracketView } from "../../lib/view";
 import SecretaryScreen from "../SecretaryScreen";
+import { defaultDayPlan } from "../DayEstimate";
 
 vi.mock("../../api");
+
+test("the desk hides completed groups, filters by mat and opens the exact format in one click", async () => {
+  const preview: api.SecretarySummary = { ...summary, divisions: [
+    { ...summary.divisions[0], code: "10101", discipline: "sparring", boutFormat: {
+      kind: "sparring", roundSeconds: 120, rounds: 2,
+    } },
+    { ...summary.divisions[1], mat: 2, code: "10201", discipline: "tul", boutFormat: {
+      kind: "tul", tuls: 2,
+    } },
+    { ...summary.divisions[1], mat: 2, id: "3", name: "Done group", code: "10202", discipline: "tul",
+      liveTiming: { onBoard: false, completedAt: [0, 0, 0] } },
+  ] };
+  vi.mocked(api.loadSecretaryTournament).mockResolvedValue({ input: { name: "Saved", signups: "" }, preview });
+  render(<SecretaryScreen onOpened={vi.fn()} />);
+  fireEvent.click(await screen.findByText("Filters and formats", { selector: "summary" }));
+  const mats = screen.getByRole("combobox", { name: "Filter by mat" });
+  expect(screen.queryByRole("rowheader", { name: /Done group/ })).toBeNull();
+  fireEvent.change(mats, { target: { value: "2" } });
+  expect(screen.queryByRole("button", { name: "Change format for Junior boys" })).toBeNull();
+  fireEvent.click(screen.getByRole("checkbox", { name: "Completed (1)" }));
+  expect(screen.getByRole("rowheader", { name: /Done group/ })).toBeVisible();
+  fireEvent.click(screen.getByRole("button", { name: "Change format for Junior girls" }));
+  const modal = within(screen.getByRole("dialog", { name: "Bout settings" }));
+  expect(modal.getByRole("checkbox", { name: /10201/ })).toBeChecked();
+  expect(modal.queryByRole("checkbox", { name: /10101/ })).toBeNull();
+});
+
+test("a mat filter keeps the numeric field in place until the entire number has been entered", async () => {
+  vi.mocked(api.loadSecretaryTournament).mockResolvedValue({ input: { name: "Saved", signups: "" }, preview: summary });
+  render(<SecretaryScreen onOpened={vi.fn()} />);
+  fireEvent.click(await screen.findByText("Filters and formats", { selector: "summary" }));
+  const mats = screen.getByRole("combobox", { name: "Filter by mat" });
+  fireEvent.change(mats, { target: { value: "1" } });
+  const field = screen.getByRole("spinbutton", { name: "Mat for Junior boys" });
+  fireEvent.focus(field);
+  fireEvent.change(field, { target: { value: "2" } });
+  expect(field).toBeInTheDocument();
+  fireEvent.change(field, { target: { value: "23" } });
+  fireEvent.blur(field);
+  expect(field).not.toBeInTheDocument();
+  fireEvent.change(mats, { target: { value: "23" } });
+  expect(screen.getByRole("spinbutton", { name: "Mat for Junior boys" })).toHaveValue(23);
+});
+
+test("a reopened network tournament offers a safe transfer even for the local category", async () => {
+  vi.mocked(api.loadSecretaryTournament).mockResolvedValue({
+    input: { name: "Saved", signups: "" }, preview: { ...summary, pairedMats: true },
+  });
+  render(<SecretaryScreen onOpened={vi.fn()} />);
+  expect(await screen.findByRole("button", { name: "Move Junior boys from mat 1" })).toBeEnabled();
+  expect(screen.queryByRole("spinbutton", { name: "Mat for Junior boys" })).toBeNull();
+});
+
+test("the first load warns about tul finishing and opens only the proposed mat and discipline", async () => {
+  const date = new Date();
+  vi.mocked(api.loadSecretaryTournament).mockResolvedValue({
+    input: { name: "Saved", signups: "", date: {
+      year: date.getFullYear(), month: date.getMonth() + 1, day: date.getDate(),
+    }, dayPlan: { ...defaultDayPlan, start: "00:00", openingMinutes: 0, minutesPerTul: 5, breakMinutes: 0 } },
+    preview: { ...summary, divisions: [
+      { ...summary.divisions[0], discipline: "tul", boutCount: 6,
+        liveTiming: { onBoard: true, completedAt: [Date.now(), null, null, null, null, null] } },
+      { ...summary.divisions[1], discipline: "tul", mat: 2, boutCount: 9 },
+      { ...summary.divisions[1], id: "3", discipline: "sparring", name: "Sparring", mat: 2 },
+    ] },
+  });
+  render(<SecretaryScreen onOpened={vi.fn()} />);
+  expect(await screen.findByText("Mat 1 should finish tul in about 25 min.")).toBeVisible();
+  await act(async () => fireEvent.click(screen.getByRole("button", { name: "View tul on mat 2" })));
+  const queue = within(screen.getByRole("spinbutton", { name: "Mat for Junior girls" }).closest("table")!);
+  expect(queue.getByRole("rowheader", { name: "Junior girls" })).toBeVisible();
+  expect(queue.queryByRole("rowheader", { name: "Junior boys" })).toBeNull();
+  expect(queue.queryByRole("rowheader", { name: "Sparring" })).toBeNull();
+  expect(api.saveSecretaryPlan).not.toHaveBeenCalled();
+});
 
 test("New tournament opens a fresh entry form without replacing the saved tournament", async () => {
   vi.mocked(api.loadSecretaryTournament).mockResolvedValue({ input: { name: "Saved", signups: "" }, preview: summary });
@@ -428,7 +504,7 @@ test("exports all brackets and offers separate general and final protocols", asy
 test("secretary shows connection instructions before saving and live details for a saved tournament", async () => {
   const { unmount } = render(<SecretaryScreen onOpened={vi.fn()} />);
   fireEvent.click(await screen.findByText("How to connect another laptop", { selector: "summary" }));
-  expect(screen.getByText(/Mat on the local network/)).toBeVisible();
+  expect(screen.getByText(/Mat referee on the local network/)).toBeVisible();
   expect(screen.getByRole("button", { name: "Enable network and show details" })).toBeDisabled();
   unmount();
 

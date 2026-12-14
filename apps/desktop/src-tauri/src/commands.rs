@@ -61,6 +61,7 @@ pub const COMMANDS: &[&str] = &[
     "lan_rebind_available",
     "sync_lan_results",
     "host_category_overview",
+    "category_preview",
     "host_mat_monitor",
     "export_mat_monitor",
     "export_competition_logs",
@@ -114,6 +115,7 @@ pub const COMMANDS: &[&str] = &[
     "equipment_status",
     "set_equipment_picture",
     "simulate_handset",
+    "check_handsets",
     "set_port_override",
     "finish_equipment_check",
     "test_sound",
@@ -123,6 +125,8 @@ pub const COMMANDS: &[&str] = &[
     "set_phone_server_options",
     "kick_phone_role",
     "clear_phone_attendance",
+    "get_phone_attendance",
+    "set_phone_attendance",
     "regenerate_phone_pin",
 ];
 
@@ -226,18 +230,17 @@ impl AppState {
     /// which may wait on the audio output (`sound::OPEN_WAIT`). Not on the main thread.
     pub fn start(&self, app: AppHandle) {
         let settings = self.current();
-        if let Some(path) = settings
+        if settings
             .last_tournament
             .as_ref()
-            .filter(|p| p.is_file())
-            .or_else(|| {
+            .is_none_or(|p| !p.is_file())
+        {
+            crate::logging::set_secretary_log(
                 settings
                     .secretary_tournament
-                    .as_ref()
-                    .filter(|p| p.is_file())
-            })
-        {
-            crate::logging::set_tournament_logs(std::slice::from_ref(path));
+                    .as_deref()
+                    .filter(|p| p.is_file()),
+            );
         }
         if let Some(db) = settings.last_tournament {
             match mat::probe(&db) {
@@ -313,14 +316,15 @@ impl AppState {
                     if let Some(address) = address {
                         match lan::Host::restore(path.clone(), address, state.mat_actions.clone()) {
                             Ok(Some(host)) => {
-                                tracing::info!(%address, "Secretary LAN restored at startup");
+                                crate::logging::set_secretary_log(Some(&path));
+                                tracing::info!(target: "champtkd_secretary", %address, "Secretary LAN restored at startup");
                                 *active = Some(host);
                                 return;
                             }
                             Ok(None) => return,
                             Err(error) => {
                                 if last_error.as_ref() != Some(&error) {
-                                    tracing::warn!(%error, "Secretary LAN will retry startup");
+                                    tracing::warn!(target: "champtkd_secretary", %error, "Secretary LAN will retry startup");
                                     last_error = Some(error);
                                 }
                             }
@@ -383,17 +387,10 @@ impl AppState {
         if guard.last_tournament != next.last_tournament {
             self.lan_epoch.fetch_add(1, Ordering::AcqRel);
         }
-        // The current tournament alone owns the tracing stream. A stale secretary path in
-        // settings must never cause the next mat's diagnostics to cross tournaments.
-        if guard.last_tournament != next.last_tournament {
-            let active = if next.last_tournament.is_some() {
-                &next.last_tournament
-            } else {
-                &next.secretary_tournament
-            };
-            crate::logging::set_tournament_logs(active.as_slice());
-        } else if guard.secretary_tournament != next.secretary_tournament {
-            crate::logging::set_tournament_logs(next.secretary_tournament.as_slice());
+        // The mat's worker may still be closing its old tournament. Its log switches in
+        // open_in only after that worker and the previous phone server have been released.
+        if guard.secretary_tournament != next.secretary_tournament {
+            crate::logging::set_secretary_log(next.secretary_tournament.as_deref());
         }
         *guard = next.clone();
         Ok(next)
@@ -564,8 +561,6 @@ impl AppState {
     /// The mat on the tournament at `db`, in place of the one in `slot`, under the caller's lock.
     fn open_in(&self, slot: &mut Option<OpenMat>, app: AppHandle, db: PathBuf) {
         let settings = self.current();
-        crate::logging::set_tournament_logs(std::slice::from_ref(&db));
-        tracing::info!(version=env!("CARGO_PKG_VERSION"),mat=?settings.last_mat, "Mat opened");
         if !lock(&self.lan_client)
             .as_ref()
             .is_some_and(|client| client.path == db)
@@ -592,7 +587,10 @@ impl AppState {
             .map(|mat| (place.db.clone(), mat));
         // The old mat goes first: it holds the box's port.
         drop(slot.take());
-        self.phone_remotes.set_tournament(&place.db);
+        self.phone_remotes
+            .set_tournament(&place.db, place.queue_mat);
+        crate::logging::set_mat_log(&place.db);
+        tracing::info!(target: "champtkd_mat", version=env!("CARGO_PKG_VERSION"),mat=?settings.last_mat, "Mat opened");
         {
             let mut equipment = equipment::lock(&self.equipment);
             if equipment.opening_mat() {
@@ -1136,8 +1134,8 @@ pub fn start_lan_host(state: tauri::State<AppState>) -> Result<lan::HostInfo, St
     }
     drop(active.take());
     let host = lan::Host::start(path.clone(), state.mat_actions.clone())?;
-    crate::logging::set_tournament_logs(&[path]);
-    tracing::info!(version = env!("CARGO_PKG_VERSION"), "Secretary LAN started");
+    crate::logging::set_secretary_log(Some(&path));
+    tracing::info!(target: "champtkd_secretary", version = env!("CARGO_PKG_VERSION"), "Secretary LAN started");
     let info = host.info.clone();
     *active = Some(host);
     Ok(info)
@@ -1386,10 +1384,42 @@ pub fn export_mat_monitor(app: AppHandle, state: tauri::State<AppState>) -> Resu
     Ok(true)
 }
 
+/// The workspace may be open without a local mat, or while another file is on
+/// the board. Never use a path supplied by the UI or promote a paired operator.
+fn secretary_transfer_path(state: &AppState) -> Result<PathBuf, String> {
+    if current_lan_client(state).is_some()
+        || state
+            .current()
+            .last_tournament
+            .is_some_and(|path| path.with_extension("mat").is_file())
+    {
+        return Err("operator.assignment.hostOnly".into());
+    }
+    state.monitor_path()
+}
+
 #[tauri::command(async)]
 pub fn host_category_overview(
     state: tauri::State<AppState>,
+    secretary: Option<bool>,
 ) -> Result<Option<crate::category_assignment::Overview>, String> {
+    if secretary == Some(true) {
+        let _actions = lock(&state.mat_actions);
+        let path = secretary_transfer_path(&state)?;
+        let mut result = crate::category_assignment::secretary_overview(&path)?;
+        let (_, seen, _) = state.monitor_sample()?;
+        for row in &mut result.divisions {
+            row.on_board |= row
+                .mat
+                .and_then(|m| seen.get(&m))
+                .and_then(crate::mat_monitor::Seen::on_board)
+                == Some(row.id);
+        }
+        return Ok(Some(result));
+    }
+    if let Some(client) = current_lan_client(&state) {
+        return client.categories(lan::CategoryRequest::Overview).map(Some);
+    }
     let _actions = lock(&state.mat_actions);
     if !owns_category_assignments(&state) {
         return Ok(None);
@@ -1400,10 +1430,38 @@ pub fn host_category_overview(
 }
 
 #[tauri::command(async)]
+pub fn category_preview(
+    state: tauri::State<AppState>,
+    division: i64,
+) -> Result<serde_json::Value, String> {
+    let division = DivisionId(division);
+    if let Some(client) = current_lan_client(&state) {
+        return client.categories(lan::CategoryRequest::Preview { division });
+    }
+    let _actions = lock(&state.mat_actions);
+    if !owns_category_assignments(&state) {
+        return Err("operator.assignment.hostOnly".into());
+    }
+    crate::category_assignment::preview(&state.secretary_path()?, division)
+}
+
+#[tauri::command(async)]
 pub fn host_cancel_category_assignment(
     state: tauri::State<AppState>,
     division: i64,
+    secretary_version: Option<String>,
 ) -> Result<(), String> {
+    if let Some(version) = secretary_version {
+        let _actions = lock(&state.mat_actions);
+        let path = secretary_transfer_path(&state)?;
+        crate::category_assignment::check_secretary_version(&path, DivisionId(division), &version)?;
+        return lan::cancel_assignment(&path, DivisionId(division));
+    }
+    if let Some(client) = current_lan_client(&state) {
+        return client.categories(lan::CategoryRequest::Cancel {
+            division: DivisionId(division),
+        });
+    }
     let _actions = lock(&state.mat_actions);
     if !owns_category_assignments(&state) {
         return Err("operator.assignment.hostOnly".into());
@@ -1419,13 +1477,55 @@ pub fn host_assign_category(
     confirmed: bool,
     expected_mat: u16,
     expected_revision: Option<String>,
+    secretary_version: Option<String>,
 ) -> Result<crate::category_assignment::Overview, String> {
     state.wait_started();
     let _actions = lock(&state.mat_actions);
-    if !owns_category_assignments(&state) {
-        return Err("operator.assignment.hostOnly".into());
+    if let Some(client) = current_lan_client(&state) {
+        if secretary_version.is_some() || mat != Some(client.mat) {
+            return Err("operator.assignment.hostOnly".into());
+        }
+        if state.bout_on_board() {
+            return Err("operator.assignment.onBoard".into());
+        }
+        let moved = client.claim_category(
+            DivisionId(division),
+            expected_mat,
+            confirmed,
+            expected_revision,
+        )?;
+        drop(_actions);
+        // A successful host response does not itself install a local draw.
+        // Use the ordinary roster/history sync. The UI enables conducting only
+        // when the category actually appears in the operator's local queue.
+        if let Err(error) = client.synchronize(&state.mat_actions, || {
+            state.refresh_received_bracket_checked(&client.path)
+        }) {
+            tracing::warn!(%error, "The claimed category will retry its ordinary synchronization");
+        }
+        return Ok(moved);
     }
-    let path = state.secretary_path()?;
+    let path = if let Some(version) = secretary_version {
+        let path = secretary_transfer_path(&state)?;
+        crate::category_assignment::check_secretary_version(&path, DivisionId(division), &version)?;
+        path
+    } else {
+        if !owns_category_assignments(&state) {
+            return Err("operator.assignment.hostOnly".into());
+        }
+        state.secretary_path()?
+    };
+    if expected_mat != 0
+        && state.monitor_sample().is_ok_and(|(active, seen, _)| {
+            active == path
+                && seen
+                    .get(&expected_mat)
+                    .and_then(crate::mat_monitor::Seen::on_board)
+                    == Some(division)
+        })
+    {
+        return Err("operator.assignment.onBoard".into());
+    }
     let mut result = crate::category_assignment::move_from(
         &path,
         DivisionId(division),
@@ -1473,7 +1573,11 @@ pub fn secretary_load(state: tauri::State<AppState>) -> Result<Option<SecretaryD
         .current()
         .secretary_tournament
         .filter(|path| path.is_file())
-        .map(|path| secretary::load_live_brackets(&path))
+        .map(|path| {
+            let document = secretary::load_live_brackets(&path)?;
+            crate::logging::set_secretary_log(Some(&path));
+            Ok(document)
+        })
         .transpose()
 }
 
@@ -1521,8 +1625,9 @@ pub fn secretary_open_tournament(
     };
     let document = secretary::load_live_brackets(&path)?;
     state.update(|s| s.secretary_tournament = Some(path.clone()))?;
-    crate::logging::set_tournament_logs(&[path]);
+    crate::logging::set_secretary_log(Some(&path));
     tracing::info!(
+        target: "champtkd_secretary",
         version = env!("CARGO_PKG_VERSION"),
         "Secretary tournament opened"
     );
@@ -1542,10 +1647,7 @@ pub fn secretary_save_plan(
         state.refresh_received_bracket(&path);
         return Ok(document);
     }
-    if lan::has_saved_host(&path)
-        && plan
-            .changes_shared_assignment(&secretary::load(&path)?, |mat| lan::was_shared(&path, mat))
-    {
+    if plan.changes_shared_assignment(&secretary::load(&path)?, |mat| lan::was_shared(&path, mat)) {
         return Err(
             "Для переноса с участием сетевого ковра откройте меню категории на головном ноутбуке."
                 .into(),
@@ -2598,18 +2700,35 @@ pub fn start_phone_server(
 ) -> Result<champ_phone::PhoneServerStatus, String> {
     let _actions = lock(&state.mat_actions);
     let app_for_cmd = app.clone();
+    let scope = state.phone_remotes.command_scope();
     let sink: champ_phone::CommandSink = Arc::new(move |cmd| {
-        let handle = app_for_cmd.state::<AppState>().mat_handle()?;
-        handle.command(cmd).map_err(|e| e.to_string())
+        let current = app_for_cmd.state::<AppState>();
+        let handle = current.mat_handle()?;
+        // Check after acquiring this particular handle. An old request
+        // could have waited for open_in to replace the entire tournament.
+        if !scope.ptr_eq(&current.phone_remotes.command_scope()) {
+            return Err("seat_released".into());
+        }
+        handle.command(cmd).map_err(|e| match e {
+            champ_mat::MatError::NoAnswer | champ_mat::MatError::CommandFault => {
+                "press_uncertain".into()
+            }
+            champ_mat::MatError::NotOnBoard => "no_bout".into(),
+            champ_mat::MatError::PhoneRejected(code) => code.into(),
+            _ => "mat_refused".into(),
+        })
     });
     state.phone_remotes.start(app, sink)
 }
 
 #[tauri::command(async)]
 pub fn stop_phone_server(state: tauri::State<AppState>) {
+    let _actions = lock(&state.mat_actions);
     state.phone_remotes.stop();
     if let Ok(handle) = state.mat_handle() {
-        let _ = handle.command(MatCommand::ClearHybridOverrides);
+        if handle.command(MatCommand::PhoneDisconnected(None)).is_err() {
+            tracing::warn!(target: "champtkd_mat", "phone server stopped, check judge sources on the mat");
+        }
     }
 }
 
@@ -2634,6 +2753,25 @@ pub fn kick_phone_role(
 }
 
 #[tauri::command(async)]
+pub fn get_phone_attendance(state: tauri::State<AppState>) -> crate::phone_remotes::MatAttendance {
+    state.phone_remotes.attendance()
+}
+
+#[tauri::command(async)]
+pub fn set_phone_attendance(
+    state: tauri::State<AppState>,
+    scope: u64,
+    key: String,
+    status: Option<champ_phone::AttendanceStatus>,
+    revision: u64,
+) -> Result<crate::phone_remotes::MatAttendance, String> {
+    let _actions = lock(&state.mat_actions);
+    state
+        .phone_remotes
+        .set_attendance(scope, &key, status, revision)
+}
+
+#[tauri::command(async)]
 pub fn clear_phone_attendance(
     state: tauri::State<AppState>,
     key: String,
@@ -2653,7 +2791,7 @@ pub fn regenerate_phone_pin(
 pub fn equipment_status(app: AppHandle, state: tauri::State<AppState>) -> EquipmentStatus {
     let (ports, no_driver) = lock(&state.port_inventory).read();
     let settings = state.current();
-    let (link, active_judges, test_picture, simulation_allowed) = {
+    let (link, active_judges, handset_check, test_picture, simulation_allowed) = {
         // Serialize probe admission with ShowOnBoard, SwitchDevice, and opening a tournament.
         // The worker query sees commands that completed without a new operator view yet.
         let _action = lock(&state.mat_actions);
@@ -2675,6 +2813,7 @@ pub fn equipment_status(app: AppHandle, state: tauri::State<AppState>) -> Equipm
         (
             link,
             equipment.active_judges(),
+            equipment.handset_check(),
             equipment.has_picture(),
             equipment.allowed(),
         )
@@ -2691,6 +2830,7 @@ pub fn equipment_status(app: AppHandle, state: tauri::State<AppState>) -> Equipm
         port_override: settings.port_override,
         ports,
         active_judges,
+        handset_check,
         test_picture,
         simulation_allowed,
         winner_display: settings.winner_display,
@@ -2710,6 +2850,16 @@ pub fn set_equipment_picture(
     equipment.set_picture(on)?;
     mat::emit_board(&app, equipment.presentation());
     Ok(())
+}
+
+#[tauri::command(async)]
+pub fn check_handsets(
+    state: tauri::State<AppState>,
+    action: equipment::HandsetAction,
+    expected: Option<JudgeId>,
+) -> Result<(), CommandError> {
+    let _action = lock(&state.mat_actions);
+    equipment::lock(&state.equipment).check_handsets(action, expected)
 }
 
 /// This changes only the diagnostic picture. It has no route to the worker or a judging device.
@@ -2782,6 +2932,41 @@ pub fn test_sound(state: tauri::State<AppState>, cue: SoundCue) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn secretary_transfer_targets_its_own_workspace_without_promoting_a_client() {
+        let dir = tempfile::tempdir().unwrap();
+        let workspace = dir.path().join("workspace.champ");
+        let other = dir.path().join("other.champ");
+        std::fs::write(&workspace, []).unwrap();
+        std::fs::write(&other, []).unwrap();
+        let state = |last_tournament| {
+            AppState::new(
+                dir.path().to_owned(),
+                dir.path().to_owned(),
+                Settings {
+                    secretary_tournament: Some(workspace.clone()),
+                    last_tournament,
+                    ..Settings::default()
+                },
+            )
+        };
+        assert_eq!(secretary_transfer_path(&state(None)).unwrap(), workspace);
+        assert_eq!(
+            secretary_transfer_path(&state(Some(other.clone()))).unwrap(),
+            workspace
+        );
+        std::fs::write(other.with_extension("mat"), []).unwrap();
+        assert_eq!(
+            secretary_transfer_path(&state(Some(other))).unwrap_err(),
+            "operator.assignment.hostOnly"
+        );
+        std::fs::write(workspace.with_extension("mat"), []).unwrap();
+        assert_eq!(
+            secretary_transfer_path(&state(None)).unwrap_err(),
+            "operator.assignment.hostOnly"
+        );
+    }
+
     #[test]
     fn protest_scope_distinguishes_a_local_tournament_the_head_and_a_mat_copy() {
         let root = tempfile::tempdir().unwrap();

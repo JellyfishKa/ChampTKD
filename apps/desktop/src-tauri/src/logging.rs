@@ -32,11 +32,18 @@ pub(crate) fn tournament_log_dir(path: &Path) -> PathBuf {
     name.into()
 }
 
-pub(crate) fn set_tournament_logs(paths: &[PathBuf]) {
+pub(crate) fn set_mat_log(path: &Path) {
     TOURNAMENTS
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
-        .select(paths);
+        .set_owner(LogScope::Mat, Some(path));
+}
+
+pub(crate) fn set_secretary_log(path: Option<&Path>) {
+    TOURNAMENTS
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .set_owner(LogScope::Secretary, path);
 }
 
 /// A recovered writer can append new records, but cannot restore a missed one.
@@ -47,25 +54,56 @@ pub(crate) fn tournament_log_failed(path: &Path) -> bool {
         .failed(path)
 }
 
+#[derive(Clone, Copy)]
+enum LogScope {
+    Mat,
+    Secretary,
+    Shared,
+}
+
 #[derive(Default)]
-struct TournamentLogs(BTreeMap<PathBuf, TournamentLog>);
+struct TournamentLogs {
+    files: BTreeMap<PathBuf, TournamentLog>,
+    mat: Option<PathBuf>,
+    secretary: Option<PathBuf>,
+}
 
 impl TournamentLogs {
+    /// Only actual openings change ownership. Keep an existing writer when both roles
+    /// point at one DB, or when just one of the two changes tournaments.
+    fn set_owner(&mut self, role: LogScope, path: Option<&Path>) {
+        let owner = match role {
+            LogScope::Mat => &mut self.mat,
+            LogScope::Secretary => &mut self.secretary,
+            LogScope::Shared => return,
+        };
+        *owner = path.map(crate::mat_monitor::canonical_path);
+        if let (Some(key), Some(path)) = (owner, path) {
+            self.files
+                .entry(key.clone())
+                .or_insert_with(|| TournamentLog::open(path));
+        }
+        self.files.retain(|key, _| {
+            self.mat.as_ref() == Some(key) || self.secretary.as_ref() == Some(key)
+        });
+    }
+
+    #[cfg(test)]
     fn select(&mut self, paths: &[PathBuf]) {
         let mut next = BTreeMap::new();
         for path in paths {
             let key = crate::mat_monitor::canonical_path(path);
             next.entry(key.clone()).or_insert_with(|| {
-                self.0
+                self.files
                     .remove(&key)
                     .unwrap_or_else(|| TournamentLog::open(path))
             });
         }
-        self.0 = next;
+        self.files = next;
     }
 
     fn failed(&self, path: &Path) -> bool {
-        self.0
+        self.files
             .get(&crate::mat_monitor::canonical_path(path))
             .is_some_and(|log| log.failed)
             || tournament_log_dir(path)
@@ -75,7 +113,16 @@ impl TournamentLogs {
     }
 
     fn write_record(&mut self, entry: &[u8], panic: bool) {
-        for log in self.0.values_mut() {
+        self.write_scoped(entry, panic, LogScope::Shared);
+    }
+
+    fn write_scoped(&mut self, entry: &[u8], panic: bool, scope: LogScope) {
+        for (key, log) in &mut self.files {
+            match scope {
+                LogScope::Mat if self.mat.as_ref() != Some(key) => continue,
+                LogScope::Secretary if self.secretary.as_ref() != Some(key) => continue,
+                _ => {}
+            }
             log.ensure_open();
             if let Some(file) = &mut log.file {
                 // Plain File, no queue or user-space buffering. Continue with
@@ -312,6 +359,7 @@ struct TraceLogs {
 struct TraceRecord<'a> {
     profile: MutexGuard<'a, Option<SizeRotatingWriter>>,
     tournaments: Option<&'a Mutex<TournamentLogs>>,
+    scope: LogScope,
 }
 
 impl<'a> MakeWriter<'a> for TraceLogs {
@@ -321,6 +369,7 @@ impl<'a> MakeWriter<'a> for TraceLogs {
         TraceRecord {
             profile: self.profile.lock().unwrap_or_else(PoisonError::into_inner),
             tournaments: Some(&self.tournaments),
+            scope: LogScope::Shared,
         }
     }
 
@@ -328,8 +377,24 @@ impl<'a> MakeWriter<'a> for TraceLogs {
         let mut writer = self.make_writer();
         // Panics were already synced by the hook. Log-transfer bookkeeping
         // belongs only in the profile: never feed it back into the upload.
-        if matches!(meta.target(), "champtkd_panic" | "champtkd_sync") {
-            writer.tournaments = None;
+        let target = meta.target();
+        let module = target.split("::").nth(1);
+        match target.split("::").next() {
+            Some("champtkd_panic" | "champtkd_sync") => writer.tournaments = None,
+            Some("champ_rachok" | "champ_phone" | "champ_mat" | "champtkd_mat") => {
+                writer.scope = LogScope::Mat
+            }
+            Some("champtkd_secretary") => writer.scope = LogScope::Secretary,
+            Some("champtkd" | "champtkd_desktop") => match module {
+                Some("mat" | "equipment" | "phone_remotes" | "board_window" | "vk_power") => {
+                    writer.scope = LogScope::Mat
+                }
+                Some("secretary" | "secretary_journals" | "category_assignment") => {
+                    writer.scope = LogScope::Secretary
+                }
+                _ => {}
+            },
+            _ => {}
         }
         writer
     }
@@ -343,7 +408,7 @@ impl Write for TraceRecord<'_> {
         if let Some(logs) = self.tournaments {
             logs.lock()
                 .unwrap_or_else(PoisonError::into_inner)
-                .write_record(record.as_bytes(), false);
+                .write_scoped(record.as_bytes(), false, self.scope);
         }
         if let Some(profile) = &mut *self.profile {
             profile.write_all(record.as_bytes())?;
@@ -546,6 +611,67 @@ mod tests {
     }
 
     #[test]
+    fn panel_and_phone_records_stay_on_the_active_mat_when_secretary_opens_another_db() {
+        let d = tempfile::tempdir().unwrap();
+        let a = d.path().join("active-mat.champ");
+        let b = d.path().join("different-secretary.champ");
+        let c = d.path().join("next-mat.champ");
+        fs::write(&a, "").unwrap();
+        let logs = Arc::new(Mutex::new(TournamentLogs::default()));
+        let select = |scope, path: Option<&Path>| logs.lock().unwrap().set_owner(scope, path);
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(TraceLogs {
+                profile: Mutex::new(Some(open_profile(d.path()).unwrap())),
+                tournaments: Arc::clone(&logs),
+            })
+            .with_ansi(false)
+            .finish();
+        tracing::subscriber::with_default(subscriber, || {
+            select(LogScope::Mat, Some(a.as_path()));
+            select(
+                LogScope::Secretary,
+                Some(a.canonicalize().unwrap().as_path()),
+            );
+            tracing::info!(target: "champ_rachok::device", "before split");
+            select(LogScope::Secretary, Some(b.as_path()));
+            tracing::warn!(target: "champ_rachok::tx", "B1 refused");
+            tracing::info!(target: "champ_phone::server", token="secret-value", "phone request");
+            tracing::info!(target: "champ_mat::session", "judge changed");
+            tracing::info!(target: "champtkd_desktop::phone_remotes", "phone server started");
+            tracing::info!(target: "champtkd_secretary", "host event");
+            select(LogScope::Mat, Some(c.as_path()));
+            tracing::info!(target: "champ_rachok::link", "next mat panel");
+            tracing::info!(target: "champtkd_desktop::secretary", "secretary still logging");
+            select(LogScope::Mat, None);
+            tracing::warn!(target: "champ_phone::server", "no active mat");
+        });
+        let read = |path: &Path| {
+            let files = app_files(path);
+            assert_eq!(files.len(), 1);
+            fs::read_to_string(&files[0]).unwrap()
+        };
+        let (mat, host, next) = (read(&a), read(&b), read(&c));
+        for event in [
+            "before split",
+            "B1 refused",
+            "phone request",
+            "judge changed",
+            "phone server started",
+        ] {
+            assert_eq!(mat.matches(event).count(), 1, "{event}");
+            assert!(!host.contains(event) && !next.contains(event));
+        }
+        for event in ["host event", "secretary still logging"] {
+            assert!(host.contains(event) && !mat.contains(event) && !next.contains(event));
+        }
+        assert!(next.contains("next mat panel"));
+        assert!(!mat.contains("next mat panel") && !host.contains("next mat panel"));
+        assert!(!mat.contains("secret-value") && !host.contains("no active mat"));
+        let profile = fs::read_to_string(d.path().join("champtkd.000000.log")).unwrap();
+        assert!(profile.contains("no active mat") && !profile.contains("secret-value"));
+    }
+
+    #[test]
     fn tournament_logs_follow_open_paths_without_copying_old_events() {
         let d = tempfile::tempdir().unwrap();
         let a = d.path().join("Кубок.1.champ");
@@ -683,7 +809,7 @@ mod tests {
         );
         // A read-only file handle makes the next write fail on any platform.
         let file = File::open(&app_files(&good)[0]).unwrap();
-        logs.0
+        logs.files
             .get_mut(&crate::mat_monitor::canonical_path(&good))
             .unwrap()
             .file = Some(file);

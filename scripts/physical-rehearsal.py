@@ -382,6 +382,26 @@ async def scenario(browser, name, mat):
         red[2] = 2
         await verify_step("sparring-resync", silent=True, picture=True)
 
+        # A power cycle is a different failure from a USB reconnect. The
+        # physical counters start at zero but the saved cards must survive.
+        reset = await mat.send("powercycle")
+        check(reset["judgeLocked"] and reset["panelResume"], "Missing restart confirmation")
+        await verify_step("sparring-power-cycle", reset)
+        await mat.send("resumepanel", attempt=first["attempt"], refused=True)
+        recovered = await mat.send("resumepanel", attempt=reset["panelResume"]["attempt"])
+        check(recovered["panelCarryActive"], "No score carry after reset")
+        await verify_step("sparring-panel-resumed", recovered)
+        await mat.send("resumepanel", attempt=reset["panelResume"]["attempt"], refused=True)
+        await mat.send("resume")
+        after = dict(red=[0, 1, 0, 0, 0], blue=[0, 0, 0, 1, 0])
+        red[1] += 1
+        blue[3] += 1
+        await verify_step("sparring-panel-new-points", await mat.send("frame", **after))
+        await verify_step("sparring-panel-repeat", await mat.send("frame", **after), picture=True)
+        await tap(phones[1], "+1", RED)
+        red[0] += 1
+        await verify_step("sparring-panel-and-phone", picture=True)
+
         async def restart_timer():
             paused = await mat.send("pause")
             check(paused["phase"] == "paused", "Expected pause")

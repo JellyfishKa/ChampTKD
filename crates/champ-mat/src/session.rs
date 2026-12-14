@@ -21,17 +21,42 @@ use champ_store::{MatState, OutboxItem, Store, StoreError};
 use serde::{Deserialize, Serialize};
 
 use crate::bridge::{self, BridgeError};
-use crate::device_slot::{DeviceChoice, DeviceSlot, HardwareFactory};
-use crate::hybrid::{HybridConfig, HybridOverlay, JudgeSource};
+use crate::device_slot::{DeviceChoice, DeviceSlot, HardwareFactory, SetupStatus};
+use crate::hybrid::{HybridConfig, HybridOverlay, JudgeSource, JudgeSourceChange};
 use crate::recovery::{self, cancelled_ids, Banner, DamagedJournal, Found};
 use crate::results::{results, ChosenTul, Payload, Played};
 use crate::views::{BoardView, ViewData};
 use crate::{bout_setup, Lang, Roster, SetupMapError};
 
+#[path = "panel_resume.rs"]
+mod panel_resume;
+pub use panel_resume::PanelResumeOffer;
+
 const MILLIS_PER_TICK: i64 = 10;
 const MILLIS_PER_SECOND: i64 = 1_000;
 /// How long a failed journal waits before the next try to reopen its file.
 const JOURNAL_RETRY_MILLIS: i64 = 1_000;
+
+/// A pending command must not keep an old seat alive after a kick or replacement.
+/// Only the phone registry owns the strong reference. No credentials enter the mat.
+#[derive(Clone, Debug)]
+pub struct PhoneSeat(std::sync::Weak<()>);
+
+impl PhoneSeat {
+    pub fn from_owner(owner: &std::sync::Arc<()>) -> Self {
+        Self(std::sync::Arc::downgrade(owner))
+    }
+
+    fn active(&self) -> bool {
+        self.0.strong_count() > 0
+    }
+}
+
+impl PartialEq for PhoneSeat {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.ptr_eq(&other.0)
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum MatCommand {
@@ -70,6 +95,8 @@ pub enum MatCommand {
     Press(Input),
     /// Checked on the worker, after any earlier queued bout changes.
     PhonePress {
+        #[serde(skip)]
+        seat: Option<PhoneSeat>,
         attempt: u64,
         input: Input,
     },
@@ -147,8 +174,20 @@ pub enum MatCommand {
         judge: JudgeId,
         source: JudgeSource,
     },
+    ConfirmJudgeSource(JudgeSourceChange),
+    /// Internal phone-server event. If scores differ keep the card until the operator
+    /// reviews it or closes this bout. Do not silently leave a vacant seat in the next bout.
+    #[serde(skip)]
+    PhoneDisconnected(Option<JudgeId>),
+    RetryPanelSetup {
+        attempt: u64,
+    },
     ClearHybridOverrides,
     TakeOverManually,
+    /// Reuse the physical handsets, only after confirming the fresh, stopped board.
+    ResumePanel {
+        attempt: u64,
+    },
     /// Manual entry only, as `ManualEdit`.
     SetTime(ClockTime),
     DismissPrompt(PromptId),
@@ -163,10 +202,22 @@ pub enum MatError {
     BoutRunning,
     #[error("no bout is on the board")]
     NotOnBoard,
+    #[error("{0}")]
+    PhoneRejected(&'static str),
+    #[error("review the changed scores for each judge before switching sources")]
+    JudgeScoreChanged,
+    #[error("the panel is displaying a tul result, wait for the next performance")]
+    JudgeSourceLocked,
+    #[error("the panel settings can no longer be sent for this attempt")]
+    SetupRetryUnavailable,
+    #[error("the panel changed or is not ready to resume with the saved scores")]
+    PanelResumeUnavailable,
     #[error("no bout is selected")]
     NothingSelected,
     #[error("there is no result to confirm or cancel")]
     NothingToConfirm,
+    #[error("the category belongs to another mat")]
+    AssignedElsewhere,
     #[error("there is no confirmed winner to display")]
     WinnerDisplayUnavailable,
     #[error("this reason cannot be used to award a victory")]
@@ -239,11 +290,22 @@ pub enum Hint {
     StaleBoard,
     /// The device did not take the setup; `BoutInProgress` from the box is one of these.
     SetupNotSent(DeviceError),
+    PhoneDisconnected {
+        judge: JudgeId,
+    },
+    PanelSetup {
+        status: SetupStatus,
+        retry: Option<u64>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        category: Option<crate::PanelCategory>,
+    },
     /// The idle box is set up otherwise than the bout: set it up by hand.
     SetUpTheBox(Vec<SetupDifference>),
     /// After a manual take-over of a sparring or a team sparring: «Установите время», starting
     /// from the last journaled time. `SetTime` answers it.
-    SetTheTime { from: ClockTime },
+    SetTheTime {
+        from: ClockTime,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -381,6 +443,9 @@ pub struct MatSession {
     journals: PathBuf,
     slot: DeviceSlot,
     hybrid: HybridOverlay,
+    /// Same monotonic sequence as the board. A source change invalidates taps
+    /// from this seat only, even when it immediately returns to the phone.
+    judge_source_attempts: [u64; 5],
     hardware: HardwareFactory,
     lang: Lang,
     deduction: RemarkDeduction,
@@ -388,6 +453,7 @@ pub struct MatSession {
     /// Time zero of the emulator's and manual entry's ticks.
     epoch: UnixMillis,
     selected: Option<Selected>,
+    queue_plan: crate::queue::Selection,
     chosen_tuls: Vec<ChosenTul>,
     tul_draw_preview: Option<(DivisionId, BoutKey, ChosenTul)>,
     board: Option<OnBoard>,
@@ -404,15 +470,18 @@ pub struct MatSession {
     /// The board before the box's power went and the index of its `Restarted` in the journal,
     /// while the operator has not taken over (`recovery::pending_restart`).
     restarted: Option<(BoutState, usize)>,
+    panel_resume: panel_resume::PanelResume,
     /// Bouts off the board whose result is saved and whose journal file is behind: written when
     /// the disk is back.
     behind: Vec<OnBoard>,
     /// The mat's number in the board's header, set by the shell.
     mat: Option<u16>,
     queue_mat: Option<u16>,
+    /// An all-mats secretary view may read a paired mat's draw but cannot run it.
+    remote_owner: Option<Box<dyn Fn(u16) -> bool + Send>>,
     /// What the views read from the store, read again after the session's own writes. A read
     /// that fails keeps the last good data: the hall's board never changes for it.
-    view_data: ViewData,
+    view_data: std::sync::Arc<ViewData>,
     /// The last confirmed bout stays on the board while the operator controls its winner overlay.
     finished_board: Option<FinishedBoard>,
     leaders_on_board: Option<DivisionId>,
@@ -461,12 +530,14 @@ impl MatSession {
             journals,
             slot,
             hybrid: HybridOverlay::default(),
+            judge_source_attempts: [0; 5],
             hardware,
             lang: Lang::Ru,
             deduction,
             absent_penalty,
             epoch: now,
             selected: None,
+            queue_plan: crate::queue::Selection::default(),
             chosen_tuls: Vec::new(),
             tul_draw_preview: None,
             board: None,
@@ -481,10 +552,12 @@ impl MatSession {
             rule_second_at: None,
             link_lost: false,
             restarted: None,
+            panel_resume: Default::default(),
             behind: Vec::new(),
             mat: queue_mat,
             queue_mat,
-            view_data: ViewData::default(),
+            remote_owner: None,
+            view_data: Default::default(),
             finished_board: None,
             leaders_on_board: None,
         };
@@ -494,7 +567,7 @@ impl MatSession {
             Some(state) if state.on_board && session.division_ids()?.contains(&state.division) => {
                 session.resume(state, now)?
             }
-            _ => session.select_next()?,
+            _ => session.select_next(now)?,
         }
         session.refresh_views();
         Ok(session)
@@ -677,7 +750,7 @@ impl MatSession {
 
     /// Something was played on the bout on the board: it cannot be left without its result.
     pub(crate) fn bout_played(&self) -> bool {
-        self.board.as_ref().is_some_and(OnBoard::played)
+        self.restarted.is_some() || self.board.as_ref().is_some_and(OnBoard::played)
     }
 
     /// `UndoResult` has something to take back.
@@ -692,6 +765,10 @@ impl MatSession {
 
     pub(crate) fn view_data(&self) -> &ViewData {
         &self.view_data
+    }
+
+    pub(crate) fn shared_view_data(&self) -> std::sync::Arc<ViewData> {
+        self.view_data.clone()
     }
 
     pub(crate) fn finished_board(&self) -> Option<(&BoardView, bool)> {
@@ -713,10 +790,22 @@ impl MatSession {
         self.board.as_ref().map(|board| board.phone_attempt)
     }
 
+    pub(crate) fn judge_attempt(&self, judge: JudgeId) -> Option<u64> {
+        self.phone_attempt()
+            .map(|base| base.max(self.judge_source_attempts[judge.index()]))
+    }
+
     pub(crate) fn judge_locked(&self) -> bool {
+        self.judge_block().is_some()
+    }
+
+    fn judge_block(&self) -> Option<&'static str> {
         let Some(board) = &self.board else {
-            return true;
+            return Some("no_bout");
         };
+        if board.writer.is_none() {
+            return Some("journal_unavailable");
+        }
         let phase = match &self.slot {
             DeviceSlot::Manual(d) => Some(d.engine().phase()),
             DeviceSlot::Emulator(d) => Some(d.phase()),
@@ -724,51 +813,67 @@ impl MatSession {
         };
         if let Some(phase) = phase {
             use champ_bout::Phase;
-            return matches!(
-                phase,
-                Phase::Paused { .. } | Phase::Break | Phase::Finished | Phase::Awaiting(_)
-            );
+            return match phase {
+                Phase::Paused { .. } => Some("scoring_paused"),
+                Phase::Break => Some("round_break"),
+                Phase::Finished => Some("bout_finished"),
+                Phase::Awaiting(_) => Some("awaiting_decision"),
+                _ => None,
+            };
+        }
+        if self.link_lost {
+            return Some("panel_disconnected");
+        }
+        if self.restarted.is_some() {
+            return Some("panel_restarted");
         }
         let Some(frame) = &self.frame else {
-            return true;
+            return Some("panel_no_frame");
         };
-        if !board.gate_open
-            || self.link_lost
-            || self.restarted.is_some()
-            || frame.mode != board.setup.mode
-            || frame.flags.extra_timer_running
-            || frame.flags.in_break
-        {
-            return true;
+        if frame.mode != board.setup.mode {
+            return Some("wrong_mode");
+        }
+        if !board.gate_open {
+            return Some("panel_not_ready");
+        }
+        if frame.flags.extra_timer_running {
+            return Some("extra_timer_active");
+        }
+        if frame.flags.in_break {
+            return Some("round_break");
         }
         match frame.mode {
             Mode::Sparring | Mode::TeamSparring => {
                 // First technical starts after the alternating 9/0 settles. There
                 // is no countdown or blinking timer during that round.
+                if crate::views::rules_winner(frame.mode, &board.journal).is_some() {
+                    return Some("bout_finished");
+                }
                 (frame.round_kind != RoundKind::FirstTechnical
                     && (!frame.flags.main_timer_running || frame.timer == ClockTime::ZERO))
-                    || crate::views::rules_winner(frame.mode, &board.journal).is_some()
+                    .then_some("clock_stopped")
             }
             Mode::Tul | Mode::TeamTul => {
                 // 717 can score without a running timer, including on stage zero.
                 if frame.timer.minutes != 0 || frame.timer.seconds >= TUL_RESULT_STAGE {
-                    return true;
+                    return Some("tul_finished");
                 }
-                if board.journal.captured_tuls().next().is_none() {
-                    return false;
-                }
+                board.journal.captured_tuls().next()?;
                 let fresh = available_tul_capture(board).is_some()
                     || (frame.timer.seconds <= 1
                         && crate::views::zero_stage_tul_restarted(&board.journal));
-                !fresh
-                    || board
-                        .journal
-                        .derived_tul()
-                        .is_some_and(|m| m.winner.is_some())
+                if board
+                    .journal
+                    .derived_tul()
+                    .is_some_and(|m| m.winner.is_some())
+                {
+                    return Some("bout_finished");
+                }
+                (!fresh).then_some("tul_saved")
             }
-            Mode::TraditionalSparring => {
-                crate::views::rules_winner(frame.mode, &board.journal).is_some()
-            }
+            Mode::TraditionalSparring => crate::views::rules_winner(frame.mode, &board.journal)
+                .is_some()
+                .then_some("bout_finished"),
         }
     }
 
@@ -802,7 +907,7 @@ impl MatSession {
     fn refresh_views(&mut self) {
         match self
             .division_ids()
-            .and_then(|ids| ViewData::load(&self.store, ids))
+            .and_then(|ids| ViewData::load(&self.store, ids, self.queue_mat))
         {
             Ok(data) => {
                 if self.last_confirmed.as_ref().is_some_and(|last| {
@@ -812,7 +917,7 @@ impl MatSession {
                     self.finished_board = None;
                     self.last_confirmed = None;
                 }
-                self.view_data = data;
+                self.view_data = data.into();
             }
             Err(e) => {
                 tracing::warn!("the screens keep their last data: the store could not be read: {e}")
@@ -825,37 +930,51 @@ impl MatSession {
             if let Input::Judge { judge, button } = &input {
                 if self.hybrid.is_overridden(*judge) {
                     self.expire_phone_points(now);
-                    if let Some(merged) = self.hybrid.press(*judge, button.clone()) {
-                        if let Some(board) = &mut self.board {
-                            board.record_operator(
-                                now,
-                                OperatorAction::Manual(ManualAction::Press(input)),
-                            );
-                        }
-                        self.apply_merged_frame(merged, now);
-                    } else if phone {
-                        // No frame, wrong button, or an already ended tul.
-                        // Do not acknowledge and deduplicate a rejected tap.
-                        return Err(MatError::NotOnBoard);
+                    let merged = match self.hybrid.try_press(*judge, button.clone()) {
+                        Ok(merged) => merged,
+                        Err(reason) if phone => return Err(MatError::PhoneRejected(reason)),
+                        Err(_) => return Ok(()),
+                    };
+                    if let Some(board) = &mut self.board {
+                        board.record_operator(
+                            now,
+                            OperatorAction::Manual(ManualAction::Press(input)),
+                        );
                     }
+                    self.apply_merged_frame(merged, now);
                     return Ok(());
                 }
                 if phone {
-                    return Err(MatError::NotOnBoard);
+                    return Err(MatError::PhoneRejected("judge_not_phone"));
                 }
+            }
+            if phone {
+                return Err(MatError::PhoneRejected("rachok_controls_timer"));
             }
         }
         let at = self.ticks(now);
         let manual = self.slot.kind() == DeviceKind::Manual;
         if phone {
             let output = self.slot.press_with_output(input.clone(), at)??;
-            if output
-                .iter()
-                .any(|o| matches!(o, champ_bout::Output::Ignored { .. }))
-            {
+            if let Some(reason) = output.iter().find_map(|o| match o {
+                champ_bout::Output::Ignored { reason, .. } => Some(reason),
+                _ => None,
+            }) {
                 // A delivered tap can still be refused by the rules. Don't
                 // journal it as a manual action or consume the phone's sequence.
-                return Err(MatError::NotOnBoard);
+                return Err(MatError::PhoneRejected(match reason {
+                    IgnoreReason::Paused => "scoring_paused",
+                    IgnoreReason::Finished => "bout_finished",
+                    IgnoreReason::NotInThisPhase => "wrong_phase",
+                    IgnoreReason::NotInThisMode => "wrong_mode",
+                    IgnoreReason::NotInTheseRules => "wrong_rules",
+                    IgnoreReason::CancelledByRules => "cancelled_by_rules",
+                    IgnoreReason::NothingToCancel => "nothing_to_cancel",
+                    IgnoreReason::AtCap => "score_limit",
+                    IgnoreReason::ExtraTimerActive => "extra_timer_active",
+                    IgnoreReason::RuleTimerExhausted => "timer_exhausted",
+                    IgnoreReason::BadValue => "bad_value",
+                }));
             }
         } else {
             self.slot.press(input.clone(), at)??;
@@ -868,12 +987,46 @@ impl MatSession {
         Ok(())
     }
 
+    pub fn with_remote_owner(mut self, paired: impl Fn(u16) -> bool + Send + 'static) -> Self {
+        self.remote_owner = Some(Box::new(paired));
+        self
+    }
+
+    fn owns_results(&self, division: DivisionId) -> Result<bool, MatError> {
+        if self.queue_mat.is_none() && self.remote_owner.is_none() {
+            return Ok(true);
+        }
+        let assigned = self.store.division_mat(division)?;
+        Ok((self.queue_mat.is_none() || self.queue_mat == assigned)
+            && !assigned
+                .is_some_and(|mat| self.remote_owner.as_ref().is_some_and(|paired| paired(mat))))
+    }
+
     fn apply(&mut self, cmd: MatCommand, now: UnixMillis) -> Result<(), MatError> {
+        // Selection and the previous confirmation can outlive a LAN release.
+        // Recheck the stored assignment even before the next view refresh.
+        let writing = match &cmd {
+            MatCommand::ShowOnBoard
+            | MatCommand::ResumePanel { .. }
+            | MatCommand::AwardVictory { .. }
+            | MatCommand::ReopenBout { .. }
+            | MatCommand::StartTeamMatch { .. }
+            | MatCommand::ChooseTul { .. }
+            | MatCommand::DrawTul { .. }
+            | MatCommand::ConfirmTulDraw { .. } => self.selected().map(|(id, _)| id),
+            MatCommand::SetStrike { division, .. }
+            | MatCommand::OpenReround { division, .. }
+            | MatCommand::SetScoredClosed { division, .. } => Some(*division),
+            _ => None,
+        };
+        if let Some(division) = writing {
+            if !self.owns_results(division)? {
+                return Err(MatError::AssignedElsewhere);
+            }
+        }
         if let MatCommand::SelectDivision { division, .. }
         | MatCommand::SelectBout { division, .. }
-        | MatCommand::SetStrike { division, .. }
-        | MatCommand::OpenReround { division, .. }
-        | MatCommand::SetScoredClosed { division, .. } = &cmd
+        | MatCommand::ShowLeaders { division } = &cmd
         {
             if self.queue_mat.is_some() && !self.division_ids()?.contains(division) {
                 return Err(
@@ -921,13 +1074,34 @@ impl MatSession {
                 self.finished_board = None;
                 Ok(())
             }
-            MatCommand::PhonePress { attempt, input } => {
-                if self.phone_attempt() != Some(attempt)
-                    || (matches!(input, Input::Judge { .. }) && self.judge_locked())
-                {
-                    return Err(MatError::NotOnBoard);
+            MatCommand::PhonePress {
+                seat,
+                attempt,
+                input,
+            } => {
+                if seat.is_some_and(|s| !s.active()) {
+                    return Err(MatError::PhoneRejected("seat_released"));
                 }
-                self.apply_input(input, now, true)
+                let active = match &input {
+                    Input::Judge { judge, .. } => self.judge_attempt(*judge),
+                    _ => self.phone_attempt(),
+                }
+                .ok_or(MatError::NotOnBoard)?;
+                if active != attempt {
+                    return Err(MatError::PhoneRejected("stale_attempt"));
+                }
+                if matches!(input, Input::Judge { .. }) {
+                    if let Some(reason) = self.judge_block() {
+                        return Err(MatError::PhoneRejected(reason));
+                    }
+                }
+                self.apply_input(input, now, true)?;
+                // A failed append can follow an already-applied press. The
+                // phone must neither display success nor automatically retry.
+                if !self.journal_writing() {
+                    return Err(MatError::PhoneRejected("press_uncertain"));
+                }
+                Ok(())
             }
             MatCommand::Press(input) => self.apply_input(input, now, false),
             MatCommand::ManualEdit(edit) => self.edit(edit, now),
@@ -1151,43 +1325,80 @@ impl MatSession {
                 Ok(())
             }
             MatCommand::SwitchDevice(choice) => self.switch_device(choice, now),
+            MatCommand::RetryPanelSetup { attempt } => self.retry_panel_setup(attempt),
             MatCommand::SetJudgeSource { judge, source } => {
-                if let Some(merged) = self.hybrid.set_source(judge, source) {
-                    if self.slot.kind() == DeviceKind::Hardware {
-                        self.apply_merged_frame(merged, now);
+                self.change_source(judge, source, None, now)
+            }
+            MatCommand::ConfirmJudgeSource(change) => {
+                self.change_source(change.judge, change.source, Some(change), now)
+            }
+            MatCommand::PhoneDisconnected(seat) => {
+                for judge in JudgeId::ALL {
+                    if seat.is_some_and(|id| id != judge) || !self.hybrid.is_overridden(judge) {
+                        continue;
+                    }
+                    match self.change_source(judge, JudgeSource::Default, None, now) {
+                        Err(MatError::JudgeScoreChanged) => {
+                            let hint = Hint::PhoneDisconnected { judge };
+                            if !self.hints.contains(&hint) {
+                                self.hints.push(hint);
+                            }
+                        }
+                        other => other?,
                     }
                 }
                 Ok(())
             }
             MatCommand::ClearHybridOverrides => {
-                if let Some(merged) = self.hybrid.clear_overrides() {
-                    if self.slot.kind() == DeviceKind::Hardware {
-                        self.apply_merged_frame(merged, now);
-                    }
+                // Preflight every seat before mutating any of them, including on server shutdown.
+                if self
+                    .source_changes()
+                    .iter()
+                    .any(|change| change.source == JudgeSource::Default)
+                {
+                    tracing::warn!("hybrid reset blocked: scores differ, review each seat");
+                    return Err(MatError::JudgeScoreChanged);
+                }
+                for judge in JudgeId::ALL {
+                    self.change_source(judge, JudgeSource::Default, None, now)?;
                 }
                 Ok(())
             }
             MatCommand::TakeOverManually => self.take_over(now),
+            MatCommand::ResumePanel { attempt } => self.resume_panel(attempt, now),
             MatCommand::Refresh => {
                 self.refresh_views();
+                let local = self.division_ids()?;
                 if let Some(last) = &self.last_confirmed {
                     // A received ruling may replace the confirmation even if the winner's
                     // side is the same. Keep Undo tied to its original journal.
-                    if self
-                        .standing_rows(last.division, last.key, Some(&journal_name(&last.path)))?
-                        .is_empty()
+                    if !local.contains(&last.division)
+                        || !self.owns_results(last.division)?
+                        || self
+                            .standing_rows(
+                                last.division,
+                                last.key,
+                                Some(&journal_name(&last.path)),
+                            )?
+                            .is_empty()
                     {
                         self.finished_board = None;
                         self.last_confirmed = None;
                     }
                 }
-                if self.queue_mat.is_some() && self.board.is_none() {
-                    let ids = self.division_ids()?;
-                    if self
-                        .selected()
-                        .is_none_or(|(division, _)| !ids.contains(&division))
-                    {
-                        self.select_next()?;
+                if self.board.is_none() {
+                    let allowed = match self.selected() {
+                        Some((division, _)) => {
+                            local.contains(&division) && self.owns_results(division)?
+                        }
+                        None => false,
+                    };
+                    if !allowed {
+                        self.select_next(now)?;
+                    } else {
+                        // A transferred semi-final can bring in a clock even if
+                        // this mat had no rest period before synchronization.
+                        self.queue_plan = self.next_selection(now)?;
                     }
                 }
                 Ok(())
@@ -1268,6 +1479,10 @@ impl MatSession {
                         LinkEvent::Restarted => {}
                     }
                     let restarted = link == LinkEvent::Restarted;
+                    if restarted || link == LinkEvent::Lost {
+                        self.panel_resume.fresh = None;
+                        self.panel_resume.after_loss = true;
+                    }
                     if let Some(board) = &mut self.board {
                         if restarted || was_lost != self.link_lost {
                             board.phone_attempt = next_phone_attempt();
@@ -1291,6 +1506,7 @@ impl MatSession {
                 break;
             }
         }
+        pumped.changed |= self.sync_panel_status();
         if pumped.changed {
             self.refresh_prompts();
         }
@@ -1393,37 +1609,60 @@ impl MatSession {
         }
     }
 
-    /// The first division by its order that has a bout to play; nothing when all are finished.
-    fn select_next(&mut self) -> Result<(), MatError> {
-        let ids = self.division_ids()?;
-        // Stay in the currently selected division while it still has ready bouts, so an operator
-        // running a later division (e.g. while an earlier one waits for an athlete) is never yanked
-        // back to an earlier division after every single bout.
-        if let Some(current) = self.selected.as_ref().map(|s| s.division) {
-            if ids.contains(&current) {
-                if let Some(key) = self.next_bout_of(current)? {
-                    self.set_selected(current, Some(key));
-                    return Ok(());
-                }
-            }
+    fn next_selection(&self, now: UnixMillis) -> Result<crate::queue::Selection, StoreError> {
+        crate::queue::plan(
+            &self.store,
+            &self.division_ids()?,
+            self.queue_mat,
+            self.selected.as_ref().map(|s| s.division),
+            now,
+            self.remote_owner.as_deref(),
+        )
+    }
+
+    fn select_next(&mut self, now: UnixMillis) -> Result<(), MatError> {
+        self.queue_plan = self.next_selection(now)?;
+        if let Some((id, key)) = self.queue_plan.next {
+            self.set_selected(id, Some(key));
+        } else {
+            self.selected = None;
+            self.tul_draw_preview = None;
+            self.chosen_tuls.clear();
+            self.leaders_on_board = None;
         }
-        let mut divisions = Vec::new();
-        for id in ids {
-            let (d, _, _) = self.store.load_division(id)?;
-            divisions.push((d.seq, id));
-        }
-        divisions.sort();
-        for (_, id) in divisions {
-            if let Some(key) = self.next_bout_of(id)? {
-                self.set_selected(id, Some(key));
-                return Ok(());
-            }
-        }
-        self.selected = None;
-        self.tul_draw_preview = None;
-        self.chosen_tuls.clear();
-        self.leaders_on_board = None;
         Ok(())
+    }
+
+    fn update_rest_after_correction(&mut self, now: UnixMillis) {
+        // The bracket was already committed. A failed refresh must not cause
+        // a second attempt to cancel the same result.
+        self.queue_plan = match self.next_selection(now) {
+            Ok(next) => next,
+            Err(error) => {
+                tracing::warn!("could not recalculate rest after correction: {error}");
+                crate::queue::Selection::default()
+            }
+        };
+    }
+
+    pub(crate) fn extra_pair(&self) -> Option<crate::queue::ExtraPair> {
+        let (id, key) = self.queue_plan.next?;
+        if self.board.is_none() && self.selected() == Some((id, Some(key))) {
+            self.queue_plan.extra
+        } else {
+            None
+        }
+    }
+
+    pub(crate) fn final_recovery(&self) -> Option<crate::queue::FinalRecovery> {
+        let plan = self.queue_plan.recovery?;
+        let (id, key) = self.selected()?;
+        if self.board.is_some() {
+            return None;
+        }
+        ((id == plan.division && key == Some(plan.final_bout))
+            || (plan.interlude == Some(id) && key == plan.interlude_bout))
+            .then_some(plan)
     }
 
     fn set_selected(&mut self, division: DivisionId, key: Option<BoutKey>) {
@@ -1441,7 +1680,7 @@ impl MatSession {
 
     /// Takes the bout off the board unless something was played on it.
     fn leave_board(&mut self) -> Result<(), MatError> {
-        if self.board.as_ref().is_some_and(OnBoard::played) {
+        if self.bout_played() {
             return Err(MatError::BoutRunning);
         }
         self.drop_board()
@@ -1449,6 +1688,16 @@ impl MatSession {
 
     /// Closes the bout's journal and forgets what was shown with it.
     fn drop_board(&mut self) -> Result<(), MatError> {
+        self.cancel_panel_setup();
+        for hint in &self.hints {
+            if let Hint::PhoneDisconnected { judge } = hint {
+                self.hybrid.set_source(*judge, JudgeSource::Default);
+                tracing::info!(
+                    judge = judge.number(),
+                    "disconnected phone released at bout close"
+                );
+            }
+        }
         if self.board.take().is_some() {
             self.store.save_mat_state(None)?;
         }
@@ -1456,6 +1705,7 @@ impl MatSession {
         self.prompts.clear();
         self.dismissed.clear();
         self.restarted = None;
+        self.panel_resume = Default::default();
         Ok(())
     }
 
@@ -1472,7 +1722,7 @@ impl MatSession {
             }
         }
         match &mut self.board {
-            Some(board) if board.played() => {
+            Some(board) if self.restarted.is_some() || board.played() => {
                 if !confirmed {
                     return Err(MatError::NeedsConfirmation);
                 }
@@ -1589,6 +1839,21 @@ impl MatSession {
                 bout_number: setup.bout_number,
             },
         );
+        // Seats paired before ShowOnBoard (or retained from the previous bout)
+        // have no in-bout source change for crash recovery to replay.
+        for judge in JudgeId::ALL {
+            if self.hybrid.is_overridden(judge) {
+                journal.record_operator(
+                    now,
+                    OperatorAction::JudgeSourceChanged {
+                        judge,
+                        phone: true,
+                        before: None,
+                        after: None,
+                    },
+                );
+            }
+        }
         if self.explicit_hardware_tul
             && setup.mode == Mode::Tul
             && self.slot.kind() == DeviceKind::Hardware
@@ -1797,7 +2062,7 @@ impl MatSession {
         if saved {
             // `complete_journals`, run first by `open`, has given the journal its confirmation.
             self.store.save_mat_state(None)?;
-            return self.select_next();
+            return self.select_next(now);
         }
         let found = recovery::find_journal(&path);
         let cancelled = match &found {
@@ -1861,7 +2126,7 @@ impl MatSession {
         let Ok(setup) = self.build_setup(division, key) else {
             // The bout is no longer there to be played.
             self.store.save_mat_state(None)?;
-            return self.select_next();
+            return self.select_next(now);
         };
         let mut board = match kept.setup().cloned() {
             Some(setup) => self.start_board(division, key, setup, kept, now),
@@ -1881,6 +2146,10 @@ impl MatSession {
         let setup = board.setup.clone();
         let tuls = chosen_tuls(&board.journal);
         let pending = recovery::pending_restart(&board.journal);
+        self.panel_resume = panel_resume::PanelResume::replay(&board.journal);
+        if self.slot.kind() == DeviceKind::Hardware {
+            self.hybrid = HybridOverlay::replay(&board.journal);
+        }
         self.frame = board.journal.last_state().cloned();
         self.set_selected(board.division, Some(board.key));
         self.chosen_tuls = tuls;
@@ -1906,7 +2175,14 @@ impl MatSession {
         self.restarted = pending;
         match self.slot.kind() {
             // The offer stands as it did before the program stopped.
-            DeviceKind::Hardware => self.open_hardware(&setup)?,
+            DeviceKind::Hardware => {
+                for judge in JudgeId::ALL {
+                    if self.hybrid.is_overridden(judge) {
+                        self.hints.push(Hint::PhoneDisconnected { judge });
+                    }
+                }
+                self.open_hardware(&setup)?;
+            }
             // Taken over from the board before the cut, which answers the offer.
             DeviceKind::Manual => self.take_over(now)?,
             // The emulator takes a restore, as `on_restart` sends a box that takes one: no offer.
@@ -1948,6 +2224,8 @@ impl MatSession {
 
     /// A refusal by the device is a hint, never an error: the operator sets the box by hand.
     fn send_setup(&mut self, setup: &BoutSetup) {
+        self.hints
+            .retain(|hint| !matches!(hint, Hint::SetupNotSent(_) | Hint::PanelSetup { .. }));
         let device = self.slot.device();
         if !device.capabilities().accepts_setup {
             return;
@@ -1955,14 +2233,204 @@ impl MatSession {
         if let Err(e) = device.command(DeviceCommand::SetupBout(setup.clone())) {
             self.hints.push(Hint::SetupNotSent(e));
         }
+        self.sync_panel_status();
+    }
+
+    fn cancel_panel_setup(&mut self) {
+        if let DeviceSlot::Hardware(panel) = &self.slot {
+            panel.cancel_setup();
+        }
+        self.hints
+            .retain(|hint| !matches!(hint, Hint::PanelSetup { .. }));
+    }
+
+    /// Driver events (including write failures) can arrive without a single incoming frame.
+    fn panel_status(&self) -> Option<Hint> {
+        let board = self.board.as_ref()?;
+        let DeviceSlot::Hardware(panel) = &self.slot else {
+            return None;
+        };
+        let status = panel.setup_status();
+        if status == SetupStatus::Idle {
+            return None;
+        }
+        let failed = matches!(
+            status,
+            SetupStatus::WriteFailed | SetupStatus::Uncertain | SetupStatus::Refused
+        );
+        let retry =
+            (failed && self.restarted.is_none() && !board.played() && !board.started_sparring())
+                .then_some(board.phone_attempt);
+        if status == SetupStatus::Written && board.played() {
+            return None;
+        }
+        Some(Hint::PanelSetup {
+            status,
+            retry,
+            category: panel.setup_category(),
+        })
+    }
+
+    fn sync_panel_status(&mut self) -> bool {
+        let current = self.panel_status();
+        if self
+            .hints
+            .iter()
+            .find(|h| matches!(h, Hint::PanelSetup { .. }))
+            == current.as_ref()
+        {
+            return false;
+        }
+        self.hints.retain(|h| !matches!(h, Hint::PanelSetup { .. }));
+        if let Some(hint) = current {
+            self.hints.retain(|h| !matches!(h, Hint::SetupNotSent(_)));
+            self.hints.push(hint);
+        }
+        true
+    }
+
+    fn retry_panel_setup(&mut self, attempt: u64) -> Result<(), MatError> {
+        if !matches!(self.panel_status(), Some(Hint::PanelSetup { retry: Some(active), .. }) if active == attempt)
+        {
+            return Err(MatError::SetupRetryUnavailable);
+        }
+        // Never replay cached bytes, a previous selection, or the default setup.
+        let board = self.board.as_mut().ok_or(MatError::NotOnBoard)?;
+        let setup = board.setup.clone();
+        board.phone_attempt = next_phone_attempt();
+        self.send_setup(&setup);
+        Ok(())
     }
 
     pub fn hybrid_config(&self) -> HybridConfig {
         self.hybrid.config()
     }
 
+    fn tul_result_on_panel(&self) -> bool {
+        self.board.is_some()
+            && self.slot.kind() == DeviceKind::Hardware
+            && self.hybrid.last_base().is_some_and(|s| {
+                matches!(s.mode, Mode::Tul | Mode::TeamTul)
+                    && s.timer.minutes == 0
+                    && s.timer.seconds >= TUL_RESULT_STAGE
+            })
+    }
+
+    fn source_change(&self, judge: JudgeId, source: JudgeSource) -> Option<JudgeSourceChange> {
+        let attempt = self.judge_attempt(judge)?;
+        if self.slot.kind() != DeviceKind::Hardware
+            || (source == JudgeSource::Phone && self.tul_result_on_panel())
+        {
+            return None;
+        }
+        let mut preview = self.hybrid.clone();
+        let next = preview.set_source(judge, source)?;
+        // A mode selector can temporarily display an unrelated frame in self.frame.
+        // Compare only the live card belonging to this bout with its proposed replacement.
+        let current = self.hybrid.merge_current()?;
+        let i = judge.index();
+        let before = [current.red.points[i], current.blue.points[i]];
+        let after = [next.red.points[i], next.blue.points[i]];
+        (before != after).then_some(JudgeSourceChange {
+            attempt,
+            judge,
+            source,
+            before,
+            after,
+            tul: next.mode.is_tul_like(),
+        })
+    }
+
+    pub(crate) fn source_changes(&self) -> Vec<JudgeSourceChange> {
+        JudgeId::ALL
+            .into_iter()
+            .filter_map(|judge| {
+                let source = if self.hybrid.is_overridden(judge) {
+                    JudgeSource::Default
+                } else {
+                    JudgeSource::Phone
+                };
+                self.source_change(judge, source)
+            })
+            .collect()
+    }
+
+    fn change_source(
+        &mut self,
+        judge: JudgeId,
+        source: JudgeSource,
+        confirmed: Option<JudgeSourceChange>,
+        now: UnixMillis,
+    ) -> Result<(), MatError> {
+        if self.hybrid.config().judges[judge.index()] == source {
+            self.hints
+                .retain(|hint| *hint != Hint::PhoneDisconnected { judge });
+            return Ok(());
+        }
+        if self.slot.kind() == DeviceKind::Hardware && self.hybrid.restoring() {
+            return Err(MatError::JudgeScoreChanged);
+        }
+        // A two-performance total cannot seed a single performance's phone card.
+        if source == JudgeSource::Phone && self.tul_result_on_panel() {
+            return Err(MatError::JudgeSourceLocked);
+        }
+        let change = self.source_change(judge, source);
+        if change != confirmed {
+            tracing::warn!(
+                judge = judge.number(),
+                ?source,
+                ?change,
+                "judge source change blocked: confirm current scores"
+            );
+            return Err(MatError::JudgeScoreChanged);
+        }
+        let i = judge.index();
+        let points = |s: &BoutState| [s.red.points[i], s.blue.points[i]];
+        let before = self
+            .hybrid
+            .merge_current()
+            .as_ref()
+            .or(self.frame.as_ref())
+            .map(points);
+        let merged = self.hybrid.set_source(judge, source);
+        self.judge_source_attempts[i] = next_phone_attempt();
+        self.hints
+            .retain(|hint| *hint != Hint::PhoneDisconnected { judge });
+        let after = merged.as_ref().map(points).or(before);
+        tracing::info!(
+            judge = judge.number(),
+            ?source,
+            ?before,
+            ?after,
+            attempt = ?self.judge_attempt(judge),
+            "judge source changed"
+        );
+        if let Some(board) = &mut self.board {
+            board.record_operator(
+                now,
+                OperatorAction::JudgeSourceChanged {
+                    judge,
+                    phone: source == JudgeSource::Phone,
+                    before,
+                    after,
+                },
+            );
+        }
+        if let Some(merged) = merged {
+            if self.slot.kind() == DeviceKind::Hardware
+                && self.frame.as_ref().is_some_and(|s| s.mode == merged.mode)
+            {
+                self.apply_merged_frame(merged, now);
+            }
+        }
+        Ok(())
+    }
+
     fn on_frame(&mut self, state: BoutState, now: UnixMillis) {
         let state = if self.slot.kind() == DeviceKind::Hardware {
+            let Some(state) = self.resume_frame(state, now) else {
+                return;
+            };
             if let Some(board) = self.board.as_mut().filter(|b| b.setup.mode != state.mode) {
                 // A mode selector can pass through several disciplines.
                 // Keep those frames out of the bout and the phone overlay.
@@ -2100,14 +2568,25 @@ impl MatSession {
             return;
         };
         let device = self.slot.device();
-        if device.capabilities().accepts_restore
-            && device
+        if device.capabilities().accepts_restore {
+            if device
                 .command(DeviceCommand::RestoreState(last.clone()))
                 .is_ok()
-        {
-            return;
+            {
+                return;
+            }
+            tracing::warn!(
+                command = "B2",
+                "restore request refused, offering manual recovery"
+            );
+        } else {
+            tracing::info!(
+                command = "B2",
+                "restore not supported, skipping write and offering manual recovery"
+            );
         }
         self.restarted = Some((last, at));
+        self.panel_resume.carry = None;
     }
 
     fn must_verify_hardware_settings(&self) -> bool {
@@ -2150,8 +2629,13 @@ impl MatSession {
                     (!differences.is_empty()).then_some(differences)
                 });
         self.hints.retain(|h| {
-            matches!(h, Hint::SetupNotSent(_) | Hint::SetTheTime { .. })
-                || (waiting_for_setup && differences.is_none() && matches!(h, Hint::SetUpTheBox(_)))
+            matches!(
+                h,
+                Hint::SetupNotSent(_)
+                    | Hint::SetTheTime { .. }
+                    | Hint::PanelSetup { .. }
+                    | Hint::PhoneDisconnected { .. }
+            ) || (waiting_for_setup && differences.is_none() && matches!(h, Hint::SetUpTheBox(_)))
         });
         if let Some(board) = &self.board {
             if !board.gate_open {
@@ -2216,11 +2700,13 @@ impl MatSession {
     }
 
     fn switch_device(&mut self, choice: DeviceChoice, now: UnixMillis) -> Result<(), MatError> {
-        if self.board.as_ref().is_some_and(OnBoard::played) {
+        if self.bout_played() {
             return Err(MatError::BoutRunning);
         }
         let setup = self.current_setup();
+        self.cancel_panel_setup();
         self.restarted = None;
+        self.panel_resume = Default::default();
         self.link_lost = false;
         self.frame = None;
         self.hybrid.reset_bout();
@@ -2238,7 +2724,15 @@ impl MatSession {
             }
         }
         self.hints.retain(|h| !matches!(h, Hint::SetupNotSent(_)));
-        if self.board.is_some() {
+        if let Some(board) = &mut self.board {
+            board.phone_attempt = next_phone_attempt();
+            if self.explicit_hardware_tul
+                && setup.mode == Mode::Tul
+                && self.slot.kind() == DeviceKind::Hardware
+                && !board.journal.uses_tul_capture()
+            {
+                board.record_operator(now, OperatorAction::TulCaptureStarted);
+            }
             self.send_setup(&setup);
         }
         self.refresh_hints();
@@ -2270,8 +2764,11 @@ impl MatSession {
         }
         .map_err(setup_error)?;
         manual.advance(self.ticks(now));
+        self.cancel_panel_setup();
         self.slot = DeviceSlot::Manual(manual);
         self.restarted = None;
+        self.end_carry(now);
+        self.panel_resume = Default::default();
         self.hints
             .retain(|h| !matches!(h, Hint::SetupNotSent(_) | Hint::SetTheTime { .. }));
         let countdown = self
@@ -2359,12 +2856,18 @@ impl MatSession {
     }
 
     fn confirm(&mut self, winner: Side, by: WinBy, now: UnixMillis) -> Result<(), MatError> {
+        if self.restarted.is_some() && by_votes(by) {
+            return Err(MatError::PanelResumeUnavailable);
+        }
         let Some(board) = &self.board else {
             return match &self.last_confirmed {
                 Some(last) if last.outcome == Some((winner, by)) => Ok(()),
                 _ => Err(MatError::NothingToConfirm),
             };
         };
+        if !self.owns_results(board.division)? {
+            return Err(MatError::AssignedElsewhere);
+        }
         if board.writer.is_none() {
             return Err(MatError::JournalNotWriting);
         }
@@ -2452,7 +2955,7 @@ impl MatSession {
             }
         }
         self.drop_board()?;
-        self.select_next()?;
+        self.select_next(now)?;
         if behind {
             return Err(MatError::JournalBehind);
         }
@@ -2596,12 +3099,17 @@ impl MatSession {
     /// A bout played on the board is cancelled and taken off, its result never given. Else the
     /// last confirmed result is taken back, and an unplayed bout on the board makes way for it.
     fn undo(&mut self, now: UnixMillis) -> Result<(), MatError> {
-        let played = self.board.as_ref().is_some_and(OnBoard::played);
+        let played = self.bout_played();
         if played || (self.board.is_some() && self.last_confirmed.is_none()) {
             if let Some(board) = &mut self.board {
                 board.record_operator(now, OperatorAction::ResultCancelled);
             }
             return self.drop_board();
+        }
+        if let Some(last) = &self.last_confirmed {
+            if !self.owns_results(last.division)? {
+                return Err(MatError::AssignedElsewhere);
+            }
         }
         let last = self
             .last_confirmed
@@ -2633,6 +3141,7 @@ impl MatSession {
         let journal = journal_name(&last.path);
         let rows = self.standing_rows(last.division, last.key, Some(&journal))?;
         self.save_cancellation(&d, &b, last.key, &rows, journal, now)?;
+        self.update_rest_after_correction(now);
         self.cancel_in_journal(&last.path, now)?;
         self.set_selected(last.division, None);
         Ok(())
@@ -2656,7 +3165,7 @@ impl MatSession {
             .as_ref()
             .map(|s| s.division)
             .ok_or(MatError::NothingSelected)?;
-        if self.board.as_ref().is_some_and(OnBoard::played) {
+        if self.bout_played() {
             return Err(MatError::BoutRunning);
         }
         let (d, mut b) = self.load_bracket(division)?;
@@ -2674,6 +3183,7 @@ impl MatSession {
             paths.extend(path);
         }
         self.save_cancellations(&d, &b, &items)?;
+        self.update_rest_after_correction(now);
         // The rows are saved: a journal that cannot be written now gets its `ResultCancelled` on
         // the next open (`complete_journals`), and the reopen goes on.
         for path in &paths {
@@ -3126,6 +3636,66 @@ mod tests {
     }
 
     #[test]
+    fn secretary_can_run_local_categories_until_the_mat_is_paired() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = session(dir.path());
+        let id = s.selected().unwrap().0;
+        let (division, bracket, scored) = s.store().load_division(id).unwrap();
+        s.store
+            .receive_assignments(
+                2,
+                &[],
+                &[(division, bracket, scored, (0, String::new()))],
+                &[],
+                &[],
+                (&[], &[], &[]),
+                &[],
+            )
+            .unwrap();
+        let mut s = s.with_remote_owner(|mat| mat == 2);
+        assert!(matches!(
+            s.handle(MatCommand::ShowOnBoard, ms(10)),
+            Err(MatError::AssignedElsewhere)
+        ));
+        assert!(s
+            .store()
+            .load_mat_state()
+            .unwrap()
+            .is_none_or(|state| !state.on_board));
+        let mut s = s.with_remote_owner(|mat| mat == 3);
+        s.handle(MatCommand::ShowOnBoard, ms(20)).unwrap();
+        assert!(s.store().load_mat_state().unwrap().unwrap().on_board);
+    }
+
+    #[test]
+    fn released_category_cannot_undo_its_last_result_before_or_after_refresh() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = on_the_board(dir.path());
+        s.handle(
+            MatCommand::ConfirmResult {
+                winner: Side::Red,
+                by: WinBy::NoShow,
+            },
+            ms(100),
+        )
+        .unwrap();
+        let before = s.store().load_outbox().unwrap();
+        assert!(s.last_confirmed.is_some());
+        // After release a local copy keeps its history but no mat assignment.
+        s.queue_mat = Some(2);
+        assert!(matches!(
+            s.handle(MatCommand::UndoResult { confirmed: true }, ms(200)),
+            Err(MatError::AssignedElsewhere)
+        ));
+        s.handle(MatCommand::Refresh, ms(300)).unwrap();
+        assert!(s.last_confirmed.is_none());
+        assert!(s
+            .handle(MatCommand::UndoResult { confirmed: true }, ms(400))
+            .is_err());
+        assert_eq!(s.store().load_outbox().unwrap(), before);
+    }
+
+    #[test]
     fn phone_judges_cannot_score_between_rounds_in_manual_and_emulator() {
         for choice in [DeviceChoice::Manual, DeviceChoice::Emulator] {
             let dir = tempfile::tempdir().unwrap();
@@ -3144,6 +3714,7 @@ mod tests {
             let view = s.operator_view();
             assert!(view.judge_locked);
             let tap = MatCommand::PhonePress {
+                seat: None,
                 attempt: view.phone_attempt.unwrap(),
                 input: Input::Judge {
                     judge: JudgeId::ALL[0],
@@ -3156,7 +3727,7 @@ mod tests {
             let before = s.journal().unwrap().records().len();
             assert!(matches!(
                 s.handle(tap, ms(end + 10)),
-                Err(MatError::NotOnBoard)
+                Err(MatError::PhoneRejected("round_break"))
             ));
             assert_eq!(s.journal().unwrap().records().len(), before);
         }
@@ -3172,6 +3743,7 @@ mod tests {
             s.pump(ms(10));
             let attempt = s.phone_attempt().unwrap();
             let tap = |judge: u8| MatCommand::PhonePress {
+                seat: None,
                 attempt,
                 input: Input::Judge {
                     judge: JudgeId::new(judge).unwrap(),
@@ -3182,10 +3754,10 @@ mod tests {
                 },
             };
             let tk = |key| MatCommand::Press(Input::Timekeeper(key));
-            let refused = |s: &mut MatSession, cmd, at| {
+            let refused = |s: &mut MatSession, cmd, at, expected| {
                 assert_eq!(s.phone_attempt(), Some(attempt));
                 let count = s.journal().unwrap().records().len();
-                assert!(matches!(s.handle(cmd, ms(at)), Err(MatError::NotOnBoard)));
+                assert_eq!(s.handle(cmd, ms(at)).unwrap_err().to_string(), expected);
                 assert_eq!(s.journal().unwrap().records().len(), count);
             };
             s.handle(tk(TkButton::Start), ms(20)).unwrap();
@@ -3193,6 +3765,7 @@ mod tests {
             refused(
                 &mut s,
                 MatCommand::PhonePress {
+                    seat: None,
                     attempt,
                     input: Input::Judge {
                         judge: JudgeId::ALL[0],
@@ -3203,10 +3776,11 @@ mod tests {
                     },
                 },
                 25,
+                "wrong_mode",
             );
             s.handle(tk(TkButton::Pause), ms(30)).unwrap();
             s.pump(ms(30));
-            refused(&mut s, tap(1), 40);
+            refused(&mut s, tap(1), 40, "scoring_paused");
             s.handle(tk(TkButton::Start), ms(50)).unwrap();
             s.handle(tap(1), ms(60)).unwrap();
             s.handle(tap(2), ms(70)).unwrap();
@@ -3215,7 +3789,7 @@ mod tests {
             let finished = s.frame().unwrap().clone();
             assert_eq!(finished.red.points[..3], [98, 98, 100]);
             assert_eq!(finished.timer.seconds, 3);
-            refused(&mut s, tap(3), 90);
+            refused(&mut s, tap(3), 90, "bout_finished");
             // The console keeps its existing lenient contract.
             if let MatCommand::PhonePress { input, .. } = tap(3) {
                 s.handle(MatCommand::Press(input), ms(100)).unwrap();
@@ -3231,6 +3805,7 @@ mod tests {
         let mut s = on_the_board(dir.path());
         let attempt = s.phone_attempt().unwrap();
         let start = MatCommand::PhonePress {
+            seat: None,
             attempt,
             input: Input::Timekeeper(TkButton::Start),
         };
@@ -3245,7 +3820,7 @@ mod tests {
         assert_ne!(s.phone_attempt(), Some(attempt));
         assert!(matches!(
             s.handle(start, ms(400)),
-            Err(MatError::NotOnBoard)
+            Err(MatError::PhoneRejected("stale_attempt"))
         ));
     }
 
@@ -3277,6 +3852,45 @@ mod tests {
         ] {
             assert_eq!(tul_choice(tul_selection(choice)), choice);
         }
+    }
+
+    #[test]
+    fn phone_score_with_failed_append_is_uncertain_and_cannot_be_repeated_during_outage() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = on_the_board(dir.path());
+        s.handle(
+            MatCommand::Press(Input::Timekeeper(TkButton::Start)),
+            ms(100),
+        )
+        .unwrap();
+        s.pump(ms(100));
+        let judge = JudgeId::ALL[0];
+        let tap = |attempt| MatCommand::PhonePress {
+            seat: None,
+            attempt,
+            input: Input::Judge {
+                judge,
+                button: JudgeButton::Point {
+                    side: Side::Red,
+                    value: 1,
+                },
+            },
+        };
+        fail_next_append(&mut s);
+        assert!(matches!(
+            s.handle(tap(s.judge_attempt(judge).unwrap()), ms(200)),
+            Err(MatError::PhoneRejected("press_uncertain"))
+        ));
+        s.pump(ms(200));
+        assert_eq!(s.frame().unwrap().red.points[0], 1);
+        assert!(matches!(
+            s.handle(tap(s.judge_attempt(judge).unwrap()), ms(300)),
+            Err(MatError::PhoneRejected("journal_unavailable"))
+        ));
+        s.pump(ms(1500));
+        assert!(s.journal_writing());
+        assert_eq!(s.frame().unwrap().red.points[0], 1);
+        assert_eq!(s.journal().unwrap().last_state().unwrap().red.points[0], 1);
     }
 
     #[test]
@@ -3499,7 +4113,8 @@ mod tests {
         s.pump(ms(22));
         s.handle(
             MatCommand::PhonePress {
-                attempt: s.phone_attempt().unwrap(),
+                seat: None,
+                attempt: s.judge_attempt(JudgeId::ALL[0]).unwrap(),
                 input: Input::Judge {
                     judge: JudgeId::ALL[0],
                     button: JudgeButton::Point {
@@ -3584,6 +4199,331 @@ mod tests {
     }
 
     #[test]
+    fn switching_to_the_panel_registers_tul_capture_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let (s, _) = open_hw_session(dir.path(), Discipline::Tul, 2, TulsPerMeeting::One);
+        let mut s = s.with_explicit_hardware_tul();
+        s.switch_device(DeviceChoice::Manual, ms(5)).unwrap();
+        s.handle(MatCommand::ShowOnBoard, ms(10)).unwrap();
+        assert!(!s.journal().unwrap().uses_tul_capture());
+        s.switch_device(DeviceChoice::Hardware, ms(15)).unwrap();
+        s.switch_device(DeviceChoice::Hardware, ms(20)).unwrap();
+        assert_eq!(
+            s.journal()
+                .unwrap()
+                .records()
+                .iter()
+                .filter(|r| matches!(
+                    r.body,
+                    RecordBody::Operator(OperatorAction::TulCaptureStarted)
+                ))
+                .count(),
+            1
+        );
+        assert!(s.tul_capture_status().is_some());
+    }
+
+    #[test]
+    fn phone_to_panel_needs_exact_live_scores_and_logs_the_choice() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut s, _) = open_hw_session(dir.path(), Discipline::Tul, 2, TulsPerMeeting::One);
+        s.handle(MatCommand::ShowOnBoard, ms(10)).unwrap();
+        s.on_frame(BoutState::blank(Mode::Tul), ms(11));
+        let mut live = BoutState::blank(Mode::Tul);
+        live.timer = ClockTime::from_seconds(1);
+        live.red.points = [100, 100, 100, 100, 28];
+        live.blue.points = [100, 100, 100, 100, 52];
+        s.on_frame(live.clone(), ms(12));
+        let judge = JudgeId::ALL[4];
+        for seat in [judge, JudgeId::ALL[1]] {
+            s.handle(
+                MatCommand::SetJudgeSource {
+                    judge: seat,
+                    source: JudgeSource::Phone,
+                },
+                ms(15),
+            )
+            .unwrap();
+        }
+        let attempt = s.judge_attempt(judge).unwrap();
+        let tap = |button| MatCommand::PhonePress {
+            seat: None,
+            attempt,
+            input: Input::Judge { judge, button },
+        };
+        let cancel = tap(JudgeButton::TulCancel {
+            performer: Side::Red,
+            button: champ_bout::TulButton::B1,
+        });
+        assert!(matches!(
+            s.handle(cancel, ms(16)),
+            Err(MatError::PhoneRejected("no_phone_deduction"))
+        ));
+        for performer in [Side::Red, Side::Blue] {
+            for _ in 0..2 {
+                s.handle(
+                    tap(JudgeButton::Tul {
+                        performer,
+                        button: champ_bout::TulButton::B1,
+                    }),
+                    ms(17),
+                )
+                .unwrap();
+            }
+        }
+        let old = s.operator_view().source_changes[0];
+        assert_eq!((old.before, old.after), ([24, 48], [28, 52]));
+        assert!(matches!(
+            s.handle(MatCommand::ClearHybridOverrides, ms(18)),
+            Err(MatError::JudgeScoreChanged)
+        ));
+        assert!(s.hybrid.is_overridden(JudgeId::ALL[1]));
+        assert!(matches!(
+            s.handle(
+                MatCommand::SetJudgeSource {
+                    judge,
+                    source: JudgeSource::Default
+                },
+                ms(19)
+            ),
+            Err(MatError::JudgeScoreChanged)
+        ));
+        live.red.points[4] = 26;
+        s.on_frame(live, ms(20));
+        assert!(matches!(
+            s.handle(MatCommand::ConfirmJudgeSource(old), ms(21)),
+            Err(MatError::JudgeScoreChanged)
+        ));
+        assert_eq!(s.frame().unwrap().red.points[4], 24);
+        let fresh = s.operator_view().source_changes[0];
+        s.handle(MatCommand::ConfirmJudgeSource(fresh), ms(22))
+            .unwrap();
+        assert_eq!(s.frame().unwrap().red.points[4], 26);
+        assert!(file_of(s.journal_path().unwrap())
+            .records()
+            .iter()
+            .any(|r| matches!(r.body,
+            RecordBody::Operator(OperatorAction::JudgeSourceChanged {
+                judge: id, phone: false, before: Some([24, 48]), after: Some([26, 52])
+            }) if id == judge)));
+        assert!(matches!(
+            s.handle(
+                MatCommand::PhonePress {
+                    seat: None,
+                    attempt: s.judge_attempt(judge).unwrap(),
+                    input: Input::Judge {
+                        judge,
+                        button: JudgeButton::Tul {
+                            performer: Side::Red,
+                            button: champ_bout::TulButton::B1
+                        }
+                    },
+                },
+                ms(23)
+            ),
+            Err(MatError::PhoneRejected("judge_not_phone"))
+        ));
+    }
+
+    #[test]
+    fn setup_status_updates_without_frames_and_retry_is_for_current_attempt_only() {
+        use std::sync::{Arc, Mutex};
+        struct Panel(Arc<Mutex<(SetupStatus, Vec<BoutSetup>, usize)>>);
+        impl JudgingDevice for Panel {
+            fn info(&self) -> champ_bout::DeviceInfo {
+                champ_bout::DeviceInfo {
+                    kind: DeviceKind::Hardware,
+                    description: "panel".into(),
+                }
+            }
+            fn capabilities(&self) -> champ_bout::Capabilities {
+                champ_bout::Capabilities {
+                    accepts_setup: true,
+                    accepts_restore: false,
+                }
+            }
+            fn command(&mut self, cmd: DeviceCommand) -> Result<(), DeviceError> {
+                let DeviceCommand::SetupBout(setup) = cmd else {
+                    panic!("unexpected command")
+                };
+                let mut tx = self.0.lock().unwrap();
+                tx.1.push(setup);
+                tx.0 = SetupStatus::Queued;
+                Ok(())
+            }
+            fn poll(&mut self) -> Option<DeviceEvent> {
+                None
+            }
+        }
+        impl HardwareDevice for Panel {
+            fn link_line(&self) -> crate::LinkLine {
+                crate::LinkLine::Searching
+            }
+            fn setup_status(&self) -> SetupStatus {
+                self.0.lock().unwrap().0
+            }
+            fn setup_category(&self) -> Option<crate::PanelCategory> {
+                Some(crate::PanelCategory {
+                    full: 10102,
+                    local: 2,
+                })
+            }
+            fn cancel_setup(&self) {
+                let mut tx = self.0.lock().unwrap();
+                tx.0 = SetupStatus::Idle;
+                tx.2 += 1;
+            }
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let (mut s, _) = open_hw_session(dir.path(), Discipline::Tul, 4, TulsPerMeeting::One);
+        let tx = Arc::new(Mutex::new((SetupStatus::Idle, vec![], 0)));
+        s.slot = DeviceSlot::Hardware(Box::new(Panel(tx.clone())));
+        s.handle(MatCommand::ShowOnBoard, ms(10)).unwrap();
+        let attempt = s.phone_attempt().unwrap();
+        let retry = MatCommand::RetryPanelSetup { attempt };
+        for status in [
+            SetupStatus::WaitingForPort,
+            SetupStatus::WaitingForIdle,
+            SetupStatus::Written,
+        ] {
+            tx.lock().unwrap().0 = status;
+            assert!(s.pump(ms(15)).changed);
+            assert!(s.hints().contains(&Hint::PanelSetup {
+                status,
+                retry: None,
+                category: Some(crate::PanelCategory {
+                    full: 10102,
+                    local: 2
+                }),
+            }));
+            assert!(matches!(
+                s.handle(retry.clone(), ms(16)),
+                Err(MatError::SetupRetryUnavailable)
+            ));
+        }
+        tx.lock().unwrap().0 = SetupStatus::WriteFailed;
+        assert!(s.pump(ms(17)).changed);
+        assert_eq!(tx.lock().unwrap().1.len(), 1);
+        s.handle(retry.clone(), ms(18)).unwrap();
+        let setup = s.board_setup().unwrap().clone();
+        assert_eq!(tx.lock().unwrap().1, [setup.clone(), setup]);
+        tx.lock().unwrap().0 = SetupStatus::Uncertain;
+        assert!(matches!(
+            s.handle(retry.clone(), ms(19)),
+            Err(MatError::SetupRetryUnavailable)
+        ));
+        let cancelled = tx.lock().unwrap().2;
+        s.drop_board().unwrap();
+        assert_eq!(tx.lock().unwrap().2, cancelled + 1);
+        s.handle(MatCommand::ShowOnBoard, ms(20)).unwrap();
+        tx.lock().unwrap().0 = SetupStatus::Refused;
+        assert!(s.pump(ms(21)).changed);
+        assert!(matches!(
+            s.handle(retry, ms(22)),
+            Err(MatError::SetupRetryUnavailable)
+        ));
+        assert_eq!(tx.lock().unwrap().1.len(), 3);
+    }
+
+    #[test]
+    fn late_tap_after_phone_panel_phone_switch_is_rejected_only_for_that_judge() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut s, _) = open_hw_session(dir.path(), Discipline::Tul, 2, TulsPerMeeting::One);
+        s.handle(MatCommand::ShowOnBoard, ms(10)).unwrap();
+        let source = |judge, source| MatCommand::SetJudgeSource { judge, source };
+        let [first, second, ..] = JudgeId::ALL;
+        s.handle(source(first, JudgeSource::Phone), ms(11)).unwrap();
+        s.handle(source(second, JudgeSource::Phone), ms(12))
+            .unwrap();
+        let mut frame = BoutState::blank(Mode::Tul);
+        frame.red.points = [100; 5];
+        frame.blue.points = [100; 5];
+        s.on_frame(frame, ms(15));
+        let tap = |judge, attempt| MatCommand::PhonePress {
+            seat: None,
+            attempt,
+            input: Input::Judge {
+                judge,
+                button: JudgeButton::Tul {
+                    performer: Side::Red,
+                    button: champ_bout::TulButton::B1,
+                },
+            },
+        };
+        let base = s.phone_attempt();
+        let first_attempt = s.judge_attempt(first).unwrap();
+        let second_attempt = s.judge_attempt(second).unwrap();
+        let delayed = tap(first, first_attempt);
+        s.handle(source(first, JudgeSource::Default), ms(16))
+            .unwrap();
+        let physical = s.judge_attempt(first).unwrap();
+        s.handle(source(first, JudgeSource::Phone), ms(17)).unwrap();
+        assert!(matches!(
+            s.handle(delayed, ms(18)),
+            Err(MatError::PhoneRejected("stale_attempt"))
+        ));
+        assert!(matches!(
+            s.handle(tap(first, physical), ms(18)),
+            Err(MatError::PhoneRejected("stale_attempt"))
+        ));
+        assert_eq!(s.phone_attempt(), base);
+        s.handle(tap(second, second_attempt), ms(19)).unwrap();
+        assert_eq!(s.frame().unwrap().red.points, [100, 98, 100, 100, 100]);
+        let fresh = s.judge_attempt(first).unwrap();
+        s.handle(source(first, JudgeSource::Phone), ms(20)).unwrap();
+        s.handle(tap(first, fresh), ms(21)).unwrap();
+        assert_eq!(s.frame().unwrap().red.points, [98, 98, 100, 100, 100]);
+    }
+
+    #[test]
+    fn disconnected_phone_keeps_scores_until_bout_close_or_rejoin() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut s, _) = open_hw_session(dir.path(), Discipline::Tul, 4, TulsPerMeeting::One);
+        let judge = JudgeId::ALL[4];
+        let connect = MatCommand::SetJudgeSource {
+            judge,
+            source: JudgeSource::Phone,
+        };
+        s.handle(MatCommand::ShowOnBoard, ms(10)).unwrap();
+        s.handle(connect.clone(), ms(12)).unwrap();
+        let mut frame = BoutState::blank(Mode::Tul);
+        frame.red.points = [100; 5];
+        frame.blue.points = [100; 5];
+        s.on_frame(frame.clone(), ms(15));
+        s.handle(
+            MatCommand::PhonePress {
+                seat: None,
+                attempt: s.judge_attempt(judge).unwrap(),
+                input: Input::Judge {
+                    judge,
+                    button: JudgeButton::Tul {
+                        performer: Side::Red,
+                        button: champ_bout::TulButton::B1,
+                    },
+                },
+            },
+            ms(16),
+        )
+        .unwrap();
+        s.handle(MatCommand::PhoneDisconnected(Some(judge)), ms(20))
+            .unwrap();
+        s.on_frame(frame.clone(), ms(21));
+        assert!(s.hints().contains(&Hint::PhoneDisconnected { judge }));
+        assert_eq!(s.frame().unwrap().red.points[4], 98);
+        s.handle(connect, ms(22)).unwrap();
+        assert!(!s.hints().contains(&Hint::PhoneDisconnected { judge }));
+        assert_eq!(s.frame().unwrap().red.points[4], 98);
+        s.on_frame(BoutState::blank(Mode::Sparring), ms(23));
+        s.handle(MatCommand::PhoneDisconnected(None), ms(23))
+            .unwrap();
+        assert!(s.hybrid.is_overridden(judge));
+        s.on_frame(frame, ms(24));
+        assert_eq!(s.frame().unwrap().red.points[4], 98);
+        s.drop_board().unwrap();
+        assert!(!s.hybrid.any_overridden());
+    }
+
+    #[test]
     fn explicit_two_tul_capture_resets_phone_pass_without_blank_frame() {
         let dir = tempfile::tempdir().unwrap();
         let (s, queue) = open_hw_session(dir.path(), Discipline::Tul, 2, TulsPerMeeting::Two);
@@ -3611,9 +4551,10 @@ mod tests {
         s.pump(ms(20));
 
         // Phone Judge 5 deducts 0.2 from Blue in Pass 1.
-        let attempt1 = s.phone_attempt().unwrap();
+        let attempt1 = s.judge_attempt(j5).unwrap();
         s.handle(
             MatCommand::PhonePress {
+                seat: None,
                 attempt: attempt1,
                 input: Input::Judge {
                     judge: j5,
@@ -3646,10 +4587,11 @@ mod tests {
         assert_eq!(s.frame().unwrap().red.points, [100; 5]);
         assert_eq!(s.frame().unwrap().blue.points, [100; 5]);
         assert!(!s.judge_locked());
-        let attempt2 = s.phone_attempt().unwrap();
+        let attempt2 = s.judge_attempt(j5).unwrap();
         for at in [45, 46] {
             s.handle(
                 MatCommand::PhonePress {
+                    seat: None,
                     attempt: attempt2,
                     input: Input::Judge {
                         judge: j5,

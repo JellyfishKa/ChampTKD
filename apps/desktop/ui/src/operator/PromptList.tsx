@@ -125,6 +125,7 @@ export function PromptList({
   onChoose,
   onDismiss,
   onSetTime,
+  onRetrySetup,
   busy,
 }: {
   prompts: PromptView[];
@@ -134,6 +135,7 @@ export function PromptList({
   onChoose: (prompt: PromptId, winner: Side) => void;
   onDismiss: (prompt: PromptId) => void;
   onSetTime: () => void;
+  onRetrySetup: (attempt: number) => void;
   busy: boolean;
 }) {
   const { t } = useTranslation();
@@ -143,6 +145,33 @@ export function PromptList({
       {hints.map((hint, i) => {
         if (hint === "StaleBoard") {
           return <Card key={i} title={t("operator.bout.hint.staleBoard")} text={t("operator.bout.hint.staleBoardText")} />;
+        }
+        if ("PhoneDisconnected" in hint) {
+          return (
+            <div key={`phone-${hint.PhoneDisconnected.judge}`} role="alert">
+              <Card title={t("phones.disconnected", { judge: hint.PhoneDisconnected.judge })} />
+            </div>
+          );
+        }
+        if ("PanelSetup" in hint) {
+          const { status, retry, category } = hint.PanelSetup;
+          return (
+            <div key="panel-setup" role="status">
+              <Card title={t(`operator.bout.hint.panel.${status}`)}
+                text={category && t("operator.bout.hint.panelCategory", {
+                  full: String(category.full).padStart(5, "0"),
+                  local: String(category.local).padStart(2, "0"),
+                })}>
+                {retry !== null && (
+                  <div className="op-prompt-choices">
+                    <button type="button" className="op-choice" disabled={busy} onClick={() => onRetrySetup(retry)}>
+                      {t("operator.bout.hint.retryPanel")}
+                    </button>
+                  </div>
+                )}
+              </Card>
+            </div>
+          );
         }
         if ("SetupNotSent" in hint) {
           const busyBox = hint.SetupNotSent === "BoutInProgress";

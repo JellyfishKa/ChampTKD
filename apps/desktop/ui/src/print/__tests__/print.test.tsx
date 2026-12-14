@@ -168,7 +168,7 @@ test("call_sheet_paper_lists_the_pairs_in_order_with_blank_columns_for_the_judge
   render(<CallSheetPaper sheet={sheet} printedAt="12:20" />);
   expect(screen.getByTestId("call-sheet-paper")).toHaveTextContent("До Янг № 3: судьи при участниках");
   expect(screen.getByTestId("call-sheet-paper")).toHaveTextContent("Напечатано в 12:20");
-  for (const head of ["Бой", "Круг", "Красный", "Синий", "Цвет, экип.", "На месте", "Победил", "Пометки"]) {
+  for (const head of ["Бой", "Круг", "Красный", "Синий", "Цвет, экип.", "Найден", "Победил", "Пометки"]) {
     expect(screen.getByText(head)).toBeInTheDocument();
   }
   expect(screen.getAllByTestId("call-band")).toHaveLength(1);
@@ -265,7 +265,7 @@ test("protocol_shows_who_when_how_much", async () => {
   // When: a time of day with seconds.
   expect(points[0].querySelector("td")!.textContent).toMatch(/^\d\d:\d\d:\d\d$/);
   expect(screen.getByTestId("protocol-outcome")).toHaveTextContent(
-    `Победитель по записи оператора: ${protocol.red!.name}, по голосам судей.`,
+    `Победитель по записи арбитра: ${protocol.red!.name}, по голосам судей.`,
   );
   expect(screen.queryByTestId("protocol-status")).toBeNull();
 });
