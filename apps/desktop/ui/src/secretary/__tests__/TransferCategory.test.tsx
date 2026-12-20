@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { initI18n } from "../../i18n";
 import {
   assignHostCategory, cancelHostCategoryAssignment, getHostCategoryOverview,
@@ -32,7 +32,7 @@ async function open(plan = overview) {
   return { onClose, onSaved };
 }
 beforeAll(async () => { await initI18n("en"); });
-afterEach(() => { cleanup(); vi.resetAllMocks(); });
+afterEach(() => { cleanup(); vi.useRealTimers(); vi.resetAllMocks(); });
 
 it("transfers by secretary key with no local mat, keeping the version until release", async () => {
   const { onSaved } = await open();
@@ -98,4 +98,95 @@ it("does not adopt a newer assignment version while waiting", async () => {
   expect(onClose).toHaveBeenCalledOnce();
   expect(cancelHostCategoryAssignment).not.toHaveBeenCalled();
   expect(onSaved).not.toHaveBeenCalled();
+});
+
+it.each(["onBoard", "revision", "version"] as const)("rechecks a ready move while the dialog is open: %s", async change => {
+  vi.useFakeTimers();
+  const next = structuredClone(overview);
+  if (change === "onBoard") next.divisions[0].onBoard = true;
+  if (change === "revision") next.divisions[0].assignmentRevision = "new-revision";
+  if (change === "version") next.divisions[0].secretary!.version = "another-file-or-assignment";
+  vi.mocked(getHostCategoryOverview).mockResolvedValueOnce(overview).mockResolvedValue(next);
+
+  await act(async () => { render(<TransferCategory division={division} onClose={vi.fn()} onSaved={vi.fn()} />); });
+  fireEvent.change(screen.getByRole("combobox"), { target: { value: "2" } });
+  expect(apply()).toBeEnabled();
+
+  await act(async () => { await vi.advanceTimersByTimeAsync(2000); });
+  expect(screen.getByRole("alert")).toBeInTheDocument();
+  expect(apply()).toBeDisabled();
+  fireEvent.click(apply());
+  expect(assignHostCategory).not.toHaveBeenCalled();
+  if (change === "onBoard") {
+    vi.mocked(getHostCategoryOverview).mockResolvedValue(overview);
+    await act(async () => { await vi.advanceTimersByTimeAsync(2000); });
+    expect(apply()).toBeEnabled();
+  } else {
+    expect(screen.getByRole("alert")).toHaveTextContent("The assignment has changed");
+    await act(async () => { await vi.advanceTimersByTimeAsync(6000); });
+    expect(getHostCategoryOverview).toHaveBeenCalledTimes(2);
+  }
+});
+
+it("serializes reads across category changes and stops after unmount", async () => {
+  vi.useFakeTimers();
+  const other = { ...division, id: "manual-8", code: "10102" };
+  const newer = structuredClone(overview);
+  newer.divisions[0].id = 8;
+  newer.divisions[0].secretary = { key: other.id, version: "second-version" };
+  newer.divisions[0].label = "10102 · Tul";
+  let finishOld!: (value: HostCategoryOverview) => void;
+  const old = new Promise<HostCategoryOverview>(resolve => { finishOld = resolve; });
+  vi.mocked(getHostCategoryOverview).mockResolvedValueOnce(overview)
+    .mockReturnValueOnce(old).mockResolvedValue(newer);
+  const onClose = vi.fn();
+  const onSaved = vi.fn();
+  const view = render(<TransferCategory division={division} onClose={onClose} onSaved={onSaved} />);
+  await act(async () => {});
+  await act(async () => { await vi.advanceTimersByTimeAsync(2000); });
+  expect(getHostCategoryOverview).toHaveBeenCalledTimes(2);
+
+  view.rerender(<TransferCategory division={other} onClose={onClose} onSaved={onSaved} />);
+  await act(async () => { await vi.advanceTimersByTimeAsync(6000); });
+  expect(getHostCategoryOverview).toHaveBeenCalledTimes(2);
+  await act(async () => { finishOld(overview); });
+  expect(getHostCategoryOverview).toHaveBeenCalledTimes(3);
+  expect(screen.queryByRole("alert")).toBeNull();
+  fireEvent.change(screen.getByRole("combobox"), { target: { value: "2" } });
+  expect(apply()).toBeEnabled();
+
+  view.unmount();
+  await act(async () => { await vi.advanceTimersByTimeAsync(6000); });
+  expect(getHostCategoryOverview).toHaveBeenCalledTimes(3);
+  expect(onSaved).not.toHaveBeenCalled();
+});
+
+it.each(["foreign revision", "closed dialog"] as const)("does not announce a pending move saved: %s", async reason => {
+  vi.useFakeTimers();
+  const moved = structuredClone(overview);
+  moved.divisions[0].mat = 2;
+  moved.divisions[0].assignmentRevision = "r2";
+  moved.divisions[0].secretary!.version = "next-version";
+  moved.divisions[0].transfer = {
+    seq: 1, atMs: 2000, requestedBy: 0, fromMat: 1, toMat: 2,
+    previousRevision: reason === "foreign revision" ? "unrelated" : "r1", revision: "r2",
+  };
+  let finish!: (value: HostCategoryOverview) => void;
+  const response = new Promise<HostCategoryOverview>(resolve => { finish = resolve; });
+  vi.mocked(getHostCategoryOverview).mockResolvedValueOnce(overview).mockReturnValueOnce(response);
+  vi.mocked(assignHostCategory).mockRejectedValueOnce("operator.assignment.waiting");
+  const onSaved = vi.fn();
+  const view = render(<TransferCategory division={division} onClose={vi.fn()} onSaved={onSaved} />);
+  await act(async () => {});
+  fireEvent.change(screen.getByRole("combobox"), { target: { value: "2" } });
+  await act(async () => { fireEvent.click(apply()); });
+  expect(screen.getByRole("status")).toHaveTextContent(/Waiting for the previous mat/);
+  expect(getHostCategoryOverview).toHaveBeenCalledTimes(2);
+  if (reason === "closed dialog") view.unmount();
+  await act(async () => { finish(moved); });
+  expect(onSaved).not.toHaveBeenCalled();
+  if (reason === "foreign revision") {
+    expect(screen.getByRole("alert")).toHaveTextContent("The assignment has changed");
+    expect(screen.queryByRole("button", { name: "Apply" })).toBeNull();
+  }
 });
