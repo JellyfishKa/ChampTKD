@@ -35,6 +35,17 @@
     "Red": "Red",
     "Blue": "Blue",
     "votes": "Votes · red / draw / blue",
+    "fix": {
+      "LinkLost": "Check the scoring panel USB/COM cable or switch this mat to manual mode / phones.",
+      "PortOpenSilent": "Panel is connected but silent. Check its power and active mode.",
+      "Searching": "Searching for the scoring panel. Check the cable or switch to phones.",
+      "DriverMissing": "Install the USB-COM driver (CP210x/CH340) or switch this mat to phones.",
+      "DeviceRestarted": "The scoring panel restarted. Verify the clock and scores with the referee.",
+      "JournalFailed": "Failed to write the mat journal. Check free disk space and folder permissions.",
+      "JournalDamaged": "The journal was damaged after a crash and recovered from backup.",
+      "syncFailed": "Cannot sync with the head desk. Check Wi-Fi/LAN — results are queued locally.",
+      "offline": "Mat laptop is offline. Check network and power — results stay saved on the mat."
+    },
     "division": "Division",
     "onBoard": "On board",
     "judges": "Judge scores",
@@ -1229,6 +1240,8 @@
     },
     "position": "bout {{index}} of {{count}}",
     "meeting": "match {{index}} of {{count}}",
+    "upcomingTag": "Up next",
+    "upcoming": "{{category}} (in {{count}})",
     "round": "ROUND {{index}}",
     "extraRound": "EXTRA ROUND",
     "firstTechnical": "FIRST TECHNICAL POINT",
@@ -1454,7 +1467,8 @@
       "choose": "Choose a category on the left",
       "noBracket": "This category has no bracket: entrants perform in turn.",
       "sub": "Entrants: {{entrants}} · {{played}} of {{bouts}} played",
-      "hint": "Click a ready bout to choose it. Click a played bout to look at it. Red is on top of each pair.",
+      "hint": "Choose a ready bout or open a played bout. Red is on top. Arrow keys scroll the bracket.",
+      "scrollRegion": "Bout bracket",
       "bout": "Bout {{number}}",
       "unnumbered": "Waiting for a pair",
       "state": {
@@ -1495,7 +1509,13 @@
       "leave": "Leave the bout"
     },
     "board": {
-      "none": "No bout chosen"
+      "none": "No bout chosen",
+      "preview": "Board preview",
+      "previewHint": "Shows the frame the app sends to the board. The indicator on the right shows the hall display status.",
+      "healthOk": "● Display: {{monitor}}",
+      "healthWindow": "● Windowed board",
+      "healthHidden": "▲ Board hidden",
+      "healthMissing": "▲ Display lost — check cable"
     },
     "openBracket": "Edit bracket",
     "openBracketLocked": "Bracket editing is available between bouts (while no bout is on the board).",
@@ -1538,7 +1558,7 @@
         "waitLink": "Waiting for the external scoring panel",
         "waitLinkSub": "The bout is kept, waiting for the link",
         "noBout": "No bouts are ready",
-        "noBoutSub": "Choose a category on the left"
+        "noBoutSub": "Choose a category, then a ready bout"
       },
       "phase": {
         "selected": "Bout selected",
@@ -1547,6 +1567,7 @@
         "staleBoardSub": "Clear it with STOP",
         "ready": "Bout on the board",
         "readySub": "Start the bout on the external scoring panel",
+        "readyOnScreenSub": "Press Start on this screen",
         "running": "Bout running",
         "paused": "Bout paused",
         "break": "Break",

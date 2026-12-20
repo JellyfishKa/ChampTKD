@@ -132,3 +132,23 @@ test("all-mats host is labelled in cards, filters and events, stale scores survi
     expect(screen.getByRole("heading", { name: "Головной компьютер" })).toBeVisible();
   } finally { vi.useRealTimers(); }
 });
+
+test("mat cards show concrete troubleshooting hints when a link or mat goes offline", async () => {
+  await initI18n("ru");
+  const workspace = {
+    input: { name: "Cup", signups: "" },
+    preview: { athleteCount: 0, clubCount: 0, divisionCount: 0, boutCount: 0, divisions: [] },
+  };
+  vi.mocked(loadSecretaryTournament).mockResolvedValue(workspace);
+  vi.mocked(invoke).mockReset().mockResolvedValue({
+    mats: [
+      { mat: 1, local: false, online: true, live: { onBoard: false, link: "DriverMissing", problem: null, resultsBehind: 0, syncFailed: false } },
+      { mat: 2, local: false, online: false, lastSeenMs: 1000, live: null },
+    ],
+    events: [],
+    journalError: false,
+  });
+  render(<MatMonitor {...workspace} />);
+  expect(await screen.findByText(/Установите драйвер USB-COM/)).toBeVisible();
+  expect(screen.getByText(/Ноутбук ковра не на связи/)).toBeVisible();
+});

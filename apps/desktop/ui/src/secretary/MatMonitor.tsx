@@ -146,7 +146,10 @@ function health(live: MatLive | null) {
 
 function Score({ live }: { live: MatLive }) {
   const { t } = useTranslation();
-  return <>
+  const tul = live.screen === "tul" || live.screen === "traditional";
+  const judges = Array.from({ length: tul ? 5 : 4 }, (_, n) => n);
+  const fmt = (v: number | null | undefined) => (v == null ? "—" : tul ? (v / 10).toFixed(1) : String(v));
+  return <div className="mat-board-live">
     <p className="mat-status">
       {live.phase && <strong>{t("operator.bout.phase." + live.phase)}</strong>}
       {live.number != null && <span>{t("monitor.bout")} №{live.number}</span>}
@@ -166,11 +169,25 @@ function Score({ live }: { live: MatLive }) {
         </strong>}
         <span>{live.blue.name}</span>
       </div>
+      <div className="mat-board-scores" aria-hidden="true">
+        <div className="mat-board-col mat-board-red">
+          {judges.map((n) => <span key={n}>{fmt(live.red?.cells[n])}</span>)}
+        </div>
+        <div className="mat-board-col mat-board-mid">
+          {judges.map((n) => <span key={n}>№{n + 1}</span>)}
+        </div>
+        <div className="mat-board-col mat-board-blue">
+          {judges.map((n) => <span key={n}>{fmt(live.blue?.cells[n])}</span>)}
+        </div>
+      </div>
+      {!tul && <p className="mat-board-penalties">{t("monitor.penalties", {
+        red: live.red.remarks + " / " + live.red.warnings, blue: live.blue.remarks + " / " + live.blue.warnings,
+      })}</p>}
       {live.votes && <p className="mat-caption">{t("monitor.votes")}</p>}
-      {live.winner && <p>{t("monitor.onBoard")} · {live.winner === "Red" ? live.red.name : live.blue.name}</p>}
+      {live.winner && <p className="mat-board-winner" data-side={live.winner}>{t("monitor.onBoard")} · {live.winner === "Red" ? live.red.name : live.blue.name}</p>}
       <Judges live={live} />
     </>}
-  </>;
+  </div>;
 }
 
 function EventLine({ event, divisionName }: { event: MatEvent; divisionName?: string }) {
@@ -206,6 +223,13 @@ function EventLine({ event, divisionName }: { event: MatEvent; divisionName?: st
       {event.winner && " · " + t("monitor.onBoard") + " · " + t("monitor." + event.winner)}
     </span>
   </li>;
+}
+
+function fixHintKey(issue: string | null, syncFailed: boolean, offline: boolean): string | null {
+  if (offline) return "monitor.fix.offline";
+  if (issue && issue !== "Resumed") return `monitor.fix.${issue}`;
+  if (syncFailed) return "monitor.fix.syncFailed";
+  return null;
 }
 
 type Plan = { input: SecretaryInput; preview: SecretarySummary | null };
@@ -312,19 +336,21 @@ export default function MatMonitor({ input, preview }: Plan) {
         const mat = data.mats.find(m => m.mat === id);
         const live = mat?.online ? mat.live : null;
         const issue = health(mat?.live ?? null);
+        const fixKey = fixHintKey(issue, Boolean(mat?.live?.syncFailed), Boolean(mat && !mat.online));
         const finishing = estimates.filter(e => e.mat === id);
-        return <article className="mat-card" key={id} data-offline={!mat?.online}>
+        return <article className="mat-card" key={id} data-offline={!mat?.online} data-alert={Boolean(fixKey) || undefined}>
           <div className="mat-status">
             <h3>{id === 0 ? t("monitor.host") : t("monitor.mat") + " " + id}{id !== 0 && mat?.local && " · " + t("monitor.local")}</h3>
             <span className="mat-link">{t(mat?.online ? "monitor.online" : mat ? "monitor.offline" : "monitor.notJoined")}</span>
           </div>
           {mat?.lastSeenMs != null && !mat.online && <p>{t("monitor.last")} {clock(mat.lastSeenMs)}</p>}
-          {mat?.live && (issue || mat.live.syncFailed || mat.live.resultsBehind > 0) &&
-            <div className="mat-alert">
-              {!mat.online && <p>{t("monitor.lastIssue")}</p>}
+          {((mat?.live && (issue || mat.live.syncFailed || mat.live.resultsBehind > 0)) || (mat && !mat.online)) &&
+            <div className="mat-alert" role="status">
+              {mat?.live && !mat.online && (issue || mat.live.syncFailed || mat.live.resultsBehind > 0) && <p>{t("monitor.lastIssue")}</p>}
               {issue && <p>{t("monitor." + issue)}</p>}
-              {mat.live.syncFailed && <p>{t("monitor.syncFailed")}</p>}
-              {mat.live.resultsBehind > 0 && <p>{t("monitor.pending")} {mat.live.resultsBehind}</p>}
+              {mat?.live?.syncFailed && <p>{t("monitor.syncFailed")}</p>}
+              {mat?.live && mat.live.resultsBehind > 0 && <p>{t("monitor.pending")} {mat.live.resultsBehind}</p>}
+              {fixKey && <p className="mat-fix-hint">{t(fixKey)}</p>}
             </div>}
           {mat?.online && !live && <p>{t("monitor.noData")}</p>}
           {live && <>
@@ -353,7 +379,10 @@ export default function MatMonitor({ input, preview }: Plan) {
     </div>
     <CompetitionLogs collection={data.collection} exporting={exporting} setExporting={setExporting} />
     <details className="mat-history">
-      <summary>{t("monitor.log")} · {data.events.length}</summary>
+      <summary>
+        {t("monitor.log")} · {data.events.length}
+        {data.events[0] && ` (${clock(data.events[0].atMs)})`}
+      </summary>
       <div className="mat-monitor-head">
         <label>{t("monitor.mat")} <select value={filter} onChange={(e) => setFilter(e.target.value)}>
           <option value="">{t("monitor.all")}</option>

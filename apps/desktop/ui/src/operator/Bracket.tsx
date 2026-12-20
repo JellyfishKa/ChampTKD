@@ -248,6 +248,7 @@ export interface BracketProps {
   onOpen: (cell: BracketCell) => void;
   busy?: boolean;
   readOnly?: boolean;
+  scrollHintId?: string;
   onContext?: (cell: BracketCell, target: { anchor: HTMLElement; x: number; y: number }, side?: Side) => void;
 }
 
@@ -255,7 +256,7 @@ export interface BracketProps {
  * The bracket of the selected division: a column a round from the first to the final, the
  * places at the right. Every pair shows red on top. It scrolls both ways when large.
  */
-export function BracketTree({ bracket, onSelect, onOpen, busy = false, readOnly = false, onContext }: BracketProps) {
+export function BracketTree({ bracket, onSelect, onOpen, busy = false, readOnly = false, scrollHintId, onContext }: BracketProps) {
   const { t } = useTranslation();
   const stageText = useStageText();
   const { rounds, thirdPlace, places } = bracket;
@@ -290,7 +291,18 @@ export function BracketTree({ bracket, onSelect, onOpen, busy = false, readOnly 
   }, [currentKey]);
 
   return (
-    <div ref={box} className="op-bracket-scroll" data-testid="bracket" tabIndex={readOnly ? 0 : -1}>
+    <div ref={box} className="op-bracket-scroll" data-testid="bracket"
+      tabIndex={readOnly || scrollHintId ? 0 : -1}
+      role={scrollHintId ? "region" : undefined}
+      aria-label={scrollHintId ? t("operator.bracket.scrollRegion") : undefined}
+      aria-describedby={scrollHintId}
+      onKeyDown={scrollHintId ? (event) => {
+        // Scrolling has focus, not the timer: Enter/Space must not activate a bout shortcut.
+        if (event.target === event.currentTarget && (event.key === "Enter" || event.key === " ")) {
+          event.preventDefault();
+        }
+      } : undefined}
+    >
       <div
         className="op-bracket"
         style={{
@@ -350,6 +362,7 @@ export function sameBracket(a: BracketProps, b: BracketProps): boolean {
     a.onSelect === b.onSelect &&
     a.onOpen === b.onOpen &&
     a.onContext === b.onContext &&
+    a.scrollHintId === b.scrollHintId &&
     (a.busy ?? false) === (b.busy ?? false) &&
     (a.readOnly ?? false) === (b.readOnly ?? false) &&
     (a.bracket === b.bracket || JSON.stringify(a.bracket) === JSON.stringify(b.bracket))

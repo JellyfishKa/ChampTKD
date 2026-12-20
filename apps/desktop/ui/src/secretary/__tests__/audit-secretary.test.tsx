@@ -16,6 +16,7 @@ let prepareFails: boolean;
 let planFails: boolean;
 const calls = (command: string) => vi.mocked(invoke).mock.calls.filter(([name]) => name === command);
 beforeEach(async () => {
+  window.sessionStorage.clear();
   vi.resetAllMocks(); await initI18n("en"); workspace = null; prepareFails = false; planFails = false;
   window.location.hash = "#/secretary";
   vi.mocked(invoke).mockImplementation(async (command, args) => {

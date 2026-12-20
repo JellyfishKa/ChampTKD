@@ -1,12 +1,14 @@
 import {
-  useCallback, useEffect, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent,
+  useCallback, useEffect, useId, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent,
   type PointerEvent as ReactPointerEvent, type ReactNode,
 } from "react";
 import { useTranslation } from "react-i18next";
 import {
-  editMatBracket, isCommandError, loadMatBracketEditor, logUiError, needsConfirmation,
+  editMatBracket, getEquipmentStatus, isCommandError, loadMatBracketEditor, logUiError, needsConfirmation,
   sendCommand, setDeviceMode, type DeviceChoice, type SecretaryBracketEdit, type SecretaryDivision,
 } from "../api";
+import { isTauri } from "@tauri-apps/api/core";
+import type { UpcomingCategory } from "../board/BoardParts";
 import { useOperatorView } from "../lib/useView";
 import { CallSheetButton } from "../print/CallSheet";
 import { PrintBracketButton } from "../print/PrintBracket";
@@ -22,7 +24,7 @@ import { Dialog } from "./Dialog";
 import { HostCategoryAssignments } from "./HostCategoryAssignments";
 import { ClockControls, EmulatorPanel } from "./EmulatorPanel";
 import { EDIT_REFUSALS, ManualPanel } from "./ManualPanel";
-import { MiniBoard } from "./MiniBoard";
+import { MiniBoard, type BoardHealth } from "./MiniBoard";
 import { PhoneRemotesPanel } from "./PhoneRemotesPanel";
 import { ScoredPanel } from "./ScoredPanel";
 import { TeamMatchPanel } from "./TeamMatchPanel";
@@ -154,6 +156,17 @@ export default function OperatorScreen({ notices, footer }: ScreenFrame) {
  * then sent again with the confirmation. One command at a time: clicks while one is on its way
  * do nothing.
  */
+function upcomingCategoryOf(divisions: DivisionRow[]): UpcomingCategory | null {
+  const onBoardIdx = divisions.findIndex((d) => d.onBoard);
+  const activeIdx = onBoardIdx >= 0 ? onBoardIdx : divisions.findIndex((d) => d.selected);
+  if (activeIdx < 0) return null;
+  const active = divisions[activeIdx];
+  const remaining = Math.max(0, active.bouts - active.played);
+  if (remaining === 0 || remaining > 4) return null;
+  const next = divisions.slice(activeIdx + 1).find((d) => d.state !== "Finished" && d.bouts > d.played);
+  return next ? { category: next.label, remaining } : null;
+}
+
 export function OperatorPanels({
   view,
   send,
@@ -167,6 +180,47 @@ export function OperatorPanels({
 } & ScreenFrame) {
   const { t } = useTranslation();
   const stageText = useStageText();
+  const bracketHintId = useId();
+  const [boardHealth, setBoardHealth] = useState<BoardHealth | null>(null);
+  const upcoming = upcomingCategoryOf(view.divisions);
+
+  useEffect(() => {
+    try {
+      if (upcoming) window.localStorage.setItem("champtkd.upcoming", JSON.stringify(upcoming));
+      else window.localStorage.removeItem("champtkd.upcoming");
+    } catch {
+      // Storage may be unavailable in restricted contexts.
+    }
+  }, [upcoming]);
+
+  useEffect(() => {
+    if (typeof isTauri !== "function" || !isTauri()) return;
+    let active = true;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const poll = async () => {
+      try {
+        const eq = await getEquipmentStatus();
+        if (!active) return;
+        if (eq.boardOn) {
+          setBoardHealth({ tone: "ok", text: t("operator.board.healthOk", { monitor: eq.boardOn }) });
+        } else if (eq.previewOn) {
+          setBoardHealth({ tone: "ok", text: t("operator.board.healthWindow") });
+        } else if (eq.boardMonitor && !eq.monitors.some((m) => m.name === eq.boardMonitor)) {
+          setBoardHealth({ tone: "alert", text: t("operator.board.healthMissing") });
+        } else {
+          setBoardHealth({ tone: "warn", text: t("operator.board.healthHidden") });
+        }
+      } catch {
+        // Equipment status is optional telemetry; do not disrupt the mat.
+      }
+      if (active) timer = setTimeout(() => void poll(), 10_000);
+    };
+    void poll();
+    return () => {
+      active = false;
+      clearTimeout(timer);
+    };
+  }, [t]);
   const [asking, setAsking] = useState<MatCommand | null>(null);
   /** The played bout whose details are open; looked up in each new view by its key. */
   const [detailsKey, setDetailsKey] = useState<BoutKey | null>(null);
@@ -326,6 +380,7 @@ export function OperatorPanels({
   const inProgress = boutInProgress(bout);
   const bracket = division?.bracket ?? null;
   const scored = division?.scored ?? null;
+  const clockOnScreen = handsets && handsetBoard !== null && !scored;
   const openBracket = (initialTarget?: BracketTarget) => {
     if (inProgress || !bracket || !division || !ready() || editor) return;
     const request = { division: division.id, initialTarget };
@@ -607,9 +662,10 @@ export function OperatorPanels({
               {failure}
               {bracket ? (
                 <>
-                  <div className="op-hint">{t("operator.bracket.hint")}</div>
+                  <div className="op-hint" id={bracketHintId}>{t("operator.bracket.hint")}</div>
                   <AttendanceContext.Provider value={attendance.view}>
-                    <Bracket bracket={bracket} onSelect={pickBout} onOpen={openDetails} busy={busy} onContext={requestContext} />
+                    <Bracket bracket={bracket} onSelect={pickBout} onOpen={openDetails} busy={busy} onContext={requestContext}
+                      scrollHintId={bracketHintId} />
                   </AttendanceContext.Provider>
                 </>
               ) : scored ? (
@@ -669,11 +725,15 @@ export function OperatorPanels({
               {t(`operator.handsets.mode.${view.device.kind}`)}
             </div>
           )}
-          <MiniBoard board={scored ? {
-            screen: "leaders",
-            header: { mat: null, category: division?.label ?? "", position: null },
-            rows: scored.rows,
-          } : bout?.board ?? null} />
+          <MiniBoard
+            board={scored ? {
+              screen: "leaders",
+              header: { mat: null, category: division?.label ?? "", position: null },
+              rows: scored.rows,
+            } : bout?.board ?? null}
+            health={boardHealth}
+            upcoming={upcoming}
+          />
           <div
             role="separator"
             aria-orientation="horizontal"
@@ -689,7 +749,7 @@ export function OperatorPanels({
             onKeyDown={(event) => stepResize("board", event)}
             onDoubleClick={resetPaneSizes}
           />
-          {handsets && handsetBoard && !scored && <ClockControls commands={commands} />}
+          {clockOnScreen && <ClockControls commands={commands} />}
           {view.winnerDisplay !== undefined && (
             <button type="button" className="op-button op-winner-display" disabled={busy} onClick={() => {
               if (ready()) void commands.run({ SetWinnerDisplay: { visible: !view.winnerDisplay } });
@@ -711,7 +771,8 @@ export function OperatorPanels({
                   </button>
                 </section>
               )}
-              <BoutPanel view={view} commands={commands} printTools={inProgress ? printTools : null} notice={notice?.where === "bout" ? notice : null} />
+              <BoutPanel view={view} commands={commands} clockOnScreen={clockOnScreen}
+                printTools={inProgress ? printTools : null} notice={notice?.where === "bout" ? notice : null} />
               {view.device.kind === "Emulator" && <EmulatorPanel board={handsetBoard} commands={commands} />}
               {view.device.kind === "Manual" && (
                 <ManualPanel

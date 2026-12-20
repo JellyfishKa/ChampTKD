@@ -115,6 +115,7 @@ interface Main {
   sub: string;
   command: MatCommand | null;
   confirmed?: MatCommand;
+  passive?: true;
 }
 
 function mainOf(
@@ -122,6 +123,7 @@ function mainOf(
   names: Names | null,
   choice: { prompt: Prompt; winner: Side } | null,
   choosing: Prompt | null,
+  clockOnScreen: boolean,
   t: TFunction,
 ): Main {
   const bout = view.bout;
@@ -184,14 +186,16 @@ function mainOf(
     };
   }
   if (view.banner === "LinkLost") {
-    return { label: t("operator.bout.primary.waitLink"), sub: t("operator.bout.primary.waitLinkSub"), command: null };
+    return { label: t("operator.bout.primary.waitLink"), sub: t("operator.bout.primary.waitLinkSub"), command: null, passive: true };
   }
-  if (!bout) return { label: t("operator.bout.primary.noBout"), sub: t("operator.bout.primary.noBoutSub"), command: null };
+  if (!bout) return { label: t("operator.bout.primary.noBout"), sub: t("operator.bout.primary.noBoutSub"), command: null, passive: true };
   const phase = bout.phase;
-  const sub = ["selected", "staleBoard", "ready", "ended"].includes(phase)
-    ? t(`operator.bout.phase.${phase}Sub`)
-    : t("operator.bout.phase.later");
-  return { label: t(`operator.bout.phase.${phase}`), sub, command: null };
+  const sub = phase === "ready" && clockOnScreen
+    ? t("operator.bout.phase.readyOnScreenSub")
+    : ["selected", "staleBoard", "ready", "ended"].includes(phase)
+      ? t(`operator.bout.phase.${phase}Sub`)
+      : t("operator.bout.phase.later");
+  return { label: t(`operator.bout.phase.${phase}`), sub, command: null, passive: true };
 }
 
 /** The time the referee calls, initialized from the last journal entry. */
@@ -256,7 +260,9 @@ function TimeDialog({ from, onSet, onClose }: { from: ClockTime; onSet: (time: C
  * large main button (Enter), and the undo (Ctrl+Z, always asked first). A prompt never hides the
  * main button: it sits above it, and the operator decides.
  */
-export function BoutPanel({ view, commands, notice, printTools }: { view: OperatorView; commands: Commands; notice: Notice | null; printTools?: React.ReactNode }) {
+export function BoutPanel({ view, commands, notice, printTools, clockOnScreen }: {
+  view: OperatorView; commands: Commands; notice: Notice | null; printTools?: React.ReactNode; clockOnScreen: boolean;
+}) {
   const { t } = useTranslation();
   const { run, busy, ready, dialogClosed } = commands;
   const [chosen, setChosen] = useState<{ prompt: PromptId; winner: Side } | null>(null);
@@ -272,7 +278,7 @@ export function BoutPanel({ view, commands, notice, printTools }: { view: Operat
   // A choice holds while its prompt is shown.
   const chosenPrompt = chosen ? view.prompts.find((p) => p.id === chosen.prompt) : undefined;
   const choice = chosen && chosenPrompt ? { prompt: chosenPrompt.prompt, winner: chosen.winner } : null;
-  const main = mainOf(view, names, choice, choosing?.prompt ?? null, t);
+  const main = mainOf(view, names, choice, choosing?.prompt ?? null, clockOnScreen, t);
   const action = view.primaryAction;
   const recovery = view.finalRecovery;
   const extra = view.extraPair;
@@ -407,9 +413,16 @@ export function BoutPanel({ view, commands, notice, printTools }: { view: Operat
           })}
         </button>
       )}
-      <button
+      {main.passive && !waiting ? (
+        <div className="op-bout-status" role="status" data-testid="primary-action">
+          <div className="op-main-words">
+            <span className="op-main-label">{main.label}</span>
+            <span className="op-main-sub">{main.sub}</span>
+          </div>
+        </div>
+      ) : <button
         type="button"
-        className={`op-main${main.command && !waiting ? "" : " op-main-off"}`}
+        className="op-main"
         data-testid="primary-action"
         disabled={busy || !main.command || waiting}
         onClick={act}
@@ -421,7 +434,7 @@ export function BoutPanel({ view, commands, notice, printTools }: { view: Operat
           <span className="op-main-sub">{main.sub}</span>
         </span>
         {main.command && !waiting && <span className="op-key op-key-on">Enter</span>}
-      </button>
+      </button>}
       {storedAs && (
         <div className="op-stored-as" data-testid="stored-as">
           {t("operator.bout.primary.storedAs", { method: t(`operator.bout.method.${storedAs}`) })}

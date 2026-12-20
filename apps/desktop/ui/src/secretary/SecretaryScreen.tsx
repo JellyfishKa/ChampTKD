@@ -78,6 +78,56 @@ const draftSteps = ["entries", "groups", "plan"] as const;
 const workingTabs = ["groups", "plan", "monitor", "results"] as const;
 const extraTabs = ["entries", "mandate", "statistics", "protests"] as const;
 type Tab = typeof workingTabs[number] | typeof extraTabs[number];
+const savedTabs = new Set<string>([...workingTabs, ...extraTabs]);
+const SECRETARY_VIEW_KEY = "champtkd.secretaryView";
+
+interface StoredSecretaryView {
+  key: string;
+  tab: Tab;
+  mat: number;
+  filterMat: string;
+  filterType: string;
+  showFinished: boolean;
+  categorySearch: string;
+  drawDivision: string;
+}
+
+function tournamentViewKey(workspace: SecretaryWorkspace): string {
+  const d = workspace.input.date;
+  const date = d ? `${d.year}-${d.month}-${d.day}` : "";
+  const ids = workspace.preview.divisions.map((division) => division.id).sort().join(",");
+  return JSON.stringify([workspace.input.name, date, ids]);
+}
+
+function readStoredSecretaryView(key: string): StoredSecretaryView | null {
+  try {
+    const raw = window.sessionStorage.getItem(SECRETARY_VIEW_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<StoredSecretaryView> | null;
+    if (!parsed || parsed.key !== key) return null;
+    if (typeof parsed.tab !== "string" || !savedTabs.has(parsed.tab)) return null;
+    return {
+      key,
+      tab: parsed.tab as Tab,
+      mat: typeof parsed.mat === "number" && Number.isInteger(parsed.mat) && parsed.mat >= 1 && parsed.mat <= 50 ? parsed.mat : 1,
+      filterMat: typeof parsed.filterMat === "string" ? parsed.filterMat : "",
+      filterType: typeof parsed.filterType === "string" ? parsed.filterType : "",
+      showFinished: Boolean(parsed.showFinished),
+      categorySearch: typeof parsed.categorySearch === "string" ? parsed.categorySearch : "",
+      drawDivision: typeof parsed.drawDivision === "string" ? parsed.drawDivision : "",
+    };
+  } catch {
+    return null;
+  }
+}
+
+function clearStoredSecretaryView() {
+  try {
+    window.sessionStorage.removeItem(SECRETARY_VIEW_KEY);
+  } catch {
+    // Storage may be unavailable in restricted contexts.
+  }
+}
 
 function LiveMatStatus({ saved, workspaceRevision }: { saved: boolean; workspaceRevision: number }) {
   const { t } = useTranslation();
@@ -234,18 +284,49 @@ export default function SecretaryScreen({ onOpened, matOpen = false }: { onOpene
     let active = true;
     void loadSecretaryTournament().then((workspace) => {
       if (active && workspace && !edited.current && !inFlight.current) {
+        const stored = readStoredSecretaryView(tournamentViewKey(workspace));
+        const divisionMats = workspace.preview.divisions.map((division) => division.mat);
         setLivePlan(workspace);
         setInput(workspace.input);
         setSummary(workspace.preview);
         setSaved(true);
         setHasWorkspace(true);
-        setTab("groups");
-        setMat(workspace.preview.divisions[0]?.mat ?? 1);
+        if (stored) {
+          setTab(stored.tab);
+          setMat(divisionMats.includes(stored.mat) ? stored.mat : (divisionMats[0] ?? 1));
+          setFilterMat(stored.filterMat);
+          setFilterType(stored.filterType);
+          setShowFinished(stored.showFinished);
+          setCategorySearch(stored.categorySearch);
+          setDrawDivision(stored.drawDivision);
+        } else {
+          setTab("groups");
+          setMat(divisionMats[0] ?? 1);
+        }
       }
     }, () => { if (active) setInitialLoadFailed(true); })
       .finally(() => { if (active) setInitialLoading(false); });
     return () => { active = false; };
   }, []);
+
+  useEffect(() => {
+    if (!saved || unsaved || !livePlan) return;
+    try {
+      const value: StoredSecretaryView = {
+        key: tournamentViewKey(livePlan),
+        tab,
+        mat,
+        filterMat,
+        filterType,
+        showFinished,
+        categorySearch,
+        drawDivision,
+      };
+      window.sessionStorage.setItem(SECRETARY_VIEW_KEY, JSON.stringify(value));
+    } catch {
+      // Storage may be unavailable in restricted contexts.
+    }
+  }, [saved, unsaved, livePlan, tab, mat, filterMat, filterType, showFinished, categorySearch, drawDivision]);
 
   function startWorkspace(
     workspace: SecretaryWorkspace,
@@ -255,6 +336,7 @@ export default function SecretaryScreen({ onOpened, matOpen = false }: { onOpene
     setLivePlan(workspace);
     setWorkspaceRevision((revision) => revision + 1);
     if (!sameTournament) {
+      clearStoredSecretaryView();
       setCategorySearch("");
       setEditingMat(null);
       setTransferId(null);
@@ -344,6 +426,7 @@ export default function SecretaryScreen({ onOpened, matOpen = false }: { onOpene
   }
 
   function clearDraft() {
+    clearStoredSecretaryView();
     setLivePlan(null);
     setTransferId(null);
     setEditingMat(null);

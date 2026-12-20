@@ -311,3 +311,32 @@ test("the_operator_board_shows_names_without_header_or_clubs", () => {
     hall.unmount();
   }
 });
+
+test("operator sparring keeps full penalty labels and distinguishes null from zero, while tul uses unified winner banner", () => {
+  if (sparring.screen !== "sparring") throw new Error("Expected sparring fixture");
+  const partial: BoardView = {
+    ...sparring,
+    red: { ...sparring.red, cells: [0, 3, null, 2, null] },
+    blue: { ...sparring.blue, cells: [1, 0, null, 2, null] },
+  };
+  const op = render(<Board view={partial} perspective="operator" />);
+  expect(op.getByText("ЗАМЕЧАНИЯ")).toBeInTheDocument();
+  expect(op.getByText("ПРЕДУПРЕЖДЕНИЯ")).toBeInTheDocument();
+  const [redCol] = op.getAllByTestId("cells");
+  expect(within(redCol).getAllByRole("cell").map((c) => c.textContent)).toEqual(["0", "3", "2"]);
+  op.unmount();
+
+  const tulWin = render(<Board view={tulResult} />);
+  const banner = tulWin.getByTestId("winner");
+  expect(banner).toHaveAttribute("data-side", "Blue");
+  expect(banner).toHaveTextContent(/Победил|ПОБЕДИЛ/i);
+  expect(banner).toHaveTextContent("4 : 1");
+  tulWin.unmount();
+});
+
+test("waiting board renders upcoming category ticker when provided", () => {
+  const { getByTestId } = render(
+    <Board view={waitingEmpty} upcoming={{ category: "Туль · Юниорки 14-15 лет", remaining: 3 }} />,
+  );
+  expect(getByTestId("board-ticker")).toHaveTextContent("Туль · Юниорки 14-15 лет (через 3)");
+});

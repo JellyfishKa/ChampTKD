@@ -47,9 +47,9 @@ test("press_sends_input", async () => {
 test("strip_names_the_mode", () => {
   const send = sendCommand();
   const { rerender } = render(<OperatorPanels view={viewOf("Emulator")} send={send} />);
-  expect(screen.getByRole("status")).toHaveTextContent("Учебный режим");
+  expect(screen.getByText("Учебный режим", { selector: '[role="status"]', exact: false })).toBeInTheDocument();
   rerender(<OperatorPanels view={viewOf("Manual")} send={send} />);
-  expect(screen.getByRole("status")).toHaveTextContent("Ручной режим");
+  expect(screen.getByText("Ручной режим", { selector: '[role="status"]', exact: false })).toBeInTheDocument();
 });
 
 test("manual_edit_refusal_is_in_words", async () => {

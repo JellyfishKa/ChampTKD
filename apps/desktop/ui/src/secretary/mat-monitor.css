@@ -34,6 +34,78 @@
   min-width: 0;
 }
 .mat-card { display: grid; gap: 9px; }
+.mat-card[data-alert="true"] {
+  border-color: var(--mm-alert);
+  box-shadow: 0 0 0 1px var(--mm-alert);
+}
+.mat-alert {
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: rgba(156, 58, 17, 0.1);
+  border-inline-start: 3px solid var(--mm-alert);
+  display: grid;
+  gap: 4px;
+}
+.mat-fix-hint {
+  font-weight: 500;
+  font-size: 0.9em;
+  opacity: 0.92;
+}
+.mat-board-live {
+  background: #0c0f14;
+  color: #f3f5f9;
+  border-radius: 10px;
+  padding: 10px;
+  display: grid;
+  gap: 8px;
+}
+.mat-board-live .mat-status > b { color: #32c864; }
+.mat-board-live .mat-sides {
+  background: #171c24;
+  color: #ffffff;
+}
+.mat-board-live .mat-caption { color: #9ea8b8; }
+.mat-board-live .mat-judges summary { color: #c7d0de; padding-block: 4px; }
+.mat-board-live .mat-judges thead { background: #1a212d; }
+.mat-board-live .mat-judges caption { color: #9ea8b8; }
+.mat-board-scores {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 36px minmax(0, 1fr);
+  gap: 6px;
+  font-variant-numeric: tabular-nums;
+  font-weight: 700;
+  text-align: center;
+}
+.mat-board-col {
+  display: grid;
+  border-radius: 6px;
+  overflow: hidden;
+}
+.mat-board-col > span {
+  padding: 3px 4px;
+  line-height: 1.2;
+}
+.mat-board-col > span + span {
+  border-top: 1px solid rgba(255, 255, 255, 0.16);
+}
+.mat-board-red { background: #c91212; color: #ffffff; }
+.mat-board-blue { background: #1229cc; color: #ffffff; }
+.mat-board-mid { color: #9ea8b8; font-weight: 600; }
+.mat-board-mid > span + span { border-top-color: transparent; }
+.mat-board-penalties {
+  text-align: center;
+  font-size: 0.88rem;
+  color: #cfd6e2;
+}
+.mat-board-winner {
+  padding: 6px 10px;
+  border-radius: 6px;
+  text-align: center;
+  font-weight: 700;
+  color: #ffffff;
+}
+.mat-board-winner[data-side="Red"] { background: #c91212; }
+.mat-board-winner[data-side="Blue"] { background: #1229cc; }
 .mat-monitor p, .mat-monitor h3 { margin: 0; }
 .mat-monitor-head, .mat-status, .mat-eta {
   display: flex;

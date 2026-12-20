@@ -196,12 +196,13 @@ export function HeaderLine({
   );
 }
 
-function Cell({ value, animations }: { value: number | null; animations: boolean }) {
+function Cell({ value, animations, compact = false }: { value: number | null; animations: boolean; compact?: boolean }) {
   const changes = useChangeCount(String(value));
+  const empty = compact && value === null;
   return (
-    <div role="cell" className="board-cell">
+    <div role="cell" className={`board-cell${empty ? " board-cell-empty" : ""}`}>
       <span key={changes} className={motion("bump", animations, changes)}>
-        {value ?? ""}
+        {value ?? (compact ? "—" : "")}
       </span>
     </div>
   );
@@ -231,6 +232,49 @@ export interface DuelProps {
   perspective: Perspective;
 }
 
+export interface UpcomingCategory {
+  category: string;
+  remaining: number;
+}
+
+/**
+ * Combined bottom strip for current category and upcoming category (when 3-4 bouts remain).
+ * Scrolls smoothly when `animations` is enabled and content is present; static otherwise.
+ */
+export function BoardTicker({
+  category,
+  upcoming,
+  animations = true,
+}: {
+  category?: string | null;
+  upcoming?: UpcomingCategory | null;
+  animations?: boolean;
+}) {
+  const { t } = useTranslation();
+  if (!upcoming && !category) return null;
+  const item = (
+    <span className="board-ticker-item">
+      {category && <span>{category}</span>}
+      {category && upcoming && <span> · </span>}
+      {upcoming && (
+        <>
+          <span className="board-ticker-tag">{t("board.upcomingTag")}</span>
+          <span>{t("board.upcoming", { category: upcoming.category, count: upcoming.remaining })}</span>
+        </>
+      )}
+    </span>
+  );
+  const scroll = animations && Boolean(upcoming);
+  return (
+    <div className={`board-ticker${scroll ? " board-ticker-scroll" : ""}`} data-testid="board-ticker">
+      <div className="board-ticker-track">
+        {item}
+        {scroll && <span aria-hidden="true">{item}</span>}
+      </div>
+    </div>
+  );
+}
+
 /**
  * Three columns: the sides as `perspective` sees them, a row per judge, the remarks and
  * warnings, the totals below; the winner over the lower part once decided.
@@ -253,7 +297,7 @@ export function DuelBoard(props: DuelProps) {
   const column = (side: Side, s: BoardSide) => (
     <div key={`${side}${bout}`} className={`board-cells board-${side}`} data-testid="cells" data-side={side}>
       {judges.map((i) => (
-        <Cell key={i} value={s.cells[i]} animations={animations} />
+        <Cell key={i} value={s.cells[i]} animations={animations} compact={compact} />
       ))}
     </div>
   );
@@ -305,8 +349,8 @@ export function DuelBoard(props: DuelProps) {
         <div className="board-penalty-row">
           {penalties(...sides[0], "left")}
           <div className="board-penalty-labels">
-            <div>{compact ? "" : t("board.remarks")}</div>
-            <div>{compact ? "" : t("board.warnings")}</div>
+            <div>{t("board.remarks")}</div>
+            <div>{t("board.warnings")}</div>
           </div>
           {penalties(...sides[1], "right")}
         </div>

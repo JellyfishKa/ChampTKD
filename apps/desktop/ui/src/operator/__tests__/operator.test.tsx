@@ -77,6 +77,19 @@ test("red_is_on_top_of_every_pair", () => {
   expect(before(within(final).getByText("Небывалов Илья"), within(final).getByText("Задумкина Вера"))).toBe(true);
 });
 
+test("the bracket is keyboard reachable without triggering bout shortcuts", () => {
+  const send = renderPanels(running);
+  const bracket = screen.getByRole("region", { name: "Сетка боёв" });
+  expect(bracket.tabIndex).toBe(0);
+  expect(bracket).toHaveAccessibleDescription(/стрелками/);
+  bracket.focus();
+  expect(bracket).toHaveFocus();
+  expect(fireEvent.keyDown(bracket, { key: "ArrowRight" })).toBe(true);
+  expect(fireEvent.keyDown(bracket, { key: "Enter" })).toBe(false);
+  expect(fireEvent.keyDown(bracket, { key: " ", code: "Space" })).toBe(false);
+  expect(send).not.toHaveBeenCalled();
+});
+
 test("click_on_ready_selects", () => {
   const send = renderPanels(withBracket);
   fireEvent.click(pairOf(4));

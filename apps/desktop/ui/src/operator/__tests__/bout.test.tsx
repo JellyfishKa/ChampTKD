@@ -79,6 +79,26 @@ const withPrompt = (view: OperatorView, prompt: Prompt, id = 7): OperatorView =>
 const before = (a: Node, b: Node) => (a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0;
 const enter = (init: KeyboardEventInit = {}) => fireEvent.keyDown(window, { key: "Enter", ...init });
 
+test.each(["Manual", "Emulator", "Hardware"] as const)("ready bout directs the operator to the available clock: %s", kind => {
+  const view: OperatorView = {
+    ...running,
+    primaryAction: { action: "none" },
+    device: { ...running.device, kind },
+    bout: { ...running.bout!, onBoard: true, phase: "ready" },
+  };
+  const { send } = renderPanels(view);
+  expect(primary()).toHaveAttribute("role", "status");
+  expect(primary()).not.toBeInstanceOf(HTMLButtonElement);
+  if (kind === "Hardware") {
+    expect(primary()).toHaveTextContent("Начните бой на внешней панели");
+    expect(screen.queryByRole("button", { name: "Пуск" })).not.toBeInTheDocument();
+  } else {
+    expect(primary()).toHaveTextContent("Нажмите «Пуск» на экране");
+    fireEvent.click(screen.getByRole("button", { name: "Пуск" }));
+    expect(send).toHaveBeenCalledExactlyOnceWith({ Press: { Timekeeper: "Start" } });
+  }
+});
+
 test("final recovery blocks both Enter and the primary button for exactly two minutes", () => {
   vi.useFakeTimers();
   try {
@@ -169,11 +189,14 @@ test("primary_button_matches_action", () => {
   });
   third.unmount();
 
-  // Nothing to do: the button says why, and does nothing.
+  // A running bout is information, not an apparently disabled action.
   const fourth = renderPanels(running);
-  expect(primary()).toBeDisabled();
-  expect(primary()).toHaveTextContent("Идёт бой");
-  fireEvent.click(primary());
+  const status = primary();
+  expect(status).toHaveAttribute("role", "status");
+  expect(status).not.toBeInstanceOf(HTMLButtonElement);
+  expect(status).toHaveTextContent("Идёт бой");
+  enter();
+  fireEvent.click(status);
   expect(fourth.send).not.toHaveBeenCalled();
 });
 

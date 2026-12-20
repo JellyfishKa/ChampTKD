@@ -113,6 +113,7 @@ const summary: api.SecretarySummary = {
 };
 
 beforeEach(async () => {
+  window.sessionStorage.clear();
   vi.resetAllMocks();
   await initI18n("en");
   vi.mocked(api.loadSecretaryTournament).mockResolvedValue(null);
@@ -942,4 +943,24 @@ test("no assigned mats disables live launch and explains how to recover", async 
   expect(await screen.findByRole("button", { name: "Open the mat" })).toBeDisabled();
   expect(screen.getByText(/Assign a mat to a category/)).toBeVisible();
   expect(api.openSecretaryMat).not.toHaveBeenCalled();
+});
+
+test("remounting the same saved tournament restores the last clean tab and filters, while a different tournament resets them", async () => {
+  const first = { input: { name: "Cup A", signups: "" }, preview: summary };
+  vi.mocked(api.loadSecretaryTournament).mockResolvedValue(first);
+  const view1 = render(<SecretaryScreen onOpened={vi.fn()} />);
+  fireEvent.click(await screen.findByRole("button", { name: "Mats and day plan" }));
+  fireEvent.click(screen.getByText("Filters and formats", { selector: "summary" }));
+  fireEvent.change(screen.getByRole("combobox", { name: "Filter by mat" }), { target: { value: "1" } });
+  view1.unmount();
+
+  const view2 = render(<SecretaryScreen onOpened={vi.fn()} />);
+  expect(await screen.findByRole("button", { name: "Mats and day plan" })).toHaveAttribute("aria-current", "step");
+  expect(screen.getByRole("combobox", { name: "Filter by mat" })).toHaveValue("1");
+  view2.unmount();
+
+  const second = { input: { name: "Cup B", signups: "" }, preview: summary };
+  vi.mocked(api.loadSecretaryTournament).mockResolvedValue(second);
+  render(<SecretaryScreen onOpened={vi.fn()} />);
+  expect(await screen.findByRole("button", { name: "Groups and draws" })).toHaveAttribute("aria-current", "step");
 });

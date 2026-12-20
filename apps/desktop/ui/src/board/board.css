@@ -168,6 +168,10 @@
   font-size: calc(52 * var(--u));
 }
 
+.board-cell-empty {
+  color: rgba(255, 255, 255, 0.55);
+}
+
 .board-cells .board-cell + .board-cell {
   box-shadow: inset 0 calc(2 * var(--u)) 0 rgba(255, 255, 255, 0.16);
 }
@@ -220,6 +224,15 @@
 .board-penalty-labels > div {
   height: calc(42 * var(--u));
   line-height: calc(42 * var(--u));
+}
+
+.board-compact .board-penalty-row {
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.9fr) minmax(0, 1fr);
+}
+
+.board-compact .board-penalty-labels {
+  font-size: max(10px, calc(22 * var(--u)));
+  white-space: nowrap;
 }
 
 .board-totals {
@@ -411,6 +424,61 @@
 
 .board-win-score {
   font-size: calc(38 * var(--u));
+}
+
+/* ---- ticker bar: current category + upcoming category (3-4 bouts ahead) ---- */
+
+.board-ticker {
+  flex: none;
+  min-width: 0;
+  overflow: hidden;
+  border-radius: calc(8 * var(--u));
+  background: #14171f;
+  padding: max(2px, calc(6 * var(--u))) max(6px, calc(14 * var(--u)));
+  font-size: max(11px, calc(26 * var(--u)));
+  line-height: 1.25;
+  color: #e4e7ee;
+  white-space: nowrap;
+}
+
+.board-ticker-track {
+  display: inline-flex;
+  align-items: center;
+  gap: max(18px, calc(40 * var(--u)));
+  min-width: 100%;
+}
+
+.board-ticker-scroll .board-ticker-track {
+  animation: board-ticker-marquee 18s linear infinite;
+}
+
+.board-ticker-tag {
+  display: inline-block;
+  padding: 1px max(5px, calc(10 * var(--u)));
+  margin-inline-end: max(6px, calc(10 * var(--u)));
+  border-radius: calc(6 * var(--u));
+  background: #1f5fbf;
+  color: #ffffff;
+  font-size: 0.85em;
+  text-transform: uppercase;
+}
+
+@keyframes board-ticker-marquee {
+  0% { transform: translateX(0); }
+  100% { transform: translateX(-50%); }
+}
+
+.board-waiting-banner {
+  max-width: 100%;
+  max-height: calc(340 * var(--u));
+  object-fit: contain;
+  border-radius: var(--radius);
+  align-self: center;
+}
+
+.board-waiting-date {
+  font-size: max(12px, calc(34 * var(--u)));
+  color: #c2c5cc;
 }
 
 /* ---- waiting ---- */

@@ -1,7 +1,7 @@
-import type { ReactNode } from "react";
+import { useContext, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import type { BoardSide, Side, Votes } from "../lib/view";
-import { FitText, floorOf, motion, sidesInOrder, useChangeCount, type Perspective } from "./BoardParts";
+import { FitText, WinnerDisplayContext, floorOf, motion, sidesInOrder, useChangeCount, type Perspective } from "./BoardParts";
 import "./board.css";
 import "./scoreBoards.css";
 
@@ -69,7 +69,16 @@ export function JudgesTable({
   perspective?: Perspective;
 }) {
   const { t } = useTranslation();
+  const winnerDisplay = useContext(WinnerDisplayContext);
   const wins = useChangeCount(winner ?? "");
+  const compact = perspective === "operator";
+  const champion = winner === "Red" ? red : winner === "Blue" ? blue : null;
+  const score =
+    votes && winner
+      ? winner === "Red"
+        ? { winner: votes.red, loser: votes.blue }
+        : { winner: votes.blue, loser: votes.red }
+      : null;
   const column = (own: Side) => {
     const side: BoardSide = own === "Red" ? red : blue;
     const colour = own === "Red" ? "red" : "blue";
@@ -81,13 +90,12 @@ export function JudgesTable({
       >
         <div className="sb-cells">
           {side.cells.map((cell, i) => (
-            <div key={i} className="sb-cell" data-cell>
-              {tenths(cell)}
+            <div key={i} className={`sb-cell${compact && cell === null ? " board-cell-empty" : ""}`} data-cell>
+              {cell === null ? (compact ? "—" : "") : tenths(cell)}
             </div>
           ))}
         </div>
         <div className="sb-total-box">
-          {winner === own && <div className={`sb-win ${motion("win", animations, wins)}`}>{t("board.win")}</div>}
           <div className="sb-total" data-total data-vote={votes ? colour : undefined}>
             {votes?.[colour] ?? tenths(side.total)}
           </div>
@@ -110,6 +118,27 @@ export function JudgesTable({
         <div className="sb-centre-total">{centre}</div>
       </div>
       {column(right)}
+      {winner && champion && (
+        <div
+          className={`board-win board-${winner} ${motion("win", animations, wins)}`}
+          data-testid="winner"
+          data-side={winner}
+        >
+          <div className="board-win-text board-win-label">{t("board.won")}</div>
+          <FitText
+            className="board-win-text board-win-name"
+            text={champion.name}
+            max={104}
+            min={48}
+            floor={floorOf(perspective)}
+          />
+          {winnerDisplay?.showScore !== false && score && score.winner >= score.loser && (
+            <div className="board-win-text board-win-score">
+              {t("board.votes", { winner: score.winner, loser: score.loser })}
+            </div>
+          )}
+        </div>
+      )}
     </div>
   );
 }
