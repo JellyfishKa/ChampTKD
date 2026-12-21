@@ -201,6 +201,7 @@ export default function SecretaryScreen({ onOpened, matOpen = false }: { onOpene
   const [transferId, setTransferId] = useState<string | null>(null);
   const [filterType, setFilterType] = useState("");
   const [showFinished, setShowFinished] = useState(false);
+  const [allowAlternating, setAllowAlternating] = useState(false);
   const [formatCategory, setFormatCategory] = useState<string>();
   const [moveStatus, setMoveStatus] = useState("");
   const [livePlan, setLivePlan] = useState<SecretaryWorkspace | null>(null);
@@ -267,13 +268,26 @@ export default function SecretaryScreen({ onOpened, matOpen = false }: { onOpene
       clearTimeout(timer);
     };
   }, [lanHost, saved, unsaved, busy, tab, planDirty, draftDirty, editorDirty, weightDirty, formatsDirty, workspaceRevision, transferId]);
-  const alerts = useMemo(() => {
+  const liveSchedule = useMemo(() => {
     if (!saved || !livePlan || paceStale) return [];
     const { input: persisted, preview } = livePlan;
     const day = tournamentDay(persisted.date);
-    return tulFinishAlerts(computeLiveMatSchedule(preview.divisions, persisted.matByDivision,
-      persisted.categoryCodes, persisted.dayPlan ?? defaultDayPlan, undefined, day), day);
+    return computeLiveMatSchedule(preview.divisions, persisted.matByDivision,
+      persisted.categoryCodes, persisted.dayPlan ?? defaultDayPlan, undefined, day);
   }, [livePlan, saved, paceStale]);
+  const alerts = useMemo(() => {
+    if (!saved || !livePlan || paceStale) return [];
+    const day = tournamentDay(livePlan.input.date);
+    return tulFinishAlerts(liveSchedule, day);
+  }, [livePlan, liveSchedule, saved, paceStale]);
+  const matTransferHints = useMemo(() => {
+    const hints: Record<number, string> = {};
+    for (const row of liveSchedule) {
+      if (row.finished) continue;
+      hints[row.mat] = t("secretary.queue.matEtaHint", { finish: row.etaFinish, minutes: row.remainingMinutes });
+    }
+    return hints;
+  }, [liveSchedule, t]);
 
   useEffect(() => {
     if (extraNav.current?.open) {
@@ -577,13 +591,16 @@ export default function SecretaryScreen({ onOpened, matOpen = false }: { onOpene
     .filter(({ division }) => !query || [division.name, input.categoryCodes?.[division.id] ?? division.code]
       .some((value) => value?.toLocaleLowerCase().includes(query)))
     .sort((a, b) => Number(a.finished) - Number(b.finished) ||
-      dayOf(a.division) - dayOf(b.division) || programmeBlock(a.division) - programmeBlock(b.division));
+      dayOf(a.division) - dayOf(b.division) ||
+      (allowAlternating && tab === "plan" ? 0 : programmeBlock(a.division) - programmeBlock(b.division)));
   const finishedCount = filtered.filter(row => row.finished).length;
   const visibleDivisions = filtered.filter(row => showFinished || !row.finished);
   const swappable = new Map<string, string[]>();
   for (const { division: d, finished } of visibleDivisions) {
     if (finished || d.formatLock === "started" || d.liveTiming?.onBoard || d.liveTiming?.completedAt.some(at => at !== null)) continue;
-    const key = [dayOf(d), matOf(d), programmeBlock(d)].join("/");
+    const key = allowAlternating && tab === "plan"
+      ? [dayOf(d), matOf(d)].join("/")
+      : [dayOf(d), matOf(d), programmeBlock(d)].join("/");
     const block = swappable.get(key) ?? [];
     block.push(d.id);
     swappable.set(key, block);
@@ -1060,7 +1077,20 @@ export default function SecretaryScreen({ onOpened, matOpen = false }: { onOpene
                 </details>
               </div>
               <span className="secretary-muted" role="status">{moveStatus}</span>
-              {tab === "plan" && <p className="secretary-muted">{t("secretary.queue.orderHint")}</p>}
+              {tab === "plan" && (
+                <div className="secretary-actions">
+                  <p className="secretary-muted">{t(allowAlternating ? "secretary.queue.alternatingHint" : "secretary.queue.orderHint")}</p>
+                  <label>
+                    <input
+                      type="checkbox"
+                      checked={allowAlternating}
+                      disabled={busy}
+                      onChange={(e) => setAllowAlternating(e.target.checked)}
+                    />{" "}
+                    {t("secretary.queue.allowAlternating")}
+                  </label>
+                </div>
+              )}
               {!visibleDivisions.length && <p role="status">{t(finishedCount ? "secretary.queue.allDone" : "secretary.noCategoryMatches")}</p>}
               <div className="secretary-table-wrap">
                 <table className="secretary-table">
@@ -1075,7 +1105,11 @@ export default function SecretaryScreen({ onOpened, matOpen = false }: { onOpene
                     {tab === "plan" && <th scope="col">{t("secretary.order.title")}</th>}
                   </tr></thead>
                   <tbody>{visibleDivisions.map(({ division, finished }) => {
-                    const block = swappable.get([dayOf(division), matOf(division), programmeBlock(division)].join("/")) ?? [];
+                    const block = swappable.get(
+                      allowAlternating && tab === "plan"
+                        ? [dayOf(division), matOf(division)].join("/")
+                        : [dayOf(division), matOf(division), programmeBlock(division)].join("/"),
+                    ) ?? [];
                     const index = block.indexOf(division.id);
                     const fmt = division.boutFormat;
                     return (
@@ -1186,7 +1220,7 @@ export default function SecretaryScreen({ onOpened, matOpen = false }: { onOpene
         )}
       </div>
       {saved && showBracketPrint && <BracketPrintDialog divisions={sortedDivisions} onClose={() => setShowBracketPrint(false)} />}
-      {saved && transfer && <TransferCategory division={transfer} onClose={() => setTransferId(null)}
+      {saved && transfer && <TransferCategory division={transfer} matHints={matTransferHints} onClose={() => setTransferId(null)}
         onSaved={() => {
           setTransferId(null);
           void run(async () => {

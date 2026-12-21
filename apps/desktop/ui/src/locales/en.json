@@ -509,6 +509,9 @@
       "stages": " · by stage",
       "edit": "Change format for {{name}}",
       "orderHint": "Tul runs before sparring. The arrows reorder visible categories on the same mat, day and discipline.",
+      "allowAlternating": "Allow alternating tul / sparring",
+      "alternatingHint": "Free mat order: arrows can interleave tul and sparring across age groups within the same day.",
+      "matEtaHint": "until ~{{finish}} ({{minutes}} min)",
       "moved": "{{name}} is now {{direction}} {{other}}. Save the day plan.",
       "before": "before",
       "after": "after",
@@ -1000,6 +1003,7 @@
       "webhookLabel": "VK bot backend URL (POST JSON)",
       "webhookPlaceholder": "https://your-vk-bot.example.com/api/champtkd/eta",
       "sendWebhook": "Push to VK bot",
+      "autoPush": "Auto-push forecast to VK bot every 60 s",
       "sending": "Sending…",
       "sentOk": "Forecast pushed to VK bot ({{time}}).",
       "sendFailed": "Could not push to VK backend. Check the URL and internet connection."

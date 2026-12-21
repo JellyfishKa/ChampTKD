@@ -6,7 +6,7 @@ import {
 } from "../api";
 import { Dialog } from "../operator/Dialog";
 
-type Props = { division: SecretaryDivision; onClose: () => void; onSaved: () => void };
+type Props = { division: SecretaryDivision; matHints?: Record<number, string>; onClose: () => void; onSaved: () => void };
 type OverviewRequest = RefObject<Promise<HostCategoryOverview | null> | null>;
 const failure = (reason: unknown) => typeof reason === "string" && reason.startsWith("operator.assignment.")
   ? reason : "operator.assignment.failed";
@@ -17,7 +17,7 @@ export default function TransferCategory(props: Props) {
   return <TransferCategoryDialog key={props.division.id} {...props} request={request} />;
 }
 
-function TransferCategoryDialog({ division, onClose, onSaved, request }: Props & { request: OverviewRequest }) {
+function TransferCategoryDialog({ division, matHints, onClose, onSaved, request }: Props & { request: OverviewRequest }) {
   const { t } = useTranslation();
   const [overview, setOverview] = useState<HostCategoryOverview>();
   const [assignment, setAssignment] = useState<{ version: string; revision: string | null }>();
@@ -158,8 +158,10 @@ function TransferCategoryDialog({ division, onClose, onSaved, request }: Props &
           {Array.from({ length: 50 }, (_, index) => {
             const mat = index + 1;
             const row = mats.get(mat);
+            const hint = matHints?.[mat];
             return <option key={mat} value={mat}>{t("operator.assignment.matNumber", { mat })}
               {row && ` · ${t("operator.assignment.categories")} ${row.categories} · ${t("operator.assignment.participants")} ${row.participants}`}
+              {hint && ` · ${hint}`}
             </option>;
           })}
         </select>

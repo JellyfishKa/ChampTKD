@@ -1,10 +1,11 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { pushSecretaryEtaWebhook, type SecretaryDayPlan, type SecretaryInput, type SecretarySummary } from "../api";
 import { buildVkEtaPayload, computeLiveMatSchedule, formatClockMinutes, tournamentDay } from "./liveEta";
 import { defaultTulOverheadSeconds, estimateDivisionTime, tulTimings, tulTimeVariation, type TimeEstimate } from "./tulTiming";
 
 const VK_WEBHOOK_STORAGE = "champtkd.vkEtaWebhookUrl";
+const VK_AUTO_PUSH_STORAGE = "champtkd.vkEtaAutoPush";
 
 export const defaultDayPlan: SecretaryDayPlan = {
   start: "10:00", end: "17:00", minutesPerBout: 5, minutesPerTul: 4, openingMinutes: 0, breakMinutes: 30,
@@ -39,8 +40,16 @@ export function DayEstimate({ tournamentName = "", divisions, assignments, codes
       return "";
     }
   });
+  const [autoPush, setAutoPush] = useState(() => {
+    try {
+      return localStorage.getItem(VK_AUTO_PUSH_STORAGE) === "1";
+    } catch {
+      return false;
+    }
+  });
   const [vkStatus, setVkStatus] = useState<string | null>(null);
   const [vkSending, setVkSending] = useState(false);
+  const pushRef = useRef<() => Promise<void>>(() => Promise.resolve());
   const [draftNumbers, setDraftNumbers] = useState<Partial<Record<NumericKey, string>>>({});
   const needsSave = !live || planDirty;
   const exportBlocked = busy || needsSave || stale || Object.keys(draftNumbers).length > 0;
@@ -151,6 +160,16 @@ export function DayEstimate({ tournamentName = "", divisions, assignments, codes
       setVkSending(false);
     }
   };
+  useEffect(() => {
+    pushRef.current = pushVkWebhook;
+  });
+  useEffect(() => {
+    if (!live || !autoPush || exportBlocked || !webhookUrl.trim()) return;
+    const timer = setInterval(() => {
+      void pushRef.current();
+    }, 60_000);
+    return () => clearInterval(timer);
+  }, [live, autoPush, exportBlocked, webhookUrl]);
 
   const numberFields = [
     ["opening", "openingMinutes", 0], ["break", "breakMinutes", 0],
@@ -253,6 +272,25 @@ export function DayEstimate({ tournamentName = "", divisions, assignments, codes
               {t(vkSending ? "secretary.eta.sending" : "secretary.eta.sendWebhook")}
             </button>
           </div>
+          {live && (
+            <label className="secretary-pace-switch">
+              <input
+                type="checkbox"
+                checked={autoPush}
+                disabled={busy || !webhookUrl.trim()}
+                onChange={(e) => {
+                  const next = e.target.checked;
+                  setAutoPush(next);
+                  try {
+                    localStorage.setItem(VK_AUTO_PUSH_STORAGE, next ? "1" : "0");
+                  } catch {
+                    // ignore storage errors
+                  }
+                }}
+              />
+              {t("secretary.eta.autoPush")}
+            </label>
+          )}
           {!exportBlocked && vkStatus && <p role="status">{vkStatus}</p>}
           </details>
           {liveSchedule.map((matSummary) => {
