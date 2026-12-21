@@ -310,18 +310,32 @@ export function BracketTree({ bracket, onSelect, onOpen, busy = false, readOnly 
           minHeight: `calc(${firstPairs} * var(--op-slot) + 30px)`,
         }}
       >
-        {rounds.map((round, r) => (
-          <div key={r} className="op-round" data-testid="round">
-            <div className="op-round-title">{stageText(stageOfRound(r, rounds.length))}</div>
-            <div className="op-round-pairs">
-              {round.map((cell, p) => (
-                <div key={keyOf(cell)} className="op-slot">
-                  {pair(cell, sourcesOfPair(rounds, r, p))}
-                </div>
-              ))}
+        {rounds.map((round, r) => {
+          const nextRound = rounds[r + 1];
+          const merge = nextRound
+            ? round.length === nextRound.length * 2
+              ? "pair"
+              : "direct"
+            : undefined;
+          return (
+            <div
+              key={r}
+              className="op-round"
+              data-testid="round"
+              data-has-prev={r > 0 ? "true" : undefined}
+              data-merge={merge}
+            >
+              <div className="op-round-title">{stageText(stageOfRound(r, rounds.length))}</div>
+              <div className="op-round-pairs">
+                {round.map((cell, p) => (
+                  <div key={keyOf(cell)} className="op-slot">
+                    {pair(cell, sourcesOfPair(rounds, r, p))}
+                  </div>
+                ))}
+              </div>
             </div>
-          </div>
-        ))}
+          );
+        })}
         <div className="op-round op-places-column">
           {thirdPlace && (
             <>

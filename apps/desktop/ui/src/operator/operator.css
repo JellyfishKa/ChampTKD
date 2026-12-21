@@ -443,7 +443,8 @@
 
 .op-bracket {
   display: grid;
-  gap: 8px;
+  column-gap: 22px;
+  row-gap: 8px;
   min-height: 100%;
   box-sizing: border-box;
   padding-bottom: 4px;
@@ -481,11 +482,59 @@
 }
 
 .op-slot {
+  position: relative;
   min-height: var(--op-slot);
   display: flex;
   align-items: center;
   padding-block: 4px;
   box-sizing: border-box;
+}
+
+/* Olympic bracket tree connectors between consecutive rounds */
+.op-round[data-merge="pair"] .op-slot:nth-child(odd)::after,
+.op-round[data-merge="pair"] .op-slot:nth-child(even)::after {
+  content: "";
+  position: absolute;
+  right: -11px;
+  width: 11px;
+  border-right: 2px solid var(--op-line);
+  pointer-events: none;
+}
+
+.op-round[data-merge="pair"] .op-slot:nth-child(odd)::after {
+  top: 50%;
+  bottom: 0;
+  border-top: 2px solid var(--op-line);
+  border-top-right-radius: 4px;
+}
+
+.op-round[data-merge="pair"] .op-slot:nth-child(even)::after {
+  top: 0;
+  bottom: 50%;
+  border-bottom: 2px solid var(--op-line);
+  border-bottom-right-radius: 4px;
+}
+
+.op-round[data-merge="direct"] .op-slot::after {
+  content: "";
+  position: absolute;
+  right: -11px;
+  top: 50%;
+  width: 11px;
+  height: 2px;
+  background: var(--op-line);
+  pointer-events: none;
+}
+
+.op-round[data-has-prev="true"] .op-slot::before {
+  content: "";
+  position: absolute;
+  left: -11px;
+  top: 50%;
+  width: 11px;
+  height: 2px;
+  background: var(--op-line);
+  pointer-events: none;
 }
 
 .op-pair {
