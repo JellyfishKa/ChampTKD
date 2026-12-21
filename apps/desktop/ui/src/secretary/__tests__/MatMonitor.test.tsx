@@ -142,7 +142,7 @@ test("mat cards show concrete troubleshooting hints when a link or mat goes offl
   vi.mocked(loadSecretaryTournament).mockResolvedValue(workspace);
   vi.mocked(invoke).mockReset().mockResolvedValue({
     mats: [
-      { mat: 1, local: false, online: true, live: { onBoard: false, link: "DriverMissing", problem: null, resultsBehind: 0, syncFailed: false } },
+      { mat: 1, local: false, online: true, live: { onBoard: false, link: "DriverMissing", problem: null, resultsBehind: 0, syncFailed: false, boardState: "missing" } },
       { mat: 2, local: false, online: false, lastSeenMs: 1000, live: null },
     ],
     events: [],
@@ -150,5 +150,6 @@ test("mat cards show concrete troubleshooting hints when a link or mat goes offl
   });
   render(<MatMonitor {...workspace} />);
   expect(await screen.findByText(/Установите драйвер USB-COM/)).toBeVisible();
+  expect(screen.getByText(/Экран табло отключён/)).toBeVisible();
   expect(screen.getByText(/Ноутбук ковра не на связи/)).toBeVisible();
 });

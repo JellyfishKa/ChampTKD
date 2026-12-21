@@ -462,7 +462,8 @@ impl AppState {
                             let snapshot = crate::mat_monitor::Live::capture(
                                 &view,
                                 sync_failed.load(Ordering::Acquire),
-                            );
+                            )
+                            .with_board_state(state.board().health());
                             match observer.publish_live(snapshot) {
                                 Ok(()) => last_error = None,
                                 Err(error) => {
@@ -732,7 +733,8 @@ impl AppState {
                 .map(|view| {
                     (
                         settings.last_mat.unwrap_or(0),
-                        crate::mat_monitor::Live::capture(&view, false),
+                        crate::mat_monitor::Live::capture(&view, false)
+                            .with_board_state(self.board().health()),
                     )
                 })
         } else {

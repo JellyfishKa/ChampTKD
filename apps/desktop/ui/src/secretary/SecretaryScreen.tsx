@@ -214,6 +214,10 @@ export default function SecretaryScreen({ onOpened, matOpen = false }: { onOpene
   const [backupMissing, setBackupMissing] = useState<number | null>(null);
   const [journalReport, setJournalReport] = useState<SecretaryJournalReport | null>(null);
   const [notice, setNotice] = useState("");
+  const [hasBanner, setHasBanner] = useState(() => {
+    try { return Boolean(window.localStorage.getItem("champtkd.tournamentBanner")); } catch { return false; }
+  });
+  const [bannerStatus, setBannerStatus] = useState("");
   const [showBoutFormats, setShowBoutFormats] = useState(false);
   const [showBracketPrint, setShowBracketPrint] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -613,6 +617,46 @@ export default function SecretaryScreen({ onOpened, matOpen = false }: { onOpene
   const dateOf = (value: Date) => ({ year: value.getFullYear(), month: value.getMonth() + 1, day: value.getDate() });
   const currentDate = input.date ?? dateOf(new Date());
   const date = `${currentDate.year}-${String(currentDate.month).padStart(2, "0")}-${String(currentDate.day).padStart(2, "0")}`;
+  useEffect(() => {
+    try {
+      const formatted = `${String(currentDate.day).padStart(2, "0")}.${String(currentDate.month).padStart(2, "0")}.${currentDate.year}`;
+      window.localStorage.setItem("champtkd.tournamentDate", formatted);
+    } catch {
+      // Storage may be unavailable in restricted contexts.
+    }
+  }, [currentDate.year, currentDate.month, currentDate.day]);
+
+  function onSelectBanner(event: ChangeEvent<HTMLInputElement>) {
+    const file = event.target.files?.[0];
+    event.target.value = "";
+    if (!file) return;
+    if (file.size > 1_500_000) {
+      setBannerStatus(t("secretary.banner.tooLarge"));
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result !== "string" || !reader.result.startsWith("data:image/")) return;
+      try {
+        window.localStorage.setItem("champtkd.tournamentBanner", reader.result);
+        setHasBanner(true);
+        setBannerStatus(t("secretary.banner.saved"));
+      } catch {
+        setBannerStatus(t("secretary.banner.tooLarge"));
+      }
+    };
+    reader.readAsDataURL(file);
+  }
+
+  function clearBanner() {
+    try {
+      window.localStorage.removeItem("champtkd.tournamentBanner");
+    } catch {
+      // Storage may be unavailable in restricted contexts.
+    }
+    setHasBanner(false);
+    setBannerStatus(t("secretary.banner.cleared"));
+  }
   const reporting = (division: SecretarySummary["divisions"][number]) => input.reportingByDivision?.[division.id] ?? division.reporting ?? false;
   function sortDivisions() {
     const ids = sortedDivisions.map(d => d.id);
@@ -721,6 +765,12 @@ export default function SecretaryScreen({ onOpened, matOpen = false }: { onOpene
           setError(null);
           setShowBoutFormats(true);
         }}>{t("secretary.boutFormats.title")}</button>}
+        <label className="secretary-button">
+          {t(hasBanner ? "secretary.banner.replace" : "secretary.banner.upload")}
+          <input type="file" accept="image/*" hidden onChange={onSelectBanner} />
+        </label>
+        {hasBanner && <button type="button" className="secretary-button" onClick={clearBanner}>{t("secretary.banner.clear")}</button>}
+        {bannerStatus && <span className="secretary-muted" role="status">{bannerStatus}</span>}
         {saved && <button type="button" className="secretary-button" disabled={busy || unsaved}
           onClick={() => setShowBracketPrint(true)}>{t("print.batch.title")}</button>}
         </div>

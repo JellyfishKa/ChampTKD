@@ -26,6 +26,7 @@ export interface MatLive {
   problem: "JournalFailed" | "DeviceRestarted" | "LinkLost" | "Resumed" | "JournalDamaged" | null;
   resultsBehind: number;
   syncFailed: boolean;
+  boardState?: "ok" | "hidden" | "missing" | null;
 }
 
 interface MatStatus {
@@ -225,9 +226,16 @@ function EventLine({ event, divisionName }: { event: MatEvent; divisionName?: st
   </li>;
 }
 
-function fixHintKey(issue: string | null, syncFailed: boolean, offline: boolean): string | null {
+function fixHintKey(
+  issue: string | null,
+  syncFailed: boolean,
+  offline: boolean,
+  boardState?: "ok" | "hidden" | "missing" | null,
+): string | null {
   if (offline) return "monitor.fix.offline";
   if (issue && issue !== "Resumed") return `monitor.fix.${issue}`;
+  if (boardState === "missing") return "monitor.fix.boardMissing";
+  if (boardState === "hidden") return "monitor.fix.boardHidden";
   if (syncFailed) return "monitor.fix.syncFailed";
   return null;
 }
@@ -336,7 +344,8 @@ export default function MatMonitor({ input, preview }: Plan) {
         const mat = data.mats.find(m => m.mat === id);
         const live = mat?.online ? mat.live : null;
         const issue = health(mat?.live ?? null);
-        const fixKey = fixHintKey(issue, Boolean(mat?.live?.syncFailed), Boolean(mat && !mat.online));
+        const boardIssue = mat?.online && mat.live?.boardState && mat.live.boardState !== "ok" ? mat.live.boardState : null;
+        const fixKey = fixHintKey(issue, Boolean(mat?.live?.syncFailed), Boolean(mat && !mat.online), boardIssue);
         const finishing = estimates.filter(e => e.mat === id);
         return <article className="mat-card" key={id} data-offline={!mat?.online} data-alert={Boolean(fixKey) || undefined}>
           <div className="mat-status">
@@ -344,10 +353,11 @@ export default function MatMonitor({ input, preview }: Plan) {
             <span className="mat-link">{t(mat?.online ? "monitor.online" : mat ? "monitor.offline" : "monitor.notJoined")}</span>
           </div>
           {mat?.lastSeenMs != null && !mat.online && <p>{t("monitor.last")} {clock(mat.lastSeenMs)}</p>}
-          {((mat?.live && (issue || mat.live.syncFailed || mat.live.resultsBehind > 0)) || (mat && !mat.online)) &&
+          {((mat?.live && (issue || boardIssue || mat.live.syncFailed || mat.live.resultsBehind > 0)) || (mat && !mat.online)) &&
             <div className="mat-alert" role="status">
               {mat?.live && !mat.online && (issue || mat.live.syncFailed || mat.live.resultsBehind > 0) && <p>{t("monitor.lastIssue")}</p>}
               {issue && <p>{t("monitor." + issue)}</p>}
+              {boardIssue && <p>{t("monitor.board_" + boardIssue)}</p>}
               {mat?.live?.syncFailed && <p>{t("monitor.syncFailed")}</p>}
               {mat?.live && mat.live.resultsBehind > 0 && <p>{t("monitor.pending")} {mat.live.resultsBehind}</p>}
               {fixKey && <p className="mat-fix-hint">{t(fixKey)}</p>}

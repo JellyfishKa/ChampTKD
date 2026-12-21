@@ -163,6 +163,21 @@ impl BoardControl {
             _ => None,
         }
     }
+
+    /// Hall display health for LAN telemetry: shown (`Ok`), chosen monitor disappeared
+    /// (`Missing`), or board window closed/hidden (`Hidden`).
+    pub fn health(&self) -> crate::mat_monitor::BoardHealth {
+        let wanted = self.lock();
+        if matches!(wanted.applied, Some(Target::On(_))) || wanted.preview {
+            return crate::mat_monitor::BoardHealth::Ok;
+        }
+        if let Some(chosen) = wanted.chosen.as_deref() {
+            if !wanted.seen.is_empty() && !wanted.seen.iter().any(|m| m.name == chosen) {
+                return crate::mat_monitor::BoardHealth::Missing;
+            }
+        }
+        crate::mat_monitor::BoardHealth::Hidden
+    }
 }
 
 /// A monitor with no name is known by its position.

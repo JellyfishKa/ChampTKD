@@ -494,6 +494,8 @@ export function CallSheetView({
   onUnauthorized?: () => void;
 }) {
   const [tab, setTab] = useState<"call" | "bracket">("call");
+  const [categoryFilter, setCategoryFilter] = useState<string>("");
+  const [missingOnly, setMissingOnly] = useState(false);
   const [requested, setRequested] = useState<string | null>(null);
   const [selected, setSelected] = useState<SelectedAthlete | null>(null);
   const [busyKeys, setBusyKeys] = useState<Set<string>>(() => new Set());
@@ -571,6 +573,32 @@ export function CallSheetView({
     });
   };
 
+  const categoriesSummary = Array.from(
+    entries.reduce((map, entry) => {
+      const cat = entry.category || "—";
+      const cur = map.get(cat) ?? { total: 0, unchecked: 0 };
+      cur.total += 1;
+      const redOk = entry.redKey ? attendance[entry.redKey] === "present" : true;
+      const blueOk = entry.blueKey ? attendance[entry.blueKey] === "present" : true;
+      if (!redOk || !blueOk) cur.unchecked += 1;
+      map.set(cat, cur);
+      return map;
+    }, new Map<string, { total: number; unchecked: number }>()),
+  );
+  const activeCategoryFilter = categoryFilter && categoriesSummary.some(([cat]) => cat === categoryFilter) ? categoryFilter : "";
+  const filteredEntries = entries.filter((entry) => {
+    if (activeCategoryFilter && (entry.category || "—") !== activeCategoryFilter) return false;
+    if (!missingOnly) return true;
+    const redMissing = entry.redKey ? attendance[entry.redKey] !== "present" : false;
+    const blueMissing = entry.blueKey ? attendance[entry.blueKey] !== "present" : false;
+    return redMissing || blueMissing;
+  });
+  const missingPairsCount = entries.filter((entry) => {
+    const redMissing = entry.redKey ? attendance[entry.redKey] !== "present" : false;
+    const blueMissing = entry.blueKey ? attendance[entry.blueKey] !== "present" : false;
+    return redMissing || blueMissing;
+  }).length;
+
   return (
     <div className="jg-cs-wrap">
       <div className="jg-cs-tabs" role="tablist" aria-label={copy.callSheet}
@@ -610,7 +638,53 @@ export function CallSheetView({
 
       <div className="jg-scroll" role="tabpanel" id="sheet-content" aria-labelledby={"sheet-" + tab}>
         {tab === "call" && entries.length > 0 && (
-          <p className="jg-cs-hint">{readOnly ? copy.viewerHint : copy.markHint}</p>
+          <>
+            <p className="jg-cs-hint">{readOnly ? copy.viewerHint : copy.markHint}</p>
+            <div className="jg-cs-filters">
+              {categoriesSummary.length > 1 && (
+                <select
+                  className="jg-cs-filter-select"
+                  aria-label={copy.callSheetV2.matCategories}
+                  value={activeCategoryFilter}
+                  onChange={(e) => setCategoryFilter(e.target.value)}
+                >
+                  <option value="">{formatText(copy.callSheetV2.allCategories, { count: categoriesSummary.length })}</option>
+                  {categoriesSummary.map(([cat, info]) => (
+                    <option key={cat} value={cat}>
+                      {cat} ({info.total})
+                    </option>
+                  ))}
+                </select>
+              )}
+              <button
+                type="button"
+                className="jg-cs-filter-btn"
+                aria-pressed={missingOnly}
+                onClick={() => setMissingOnly((v) => !v)}
+              >
+                {formatText(copy.callSheetV2.missingOnly, { count: missingPairsCount })}
+              </button>
+            </div>
+            {!activeCategoryFilter && categoriesSummary.length > 1 && (
+              <div className="jg-cs-cat-strip" aria-label={copy.callSheetV2.matCategories}>
+                {categoriesSummary.map(([cat, info]) => (
+                  <button
+                    key={cat}
+                    type="button"
+                    className="jg-cs-cat-pill"
+                    onClick={() => setCategoryFilter(cat)}
+                  >
+                    <span className="jg-cs-cat-name">{cat}</span>
+                    <span className="jg-cs-cat-count">
+                      {info.unchecked > 0
+                        ? formatText(copy.callSheetV2.catUnchecked, { total: info.total, unchecked: info.unchecked })
+                        : formatText(copy.callSheetV2.catReady, { total: info.total })}
+                    </span>
+                  </button>
+                ))}
+              </div>
+            )}
+          </>
         )}
         {tab === "bracket" && !readOnly && bracketRevision != null ? (
           <MatBracketBrowser token={token} revision={bracketRevision} online={online}
@@ -627,9 +701,11 @@ export function CallSheetView({
           />
         ) : entries.length === 0 ? (
           <div className="jg-wait-center">{copy.noBouts}</div>
+        ) : filteredEntries.length === 0 ? (
+          <div className="jg-wait-center">{copy.callSheetV2.allChecked}</div>
         ) : (
           <div className="jg-call-list">
-            {entries.map((entry, idx) => (
+            {filteredEntries.map((entry, idx) => (
               <article
                 key={`${entry.boutNumber ?? idx}-${entry.redKey ?? entry.redName}`}
                 className="jg-call-card"

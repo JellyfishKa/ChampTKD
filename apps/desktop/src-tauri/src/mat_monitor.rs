@@ -73,6 +73,14 @@ enum Screen {
     Leaders,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum BoardHealth {
+    Ok,
+    Hidden,
+    Missing,
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Live {
@@ -94,6 +102,8 @@ pub(crate) struct Live {
     problem: Option<Problem>,
     results_behind: u32,
     sync_failed: bool,
+    #[serde(default)]
+    board_state: Option<BoardHealth>,
 }
 
 impl Live {
@@ -132,6 +142,7 @@ impl Live {
             }),
             results_behind: view.results_behind,
             sync_failed,
+            board_state: None,
         };
         let Some(bout) = bout else {
             return live;
@@ -203,6 +214,10 @@ impl Live {
         live.blue = Some(blue.clone());
         live.winner = *winner;
         live
+    }
+    pub(crate) fn with_board_state(mut self, state: BoardHealth) -> Self {
+        self.board_state = Some(state);
+        self
     }
     pub(crate) fn valid(&self) -> bool {
         self.category.as_ref().is_none_or(|v| v.len() <= 2048)

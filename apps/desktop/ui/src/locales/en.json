@@ -35,6 +35,8 @@
     "Red": "Red",
     "Blue": "Blue",
     "votes": "Votes · red / draw / blue",
+    "board_hidden": "Mat hall board is hidden",
+    "board_missing": "Hall display disconnected (HDMI/monitor lost)",
     "fix": {
       "LinkLost": "Check the scoring panel USB/COM cable or switch this mat to manual mode / phones.",
       "PortOpenSilent": "Panel is connected but silent. Check its power and active mode.",
@@ -43,6 +45,8 @@
       "DeviceRestarted": "The scoring panel restarted. Verify the clock and scores with the referee.",
       "JournalFailed": "Failed to write the mat journal. Check free disk space and folder permissions.",
       "JournalDamaged": "The journal was damaged after a crash and recovered from backup.",
+      "boardHidden": "Open Equipment check on that mat and turn on the hall board output.",
+      "boardMissing": "Go to the mat: check the HDMI/DisplayPort cable, TV/projector power, and select the display in Equipment check.",
       "syncFailed": "Cannot sync with the head desk. Check Wi-Fi/LAN — results are queued locally.",
       "offline": "Mat laptop is offline. Check network and power — results stay saved on the mat."
     },
@@ -668,6 +672,14 @@
       "mandate": "Accreditation"
     },
     "new": "New tournament",
+    "banner": {
+      "upload": "Board banner",
+      "replace": "Replace board banner",
+      "clear": "Remove banner",
+      "saved": "Banner saved for the waiting screen.",
+      "cleared": "Banner removed (title and date will be shown).",
+      "tooLarge": "Image is over 1.5 MB. Pick a smaller file."
+    },
     "savedEntryHint": "This tournament is saved. Use entry corrections or accreditation to edit athletes, and the Groups tab to add late entrants to a bracket.",
     "newDraftReady": "New draft opened. Enter the tournament name and add entries.",
     "newDraftHint": "Start an empty tournament? Unsaved entries and settings in this draft will be lost.",

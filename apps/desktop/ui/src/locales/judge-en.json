@@ -100,7 +100,12 @@
     "category": "Category",
     "status": "Attendance",
     "statusNone": "Unmarked",
-    "winnerTag": "Winner"
+    "winnerTag": "Winner",
+    "allCategories": "All categories ({{count}})",
+    "missingOnly": "Unchecked ({{count}})",
+    "catUnchecked": "pairs: {{total}} · unchecked: {{unchecked}}",
+    "catReady": "pairs: {{total}} · all ready",
+    "allChecked": "All athletes matching this filter are checked in."
   },
   "errors": {
     "bad_pin": "Wrong PIN code. Check the 4 digits on the mat laptop (coaches use the separate coach code).",

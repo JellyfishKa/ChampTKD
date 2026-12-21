@@ -306,3 +306,66 @@
   margin: 0;
   font-weight: 700;
 }
+
+.jg-cs-filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.jg-cs-filter-select,
+.jg-cs-filter-btn {
+  min-height: 44px;
+  padding: 8px 12px;
+  border-radius: 10px;
+  border: 1px solid #30425f;
+  background: #151f2f;
+  color: #eef4ff;
+  font: inherit;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.jg-cs-filter-select {
+  flex: 1 1 180px;
+  min-width: 0;
+}
+
+.jg-cs-filter-btn[aria-pressed="true"] {
+  background: #1f5fbf;
+  border-color: #5a9bff;
+  color: #ffffff;
+}
+
+.jg-cs-cat-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 10px;
+}
+
+.jg-cs-cat-pill {
+  flex: 1 1 150px;
+  min-height: 44px;
+  padding: 6px 10px;
+  border-radius: 10px;
+  border: 1px solid #26354d;
+  background: #121b29;
+  color: #eef4ff;
+  text-align: left;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font: inherit;
+}
+
+.jg-cs-cat-name {
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.jg-cs-cat-count {
+  font-size: 12px;
+  color: #9cb0cb;
+}
