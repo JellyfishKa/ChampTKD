@@ -166,7 +166,7 @@ impl BoardControl {
 
     /// Hall display health for LAN telemetry: shown (`Ok`), chosen monitor disappeared
     /// (`Missing`), or board window closed/hidden (`Hidden`).
-    pub fn health(&self) -> crate::mat_monitor::BoardHealth {
+    pub(crate) fn health(&self) -> crate::mat_monitor::BoardHealth {
         let wanted = self.lock();
         if matches!(wanted.applied, Some(Target::On(_))) || wanted.preview {
             return crate::mat_monitor::BoardHealth::Ok;
