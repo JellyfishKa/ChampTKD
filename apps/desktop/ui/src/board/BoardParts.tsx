@@ -254,7 +254,12 @@ export function BoardTicker({
   if (!upcoming && !category) return null;
   const item = (
     <span className="board-ticker-item">
-      {category && <span>{category}</span>}
+      {category && (
+        <>
+          <span className="board-ticker-tag board-ticker-tag-now">{t("board.nowTag")}</span>
+          <span>{category}</span>
+        </>
+      )}
       {category && upcoming && <span> · </span>}
       {upcoming && (
         <>

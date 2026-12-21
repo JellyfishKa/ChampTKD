@@ -33,6 +33,9 @@ export function MiniBoard({
           </span>
         )}
       </div>
+      {board && board.screen !== "waiting" && (upcoming || category) && (
+        <BoardTicker category={category} upcoming={upcoming} animations={Boolean(upcoming)} />
+      )}
       <div className="op-mini-board-stage">
         {board ? (
           <Board view={board} perspective="operator" upcoming={upcoming} />
@@ -40,9 +43,6 @@ export function MiniBoard({
           <div className="op-mini-board-empty">{t("operator.board.none")}</div>
         )}
       </div>
-      {board && board.screen !== "waiting" && (upcoming || category) && (
-        <BoardTicker category={category} upcoming={upcoming} animations={Boolean(upcoming)} />
-      )}
     </div>
   );
 }

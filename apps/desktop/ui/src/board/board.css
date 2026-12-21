@@ -228,11 +228,19 @@
 
 .board-compact .board-penalty-row {
   grid-template-columns: minmax(0, 1fr) minmax(0, 1.9fr) minmax(0, 1fr);
+  margin-top: max(4px, calc(8 * var(--u)));
 }
 
 .board-compact .board-penalty-labels {
   font-size: max(10px, calc(22 * var(--u)));
   white-space: nowrap;
+}
+
+.board-compact .board-penalty-labels > div {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  line-height: 1;
 }
 
 .board-totals {
@@ -466,6 +474,10 @@
   font-size: 0.88em;
   font-weight: 700;
   text-transform: uppercase;
+}
+
+.board-ticker-tag-now {
+  background: #1b6b35;
 }
 
 @keyframes board-ticker-marquee {

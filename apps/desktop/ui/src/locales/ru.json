@@ -1240,6 +1240,7 @@
     },
     "position": "бой {{index}} из {{count}}",
     "meeting": "встреча {{index}} из {{count}}",
+    "nowTag": "Сейчас",
     "upcomingTag": "Скоро",
     "upcoming": "{{category}} (через {{count}})",
     "round": "{{index}}-Й РАУНД",

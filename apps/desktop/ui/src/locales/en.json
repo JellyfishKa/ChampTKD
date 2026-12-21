@@ -1240,6 +1240,7 @@
     },
     "position": "bout {{index}} of {{count}}",
     "meeting": "match {{index}} of {{count}}",
+    "nowTag": "Now",
     "upcomingTag": "Up next",
     "upcoming": "{{category}} (in {{count}})",
     "round": "ROUND {{index}}",

@@ -65,6 +65,7 @@ export default function WaitingBoard({
     <div
       className={`board board-waiting${next ? "" : " board-waiting-empty"}${perspective === "operator" ? " board-compact" : ""}`}
     >
+      {upcoming && <BoardTicker upcoming={upcoming} animations={animations} />}
       {bannerUrl ? (
         <img className="board-waiting-banner" src={bannerUrl} alt={view.tournament} />
       ) : (
@@ -90,7 +91,6 @@ export default function WaitingBoard({
           </div>
         </div>
       )}
-      {upcoming && <BoardTicker upcoming={upcoming} animations={animations} />}
     </div>
   );
 }

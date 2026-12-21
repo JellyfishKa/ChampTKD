@@ -92,7 +92,7 @@ export function BoardWindow({ animations = true, winnerDisplay }: { animations?:
         <WinnerDisplayContext.Provider value={winnerDisplay}>
           <Board view={view} animations={animations} upcoming={upcoming} />
           {view.screen !== "waiting" && upcoming && (
-            <div style={{ position: "fixed", left: "12px", right: "12px", bottom: "8px", zIndex: 10 }}>
+            <div style={{ position: "fixed", left: "12px", right: "12px", top: "8px", zIndex: 10 }}>
               <BoardTicker category={activeCategory} upcoming={upcoming} animations={animations} />
             </div>
           )}
