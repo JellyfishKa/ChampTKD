@@ -111,6 +111,7 @@ fn five_named_fights_and_one_cancellation_reach_the_head_once() {
         MatCommand::ConfirmResult {
             winner: Side::Red,
             by: WinBy::MatchScore,
+            target: None,
         },
     );
     assert_eq!(client.send().unwrap(), 5);
@@ -148,7 +149,15 @@ fn five_named_fights_and_one_cancellation_reach_the_head_once() {
         };
         assert_eq!(tally.red as usize, 2 + i % 3);
     }
-    cmd(&mut s, &mut now, MatCommand::UndoResult { confirmed: true });
+    cmd(
+        &mut s,
+        &mut now,
+        MatCommand::UndoResult {
+            confirmed: true,
+            scope: None,
+            target: None,
+        },
+    );
     assert_eq!(client.send().unwrap(), 1);
     assert_eq!(client.send().unwrap(), 0);
     let undone = head_bout(6);

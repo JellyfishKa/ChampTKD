@@ -26,7 +26,8 @@ pub use runtime::{
     FACTORY_RETRY_MS, PUMP_MS,
 };
 pub use session::{
-    Hint, MatCommand, MatError, MatSession, PhoneSeat, PromptId, Pumped, ShownPrompt,
+    BoutTarget, Hint, MatCommand, MatError, MatSession, PhoneSeat, PromptId, Pumped, ShownPrompt,
+    UndoScope,
 };
 pub use setup::{board_category, bout_setup, category_label, device_mode, Lang, SetupMapError};
 pub use training::create_training_tournament;

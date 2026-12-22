@@ -301,7 +301,14 @@ impl Run {
                 let PrimaryAction::ConfirmWinner { winner, by, .. } = v.primary_action else {
                     return Err("no winner".into());
                 };
-                dispatch(mat, MatCommand::ConfirmResult { winner, by })?;
+                dispatch(
+                    mat,
+                    MatCommand::ConfirmResult {
+                        winner,
+                        by,
+                        target: None,
+                    },
+                )?;
                 let bracket = mat
                     .store()
                     .load_division(panel.division)

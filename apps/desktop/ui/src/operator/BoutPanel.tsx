@@ -6,6 +6,7 @@ import type {
   BoutMode,
   BoutPanel as BoutData,
   BoutPhase,
+  BoutTarget,
   ClockTime,
   MatCommand,
   OperatorView,
@@ -13,6 +14,7 @@ import type {
   PromptId,
   PrimaryAction,
   Side,
+  UndoScope,
   Votes,
   WinBy,
 } from "../lib/view";
@@ -136,7 +138,13 @@ function mainOf(
     return {
       label: t("operator.bout.primary.confirm"),
       sub: t("operator.bout.primary.confirmSub", { name: name(choice.winner), method: how }),
-      command: { ConfirmResult: { winner: choice.winner, by } },
+      command: {
+        ConfirmResult: {
+          winner: choice.winner,
+          by,
+          ...(bout ? { target: { division: bout.division, key: bout.key } } : {}),
+        },
+      },
     };
   }
   switch (action.action) {
@@ -147,7 +155,13 @@ function mainOf(
           name: action.name,
           method: methodOf(action.by, action.winner, board, t),
         }),
-        command: { ConfirmResult: { winner: action.winner, by: action.by } },
+        command: {
+          ConfirmResult: {
+            winner: action.winner,
+            by: action.by,
+            ...(bout ? { target: { division: bout.division, key: bout.key } } : {}),
+          },
+        },
       };
     case "showOnBoard":
       return {
@@ -266,13 +280,20 @@ export function BoutPanel({ view, commands, notice, printTools, clockOnScreen }:
   const { t } = useTranslation();
   const { run, busy, ready, dialogClosed } = commands;
   const [chosen, setChosen] = useState<{ prompt: PromptId; winner: Side } | null>(null);
-  const [askUndo, setAskUndo] = useState(false);
-  const [award, setAward] = useState<{ bout: BoutData; by: WinBy } | null>(null);
+  const [askUndo, setAskUndo] = useState<{
+    scope: UndoScope;
+    target?: BoutTarget;
+    boutIdentity: string;
+    number: number | string;
+    words: "undoBoard" | "undoUnplayed" | "undoLast";
+  } | null>(null);
+  const [award, setAward] = useState<{ boutIdentity: string; by: WinBy } | null>(null);
   const [confirmTulScore, setConfirmTulScore] = useState<string | null>(null);
   /** The time hint whose dialog the operator closed; the hint's button opens it again. */
   const [timeClosedFor, setTimeClosedFor] = useState<string | null>(null);
 
   const bout = view.bout;
+  const boutIdentity = bout ? JSON.stringify([bout.division, bout.key, bout.onBoard]) : "";
   const names = bout ? namesOf(bout.board) : null;
   const choosing = view.prompts.find((p) => asksForWinner(p.prompt)) ?? null;
   // A choice holds while its prompt is shown.
@@ -322,8 +343,10 @@ export function BoutPanel({ view, commands, notice, printTools, clockOnScreen }:
   })();
   const canAward = bout && names && (bout.board.screen === "sparring" ||
     (bout.board.screen === "tul" && !bout.board.team));
-  const awardOpen = canAward && award && award.bout.division === bout.division &&
-    JSON.stringify(award.bout.key) === JSON.stringify(bout.key);
+  // Permanently clear stale dialogs whenever the active bout changes (MAT-01, MAT-05).
+  if (award !== null && award.boutIdentity !== boutIdentity) setAward(null);
+  if (askUndo !== null && (askUndo.boutIdentity !== boutIdentity || !view.canUndo)) setAskUndo(null);
+  const awardOpen = canAward && award !== null && award.boutIdentity === boutIdentity;
   const closeAward = () => {
     dialogClosed();
     setAward(null);
@@ -338,21 +361,25 @@ export function BoutPanel({ view, commands, notice, printTools, clockOnScreen }:
   const act = () => {
     if (!waiting && main.command && ready()) void run(main.command, main.confirmed);
   };
+  const undoWords = inProgress ? "undoBoard" : bout?.onBoard ? "undoUnplayed" : "undoLast";
   const askToUndo = () => {
-    if (view.canUndo && ready()) setAskUndo(true);
+    if (view.canUndo && ready()) {
+      const scope: UndoScope = bout?.onBoard ? "Board" : "LastConfirmed";
+      const target = bout?.onBoard ? { division: bout.division, key: bout.key } : undefined;
+      setAskUndo({ scope, target, boutIdentity, number: bout?.number ?? "", words: undoWords });
+    }
   };
   // Enter on the page triggers the primary action; focused controls keep native activation.
   useHotkeys({ Enter: act, "Ctrl+Z": askToUndo });
 
   const closeUndo = () => {
     dialogClosed();
-    setAskUndo(false);
+    setAskUndo(null);
   };
   const closeTime = () => {
     dialogClosed();
     setTimeClosedFor(timeKey);
   };
-  const undoWords = inProgress ? "undoBoard" : bout?.onBoard ? "undoUnplayed" : "undoLast";
 
   return (
     <div className="op-actions" data-testid="bout-actions">
@@ -474,7 +501,7 @@ export function BoutPanel({ view, commands, notice, printTools, clockOnScreen }:
           <summary>{t("operator.bout.moreActions")}</summary>
           <div className="op-actions-row">
             {canAward && <button type="button" className="op-button" disabled={busy} onClick={() => {
-              if (ready()) setAward({ bout, by: "Operator" });
+              if (ready()) setAward({ boutIdentity, by: "Operator" });
             }}>{t("operator.award.open")}</button>}
             {!view.canUndo && (
               <button type="button" className="op-button op-undo" disabled={true} onClick={askToUndo}>
@@ -499,7 +526,13 @@ export function BoutPanel({ view, commands, notice, printTools, clockOnScreen }:
               tone: "main",
               onClick: () => {
                 closeTulScore();
-                void run({ ConfirmResult: { winner: tulLead.winner, by: "Operator" } });
+                void run({
+                  ConfirmResult: {
+                    winner: tulLead.winner,
+                    by: "Operator",
+                    ...(bout ? { target: { division: bout.division, key: bout.key } } : {}),
+                  },
+                });
               },
             },
           ]}
@@ -515,7 +548,13 @@ export function BoutPanel({ view, commands, notice, printTools, clockOnScreen }:
             label: t("operator.award.confirm", { name: names[winner] }),
             onClick: () => {
               closeAward();
-              void run({ AwardVictory: { winner, by: award.by } });
+              void run({
+                AwardVictory: {
+                  winner,
+                  by: award.by,
+                  ...(bout ? { target: { division: bout.division, key: bout.key } } : {}),
+                },
+              });
             },
           })),
         ]}>
@@ -533,21 +572,28 @@ export function BoutPanel({ view, commands, notice, printTools, clockOnScreen }:
 
       {askUndo && (
         <Dialog
-          title={t(`operator.bout.${undoWords}.title`, { number: bout?.number ?? "" })}
+          title={t(`operator.bout.${askUndo.words}.title`, { number: askUndo.number })}
           onClose={closeUndo}
           actions={[
-            { label: t(`operator.bout.${undoWords}.keep`), onClick: closeUndo, tone: "main", hotkey: "Esc" },
+            { label: t(`operator.bout.${askUndo.words}.keep`), onClick: closeUndo, tone: "main", hotkey: "Esc" },
             {
-              label: t(`operator.bout.${undoWords}.undo`),
+              label: t(`operator.bout.${askUndo.words}.undo`),
               tone: "danger",
               onClick: () => {
+                const pending = askUndo;
                 closeUndo();
-                void run({ UndoResult: { confirmed: true } });
+                void run({
+                  UndoResult: {
+                    confirmed: true,
+                    scope: pending.scope,
+                    ...(pending.target ? { target: pending.target } : {}),
+                  },
+                });
               },
             },
           ]}
         >
-          {t(`operator.bout.${undoWords}.text`, { number: bout?.number ?? "" })}
+          {t(`operator.bout.${askUndo.words}.text`, { number: askUndo.number })}
         </Dialog>
       )}
 

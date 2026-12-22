@@ -282,3 +282,46 @@ test("hardware disables scoring until the operator assigns this seat to the phon
   expect(deduct).toBeEnabled();
 });
 
+test("INPUT-01: held pointer across bout/attempt/SSE change sends zero points", async () => {
+  const f = await setup("sparring");
+  const btn = document.querySelectorAll(".jg-side-red .jg-pad button")[0] as HTMLButtonElement;
+
+  // Normal tap (pointerDown + click with detail=1) succeeds.
+  await act(async () => {
+    fireEvent.pointerDown(btn);
+    fireEvent.click(btn, { detail: 1 });
+  });
+  expect(f.mock.calls.filter(([url]) => url === "/api/press")).toHaveLength(1);
+
+  // Start press on attempt 11, then bout/attempt changes before click fires -> dropped.
+  await act(async () => {
+    fireEvent.pointerDown(btn);
+    es[0].onmessage?.(new MessageEvent("message", { data: JSON.stringify({
+      role: { kind: "judge", judge: 3 }, allowTimekeeper: true,
+      state: {
+        mat: 2, tournament: "Open Cup", deviceKind: "Manual", attempt: 12,
+        hybridJudges: ["Default", "Default", "Default", "Default", "Default"],
+        boutOnBoard: true, callSheet: [], board: boardFor("sparring"),
+      },
+    }) }));
+    fireEvent.click(btn, { detail: 1 });
+  });
+  expect(f.mock.calls.filter(([url]) => url === "/api/press")).toHaveLength(1);
+
+  // Start press, SSE drops then reconnects before click fires -> dropped.
+  await act(async () => {
+    fireEvent.pointerDown(btn);
+    es[0].onerror?.();
+    es[0].onmessage?.(new MessageEvent("message", { data: JSON.stringify({
+      role: { kind: "judge", judge: 3 }, allowTimekeeper: true,
+      state: {
+        mat: 2, tournament: "Open Cup", deviceKind: "Manual", attempt: 12,
+        hybridJudges: ["Default", "Default", "Default", "Default", "Default"],
+        boutOnBoard: true, callSheet: [], board: boardFor("sparring"),
+      },
+    }) }));
+    fireEvent.click(btn, { detail: 1 });
+  });
+  expect(f.mock.calls.filter(([url]) => url === "/api/press")).toHaveLength(1);
+});
+

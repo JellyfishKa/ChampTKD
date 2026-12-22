@@ -344,6 +344,7 @@ mod tests {
                     round_no,
                     strike_no: 1,
                     result: StrikeResult::Points(points),
+                    expected_revision: None,
                 },
                 UnixMillis(2),
             )

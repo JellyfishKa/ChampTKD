@@ -3496,6 +3496,7 @@ pub(super) mod tests {
                     round_no: 1,
                     strike_no: 1,
                     result: StrikeResult::Points(10),
+                    expected_revision: None,
                 },
                 UnixMillis(2),
             )
@@ -3530,6 +3531,7 @@ pub(super) mod tests {
                     round_no: 2,
                     strike_no: 1,
                     result: StrikeResult::Points(points),
+                    expected_revision: None,
                 },
                 UnixMillis(4),
             )

@@ -76,7 +76,7 @@ fn three_mats(path: &Path) -> Result<(), String> {
                 birth_date: format!("{}-02-01", 2026 - age),
                 sex: sex.into(),
                 weight: if age == 16 { "57" } else { "42" }.into(),
-                tech_qual: "1 дан".into(),
+                tech_qual: "4 гуп".into(),
                 disciplines: "Туль, Спарринг, Силомер".into(),
                 ..SignupRow::default()
             });

@@ -596,7 +596,14 @@ export function OperatorPanels({
   );
 
   return (
-    <div className="op-screen">
+    <div
+      className="op-screen"
+      onKeyDownCapture={(e) => {
+        if (e.repeat && (e.key === "Enter" || e.key === " ") && e.target instanceof Element && e.target.closest("button")) {
+          e.preventDefault();
+        }
+      }}
+    >
       <div className="op-notices">{notices}</div>
       {view.banner && (
         <Banner

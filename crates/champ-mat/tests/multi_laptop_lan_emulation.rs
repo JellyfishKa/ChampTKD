@@ -644,6 +644,7 @@ fn emulate_four_laptops_concurrent_tournament_with_offline_recovery_and_isolatio
                                 Side::Blue
                             },
                             by: WinBy::Operator,
+                            target: None,
                         },
                         UnixMillis(t + 50),
                     )
@@ -717,6 +718,7 @@ fn emulate_four_laptops_concurrent_tournament_with_offline_recovery_and_isolatio
                         MatCommand::AwardVictory {
                             winner: Side::Red,
                             by: WinBy::Operator,
+                            target: None,
                         },
                         UnixMillis(t + 50),
                     )
@@ -836,6 +838,7 @@ fn emulate_four_laptops_concurrent_tournament_with_offline_recovery_and_isolatio
                                 round_no: 1,
                                 strike_no,
                                 result: StrikeResult::Points(pts),
+                                expected_revision: None,
                             },
                             UnixMillis(t),
                         )
@@ -861,6 +864,7 @@ fn emulate_four_laptops_concurrent_tournament_with_offline_recovery_and_isolatio
                         round_no: 2,
                         strike_no: 1,
                         result: StrikeResult::Points(250),
+                        expected_revision: None,
                     },
                     UnixMillis(t + 80),
                 )
@@ -873,6 +877,7 @@ fn emulate_four_laptops_concurrent_tournament_with_offline_recovery_and_isolatio
                         round_no: 2,
                         strike_no: 1,
                         result: StrikeResult::Points(180),
+                        expected_revision: None,
                     },
                     UnixMillis(t + 100),
                 )
@@ -917,6 +922,7 @@ fn emulate_four_laptops_concurrent_tournament_with_offline_recovery_and_isolatio
                         MatCommand::AwardVictory {
                             winner: Side::Blue,
                             by: WinBy::Operator,
+                            target: None,
                         },
                         UnixMillis(t + 50),
                     )

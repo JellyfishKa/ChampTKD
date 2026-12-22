@@ -58,6 +58,20 @@ impl PartialEq for PhoneSeat {
     }
 }
 
+/// Identifies the exact division and bout a command targets.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BoutTarget {
+    pub division: DivisionId,
+    pub key: BoutKey,
+}
+
+/// Which undo action the operator confirmed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum UndoScope {
+    Board,
+    LastConfirmed,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum MatCommand {
     /// While the bout on the board was played, refused with `NeedsConfirmation` unless `confirmed`;
@@ -76,16 +90,24 @@ pub enum MatCommand {
     ConfirmResult {
         winner: Side,
         by: WinBy,
+        #[serde(default)]
+        target: Option<BoutTarget>,
     },
     AwardVictory {
         winner: Side,
         by: WinBy,
+        #[serde(default)]
+        target: Option<BoutTarget>,
     },
     SetWinnerDisplay {
         visible: bool,
     },
     UndoResult {
         confirmed: bool,
+        #[serde(default)]
+        scope: Option<UndoScope>,
+        #[serde(default)]
+        target: Option<BoutTarget>,
     },
     ReopenBout {
         key: BoutKey,
@@ -153,6 +175,8 @@ pub enum MatCommand {
         round_no: u16,
         strike_no: u8,
         result: StrikeResult,
+        #[serde(default)]
+        expected_revision: Option<u64>,
     },
     OpenReround {
         division: DivisionId,
@@ -212,6 +236,8 @@ pub enum MatError {
     SetupRetryUnavailable,
     #[error("the panel changed or is not ready to resume with the saved scores")]
     PanelResumeUnavailable,
+    #[error("the bout on the mat changed; refresh and repeat if needed")]
+    StaleTarget,
     #[error("no bout is selected")]
     NothingSelected,
     #[error("there is no result to confirm or cancel")]
@@ -401,7 +427,8 @@ impl OnBoard {
         let Some(state) = self.journal.last_state() else {
             return false;
         };
-        recovery::going_on(state)
+        self.started_sparring()
+            || recovery::going_on(state)
             || self.journal.captured_tuls().next().is_some()
             || self
                 .journal
@@ -1048,8 +1075,12 @@ impl MatSession {
                 confirmed,
             } => self.select(division, Some(key), confirmed, now),
             MatCommand::ShowOnBoard => self.show_on_board(now),
-            MatCommand::ConfirmResult { winner, by } => self.confirm(winner, by, now),
-            MatCommand::AwardVictory { winner, by } => self.award_victory(winner, by, now),
+            MatCommand::ConfirmResult { winner, by, target } => {
+                self.confirm(winner, by, target, now)
+            }
+            MatCommand::AwardVictory { winner, by, target } => {
+                self.award_victory(winner, by, target, now)
+            }
             MatCommand::SetWinnerDisplay { visible } => {
                 let finished = self
                     .finished_board
@@ -1058,11 +1089,15 @@ impl MatSession {
                 finished.winner_visible = visible;
                 Ok(())
             }
-            MatCommand::UndoResult { confirmed } => {
+            MatCommand::UndoResult {
+                confirmed,
+                scope,
+                target,
+            } => {
                 if !confirmed {
                     return Err(MatError::NeedsConfirmation);
                 }
-                self.undo(now)?;
+                self.undo(scope, target, now)?;
                 self.finished_board = None;
                 Ok(())
             }
@@ -1262,6 +1297,7 @@ impl MatSession {
                 round_no,
                 strike_no,
                 result,
+                expected_revision,
             } => {
                 let payload = Payload::Strike {
                     entrant,
@@ -1271,7 +1307,33 @@ impl MatSession {
                 }
                 .json()?;
                 let prefix = format!("{}-strike-{round_no}-{}-{strike_no}", division.0, entrant.0);
-                let id = self.scored_row_id(&prefix, &payload)?;
+                let head = format!("{prefix}-");
+                let existing_rows: Vec<OutboxItem> = self
+                    .store
+                    .load_outbox()?
+                    .into_iter()
+                    .filter(|row| {
+                        row.id
+                            .strip_prefix(&head)
+                            .is_some_and(|n| n.parse::<u32>().is_ok())
+                    })
+                    .collect();
+                if let Some(exp) = expected_revision {
+                    let cur = existing_rows.len() as u64;
+                    if exp < cur {
+                        if existing_rows
+                            .last()
+                            .is_some_and(|last| last.payload_json == payload)
+                        {
+                            return Ok(());
+                        }
+                        return Err(MatError::StaleTarget);
+                    }
+                }
+                let id = match existing_rows.last() {
+                    Some(last) if last.payload_json == payload => last.id.clone(),
+                    _ => format!("{head}{}", existing_rows.len() + 1),
+                };
                 let row = scored_row(id, division, strike_no, payload, now);
                 self.store.set_strike(
                     division,
@@ -1719,6 +1781,17 @@ impl MatSession {
         if let (Some(board), Some(key)) = (&self.board, key) {
             if board.division == division && board.key == key {
                 return Ok(());
+            }
+        }
+        // Validate the target division and bout before dropping the active board (MAT-04).
+        if let Some(target_key) = key {
+            let (_, bracket) = self.load_bracket(division)?;
+            let bout = bracket.bout(target_key)?;
+            if self.board.is_some()
+                && bout.winner.is_none()
+                && !matches!(bracket.bout_entrants(target_key)?, (Some(_), Some(_)))
+            {
+                return Err(MatError::Setup(SetupMapError::BoutNotReady));
             }
         }
         match &mut self.board {
@@ -2829,11 +2902,20 @@ impl MatSession {
         })
     }
 
-    fn award_victory(&mut self, winner: Side, by: WinBy, now: UnixMillis) -> Result<(), MatError> {
+    fn award_victory(
+        &mut self,
+        winner: Side,
+        by: WinBy,
+        target: Option<BoutTarget>,
+        now: UnixMillis,
+    ) -> Result<(), MatError> {
         if !by.is_operator_declared() {
             return Err(MatError::InvalidVictoryReason);
         }
         let (division, key) = self.selected_bout()?;
+        if target.is_some_and(|t| (t.division, t.key) != (division, key)) {
+            return Err(MatError::StaleTarget);
+        }
         if let Some(board) = &self.board {
             if (board.division, board.key) != (division, key) {
                 return Err(MatError::BoutRunning);
@@ -2841,30 +2923,48 @@ impl MatSession {
             if matches!(board.setup.mode, Mode::TeamSparring | Mode::TeamTul) {
                 return Err(MatError::TeamSetupUnavailable);
             }
-            return self.confirm(winner, by, now);
+            return self.confirm(winner, by, target, now);
         }
         let setup = self.build_setup(division, key)?;
         if matches!(setup.mode, Mode::TeamSparring | Mode::TeamTul) {
             return Err(MatError::TeamSetupUnavailable);
         }
         self.board = Some(self.new_board(division, key, setup, now));
-        let result = self.confirm(winner, by, now);
+        let result = self.confirm(winner, by, target, now);
         if result.is_err() && self.board.is_some() {
             self.drop_board()?;
         }
         result
     }
 
-    fn confirm(&mut self, winner: Side, by: WinBy, now: UnixMillis) -> Result<(), MatError> {
+    fn confirm(
+        &mut self,
+        winner: Side,
+        by: WinBy,
+        target: Option<BoutTarget>,
+        now: UnixMillis,
+    ) -> Result<(), MatError> {
         if self.restarted.is_some() && by_votes(by) {
             return Err(MatError::PanelResumeUnavailable);
         }
         let Some(board) = &self.board else {
             return match &self.last_confirmed {
-                Some(last) if last.outcome == Some((winner, by)) => Ok(()),
-                _ => Err(MatError::NothingToConfirm),
+                Some(last) => {
+                    if target.is_some_and(|t| (t.division, t.key) != (last.division, last.key)) {
+                        return Err(MatError::StaleTarget);
+                    }
+                    if last.outcome == Some((winner, by)) {
+                        Ok(())
+                    } else {
+                        Err(MatError::NothingToConfirm)
+                    }
+                }
+                None => Err(MatError::NothingToConfirm),
             };
         };
+        if target.is_some_and(|t| (t.division, t.key) != (board.division, board.key)) {
+            return Err(MatError::StaleTarget);
+        }
         if !self.owns_results(board.division)? {
             return Err(MatError::AssignedElsewhere);
         }
@@ -3098,17 +3198,49 @@ impl MatSession {
 
     /// A bout played on the board is cancelled and taken off, its result never given. Else the
     /// last confirmed result is taken back, and an unplayed bout on the board makes way for it.
-    fn undo(&mut self, now: UnixMillis) -> Result<(), MatError> {
-        let played = self.bout_played();
-        if played || (self.board.is_some() && self.last_confirmed.is_none()) {
-            if let Some(board) = &mut self.board {
+    fn undo(
+        &mut self,
+        scope: Option<UndoScope>,
+        target: Option<BoutTarget>,
+        now: UnixMillis,
+    ) -> Result<(), MatError> {
+        match scope {
+            Some(UndoScope::Board) => {
+                let board = self.board.as_mut().ok_or(MatError::StaleTarget)?;
+                if target.is_some_and(|t| (t.division, t.key) != (board.division, board.key)) {
+                    return Err(MatError::StaleTarget);
+                }
                 board.record_operator(now, OperatorAction::ResultCancelled);
+                return self.drop_board();
             }
-            return self.drop_board();
-        }
-        if let Some(last) = &self.last_confirmed {
-            if !self.owns_results(last.division)? {
-                return Err(MatError::AssignedElsewhere);
+            Some(UndoScope::LastConfirmed) => {
+                if self.bout_played() {
+                    return Err(MatError::StaleTarget);
+                }
+                if let Some(last) = &self.last_confirmed {
+                    if target.is_some_and(|t| (t.division, t.key) != (last.division, last.key)) {
+                        return Err(MatError::StaleTarget);
+                    }
+                    if !self.owns_results(last.division)? {
+                        return Err(MatError::AssignedElsewhere);
+                    }
+                } else {
+                    return Err(MatError::StaleTarget);
+                }
+            }
+            None => {
+                let played = self.bout_played();
+                if played || (self.board.is_some() && self.last_confirmed.is_none()) {
+                    if let Some(board) = &mut self.board {
+                        board.record_operator(now, OperatorAction::ResultCancelled);
+                    }
+                    return self.drop_board();
+                }
+                if let Some(last) = &self.last_confirmed {
+                    if !self.owns_results(last.division)? {
+                        return Err(MatError::AssignedElsewhere);
+                    }
+                }
             }
         }
         let last = self
@@ -3675,6 +3807,7 @@ mod tests {
             MatCommand::ConfirmResult {
                 winner: Side::Red,
                 by: WinBy::NoShow,
+                target: None,
             },
             ms(100),
         )
@@ -3684,13 +3817,27 @@ mod tests {
         // After release a local copy keeps its history but no mat assignment.
         s.queue_mat = Some(2);
         assert!(matches!(
-            s.handle(MatCommand::UndoResult { confirmed: true }, ms(200)),
+            s.handle(
+                MatCommand::UndoResult {
+                    confirmed: true,
+                    scope: None,
+                    target: None
+                },
+                ms(200)
+            ),
             Err(MatError::AssignedElsewhere)
         ));
         s.handle(MatCommand::Refresh, ms(300)).unwrap();
         assert!(s.last_confirmed.is_none());
         assert!(s
-            .handle(MatCommand::UndoResult { confirmed: true }, ms(400))
+            .handle(
+                MatCommand::UndoResult {
+                    confirmed: true,
+                    scope: None,
+                    target: None
+                },
+                ms(400)
+            )
             .is_err());
         assert_eq!(s.store().load_outbox().unwrap(), before);
     }
@@ -3924,7 +4071,8 @@ mod tests {
             s.handle(
                 MatCommand::ConfirmResult {
                     winner: Side::Red,
-                    by: WinBy::NoShow
+                    by: WinBy::NoShow,
+                    target: None
                 },
                 ms(300)
             ),
@@ -3947,6 +4095,7 @@ mod tests {
         let confirm = MatCommand::ConfirmResult {
             winner: Side::Red,
             by: WinBy::NoShow,
+            target: None,
         };
         assert!(matches!(
             s.handle(confirm.clone(), ms(100)),
@@ -4139,6 +4288,7 @@ mod tests {
             MatCommand::AwardVictory {
                 winner: Side::Red,
                 by: WinBy::Operator,
+                target: None,
             },
             ms(40),
         )
@@ -4178,6 +4328,7 @@ mod tests {
                 MatCommand::AwardVictory {
                     winner: Side::Red,
                     by: WinBy::Operator,
+                    target: None,
                 },
                 ms(40),
             )

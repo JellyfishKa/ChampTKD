@@ -384,6 +384,7 @@ fn tul_717_five_cards_and_frozen_result() {
     let cmd = MatCommand::ConfirmResult {
         winner: Side::Blue,
         by: WinBy::Votes,
+        target: None,
     };
     r.confirm_twice(cmd, 2);
 }
@@ -521,7 +522,14 @@ fn sparring_000_pause_and_move_to_another_port() {
         panic!("no verdict after the final round");
     };
     assert_eq!((winner, by), (Side::Red, WinBy::Votes));
-    r.confirm_twice(MatCommand::ConfirmResult { winner, by }, 1);
+    r.confirm_twice(
+        MatCommand::ConfirmResult {
+            winner,
+            by,
+            target: None,
+        },
+        1,
+    );
 }
 
 fn phone_judge(r: &mut Rig) -> JudgeId {

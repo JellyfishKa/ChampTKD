@@ -2,6 +2,8 @@
 //! operator's screen. The windows draw these as they are and compute nothing. Red and blue stay
 //! named fields: only the UI puts them left or right.
 
+use std::collections::BTreeMap;
+
 use champ_bout::guesses::EXTRA_TIMER_AT_ZERO_IS_TIED_WAIT;
 use champ_bout::{
     decide, tul_stage, tul_votes, BoutSetup, BoutState, ClockTime, DeviceKind, Journal, Mode,
@@ -366,6 +368,8 @@ pub struct StrikeEntry {
     pub name: String,
     pub withdrawn: bool,
     pub strikes: Vec<Option<StrikeResult>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub revisions: Vec<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub details: Option<EntrantLine>,
 }
@@ -1296,7 +1300,7 @@ impl ViewData {
                         .into_iter()
                         .map(|r| r.contested_place)
                         .collect(),
-                    rounds: strike_rounds(list, &roster),
+                    rounds: strike_rounds(division, list, &roster, &self.strike_revisions),
                 }
             }),
         })
@@ -1320,6 +1324,7 @@ pub(crate) struct ViewData {
     entries: Vec<AthleteEntry>,
     teams: Vec<Team>,
     delegations: Vec<Delegation>,
+    strike_revisions: BTreeMap<(DivisionId, u16, DivisionEntryId, u8), u64>,
 }
 
 impl ViewData {
@@ -1348,12 +1353,55 @@ impl ViewData {
             Err(StoreError::NotFound(_)) => String::new(),
             Err(e) => return Err(e),
         };
+        let mut strike_revisions = BTreeMap::new();
+        if divisions.iter().any(|c| c.list.is_some()) {
+            for item in store.load_outbox()? {
+                if let Some((div_s, rest)) = item.id.split_once("-strike-") {
+                    let mut parts = rest.split('-');
+                    if let (
+                        Ok(div),
+                        Some(round_s),
+                        Some(entrant_s),
+                        Some(strike_s),
+                        Some(rev_s),
+                        None,
+                    ) = (
+                        div_s.parse::<i64>(),
+                        parts.next(),
+                        parts.next(),
+                        parts.next(),
+                        parts.next(),
+                        parts.next(),
+                    ) {
+                        if let (Ok(round_no), Ok(entrant), Ok(strike_no), Ok(rev)) = (
+                            round_s.parse::<u16>(),
+                            entrant_s.parse::<i64>(),
+                            strike_s.parse::<u8>(),
+                            rev_s.parse::<u64>(),
+                        ) {
+                            let entry = strike_revisions
+                                .entry((
+                                    DivisionId(div),
+                                    round_no,
+                                    DivisionEntryId(entrant),
+                                    strike_no,
+                                ))
+                                .or_insert(0);
+                            if rev > *entry {
+                                *entry = rev;
+                            }
+                        }
+                    }
+                }
+            }
+        }
         Ok(ViewData {
             name,
             divisions,
             entries: store.load_entries()?,
             teams: store.load_teams()?,
             delegations: store.load_delegations()?,
+            strike_revisions,
         })
     }
 
@@ -2251,7 +2299,12 @@ fn leader_rows(list: &ScoredList, roster: &Roster) -> Vec<LeaderRow> {
         .collect()
 }
 
-fn strike_rounds(list: &ScoredList, roster: &Roster) -> Vec<ScoredRoundView> {
+fn strike_rounds(
+    division: DivisionId,
+    list: &ScoredList,
+    roster: &Roster,
+    strike_revisions: &BTreeMap<(DivisionId, u16, DivisionEntryId, u8), u64>,
+) -> Vec<ScoredRoundView> {
     let label = |number: u8| StrikeLabel {
         number,
         name: list
@@ -2291,11 +2344,25 @@ fn strike_rounds(list: &ScoredList, roster: &Roster) -> Vec<ScoredRoundView> {
                             .rows
                             .iter()
                             .find(|r| r.round_no == round.round_no && r.entrant == *id)?;
+                        let revs: Vec<u64> = (1..=count)
+                            .map(|i| {
+                                strike_revisions
+                                    .get(&(division, round.round_no, *id, i))
+                                    .copied()
+                                    .unwrap_or(0)
+                            })
+                            .collect();
+                        let revisions = if revs.iter().any(|&r| r > 0) {
+                            revs
+                        } else {
+                            Vec::new()
+                        };
                         Some(StrikeEntry {
                             entrant: *id,
                             name: roster.participant(*id).name,
                             withdrawn: scored_entrant.withdrawn,
                             strikes: (1..=count).map(|i| row.strikes.get(&i).cloned()).collect(),
+                            revisions,
                             details: {
                                 let details = entrant(roster, *id);
                                 (!details.coach.is_empty() || !details.region.is_empty())
@@ -3261,6 +3328,7 @@ mod tests {
             ],
             teams: vec![team(1, &[11]), team(2, &[21, 22])],
             delegations: Vec::new(),
+            strike_revisions: BTreeMap::new(),
         };
         let roster = data.team_roster(&d, DivisionEntryId(1));
         assert_eq!(roster.len(), 1);

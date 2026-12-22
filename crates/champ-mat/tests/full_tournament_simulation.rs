@@ -226,6 +226,7 @@ fn simulate_full_realistic_tournament_from_draw_to_podium_and_zip_backup() {
                 MatCommand::ConfirmResult {
                     winner: Side::Red,
                     by: WinBy::Operator,
+                    target: None,
                 },
                 tick(100),
             )
@@ -295,6 +296,7 @@ fn simulate_full_realistic_tournament_from_draw_to_podium_and_zip_backup() {
             MatCommand::AwardVictory {
                 winner: Side::Red,
                 by: WinBy::Operator,
+                target: None,
             },
             tick(200),
         )
@@ -337,6 +339,7 @@ fn simulate_full_realistic_tournament_from_draw_to_podium_and_zip_backup() {
             MatCommand::ConfirmResult {
                 winner: Side::Red,
                 by: WinBy::Warnings,
+                target: None,
             },
             tick(200),
         )
@@ -375,13 +378,21 @@ fn simulate_full_realistic_tournament_from_draw_to_podium_and_zip_backup() {
             MatCommand::AwardVictory {
                 winner: Side::Red,
                 by: WinBy::Operator,
+                target: None,
             },
             tick(100),
         )
         .unwrap();
     assert!(session.operator_view().can_undo);
     session
-        .handle(MatCommand::UndoResult { confirmed: true }, tick(100))
+        .handle(
+            MatCommand::UndoResult {
+                confirmed: true,
+                scope: None,
+                target: None,
+            },
+            tick(100),
+        )
         .unwrap();
     session
         .handle(
@@ -399,6 +410,7 @@ fn simulate_full_realistic_tournament_from_draw_to_podium_and_zip_backup() {
             MatCommand::AwardVictory {
                 winner: Side::Blue,
                 by: WinBy::Operator,
+                target: None,
             },
             tick(100),
         )
@@ -480,6 +492,7 @@ fn simulate_full_realistic_tournament_from_draw_to_podium_and_zip_backup() {
             MatCommand::AwardVictory {
                 winner: Side::Red,
                 by: WinBy::Operator,
+                target: None,
             },
             tick(100),
         )
@@ -504,6 +517,7 @@ fn simulate_full_realistic_tournament_from_draw_to_podium_and_zip_backup() {
                     MatCommand::AwardVictory {
                         winner: Side::Red,
                         by: WinBy::Operator,
+                        target: None,
                     },
                     tick(120_000),
                 )
@@ -528,6 +542,7 @@ fn simulate_full_realistic_tournament_from_draw_to_podium_and_zip_backup() {
                 MatCommand::AwardVictory {
                     winner: if idx % 2 == 0 { Side::Red } else { Side::Blue },
                     by,
+                    target: None,
                 },
                 tick(100),
             )
@@ -608,6 +623,7 @@ fn simulate_full_realistic_tournament_from_draw_to_podium_and_zip_backup() {
                         round_no: 1,
                         strike_no,
                         result: StrikeResult::Points(pts),
+                        expected_revision: None,
                     },
                     tick(50),
                 )
@@ -634,6 +650,7 @@ fn simulate_full_realistic_tournament_from_draw_to_podium_and_zip_backup() {
                 round_no: 2,
                 strike_no: 1,
                 result: StrikeResult::Points(3),
+                expected_revision: None,
             },
             tick(50),
         )
@@ -646,6 +663,7 @@ fn simulate_full_realistic_tournament_from_draw_to_podium_and_zip_backup() {
                 round_no: 2,
                 strike_no: 1,
                 result: StrikeResult::Points(1),
+                expected_revision: None,
             },
             tick(50),
         )

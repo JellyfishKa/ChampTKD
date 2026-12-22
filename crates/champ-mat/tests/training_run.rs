@@ -152,7 +152,11 @@ impl Run {
                 self.s().frame()
             );
         };
-        self.cmd(MatCommand::ConfirmResult { winner, by });
+        self.cmd(MatCommand::ConfirmResult {
+            winner,
+            by,
+            target: None,
+        });
         (winner, by)
     }
 
@@ -452,6 +456,7 @@ fn play_scored(run: &mut Run) {
                     round_no: 1,
                     strike_no,
                     result: StrikeResult::Points(points),
+                    expected_revision: None,
                 });
             }
         }

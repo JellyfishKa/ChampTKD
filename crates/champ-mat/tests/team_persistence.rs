@@ -196,6 +196,7 @@ fn team_fights_survive_an_interrupted_match_and_a_restart_after_confirmation() {
         MatCommand::ConfirmResult {
             winner: Side::Red,
             by: WinBy::MatchScore,
+            target: None,
         },
     );
     drop(s);

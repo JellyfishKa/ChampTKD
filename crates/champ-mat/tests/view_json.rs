@@ -417,6 +417,7 @@ fn strike_entry_updates_leaders() {
         round_no: 1,
         strike_no: 3,
         result: StrikeResult::Points(25),
+        expected_revision: None,
     });
     assert_eq!(mat.board_json()["rows"][0]["total"], 280);
     let operator = mat.operator_json();
@@ -449,6 +450,7 @@ fn reround_is_offered() {
                 round_no: 1,
                 strike_no,
                 result: StrikeResult::Points(points),
+                expected_revision: None,
             });
         }
     }
@@ -479,6 +481,7 @@ fn reround_is_offered() {
             round_no: 2,
             strike_no: 1,
             result: StrikeResult::Points(points),
+            expected_revision: None,
         });
     }
     let scored = &mat.operator_json()["selectedDivision"]["scored"];
@@ -517,6 +520,7 @@ fn reround_is_offered() {
         round_no: 2,
         strike_no: 1,
         result: StrikeResult::Points(10),
+        expected_revision: None,
     };
     assert!(mat
         .session
@@ -551,6 +555,7 @@ fn scored_results_write_outbox_rows() {
                 round_no: 1,
                 strike_no,
                 result: StrikeResult::Points(points),
+                expected_revision: None,
             });
         }
     }
@@ -576,8 +581,14 @@ fn scored_results_write_outbox_rows() {
     assert_eq!(first["result"], serde_json::json!({"Points": 10}));
     // A scored row is no bout result: nothing to undo.
     assert!(matches!(
-        mat.session
-            .handle(MatCommand::UndoResult { confirmed: true }, at(mat.now + 10)),
+        mat.session.handle(
+            MatCommand::UndoResult {
+                confirmed: true,
+                scope: None,
+                target: None
+            },
+            at(mat.now + 10)
+        ),
         Err(champ_mat::MatError::NothingToConfirm)
     ));
 }
@@ -1153,6 +1164,7 @@ fn the_next_bout_restores_the_operators_medical_allowance() {
             MatCommand::ConfirmResult {
                 winner: Side::Red,
                 by: WinBy::Votes,
+                target: None,
             },
             at(start + 25_000),
         )
@@ -1342,6 +1354,7 @@ fn hybrid_team_board_counts_phone_votes_through_the_last_panel_clear() {
     mat.cmd(MatCommand::ConfirmResult {
         winner: Side::Red,
         by: WinBy::MatchScore,
+        target: None,
     });
     assert_eq!(mat.session.store().load_outbox().unwrap().len(), 5);
 }
@@ -1517,6 +1530,7 @@ fn primary_action_follows_the_bout() {
     mat.cmd(MatCommand::ConfirmResult {
         winner: Side::Red,
         by: WinBy::Votes,
+        target: None,
     });
     // The next semifinal is selected: shown with one press.
     assert_eq!(action(&mat), PrimaryAction::ShowOnBoard);
@@ -1615,6 +1629,7 @@ fn the_finished_bout_stays_on_the_board_until_the_next_is_shown() {
     mat.cmd(MatCommand::ConfirmResult {
         winner: Side::Red,
         by: WinBy::Votes,
+        target: None,
     });
     assert_eq!(mat.session.on_board(), None);
     let board = mat.board();
@@ -1674,9 +1689,14 @@ fn an_undone_result_leaves_the_board() {
     mat.cmd(MatCommand::ConfirmResult {
         winner: Side::Red,
         by: WinBy::Votes,
+        target: None,
     });
     mat.cmd(MatCommand::SetWinnerDisplay { visible: true });
-    mat.cmd(MatCommand::UndoResult { confirmed: true });
+    mat.cmd(MatCommand::UndoResult {
+        confirmed: true,
+        scope: None,
+        target: None,
+    });
     assert_eq!(mat.board_json()["screen"], "waiting");
     assert!(mat.session.operator_view().winner_display.is_none());
 }
@@ -1688,6 +1708,7 @@ fn reopening_a_confirmed_bout_clears_its_winner_overlay() {
     mat.cmd(MatCommand::ConfirmResult {
         winner: Side::Red,
         by: WinBy::Votes,
+        target: None,
     });
     mat.cmd(MatCommand::SetWinnerDisplay { visible: true });
     mat.cmd(MatCommand::ReopenBout {
@@ -1705,6 +1726,7 @@ fn a_view_after_a_confirm_shows_the_new_result() {
     mat.cmd(MatCommand::ConfirmResult {
         winner: Side::Red,
         by: WinBy::Votes,
+        target: None,
     });
     let view = mat.session.operator_view();
     let bracket = view.selected_division.unwrap().bracket.unwrap();
@@ -1740,6 +1762,7 @@ fn a_store_that_cannot_be_read_keeps_the_last_view() {
             MatCommand::ConfirmResult {
                 winner: Side::Red,
                 by: WinBy::Votes,
+                target: None
             },
             at(5_010),
         )
@@ -1852,6 +1875,7 @@ fn journal_behind() -> (Mat, PathBuf) {
     mat.cmd(MatCommand::ConfirmResult {
         winner: Side::Red,
         by: WinBy::Votes,
+        target: None,
     });
     let Mat { session, dir, .. } = mat;
     drop(session);
@@ -2007,6 +2031,7 @@ fn fixtures() -> Vec<(&'static str, Value)> {
     mat.cmd(MatCommand::ConfirmResult {
         winner: Side::Red,
         by: WinBy::Votes,
+        target: None,
     });
     mat.cmd(MatCommand::SetWinnerDisplay { visible: true });
     out.push(("board-sparring-winner", mat.board_json()));
@@ -2062,6 +2087,7 @@ fn fixtures() -> Vec<(&'static str, Value)> {
     mat.cmd(MatCommand::ConfirmResult {
         winner: Side::Blue,
         by: WinBy::Votes,
+        target: None,
     });
     mat.cmd(MatCommand::SetWinnerDisplay { visible: true });
     out.push(("board-tul-result", mat.board_json()));
@@ -2223,6 +2249,7 @@ fn fixtures() -> Vec<(&'static str, Value)> {
     mat.cmd(MatCommand::ConfirmResult {
         winner: Side::Red,
         by: WinBy::Votes,
+        target: None,
     });
     out.push(("board-sparring-confirmed", mat.board_json()));
     out.push(("operator-after-confirm", mat.operator_json()));
@@ -2284,6 +2311,7 @@ fn fixtures() -> Vec<(&'static str, Value)> {
     mat.cmd(MatCommand::ConfirmResult {
         winner: Side::Red,
         by: WinBy::Votes,
+        target: None,
     });
     out.push((
         "print/call-sheet-advanced",
@@ -2510,6 +2538,7 @@ fn call_sheet_marks_winners_and_who_advanced() {
     mat.cmd(MatCommand::ConfirmResult {
         winner: Side::Red,
         by: WinBy::Votes,
+        target: None,
     });
     let sheet = mat.session.call_sheet();
     let pairs = &sheet.categories[0].pairs;
@@ -2570,6 +2599,7 @@ fn play_protocol_bout(mut mat: Mat) -> (Mat, BoutKey) {
     mat.cmd(MatCommand::ConfirmResult {
         winner: Side::Red,
         by: WinBy::Votes,
+        target: None,
     });
     (mat, key)
 }

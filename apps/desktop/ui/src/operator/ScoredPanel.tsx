@@ -12,6 +12,7 @@ interface StrikeCell {
   title: string;
   entrant: number;
   result: StrikeResult | null;
+  revision: number;
 }
 
 function StrikeEditor({ cell, save }: { cell: StrikeCell; save: (result: StrikeResult) => void }) {
@@ -134,7 +135,14 @@ function StrikeTable({ round, edit, busy, showPerson }: { round: ScoredRound; ed
                     className="op-button op-strike"
                     disabled={busy || entry.withdrawn}
                     aria-label={title}
-                    onClick={() => edit({ roundNo: round.roundNo, strikeNo, title, entrant: entry.entrant, result })}
+                    onClick={() => edit({
+                      roundNo: round.roundNo,
+                      strikeNo,
+                      title,
+                      entrant: entry.entrant,
+                      result,
+                      revision: entry.revisions?.[index] ?? 0,
+                    })}
                   >
                     {text}
                   </button>
@@ -273,7 +281,14 @@ export function ScoredPanel({
           <fieldset disabled={commands.busy} style={{ border: 0, padding: 0 }}><StrikeEditor
             cell={cell}
             save={(result) => submit({
-              SetStrike: { division, entrant: cell.entrant, round_no: cell.roundNo, strike_no: cell.strikeNo, result },
+              SetStrike: {
+                division,
+                entrant: cell.entrant,
+                round_no: cell.roundNo,
+                strike_no: cell.strikeNo,
+                result,
+                expected_revision: cell.revision,
+              },
             })}
           /></fieldset>
         </Dialog>

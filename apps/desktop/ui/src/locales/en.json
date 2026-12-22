@@ -1760,6 +1760,7 @@
         "PanelResumeUnavailable": "Check the mode and stop the timer. The panel must show starting scores before resuming with handsets.",
         "BoutRunning": "A bout is running: confirm its result first.",
         "NothingToConfirm": "Nothing to confirm: the bout is already confirmed or off the board.",
+        "StaleTarget": "The bout on the mat changed. Refresh and repeat if needed.",
         "AssignedElsewhere": "This category belongs to another mat. Move it back to this mat before continuing.",
         "WinnerDisplayUnavailable": "There is no finished bout on the scoreboard to announce.",
         "RuleTimer": "The timer did not start: another timer is running or the doctor's time is up.",

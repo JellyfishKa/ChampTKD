@@ -270,6 +270,7 @@ fn replay_all_real_sparring_captures_end_to_end() {
                 MatCommand::AwardVictory {
                     winner: Side::Red,
                     by: WinBy::Operator,
+                    target: None,
                 },
                 end_ms,
             )
@@ -317,6 +318,7 @@ fn replay_real_tul_traditional_and_team_captures_end_to_end() {
                     MatCommand::AwardVictory {
                         winner: Side::Blue,
                         by: WinBy::Operator,
+                        target: None
                     },
                     end_ms,
                 )
@@ -327,6 +329,7 @@ fn replay_real_tul_traditional_and_team_captures_end_to_end() {
                     MatCommand::AwardVictory {
                         winner: Side::Blue,
                         by: WinBy::Operator,
+                        target: None,
                     },
                     end_ms,
                 )

@@ -285,7 +285,11 @@ fn snapshots(session: &MatSession) -> Vec<BoutState> {
 }
 
 fn confirm(winner: Side, by: WinBy) -> MatCommand {
-    MatCommand::ConfirmResult { winner, by }
+    MatCommand::ConfirmResult {
+        winner,
+        by,
+        target: None,
+    }
 }
 
 /// Division 2's first semifinal on the board, the stale gate passed, and red 3 votes to 1.
@@ -323,6 +327,7 @@ fn prep_finals(next: Discipline, overlap: bool) -> Mat {
         mat.cmd(MatCommand::AwardVictory {
             winner: Side::Red,
             by: WinBy::NoShow,
+            target: None,
         })
         .unwrap();
     }
@@ -360,6 +365,7 @@ fn queue_rest_for_a_festival_part_is_specific_to_its_pair() {
         mat.cmd(MatCommand::AwardVictory {
             winner: Side::Red,
             by: WinBy::NoShow,
+            target: None,
         })
         .unwrap();
     }
@@ -395,6 +401,7 @@ fn award_key(mat: &mut Mat, key: BoutKey) {
     mat.cmd(MatCommand::AwardVictory {
         winner: Side::Red,
         by: WinBy::NoShow,
+        target: None,
     })
     .unwrap();
 }
@@ -473,6 +480,7 @@ fn queue_recognizes_each_festival_part_and_the_final_between_part_winners() {
     let award = MatCommand::AwardVictory {
         winner: Side::Red,
         by: WinBy::NoShow,
+        target: None,
     };
     for pair in 0..2 {
         for side in 0..2 {
@@ -519,6 +527,7 @@ fn queue_interleaves_just_one_bout_then_returns_to_the_final() {
     mat.cmd(MatCommand::AwardVictory {
         winner: Side::Blue,
         by: WinBy::NoShow,
+        target: None,
     })
     .unwrap();
     assert_eq!(mat.session.selected(), Some((DivisionId(2), Some(FINAL))));
@@ -532,6 +541,7 @@ fn queue_short_interlude_can_call_one_more_pair_and_return_to_original_final() {
     let award = MatCommand::AwardVictory {
         winner: Side::Red,
         by: WinBy::NoShow,
+        target: None,
     };
     mat.session.handle(award.clone(), at(35_010)).unwrap();
     assert_eq!(mat.session.selected(), Some((DivisionId(2), Some(FINAL))));
@@ -563,6 +573,7 @@ fn queue_extra_pair_skips_a_new_final_and_rests_both_sets_of_finalists() {
     let award = MatCommand::AwardVictory {
         winner: Side::Red,
         by: WinBy::NoShow,
+        target: None,
     };
     for overlapping in [false, true] {
         let mut store = Store::open_in_memory().unwrap();
@@ -653,6 +664,7 @@ fn queue_extra_pair_stays_on_the_same_mat_day_and_discipline() {
         mat.cmd(MatCommand::AwardVictory {
             winner: Side::Red,
             by: WinBy::NoShow,
+            target: None,
         })
         .unwrap();
     }
@@ -677,6 +689,7 @@ fn queue_two_pending_finals_cannot_use_the_same_athlete_as_an_interlude() {
                 MatCommand::AwardVictory {
                     winner: Side::Red,
                     by: WinBy::NoShow,
+                    target: None,
                 },
                 at(15_000),
             )
@@ -714,6 +727,7 @@ fn queue_no_extra_pair_after_a_normal_length_interlude() {
             MatCommand::AwardVictory {
                 winner: Side::Blue,
                 by: WinBy::NoShow,
+                target: None,
             },
             at(120_010),
         )
@@ -736,9 +750,15 @@ fn queue_cancellation_restores_the_original_clock_and_invalidates_the_old_sugges
     mat.cmd(MatCommand::AwardVictory {
         winner: Side::Red,
         by: WinBy::NoShow,
+        target: None,
     })
     .unwrap();
-    mat.cmd(MatCommand::UndoResult { confirmed: true }).unwrap();
+    mat.cmd(MatCommand::UndoResult {
+        confirmed: true,
+        scope: None,
+        target: None,
+    })
+    .unwrap();
     mat.session.handle(MatCommand::Refresh, at(55_000)).unwrap();
     mat.cmd(MatCommand::SelectBout {
         division: DivisionId(2),
@@ -774,6 +794,7 @@ fn queue_importing_an_older_result_cannot_consume_the_local_finalists_rest() {
             MatCommand::AwardVictory {
                 winner: Side::Red,
                 by: WinBy::NoShow,
+                target: None,
             },
             at(-180_000),
         )
@@ -1030,7 +1051,12 @@ fn select_refused_while_running() {
     ));
     assert!(mat.session.on_board().is_some());
     // Cancelled, the operator may go.
-    mat.cmd(MatCommand::UndoResult { confirmed: true }).unwrap();
+    mat.cmd(MatCommand::UndoResult {
+        confirmed: true,
+        scope: None,
+        target: None,
+    })
+    .unwrap();
     mat.cmd(other).unwrap();
     assert_eq!(
         mat.session.selected(),
@@ -1153,7 +1179,11 @@ fn undo_needs_confirmation() {
     let path = mat.session.journal_path().unwrap().to_path_buf();
     mat.cmd(confirm(Side::Red, WinBy::Votes)).unwrap();
     assert!(matches!(
-        mat.cmd(MatCommand::UndoResult { confirmed: false }),
+        mat.cmd(MatCommand::UndoResult {
+            confirmed: false,
+            scope: None,
+            target: None
+        }),
         Err(MatError::NeedsConfirmation)
     ));
     assert!(matches!(
@@ -1172,7 +1202,12 @@ fn undo_needs_confirmation() {
     // The next bout is on the board, unplayed: it makes way for the undo.
     mat.cmd(MatCommand::ShowOnBoard).unwrap();
     assert_ne!(mat.session.on_board().map(|(_, k)| k), Some(key));
-    mat.cmd(MatCommand::UndoResult { confirmed: true }).unwrap();
+    mat.cmd(MatCommand::UndoResult {
+        confirmed: true,
+        scope: None,
+        target: None,
+    })
+    .unwrap();
     assert_eq!(mat.session.on_board(), None);
     assert_eq!(mat.session.store().load_mat_state().unwrap(), None);
     let b = bracket_of(&mat.session, 2);
@@ -2369,13 +2404,15 @@ fn award_victory_before_sparring_or_tul_does_not_start_the_bout() {
         assert!(matches!(
             mat.cmd(MatCommand::AwardVictory {
                 winner: Side::Blue,
-                by: WinBy::Votes
+                by: WinBy::Votes,
+                target: None
             }),
             Err(MatError::InvalidVictoryReason)
         ));
         mat.cmd(MatCommand::AwardVictory {
             winner: Side::Blue,
             by: WinBy::NoShow,
+            target: None,
         })
         .unwrap();
         assert_eq!(mat.session.on_board(), None);
@@ -2407,7 +2444,14 @@ fn a_tul_bout_decided_again_after_an_undo_has_rows_of_its_own() {
             .unwrap();
         if show == 10 {
             mat.session
-                .handle(MatCommand::UndoResult { confirmed: true }, at(25))
+                .handle(
+                    MatCommand::UndoResult {
+                        confirmed: true,
+                        scope: None,
+                        target: None,
+                    },
+                    at(25),
+                )
                 .unwrap();
         }
     }
@@ -2436,7 +2480,14 @@ fn a_second_undo_of_a_decided_tul_bout_leaves_no_winner() {
             .handle(confirm(Side::Red, WinBy::NoShow), at(start + 5))
             .unwrap();
         mat.session
-            .handle(MatCommand::UndoResult { confirmed: true }, at(start + 10))
+            .handle(
+                MatCommand::UndoResult {
+                    confirmed: true,
+                    scope: None,
+                    target: None,
+                },
+                at(start + 10),
+            )
             .unwrap();
     }
     let b = bracket_of(&mat.session, 3);
@@ -2501,8 +2552,14 @@ fn a_reopen_completes_when_a_cascaded_journal_cannot_be_written() {
     );
     assert_eq!(mat.session.selected(), Some((DivisionId(2), None)));
     assert!(matches!(
-        mat.session
-            .handle(MatCommand::UndoResult { confirmed: true }, at(5_000)),
+        mat.session.handle(
+            MatCommand::UndoResult {
+                confirmed: true,
+                scope: None,
+                target: None
+            },
+            at(5_000)
+        ),
         Err(MatError::NothingToConfirm)
     ));
     // The semifinal's own journal was written all the same.
@@ -2565,8 +2622,14 @@ fn reopening_a_semifinal_takes_back_the_final_it_carried() {
     }
     // The final was the last result; it is no longer there to undo.
     assert!(matches!(
-        mat.session
-            .handle(MatCommand::UndoResult { confirmed: true }, at(5_000)),
+        mat.session.handle(
+            MatCommand::UndoResult {
+                confirmed: true,
+                scope: None,
+                target: None
+            },
+            at(5_000)
+        ),
         Err(MatError::NothingToConfirm)
     ));
 }
@@ -2594,7 +2657,14 @@ fn a_clock_set_back_does_not_reuse_an_outbox_id() {
     };
     play(&mut mat, 5_000);
     mat.session
-        .handle(MatCommand::UndoResult { confirmed: true }, at(5_010))
+        .handle(
+            MatCommand::UndoResult {
+                confirmed: true,
+                scope: None,
+                target: None,
+            },
+            at(5_010),
+        )
         .unwrap();
     // The laptop's clock went back: the new journal starts before the first result was written.
     play(&mut mat, 1_000);
@@ -3315,7 +3385,14 @@ fn undo_after_a_restart_takes_back_the_last_result() {
     // The last result is found again in the outbox and its journal.
     let mut session = crash.reopen(at(1_000));
     session
-        .handle(MatCommand::UndoResult { confirmed: true }, at(1_100))
+        .handle(
+            MatCommand::UndoResult {
+                confirmed: true,
+                scope: None,
+                target: None,
+            },
+            at(1_100),
+        )
         .unwrap();
     let b = bracket_of(&session, division.0);
     assert_eq!(b.bout(key).unwrap().winner, None);
@@ -3336,7 +3413,14 @@ fn undo_after_a_restart_takes_back_the_last_result() {
     // A cancelled result is not found again, and its rows stay as stored.
     let mut session = crash.reopen(at(2_000));
     assert!(matches!(
-        session.handle(MatCommand::UndoResult { confirmed: true }, at(2_100)),
+        session.handle(
+            MatCommand::UndoResult {
+                confirmed: true,
+                scope: None,
+                target: None
+            },
+            at(2_100)
+        ),
         Err(MatError::NothingToConfirm)
     ));
     assert_eq!(session.store().load_outbox().unwrap(), outbox);
@@ -3376,7 +3460,14 @@ fn a_received_result_needs_local_evidence_to_be_the_last_undo_after_restart() {
 
     let mut session = crash.reopen(at(2_000));
     assert!(matches!(
-        session.handle(MatCommand::UndoResult { confirmed: true }, at(2_100)),
+        session.handle(
+            MatCommand::UndoResult {
+                confirmed: true,
+                scope: None,
+                target: None
+            },
+            at(2_100)
+        ),
         Err(MatError::NothingToConfirm)
     ));
     assert_eq!(session.store().load_outbox().unwrap(), history);
@@ -3438,7 +3529,14 @@ fn a_refresh_invalidates_the_previous_confirmation_even_for_the_same_winning_sid
 
     session.handle(MatCommand::Refresh, at(100)).unwrap();
     assert!(matches!(
-        session.handle(MatCommand::UndoResult { confirmed: true }, at(110)),
+        session.handle(
+            MatCommand::UndoResult {
+                confirmed: true,
+                scope: None,
+                target: None
+            },
+            at(110)
+        ),
         Err(MatError::NothingToConfirm)
     ));
     assert_eq!(session.store().load_outbox().unwrap(), history);
@@ -4147,7 +4245,14 @@ fn a_damaged_journal_ending_in_a_cancellation_is_not_put_back() {
     let (division, key) = session.on_board().unwrap();
     let path = session.journal_path().unwrap().to_path_buf();
     session
-        .handle(MatCommand::UndoResult { confirmed: true }, at(40))
+        .handle(
+            MatCommand::UndoResult {
+                confirmed: true,
+                scope: None,
+                target: None,
+            },
+            at(40),
+        )
         .unwrap();
     drop(session);
     // The crash came before the mat state was cleared, and the journal was damaged after the
@@ -4264,7 +4369,14 @@ fn a_cancellation_saved_before_its_journal_reaches_the_journal_on_open() {
         .handle(confirm(Side::Red, WinBy::Votes), at(40))
         .unwrap();
     session
-        .handle(MatCommand::UndoResult { confirmed: true }, at(50))
+        .handle(
+            MatCommand::UndoResult {
+                confirmed: true,
+                scope: None,
+                target: None,
+            },
+            at(50),
+        )
         .unwrap();
     drop(session);
     // The crash came after the cancellation row was saved, before the journal had its record.
@@ -4358,4 +4470,228 @@ fn hybrid_rachok_and_phone_judge_merges_scores_and_survives_hot_takeover() {
         }
         other => panic!("expected sparring board after takeover, got {other:?}"),
     }
+}
+
+#[test]
+fn mat01_and_mat02_paused_zero_bout_cannot_be_dropped_or_cancel_previous_result() {
+    let mut mat = open(two_divisions());
+    // Confirm SF1 (division 2, round 1, pair 0) for Red.
+    mat.cmd(MatCommand::ShowOnBoard).unwrap();
+    mat.frame(idle());
+    mat.frame(board([2, 2, 2, 2], [0; 4], false));
+    let sf1 = mat.session.operator_view().bout.unwrap();
+    mat.cmd(MatCommand::ConfirmResult {
+        winner: Side::Red,
+        by: WinBy::Votes,
+        target: Some(champ_mat::BoutTarget {
+            division: sf1.division,
+            key: sf1.key,
+        }),
+    })
+    .unwrap();
+    let outbox_after_sf1 = mat.session.store().load_outbox().unwrap().len();
+    assert_eq!(outbox_after_sf1, 1);
+
+    // Put SF2 on board, start the timer, then pause at 0:0.
+    mat.cmd(MatCommand::ShowOnBoard).unwrap();
+    let sf2 = mat.session.operator_view().bout.unwrap();
+    mat.frame(idle());
+    let mut running = board([0; 4], [0; 4], true);
+    running.timer = ClockTime::from_seconds(115);
+    mat.frame(running);
+    let mut paused_zero = board([0; 4], [0; 4], false);
+    paused_zero.timer = ClockTime::from_seconds(100);
+    mat.frame(paused_zero);
+
+    // MAT-02: switching away without confirmation must be refused.
+    assert!(matches!(
+        mat.cmd(MatCommand::SelectBout {
+            division: sf1.division,
+            key: sf1.key,
+            confirmed: false,
+        }),
+        Err(MatError::NeedsConfirmation)
+    ));
+
+    // MAT-01: stale ConfirmResult / AwardVictory targeting SF1 while SF2 is on board must fail.
+    assert!(matches!(
+        mat.cmd(MatCommand::ConfirmResult {
+            winner: Side::Blue,
+            by: WinBy::Votes,
+            target: Some(champ_mat::BoutTarget {
+                division: sf1.division,
+                key: sf1.key,
+            }),
+        }),
+        Err(MatError::StaleTarget)
+    ));
+    assert!(matches!(
+        mat.cmd(MatCommand::AwardVictory {
+            winner: Side::Blue,
+            by: WinBy::NoShow,
+            target: Some(champ_mat::BoutTarget {
+                division: sf1.division,
+                key: sf1.key,
+            }),
+        }),
+        Err(MatError::StaleTarget)
+    ));
+
+    // MAT-01: UndoResult scoped to Board cancels SF2 only; SF1 winner and outbox stay intact.
+    mat.cmd(MatCommand::UndoResult {
+        confirmed: true,
+        scope: Some(champ_mat::UndoScope::Board),
+        target: Some(champ_mat::BoutTarget {
+            division: sf2.division,
+            key: sf2.key,
+        }),
+    })
+    .unwrap();
+    assert_eq!(
+        mat.session.store().load_outbox().unwrap().len(),
+        outbox_after_sf1
+    );
+    let (_, bracket, _) = mat.session.store().load_division(sf1.division).unwrap();
+    assert_eq!(
+        bracket.unwrap().bout(sf1.key).unwrap().winner,
+        Some(champ_core::Side::Red)
+    );
+    // Board scope undo when no bout is on board returns StaleTarget instead of cancelling SF1.
+    assert!(matches!(
+        mat.cmd(MatCommand::UndoResult {
+            confirmed: true,
+            scope: Some(champ_mat::UndoScope::Board),
+            target: Some(champ_mat::BoutTarget {
+                division: sf2.division,
+                key: sf2.key,
+            }),
+        }),
+        Err(MatError::StaleTarget)
+    ));
+}
+
+#[test]
+fn mat03_pause_after_resuming_round_two_keeps_round_two() {
+    let (mut mat, _mid) = box_restarted();
+    let attempt = mat.session.operator_view().panel_resume.unwrap().attempt;
+    mat.cmd(MatCommand::ResumePanel { attempt }).unwrap();
+    let mut r2 = board([0; 4], [0; 4], true);
+    r2.round = 2;
+    r2.timer = ClockTime::from_seconds(110);
+    mat.frame(r2);
+    assert_eq!(mat.session.frame().unwrap().round, 2);
+    let mut r2_paused = board([0; 4], [0; 4], false);
+    r2_paused.round = 2;
+    r2_paused.timer = ClockTime::from_seconds(100);
+    mat.frame(r2_paused);
+    assert_eq!(mat.session.frame().unwrap().round, 2);
+}
+
+#[test]
+fn mat04_selecting_unready_final_keeps_active_bout_on_board() {
+    let mut mat = open(two_divisions());
+    mat.cmd(MatCommand::ShowOnBoard).unwrap();
+    let sf1 = mat.session.operator_view().bout.unwrap();
+    assert!(sf1.on_board);
+    // Final of 4-person bracket (round 1, pair 0) is not ready yet.
+    let res = mat.cmd(MatCommand::SelectBout {
+        division: sf1.division,
+        key: FINAL,
+        confirmed: true,
+    });
+    assert!(
+        matches!(
+            res,
+            Err(MatError::Bracket(champ_core::BracketError::NoSuchBout(_)))
+                | Err(MatError::Setup(champ_mat::SetupMapError::BoutNotReady))
+        ),
+        "got {res:?}"
+    );
+    let still = mat.session.operator_view().bout.unwrap();
+    assert!(still.on_board);
+    assert_eq!(still.key, sf1.key);
+}
+
+#[test]
+fn mat06_stale_scored_strike_revision_is_rejected_but_new_edit_succeeds() {
+    let mut store = Store::open_in_memory().unwrap();
+    let entrants = ids(700, 2);
+    let d = division(7, 1, Discipline::PowerMeter, &entrants);
+    let list = champ_core::ScoredList::new(
+        champ_core::ScoredFormat {
+            strikes: 2,
+            strike_names: Vec::new(),
+        },
+        champ_core::TiedThird::ShareTwoBronzes,
+        &entrants,
+        1,
+    );
+    store.save_division(&d, None, Some(&list)).unwrap();
+    let mut mat = open(store);
+    // Rev 0 -> 134
+    mat.cmd(MatCommand::SetStrike {
+        division: d.id,
+        entrant: entrants[0],
+        round_no: 1,
+        strike_no: 1,
+        result: champ_core::StrikeResult::Points(134),
+        expected_revision: Some(0),
+    })
+    .unwrap();
+    // Rev 1 -> 196
+    mat.cmd(MatCommand::SetStrike {
+        division: d.id,
+        entrant: entrants[0],
+        round_no: 1,
+        strike_no: 1,
+        result: champ_core::StrikeResult::Points(196),
+        expected_revision: Some(1),
+    })
+    .unwrap();
+    // Stale replay of 134 with old revision 0 must be rejected!
+    assert!(matches!(
+        mat.cmd(MatCommand::SetStrike {
+            division: d.id,
+            entrant: entrants[0],
+            round_no: 1,
+            strike_no: 1,
+            result: champ_core::StrikeResult::Points(134),
+            expected_revision: Some(0),
+        }),
+        Err(MatError::StaleTarget)
+    ));
+    let (_, _, saved) = mat.session.store().load_division(d.id).unwrap();
+    assert_eq!(
+        saved
+            .unwrap()
+            .rows
+            .iter()
+            .find(|r| r.entrant == entrants[0])
+            .unwrap()
+            .strikes
+            .get(&1),
+        Some(&champ_core::StrikeResult::Points(196))
+    );
+    // Deliberate new edit back to 134 with current revision 2 succeeds.
+    mat.cmd(MatCommand::SetStrike {
+        division: d.id,
+        entrant: entrants[0],
+        round_no: 1,
+        strike_no: 1,
+        result: champ_core::StrikeResult::Points(134),
+        expected_revision: Some(2),
+    })
+    .unwrap();
+    let (_, _, saved) = mat.session.store().load_division(d.id).unwrap();
+    assert_eq!(
+        saved
+            .unwrap()
+            .rows
+            .iter()
+            .find(|r| r.entrant == entrants[0])
+            .unwrap()
+            .strikes
+            .get(&1),
+        Some(&champ_core::StrikeResult::Points(134))
+    );
 }

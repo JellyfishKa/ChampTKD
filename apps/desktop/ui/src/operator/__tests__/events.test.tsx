@@ -114,7 +114,7 @@ test("a strike cell sends the entrant, round and strike number", async () => {
   fireEvent.change(within(dialog).getByLabelText("Points"), { target: { value: "12" } });
   await act(async () => { fireEvent.click(within(dialog).getByRole("button", { name: "Save points" })); });
   expect(send).toHaveBeenCalledWith({
-    SetStrike: { division: division.id, entrant: 801, round_no: 2, strike_no: 1, result: { Points: 12 } },
+    SetStrike: { division: division.id, entrant: 801, round_no: 2, strike_no: 1, result: { Points: 12 }, expected_revision: 0 },
   });
 });
 

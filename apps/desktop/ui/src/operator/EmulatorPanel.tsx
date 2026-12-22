@@ -1,3 +1,4 @@
+import { useLayoutEffect, useRef, type MouseEvent } from "react";
 import { useTranslation } from "react-i18next";
 import { SIDES, type BoardSide, type BoardView, type Input, type JudgeButton, type Side, type TkButton, type TulButton } from "../lib/view";
 import type { Commands } from "./BoutPanel";
@@ -52,12 +53,41 @@ export function ClockControls({ commands }: { commands: HandsetCommands }) {
   );
 }
 
+function boardGestureScope(board: HandsetBoard | null): string {
+  if (!board) return "";
+  return JSON.stringify([board.screen, board.header.category, board.header.position, board.red.name, board.blue.name]);
+}
+
 /** The same handset and console keys drive the emulator and the manual device. */
 export function EmulatorPanel({ board, commands }: { board: HandsetBoard | null; commands: HandsetCommands }) {
   const { t } = useTranslation();
+  const gestureRef = useRef<{ scope: string; id: string } | null>(null);
+  const scope = boardGestureScope(board);
+  useLayoutEffect(() => {
+    gestureRef.current = null;
+  }, [scope]);
   if (!board) return <div className="op-handset-help">{t("operator.handsets.showBout")}</div>;
 
   const tul = board.screen === "tul" || board.screen === "traditional";
+  const bindPress = (id: string, input: Input) => ({
+    onPointerDown: () => {
+      gestureRef.current = { scope, id };
+    },
+    onPointerCancel: () => {
+      gestureRef.current = null;
+    },
+    onPointerLeave: () => {
+      gestureRef.current = null;
+    },
+    onClick: (e: MouseEvent<HTMLButtonElement>) => {
+      if (e.detail > 0) {
+        const g = gestureRef.current;
+        gestureRef.current = null;
+        if (!g || g.scope !== scope || g.id !== id) return;
+      }
+      press(commands, input);
+    },
+  });
 
   return (
     <details className="op-handset-more op-all-keys">
@@ -66,7 +96,7 @@ export function EmulatorPanel({ board, commands }: { board: HandsetBoard | null;
         <fieldset className="op-handset op-other-keys" disabled={commands.busy}>
           <div className="op-handset-keys op-handset-pauses">
             {PAUSE_TIMEKEEPER.map((key) => (
-              <button key={key} type="button" onClick={() => press(commands, { Timekeeper: key })}>
+              <button key={key} type="button" {...bindPress(`tk-${key}`, { Timekeeper: key })}>
                 {t(`operator.handsets.keys.${key}`)}
               </button>
             ))}
@@ -75,7 +105,7 @@ export function EmulatorPanel({ board, commands }: { board: HandsetBoard | null;
             <summary>{t("operator.handsets.moreKeys")}</summary>
             <div className="op-handset-keys">
               {SERVICE_TIMEKEEPER.map((key) => (
-                <button key={key} type="button" onClick={() => press(commands, { Timekeeper: key })}>
+                <button key={key} type="button" {...bindPress(`tk-${key}`, { Timekeeper: key })}>
                   {t(`operator.handsets.keys.${key}`)}
                 </button>
               ))}
@@ -98,7 +128,7 @@ export function EmulatorPanel({ board, commands }: { board: HandsetBoard | null;
                         aria-label={t(`operator.handsets.penalty.${kind}.${cancel ? "cancelLabel" : "addLabel"}`, {
                           side: t(`operator.handsets.side.${side}`),
                         })}
-                        onClick={() => press(commands, { Penalty: { side, kind, cancel } })}
+                        {...bindPress(`pen-${side}-${kind}-${cancel}`, { Penalty: { side, kind, cancel } })}
                       >
                         {cancel ? "−" : "+"} {t(`operator.handsets.penalty.${kind}.short`)}
                       </button>
@@ -131,7 +161,7 @@ export function EmulatorPanel({ board, commands }: { board: HandsetBoard | null;
                               side: t(`operator.handsets.side.${side}`),
                               value,
                             })}
-                            onClick={() => press(commands, { Judge: { judge, button: judgeButton(side, value, key, tul, cancel) } })}
+                            {...bindPress(`j-${judge}-${side}-${key}-${cancel}`, { Judge: { judge, button: judgeButton(side, value, key, tul, cancel) } })}
                           >
                             {sign}{value}
                           </button>

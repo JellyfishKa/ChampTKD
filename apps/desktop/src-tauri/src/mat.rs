@@ -671,7 +671,11 @@ mod tests {
         );
         assert_eq!(
             parse_command(serde_json::json!({"UndoResult": {"confirmed": true}})),
-            Ok(MatCommand::UndoResult { confirmed: true })
+            Ok(MatCommand::UndoResult {
+                confirmed: true,
+                scope: None,
+                target: None,
+            })
         );
     }
     #[test]

@@ -218,6 +218,7 @@ fn full_tournament_mat_e2e_sparring_with_undo_and_protocol() {
         .command(MatCommand::AwardVictory {
             winner: Side::Red,
             by: WinBy::Operator,
+            target: None,
         })
         .unwrap();
     assert!(wait_until(Duration::from_secs(2), || {
@@ -230,7 +231,11 @@ fn full_tournament_mat_e2e_sparring_with_undo_and_protocol() {
 
     // Undo result and verify winner cleared.
     handle
-        .command(MatCommand::UndoResult { confirmed: true })
+        .command(MatCommand::UndoResult {
+            confirmed: true,
+            scope: None,
+            target: None,
+        })
         .unwrap();
     assert!(sink.panics.lock().unwrap().is_empty(), "worker panicked");
 }
@@ -528,7 +533,11 @@ fn hybrid_tul_fifth_judge_on_phone_combines_with_four_rachok_judges() {
     assert_eq!((red.cells[4], blue.cells[4]), (Some(98), Some(96)));
     session
         .handle(
-            MatCommand::UndoResult { confirmed: true },
+            MatCommand::UndoResult {
+                confirmed: true,
+                scope: None,
+                target: None,
+            },
             UnixMillis(1_762_300_010_000),
         )
         .unwrap();

@@ -12,6 +12,7 @@ pub(super) struct PanelResume {
     pub(super) fresh: Option<BoutState>,
     pub(super) carry: Option<BoutState>,
     pub(super) after_loss: bool,
+    pub(super) started_after_resume: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -53,7 +54,7 @@ fn paused_blank(raw: &BoutState) -> bool {
 
 // Every B0 contains totals, not a delta. Always start from the saved snapshot,
 // even on a retransmission or when a judge cancels the last post-reset press.
-fn combine(saved: &BoutState, mut raw: BoutState) -> BoutState {
+fn combine(saved: &BoutState, mut raw: BoutState, started_after_resume: bool) -> BoutState {
     if saved.mode.is_tul_like() {
         let blank = raw.red.points == [0; 5] && raw.blue.points == [0; 5];
         for side in Side::BOTH {
@@ -77,8 +78,9 @@ fn combine(saved: &BoutState, mut raw: BoutState) -> BoutState {
         );
     } else {
         // A reset shows the configured number of rounds until Start, then
-        // counts from one. The interrupted round is still the same round.
-        raw.round = if paused_blank(&raw) {
+        // counts from one. Once play has resumed, a paused blank frame belongs
+        // to the live round count rather than the pre-restart round number.
+        raw.round = if !started_after_resume && paused_blank(&raw) {
             saved.round
         } else {
             saved.round.saturating_add(raw.round.saturating_sub(1))
@@ -206,13 +208,14 @@ impl MatSession {
             round=saved.round, panel_round=raw.round, "physical handsets resumed with journal scores");
         self.restarted = None;
         self.panel_resume.fresh = None;
+        self.panel_resume.started_after_resume = false;
         self.panel_resume.carry = Some(saved.clone());
         // The phone overlay still owns the first pass of a two-pattern total.
         // A restart in the second pass must not clear that first pass.
         if !(saved.mode.is_tul_like() && saved.timer.seconds == 2) {
             self.hybrid.reset_bout();
         }
-        self.hybrid.apply_base(combine(&saved, raw));
+        self.hybrid.apply_base(combine(&saved, raw, false));
         for judge in JudgeId::ALL {
             if self.hybrid.is_overridden(judge) {
                 self.hybrid.seed_restored_judge(judge);
@@ -227,6 +230,7 @@ impl MatSession {
     }
 
     pub(super) fn end_carry(&mut self, now: UnixMillis) {
+        self.panel_resume.started_after_resume = false;
         if self.panel_resume.carry.take().is_some() {
             if let Some(board) = self.board.as_mut() {
                 board.record_operator(now, OperatorAction::PanelCarryEnded);
@@ -325,7 +329,11 @@ impl MatSession {
             self.end_carry(now);
             return Some(raw);
         }
-        Some(combine(saved, raw))
+        if !paused_blank(&raw) {
+            self.panel_resume.started_after_resume = true;
+        }
+        let started_after_resume = self.panel_resume.started_after_resume;
+        Some(combine(saved, raw, started_after_resume))
     }
 
     fn panel_would_drop_scores(&self, last: &BoutState, raw: &BoutState) -> bool {
@@ -336,7 +344,7 @@ impl MatSession {
             .panel_resume
             .carry
             .as_ref()
-            .map(|saved| combine(saved, raw.clone()));
+            .map(|saved| combine(saved, raw.clone(), self.panel_resume.started_after_resume));
         // A clock reset can also clear the hybrid overlay, even if only
         // the phone judges scored. Preview exactly what on_frame would show.
         let candidate = self

@@ -119,6 +119,8 @@ export default function JudgeApp() {
   const [pressNotice, setPressNotice] = useState<string | null>(null);
   const [bracketOpen, setBracketOpen] = useState(false);
   const [streamRetry, setStreamRetry] = useState(0);
+  const [streamGen, setStreamGen] = useState(0);
+  const gestureGenRef = useRef(0);
   const pressQueueRef = useRef({ tail: Promise.resolve() });
 
   useEffect(() => {
@@ -355,6 +357,7 @@ export default function JudgeApp() {
       try {
         const env = JSON.parse(event.data as string) as StateEnvelope;
         streamLive = true;
+        gestureGenRef.current += 1;
         setOnline(true);
         setSession((prev) =>
           prev
@@ -378,7 +381,9 @@ export default function JudgeApp() {
     es.onerror = () => {
       if (active) {
         streamLive = false;
+        gestureGenRef.current += 1;
         setOnline(false);
+        setStreamGen((n) => n + 1);
       }
     };
 
@@ -677,8 +682,24 @@ export default function JudgeApp() {
         ? copy.timekeeper
         : role.kind === "viewer" ? copy.viewer : copy.callSheet;
 
+  const gestureScope = JSON.stringify([
+    sessionToken ?? "",
+    boutKey,
+    state.attempt ?? null,
+    online,
+    sourceMissing,
+    streamGen,
+  ]);
+
   return (
-    <div className="jg-app">
+    <div
+      className="jg-app"
+      onKeyDownCapture={(e) => {
+        if (e.repeat && (e.key === "Enter" || e.key === " ") && e.target instanceof Element && e.target.closest("button")) {
+          e.preventDefault();
+        }
+      }}
+    >
       <header className="jg-topbar jg-connected">
         <div className="jg-title-group">
           <span className="jg-badge jg-role-badge">
@@ -766,6 +787,8 @@ export default function JudgeApp() {
           deviceKind={state.deviceKind}
           allowTimekeeper={session.allowTimekeeper}
           online={online}
+          gestureScope={gestureScope}
+          gestureGenRef={gestureGenRef}
           copy={copy}
           onInput={sendInput}
         />
@@ -775,6 +798,8 @@ export default function JudgeApp() {
           judgeLocked={state.attempt == null || (state.judgeLocked ?? false)}
           board={duel}
           online={online && !sourceMissing}
+          gestureScope={gestureScope}
+          gestureGenRef={gestureGenRef}
           copy={copy}
           flashKey={flashKey}
           onInput={sendInput}
@@ -837,11 +862,39 @@ function BoutStatusBar({ board, copy }: { board: Extract<BoardView, { red: Board
   );
 }
 
+function useScopedGesture(scope: string, genRef: React.MutableRefObject<number>) {
+  const gestureRef = useRef<{ scope: string; gen: number; id: string } | null>(null);
+  useLayoutEffect(() => {
+    gestureRef.current = null;
+  }, [scope]);
+  return (id: string, action: () => void) => ({
+    onPointerDown: () => {
+      gestureRef.current = { scope, gen: genRef.current, id };
+    },
+    onPointerCancel: () => {
+      gestureRef.current = null;
+    },
+    onPointerLeave: () => {
+      gestureRef.current = null;
+    },
+    onClick: (e: React.MouseEvent<HTMLButtonElement>) => {
+      if (e.detail > 0) {
+        const g = gestureRef.current;
+        gestureRef.current = null;
+        if (!g || g.scope !== scope || g.gen !== genRef.current || g.id !== id) return;
+      }
+      action();
+    },
+  });
+}
+
 function JudgeScoringView({
   judge,
   judgeLocked,
   board,
   online,
+  gestureScope,
+  gestureGenRef,
   copy,
   flashKey,
   onInput,
@@ -850,10 +903,13 @@ function JudgeScoringView({
   judgeLocked: boolean;
   board: Extract<BoardView, { red: BoardSide }> | null;
   online: boolean;
+  gestureScope: string;
+  gestureGenRef: React.MutableRefObject<number>;
   copy: Copy;
   flashKey: string | null;
   onInput: (input: Input, keyId: string) => void;
 }) {
+  const bindGesture = useScopedGesture(gestureScope, gestureGenRef);
   if (!board) {
     return <div className="jg-wait-center">{copy.waitingBout}</div>;
   }
@@ -957,7 +1013,7 @@ function JudgeScoringView({
                     aria-label={`${item.label} · ${tag}`}
                     aria-describedby={online && isTul && !scoringClosed ? "tul-pad-hint" : undefined}
                     data-flash={flashKey === item.id}
-                    onClick={() => onInput(item.input, item.id)}
+                    {...bindGesture(item.id, () => onInput(item.input, item.id))}
                   >
                     {item.label}
                   </button>
@@ -974,7 +1030,7 @@ function JudgeScoringView({
                       data-flash={flashKey === item.undo?.id}
                       data-pad-off={item.disabled || undefined}
                       aria-label={`${item.undo?.aria} · ${tag}`}
-                      onClick={() => item.undo && onInput(item.undo.input, item.undo.id)}
+                      {...bindGesture(item.undo?.id ?? item.id, () => item.undo && onInput(item.undo.input, item.undo.id))}
                     >
                       {item.undo?.label}
                     </button>
@@ -986,12 +1042,12 @@ function JudgeScoringView({
                     data-flash={flashKey === `cancel-${side}-1`}
                     aria-label={`${copy.removePoint} · ${tag}`}
                     disabled={blocked}
-                    onClick={() =>
+                    {...bindGesture(`cancel-${side}-1`, () =>
                       onInput(
                         { Judge: { judge, button: { Cancel: { side, value: 1 } } } },
                         `cancel-${side}-1`,
-                      )
-                    }
+                      ),
+                    )}
                   >
                     {copy.removePoint}
                   </button>
@@ -1010,6 +1066,8 @@ function TimekeeperView({
   deviceKind,
   allowTimekeeper,
   online,
+  gestureScope,
+  gestureGenRef,
   copy,
   onInput,
 }: {
@@ -1017,9 +1075,12 @@ function TimekeeperView({
   deviceKind: PhoneSnapshot["deviceKind"];
   allowTimekeeper: boolean;
   online: boolean;
+  gestureScope: string;
+  gestureGenRef: React.MutableRefObject<number>;
   copy: Copy;
   onInput: (input: Input, keyId: string) => void;
 }) {
+  const bindGesture = useScopedGesture(gestureScope, gestureGenRef);
   const [confirmStop, setConfirmStop] = useState(false);
   const blocked = !allowTimekeeper || deviceKind === "Hardware" || !online;
   const canStop = !blocked && !!board;
@@ -1057,7 +1118,7 @@ function TimekeeperView({
             type="button"
             className="jg-tk-btn jg-tk-start"
             disabled={blocked || !board}
-            onClick={() => pressTk("Start")}
+            {...bindGesture("tk-Start", () => pressTk("Start"))}
           >
             {copy.start}
           </button>
@@ -1065,7 +1126,7 @@ function TimekeeperView({
             type="button"
             className="jg-tk-btn jg-tk-pause"
             disabled={blocked || !board}
-            onClick={() => pressTk("Pause")}
+            {...bindGesture("tk-Pause", () => pressTk("Pause"))}
           >
             {copy.pause}
           </button>
@@ -1073,7 +1134,7 @@ function TimekeeperView({
             type="button"
             className="jg-tk-btn jg-tk-stop"
             disabled={!canStop || confirmStop}
-            onClick={() => setConfirmStop(true)}
+            {...bindGesture("tk-StopAsk", () => setConfirmStop(true))}
           >
             {copy.stop}
           </button>
@@ -1128,7 +1189,7 @@ function TimekeeperView({
                     className={`jg-pen-btn jg-btn-${cls}`}
                     disabled={blocked || !board}
                     aria-label={`+ ${copy.remark} · ${tag}`}
-                    onClick={() => pressPen(side, "Remark", false)}
+                    {...bindGesture(`pen-${side}-Remark-add`, () => pressPen(side, "Remark", false))}
                   >
                     + {copy.remark}
                   </button>
@@ -1137,7 +1198,7 @@ function TimekeeperView({
                     className="jg-btn-undo"
                     disabled={blocked || !board}
                     aria-label={`${copy.undo} ${copy.remark} · ${tag}`}
-                    onClick={() => pressPen(side, "Remark", true)}
+                    {...bindGesture(`pen-${side}-Remark-cancel`, () => pressPen(side, "Remark", true))}
                   >
                     −
                   </button>
@@ -1148,7 +1209,7 @@ function TimekeeperView({
                     className={`jg-pen-btn jg-btn-${cls}`}
                     disabled={blocked || !board}
                     aria-label={`+ ${copy.warning} · ${tag}`}
-                    onClick={() => pressPen(side, "Warning", false)}
+                    {...bindGesture(`pen-${side}-Warning-add`, () => pressPen(side, "Warning", false))}
                   >
                     + {copy.warning}
                   </button>
@@ -1157,7 +1218,7 @@ function TimekeeperView({
                     className="jg-btn-undo"
                     disabled={blocked || !board}
                     aria-label={`${copy.undo} ${copy.warning} · ${tag}`}
-                    onClick={() => pressPen(side, "Warning", true)}
+                    {...bindGesture(`pen-${side}-Warning-cancel`, () => pressPen(side, "Warning", true))}
                   >
                     −
                   </button>

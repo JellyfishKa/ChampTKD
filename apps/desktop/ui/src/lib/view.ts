@@ -346,7 +346,7 @@ export interface ScoredRound {
   basis?: ReroundBasis;
   targetBoards?: number;
   strikeLabels: StrikeLabel[];
-  entries: { entrant: DivisionEntryId; name: string; withdrawn: boolean; strikes: (StrikeResult | null)[]; details?: EntrantLine }[];
+  entries: { entrant: DivisionEntryId; name: string; withdrawn: boolean; strikes: (StrikeResult | null)[]; revisions?: number[]; details?: EntrantLine }[];
 }
 
 export interface TulPick {
@@ -509,14 +509,21 @@ export type StrikeResult = { Points: number } | "Refused" | "Void";
 export type ReroundBasis = { DrawnStrike: number } | { ChairChoice: "Hand" | "Foot" };
 export type DeviceChoice = "Auto" | "Hardware" | "Emulator" | "Manual";
 
+export interface BoutTarget {
+  division: DivisionId;
+  key: BoutKey;
+}
+
+export type UndoScope = "Board" | "LastConfirmed";
+
 export type MatCommand =
   /** Refused with `NeedsConfirmation` while the bout on the board was played, unless `confirmed`. */
   | { SelectDivision: { division: DivisionId; confirmed: boolean } }
   | { SelectBout: { division: DivisionId; key: BoutKey; confirmed: boolean } }
   | "ShowOnBoard"
-  | { ConfirmResult: { winner: Side; by: WinBy } }
-  | { AwardVictory: { winner: Side; by: WinBy } }
-  | { UndoResult: { confirmed: boolean } }
+  | { ConfirmResult: { winner: Side; by: WinBy; target?: BoutTarget } }
+  | { AwardVictory: { winner: Side; by: WinBy; target?: BoutTarget } }
+  | { UndoResult: { confirmed: boolean; scope?: UndoScope; target?: BoutTarget } }
   | { ReopenBout: { key: BoutKey; confirmed: boolean } }
   | { SetWinnerDisplay: { visible: boolean } }
   | { Press: Input }
@@ -547,6 +554,7 @@ export type MatCommand =
         round_no: number;
         strike_no: number;
         result: StrikeResult;
+        expected_revision?: number;
       };
     }
   | { SwitchDevice: DeviceChoice }

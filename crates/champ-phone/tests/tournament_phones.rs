@@ -603,6 +603,7 @@ fn five_phones_rejoin_across_a_full_tul_bracket_and_rachok_frames() {
                 MatCommand::ConfirmResult {
                     winner,
                     by: WinBy::Operator,
+                    target: None,
                 },
                 now(),
             )

@@ -373,7 +373,14 @@ fn replayed(
     session.pump(now());
     let offered = session.operator_view().primary_action;
     session
-        .handle(MatCommand::ConfirmResult { winner, by }, now())
+        .handle(
+            MatCommand::ConfirmResult {
+                winner,
+                by,
+                target: None,
+            },
+            now(),
+        )
         .unwrap_or_else(|e| panic!("{name}: {e}"));
     let bracket = session
         .store()

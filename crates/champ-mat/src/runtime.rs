@@ -631,7 +631,11 @@ mod tests {
         mat.handle.command(MatCommand::ShowOnBoard).unwrap();
         assert!(!mat.handle.idle_without_hardware().unwrap());
         mat.handle
-            .command(MatCommand::UndoResult { confirmed: true })
+            .command(MatCommand::UndoResult {
+                confirmed: true,
+                scope: None,
+                target: None,
+            })
             .unwrap();
         assert!(mat.handle.idle_without_hardware().unwrap());
         switch(DeviceChoice::Hardware);
@@ -827,8 +831,11 @@ mod tests {
     fn commands_answer_with_their_error() {
         let mat = mat();
         assert!(matches!(
-            mat.handle
-                .command(MatCommand::UndoResult { confirmed: false }),
+            mat.handle.command(MatCommand::UndoResult {
+                confirmed: false,
+                scope: None,
+                target: None
+            }),
             Err(MatError::NeedsConfirmation)
         ));
         assert!(matches!(
