@@ -114,6 +114,7 @@ const summary: api.SecretarySummary = {
 
 beforeEach(async () => {
   window.sessionStorage.clear();
+  window.localStorage.clear();
   vi.resetAllMocks();
   await initI18n("en");
   vi.mocked(api.loadSecretaryTournament).mockResolvedValue(null);

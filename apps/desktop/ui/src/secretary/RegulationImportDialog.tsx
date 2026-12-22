@@ -44,15 +44,20 @@ export function RegulationImportDialog({
   const [separation, setSeparation] = useState<NonNullable<SecretaryInput["separation"]>>(current.separation ?? "Hierarchy");
   const [templateFallback, setTemplateFallback] = useState<number>(current.legacySchemeId ?? 0);
 
-  function runParse(text: string, fromPdf = false) {
-    const result = parseRegulationText(text, { fromPdf });
+  const [fromPdf, setFromPdf] = useState(false);
+
+  function runParse(text: string, isPdf = false, yearOverride?: number) {
+    setFromPdf(isPdf);
+    const result = parseRegulationText(text, { fromPdf: isPdf, yearOverride });
     setParsed(result);
-    if (result.name) setName(result.name);
-    if (result.date) setDateStr(dateToInput(result.date));
-    if (result.endDate) setEndDateStr(dateToInput(result.endDate));
-    if (result.ageRule) setAgeRule(result.ageRule);
-    if (result.tiedThird) setTiedThird(result.tiedThird);
-    if (result.separation) setSeparation(result.separation);
+    if (!yearOverride) {
+      if (result.name) setName(result.name);
+      if (result.date) setDateStr(dateToInput(result.date));
+      if (result.endDate) setEndDateStr(dateToInput(result.endDate));
+      if (result.ageRule) setAgeRule(result.ageRule);
+      if (result.tiedThird) setTiedThird(result.tiedThird);
+      if (result.separation) setSeparation(result.separation);
+    }
   }
 
   async function onPickFile(event: ChangeEvent<HTMLInputElement>) {
@@ -191,7 +196,18 @@ export function RegulationImportDialog({
               </label>
               <label>
                 {t("secretary.date")} {isMissing("date") && <strong>({t("secretary.regulation.fillNeeded")})</strong>}
-                <input type="date" value={dateStr} onChange={(e) => setDateStr(e.target.value)} />
+                <input
+                  type="date"
+                  value={dateStr}
+                  onChange={(e) => {
+                    const next = e.target.value;
+                    setDateStr(next);
+                    const nextYear = inputToDate(next)?.year;
+                    if (nextYear && rawText.trim()) {
+                      runParse(rawText, fromPdf, nextYear);
+                    }
+                  }}
+                />
               </label>
               <label>
                 {t("secretary.groupSettings.endDate")}

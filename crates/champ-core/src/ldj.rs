@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     tidy_name, Affiliation, AthleteDocument, AthleteEntry, Date, DelegationId, Discipline, EntryId,
-    LdjFileId, MatchKey, Qualification, Sex, Weight,
+    LdjFileId, MatchKey, QualKind, Qualification, Sex, Weight,
 };
 
 pub const LDJ_MAX_ROWS_PER_FILE: usize = 50;
@@ -256,6 +256,24 @@ pub fn ldj_to_entries(
             };
             let sport = row.sport_qual.trim();
             let weight_text = row.weight.trim().to_string();
+            let tech_qual = parse_tech_qual(&row.tech_qual);
+            let is_dan = tech_qual.is_some_and(|q| matches!(q.kind(), QualKind::Dan(_)));
+            let has_breaking_column = row
+                .disciplines
+                .iter()
+                .any(|(d, _)| *d == Discipline::Breaking);
+            let disciplines = row
+                .disciplines
+                .iter()
+                .filter(|(_, on)| *on)
+                .map(|(d, _)| {
+                    if is_dan && !has_breaking_column && *d == Discipline::PowerMeter {
+                        Discipline::Breaking
+                    } else {
+                        *d
+                    }
+                })
+                .collect();
             entries.push(AthleteEntry {
                 id: EntryId(next_id),
                 delegation_id,
@@ -264,7 +282,7 @@ pub fn ldj_to_entries(
                 birth_date: Some(birth_date),
                 sport_rank: (!sport.is_empty() && sport.to_lowercase() != "нет")
                     .then(|| sport.to_string()),
-                tech_qual: parse_tech_qual(&row.tech_qual),
+                tech_qual,
                 tul_qual: None,
                 weight: parse_ldj_weight(&weight_text),
                 weight_text,
@@ -280,12 +298,7 @@ pub fn ldj_to_entries(
                 is_judge: false,
                 document: parse_document(&row.document),
                 source_file: Some(file.id),
-                disciplines: row
-                    .disciplines
-                    .iter()
-                    .filter(|(_, on)| *on)
-                    .map(|(d, _)| *d)
-                    .collect(),
+                disciplines,
             });
             next_id += 1;
         }

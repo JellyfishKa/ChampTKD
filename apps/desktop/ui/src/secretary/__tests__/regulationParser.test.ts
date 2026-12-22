@@ -117,6 +117,8 @@ describe("regulationParser", () => {
 Сила удара
 Юноши
 2015-2016 г.р. 6 гуп и выше (2, 4)*
+Девушки
+2016-2017, 2014-2015 г.р., 2013 г.р. (2)*
 Юниоры
 10-1 гуп - 2009-20012 г.р. (2,4)*
 
@@ -179,6 +181,8 @@ describe("regulationParser", () => {
     // Check PowerMeter (Силомер) & Breaking (Разбивание досок)
     const powerRow = parsed.categoryRows.find((r) => r[7] === "Силомер" && r[3] === "14" && r[4] === "17");
     expect(powerRow?.[11]).toBe("2");
+    const powerGirls2013 = parsed.categoryRows.find((r) => r[7] === "Силомер" && r[2] === "F" && r[3] === "13" && r[4] === "13");
+    expect(powerGirls2013?.[11]).toBe("1");
     const breakingM = parsed.categoryRows.find((r) => r[7] === "Разбивание досок" && r[2] === "M" && r[3] === "14");
     expect(breakingM?.[11]).toBe("5");
 

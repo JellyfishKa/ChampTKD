@@ -749,14 +749,13 @@ function parseAges(line: string, refYear: number): [string, string][] {
     const a2 = Math.max(a1, refYear - minY);
     if (a2 <= 80) results.push([String(a1), String(a2)]);
   }
-  if (results.length > 0) return results;
-
-  const singleYear = RX.singleBorn.exec(line);
-  if (singleYear) {
-    const age = Math.max(4, refYear - Number(singleYear[1]));
-    if (age <= 80) return [[String(age), String(age)]];
+  // Also capture standalone single birth years on the same line (e.g. "2016-2017, 2014-2015, 2013").
+  const withoutRanges = line.replace(/\b(?:19|20)\d{2}\s*-\s*(?:19|20)\d{2}\b/g, "");
+  for (const m of withoutRanges.matchAll(new RegExp(P.singleBorn, "gi"))) {
+    const age = Math.max(4, refYear - Number(m[1]));
+    if (age <= 80) results.push([String(age), String(age)]);
   }
-  return [];
+  return results;
 }
 
 function detectSexes(line: string): ("M" | "F")[] {
@@ -813,7 +812,10 @@ function mergeBrokenLines(rawLines: string[]): string[] {
 }
 
 /** Parse Russian/English ITF/MFT tournament regulation text into ChampTKD settings & category scheme rows. */
-export function parseRegulationText(rawText: string, options?: { fromPdf?: boolean }): ParsedRegulation {
+export function parseRegulationText(
+  rawText: string,
+  options?: { fromPdf?: boolean; yearOverride?: number },
+): ParsedRegulation {
   const normalized = normalizeText(rawText);
   const lines = mergeBrokenLines(
     normalized
@@ -829,7 +831,7 @@ export function parseRegulationText(rawText: string, options?: { fromPdf?: boole
 
   const name = parseTitle(lines);
   const { date, endDate } = parseDates(lines, normalized);
-  const refYear = date?.year ?? new Date().getFullYear();
+  const refYear = options?.yearOverride ?? date?.year ?? new Date().getFullYear();
   const details = parseDetails(lines, normalized);
 
   const usesBirthYears = RX.usesBirthYears.test(normalized);

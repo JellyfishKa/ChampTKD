@@ -81,6 +81,51 @@ const extraTabs = ["entries", "mandate", "statistics", "protests"] as const;
 type Tab = typeof workingTabs[number] | typeof extraTabs[number];
 const savedTabs = new Set<string>([...workingTabs, ...extraTabs]);
 const SECRETARY_VIEW_KEY = "champtkd.secretaryView";
+const SECRETARY_DRAFT_KEY = "champtkd.secretaryDraft";
+
+function hasDraftContent(draft: SecretaryInput): boolean {
+  return Boolean(
+    draft.name.trim() ||
+    draft.signups.trim() ||
+    draft.signupRows?.length ||
+    draft.ldjFiles?.length ||
+    draft.categoryRules?.trim(),
+  );
+}
+
+function readStoredSecretaryDraft(): SecretaryInput | null {
+  try {
+    const raw = window.localStorage.getItem(SECRETARY_DRAFT_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as SecretaryInput;
+    if (!parsed || typeof parsed !== "object" || typeof parsed.name !== "string" || typeof parsed.signups !== "string") {
+      return null;
+    }
+    return hasDraftContent(parsed) ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function saveStoredSecretaryDraft(draft: SecretaryInput) {
+  try {
+    if (hasDraftContent(draft)) {
+      window.localStorage.setItem(SECRETARY_DRAFT_KEY, JSON.stringify(draft));
+    } else {
+      window.localStorage.removeItem(SECRETARY_DRAFT_KEY);
+    }
+  } catch {
+    // Ignore storage quota or restricted-mode errors.
+  }
+}
+
+function clearStoredSecretaryDraft() {
+  try {
+    window.localStorage.removeItem(SECRETARY_DRAFT_KEY);
+  } catch {
+    // Ignore restricted-mode errors.
+  }
+}
 
 interface StoredSecretaryView {
   key: string;
@@ -248,7 +293,8 @@ export default function SecretaryScreen({ onOpened, matOpen = false }: { onOpene
       try {
         const workspace = await loadSecretaryTournament();
         if (active && workspace) {
-          setLivePlan(workspace);
+          clearStoredSecretaryDraft();
+    setLivePlan(workspace);
           if (updateWorkspace) {
             setSummary(workspace.preview);
             if (!planDirty) setInput(workspace.input);
@@ -306,7 +352,8 @@ export default function SecretaryScreen({ onOpened, matOpen = false }: { onOpene
       if (active && workspace && !edited.current && !inFlight.current) {
         const stored = readStoredSecretaryView(tournamentViewKey(workspace));
         const divisionMats = workspace.preview.divisions.map((division) => division.mat);
-        setLivePlan(workspace);
+        clearStoredSecretaryDraft();
+    setLivePlan(workspace);
         setInput(workspace.input);
         setSummary(workspace.preview);
         setSaved(true);
@@ -322,6 +369,12 @@ export default function SecretaryScreen({ onOpened, matOpen = false }: { onOpene
         } else {
           setTab("groups");
           setMat(divisionMats[0] ?? 1);
+        }
+      } else if (active && !workspace && !edited.current && !inFlight.current) {
+        const storedDraft = readStoredSecretaryDraft();
+        if (storedDraft) {
+          setInput(storedDraft);
+          setDraftDirty(true);
         }
       }
     }, () => { if (active) setInitialLoadFailed(true); })
@@ -353,6 +406,7 @@ export default function SecretaryScreen({ onOpened, matOpen = false }: { onOpene
     options: { preservePlan?: boolean; sameTournament?: boolean } = {},
   ) {
     const { preservePlan = false, sameTournament = false } = options;
+    clearStoredSecretaryDraft();
     setLivePlan(workspace);
     setWorkspaceRevision((revision) => revision + 1);
     if (!sameTournament) {
@@ -390,6 +444,7 @@ export default function SecretaryScreen({ onOpened, matOpen = false }: { onOpene
   function editDraft(next: SecretaryInput) {
     edited.current = true;
     setInput(next);
+    saveStoredSecretaryDraft(next);
     setSummary(null);
     setSaved(false);
     setDraftDirty(true);
@@ -447,6 +502,7 @@ export default function SecretaryScreen({ onOpened, matOpen = false }: { onOpene
 
   function clearDraft() {
     clearStoredSecretaryView();
+    clearStoredSecretaryDraft();
     setLivePlan(null);
     setTransferId(null);
     setEditingMat(null);
