@@ -514,6 +514,12 @@ function normalizeText(text: string): string {
     .replace(/\b200(\d{2})\b/g, "20$1");
 }
 
+function isValidCalendarDate(year: number, month: number, day: number): boolean {
+  if (month < 1 || month > 12 || day < 1 || day > 31) return false;
+  const dt = new Date(Date.UTC(year, month - 1, day));
+  return dt.getUTCFullYear() === year && dt.getUTCMonth() === month - 1 && dt.getUTCDate() === day;
+}
+
 function extractDateFromSlice(slice: string): { date?: SecretaryDate; endDate?: SecretaryDate } {
   const ruRange = RX.ruDateRange.exec(slice);
   if (ruRange) {
@@ -522,7 +528,7 @@ function extractDateFromSlice(slice: string): { date?: SecretaryDate; endDate?: 
       const year = Number(ruRange[4]);
       const d1 = Number(ruRange[1]);
       const d2 = Number(ruRange[2]);
-      if (d1 >= 1 && d1 <= 31 && d2 >= 1 && d2 <= 31) {
+      if (isValidCalendarDate(year, month, d1) && isValidCalendarDate(year, month, d2) && d2 >= d1) {
         return {
           date: { year, month, day: d1 },
           endDate: d2 !== d1 ? { year, month, day: d2 } : undefined,
@@ -535,7 +541,7 @@ function extractDateFromSlice(slice: string): { date?: SecretaryDate; endDate?: 
     const month = Object.entries(regGrammar.monthsRu).find(([stem]) => ruSingle[2].toLowerCase().startsWith(stem))?.[1];
     const day = Number(ruSingle[1]);
     const year = Number(ruSingle[3]);
-    if (month && day >= 1 && day <= 31) {
+    if (month && isValidCalendarDate(year, month, day)) {
       return { date: { year, month, day } };
     }
   }
@@ -543,14 +549,15 @@ function extractDateFromSlice(slice: string): { date?: SecretaryDate; endDate?: 
   if (numMatches.length > 0) {
     const first = numMatches[0];
     const d1: SecretaryDate = { year: Number(first[3]), month: Number(first[2]), day: Number(first[1]) };
-    if (d1.month >= 1 && d1.month <= 12 && d1.day >= 1 && d1.day <= 31) {
+    if (isValidCalendarDate(d1.year, d1.month, d1.day)) {
       let endDate: SecretaryDate | undefined;
       if (numMatches.length > 1) {
         const second = numMatches[1];
         const d2: SecretaryDate = { year: Number(second[3]), month: Number(second[2]), day: Number(second[1]) };
         if (
-          d2.month >= 1 && d2.month <= 12 && d2.day >= 1 && d2.day <= 31 &&
-          (d2.year !== d1.year || d2.month !== d1.month || d2.day !== d1.day)
+          isValidCalendarDate(d2.year, d2.month, d2.day) &&
+          (d2.year > d1.year ||
+            (d2.year === d1.year && (d2.month > d1.month || (d2.month === d1.month && d2.day > d1.day))))
         ) {
           endDate = d2;
         }
@@ -692,9 +699,10 @@ function parseQualBuckets(line: string): [string, string][] {
 }
 
 function parseWeights(line: string): string {
-  const paren = /\(([^)]+)\)/.exec(line);
-  const target = paren ? paren[1] : line;
-  if (!paren && !RX.weightTrigger.test(line)) {
+  const parens = [...line.matchAll(/\(([^)]+)\)/g)].map((m) => m[1]);
+  const weightParen = parens.find((p) => !RX.ageRange.test(p) && !RX.usesBirthYears.test(p) && !RX.agePlus.test(p));
+  const target = weightParen ?? line.replace(/\([^)]*\)/g, " ");
+  if (!weightParen && !RX.weightTrigger.test(target)) {
     return "";
   }
   const cleaned = target.replace(RX.weightOpenStrip, "");
@@ -773,8 +781,8 @@ function detectDisciplines(line: string): { mode: "individual" | "team" | "pair"
   const found: { mode: "individual" | "team" | "pair"; discipline: string }[] = [];
   const isTeam = RX.teamWord.test(low);
   if (RX.discTraditional.test(low)) found.push({ mode: "pair", discipline: PROG.traditional });
-  if (RX.discFullLight.test(low)) found.push({ mode: isTeam ? "team" : "individual", discipline: PROG.fullLight });
-  if (RX.discLightLow.test(low)) found.push({ mode: isTeam ? "team" : "individual", discipline: PROG.lightLow });
+  if (RX.discFullLight.test(low)) found.push({ mode: "individual", discipline: PROG.fullLight });
+  if (RX.discLightLow.test(low)) found.push({ mode: "individual", discipline: PROG.lightLow });
   if (RX.discSparring.test(low) && !RX.discFullLight.test(low) && !RX.discLightLow.test(low)) {
     found.push({ mode: isTeam ? "team" : "individual", discipline: PROG.sparring });
   }
@@ -858,7 +866,15 @@ export function parseRegulationText(
   else if (RX.sepCoach.test(normalized)) separation = "Coach";
 
   const dayPlanPatch: Partial<SecretaryDayPlan> = {};
-  if (details.startTime) dayPlanPatch.start = details.startTime;
+  if (details.startTime) {
+    const [hh] = details.startTime.split(":").map(Number);
+    if (hh < 16) {
+      dayPlanPatch.start = details.startTime;
+    } else if (hh < 21) {
+      dayPlanPatch.start = details.startTime;
+      dayPlanPatch.end = "23:00";
+    }
+  }
 
   const tulsCount = RX.twoTuls.test(normalized) ? "2" : "1";
   const categoryRows: string[][] = [];

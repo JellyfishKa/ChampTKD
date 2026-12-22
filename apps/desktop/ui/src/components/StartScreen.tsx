@@ -100,7 +100,10 @@ export default function StartScreen({
                 setOpenError(false);
                 void openSecretaryTournament()
                   .then((workspace) => {
-                    if (workspace) window.location.hash = "#/secretary";
+                    if (workspace) {
+                      try { window.localStorage.removeItem("champtkd.secretaryDraft"); } catch { /* ignore */ }
+                      window.location.hash = "#/secretary";
+                    }
                   })
                   .catch((e) => {
                     logUiError(`Failed to open tournament from home: ${String(e)}`);

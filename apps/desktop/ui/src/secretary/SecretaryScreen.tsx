@@ -493,7 +493,10 @@ export default function SecretaryScreen({ onOpened, matOpen = false }: { onOpene
   }
 
   function back(destination = "#/") {
-    transition(() => { window.location.hash = destination; });
+    transition(() => {
+      clearStoredSecretaryDraft();
+      window.location.hash = destination;
+    });
   }
 
   function clearDraft() {

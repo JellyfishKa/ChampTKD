@@ -655,6 +655,7 @@ fn import_team_signup(
             disciplines: disciplines.join(", "),
             weight_category: category.into(),
             region: region.into(),
+            district: district_for_region(region).into(),
             club: get(9).into(),
             coach: get(10).into(),
             ..SignupRow::default()
@@ -753,7 +754,9 @@ pub fn import_mapped(
                 .ok_or(HEADERS)?
                 .insert(col, "Регион".into());
             for (_, row) in rows.range_mut((header_row + 1)..) {
-                row.insert(col, region.clone());
+                if row.get(&col).is_none_or(|v| v.trim().is_empty()) {
+                    row.insert(col, region.clone());
+                }
             }
         }
     }

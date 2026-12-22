@@ -53,7 +53,7 @@ export function RegulationImportDialog({
     if (!yearOverride) {
       if (result.name) setName(result.name);
       if (result.date) setDateStr(dateToInput(result.date));
-      if (result.endDate) setEndDateStr(dateToInput(result.endDate));
+      setEndDateStr(result.endDate ? dateToInput(result.endDate) : "");
       if (result.ageRule) setAgeRule(result.ageRule);
       if (result.tiedThird) setTiedThird(result.tiedThird);
       if (result.separation) setSeparation(result.separation);
@@ -64,6 +64,10 @@ export function RegulationImportDialog({
     const file = event.target.files?.[0];
     event.target.value = "";
     if (!file) return;
+    if (file.size > 15 * 1024 * 1024) {
+      setFileError(t("secretary.regulation.readFailed"));
+      return;
+    }
     setFileError("");
     setBusy(true);
     try {

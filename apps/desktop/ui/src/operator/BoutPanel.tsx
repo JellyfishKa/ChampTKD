@@ -308,7 +308,8 @@ export function BoutPanel({ view, commands, notice, printTools, clockOnScreen }:
   const tulLead = (() => {
     if (!bout?.onBoard || bout.board.screen !== "tul" || bout.board.team) return null;
     if (action.action === "confirmWinner") return null;
-    if (bout.board.stage.tuls > 1 && bout.board.stage.stage === "firstTul") return null;
+    if (bout.board.stage.stage === "ready") return null;
+    if (bout.board.stage.tuls > 1 && bout.board.stage.stage !== "result") return null;
     const votes = liveTulVotes(bout.board);
     if (votes.red === votes.blue) return null;
     const winner: Side = votes.red > votes.blue ? "Red" : "Blue";

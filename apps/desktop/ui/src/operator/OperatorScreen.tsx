@@ -183,15 +183,27 @@ export function OperatorPanels({
   const bracketHintId = useId();
   const [boardHealth, setBoardHealth] = useState<BoardHealth | null>(null);
   const upcoming = upcomingCategoryOf(view.divisions);
+  const upcomingCategory = upcoming?.category ?? null;
+  const upcomingRemaining = upcoming?.remaining ?? null;
 
   useEffect(() => {
     try {
-      if (upcoming) window.localStorage.setItem("champtkd.upcoming", JSON.stringify(upcoming));
-      else window.localStorage.removeItem("champtkd.upcoming");
+      if (upcomingCategory !== null && upcomingRemaining !== null) {
+        window.localStorage.setItem(
+          "champtkd.upcoming",
+          JSON.stringify({ category: upcomingCategory, remaining: upcomingRemaining }),
+        );
+      } else {
+        window.localStorage.removeItem("champtkd.upcoming");
+      }
     } catch {
       // Storage may be unavailable in restricted contexts.
     }
-  }, [upcoming]);
+  }, [upcomingCategory, upcomingRemaining]);
+
+  useEffect(() => () => {
+    try { window.localStorage.removeItem("champtkd.upcoming"); } catch { /* ignore */ }
+  }, []);
 
   useEffect(() => {
     if (typeof isTauri !== "function" || !isTauri()) return;
@@ -251,6 +263,7 @@ export function OperatorPanels({
   const boutTools = useRef<HTMLElement>(null);
   const inFlight = useRef(false);
   const dialogClosedAt = useRef(-Infinity);
+  const confirmedAt = useRef(-Infinity);
 
   const resetPaneSizes = useCallback(() => {
     setPaneSizes(DEFAULT_PANE_SIZES);
@@ -335,11 +348,15 @@ export function OperatorPanels({
   const run = useCallback(
     async (cmd: MatCommand, confirmed?: MatCommand, where: Where = "bracket") => {
       if (inFlight.current) return false;
+      if (cmd === "ShowOnBoard" && performance.now() - confirmedAt.current < AFTER_DIALOG_MS) return false;
       inFlight.current = true;
       setBusy(true);
       setNotice(null);
       try {
         await send(cmd);
+        if (typeof cmd === "object" && "ConfirmResult" in cmd) {
+          confirmedAt.current = performance.now();
+        }
         return true;
       } catch (e) {
         if (confirmed && needsConfirmation(e)) {

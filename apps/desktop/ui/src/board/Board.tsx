@@ -76,16 +76,20 @@ export function BoardWindow({ animations = true, winnerDisplay }: { animations?:
   const { t } = useTranslation();
   const { view, error } = useBoardView();
   const [upcoming, setUpcoming] = useState<UpcomingCategory | null>(() => readUpcoming());
+  const [bannerTick, setBannerTick] = useState(0);
   useEffect(() => {
     const onStorage = (event: StorageEvent) => {
       if (event.key === UPCOMING_STORAGE_KEY) setUpcoming(readUpcoming());
+      if (event.key === "champtkd.tournamentBanner" || event.key === "champtkd.tournamentDate") {
+        setBannerTick((n) => n + 1);
+      }
     };
     window.addEventListener("storage", onStorage);
     return () => window.removeEventListener("storage", onStorage);
   }, []);
   const activeCategory = view && "header" in view ? view.header.category : null;
   return (
-    <main data-route="board">
+    <main data-route="board" data-banner-tick={bannerTick}>
       {view?.screen === "equipment" ? (
         <EquipmentPicture {...view} />
       ) : view ? (

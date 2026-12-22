@@ -217,6 +217,7 @@ pub fn monitors(app: &AppHandle) -> Vec<MonitorInfo> {
 /// screen, which it must never cover. The board never takes the focus: the main window keeps it.
 fn apply(app: &AppHandle, window: &WebviewWindow, target: &Target) -> tauri::Result<()> {
     let Target::On(m) = target else {
+        let _ = window.set_fullscreen(false);
         return window.hide();
     };
     let main = app.get_webview_window(MAIN_LABEL);

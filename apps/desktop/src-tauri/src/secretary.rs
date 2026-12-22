@@ -610,6 +610,7 @@ pub fn load(path: &Path) -> Result<SecretaryDocument, String> {
     let connection =
         rusqlite::Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
             .map_err(report_failure)?;
+    let _ = connection.busy_timeout(std::time::Duration::from_secs(5));
     read_document(&connection)
 }
 
@@ -1219,6 +1220,7 @@ pub fn save_plan(path: &Path, plan: SecretaryPlan) -> Result<SecretaryDocument, 
     let mut connection =
         rusqlite::Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)
             .map_err(report_failure)?;
+    let _ = connection.busy_timeout(std::time::Duration::from_secs(5));
     connection
         .pragma_update(None, "foreign_keys", true)
         .map_err(report_failure)?;
@@ -2617,6 +2619,10 @@ fn import_workbooks(
     }
     let mut ldj_identities = BTreeSet::new();
     for mut record in imported {
+        if record.affiliation.district.is_empty() && !record.affiliation.region.is_empty() {
+            record.affiliation.district =
+                crate::secretary_excel::district_for_region(&record.affiliation.region).to_owned();
+        }
         let key = identity(&record);
         if !ldj_identities.insert(key.clone()) {
             return Err("secretary.errors.duplicateAthlete".into());
@@ -2638,6 +2644,10 @@ fn import_workbooks(
             }
             for (destination, source) in [
                 (&mut athlete.affiliation.region, record.affiliation.region),
+                (
+                    &mut athlete.affiliation.district,
+                    record.affiliation.district,
+                ),
                 (
                     &mut athlete.affiliation.department,
                     record.affiliation.department,

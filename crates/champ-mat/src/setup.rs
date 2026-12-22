@@ -644,10 +644,7 @@ mod tests {
         let mut d = sparring(&[1, 2]);
         assert_eq!(board_category(&d, Lang::Ru), "Cadets");
         d.name = None;
-        assert_eq!(
-            board_category(&d, Lang::Ru),
-            "Юноши, 12-13 лет, 30-35,5 кг"
-        );
+        assert_eq!(board_category(&d, Lang::Ru), "Юноши, 12-13 лет, 30-35,5 кг");
     }
 
     #[test]
