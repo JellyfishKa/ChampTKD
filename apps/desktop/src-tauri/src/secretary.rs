@@ -1439,12 +1439,16 @@ pub fn mandate(source: &Path, target: &Path, rows: &str) -> Result<SecretaryDocu
             Some(value) => Some(parse_qualification(value).ok_or_else(|| error("rowQual"))?),
             None => previous.and_then(|row| row.qualification),
         };
-        let document_note = fields
-            .get(4)
-            .copied()
-            .filter(|value| !value.is_empty())
-            .map(str::to_owned)
-            .or_else(|| previous.and_then(|row| row.document_note.clone()));
+        let document_note = if fields.len() > 4 {
+            let value = fields[4];
+            if value.is_empty() {
+                None
+            } else {
+                Some(value.to_owned())
+            }
+        } else {
+            previous.and_then(|row| row.document_note.clone())
+        };
         if document_note
             .as_ref()
             .is_some_and(|note| note.chars().count() > 500)
@@ -2609,12 +2613,33 @@ fn import_workbooks(
             |row| format!("secretary.errors.invalidLdj:{row}"),
         ));
     }
+    let normalize_document = |doc: Option<&champ_core::AthleteDocument>| match doc {
+        Some(champ_core::AthleteDocument::Numbered(number)) => number
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .to_uppercase(),
+        _ => String::new(),
+    };
     let identity =
         |entry: &AthleteEntry| (MatchKey::of(&entry.full_name), entry.birth_date, entry.sex);
     let mut identities = BTreeMap::new();
+    let mut document_owners: BTreeMap<(String, Option<Date>), MatchKey> = BTreeMap::new();
     for (index, entry) in entries.iter().enumerate() {
         if identities.insert(identity(entry), index).is_some() {
             return Err("secretary.errors.duplicateAthlete".into());
+        }
+        let doc = normalize_document(entry.document.as_ref());
+        if !doc.is_empty() {
+            let doc_key = (doc, entry.birth_date);
+            let name_key = MatchKey::of(&entry.full_name);
+            if let Some(existing) = document_owners.get(&doc_key) {
+                if *existing != name_key {
+                    return Err("secretary.errors.duplicateDocument".into());
+                }
+            } else {
+                document_owners.insert(doc_key, name_key);
+            }
         }
     }
     let mut ldj_identities = BTreeSet::new();
@@ -2626,6 +2651,18 @@ fn import_workbooks(
         let key = identity(&record);
         if !ldj_identities.insert(key.clone()) {
             return Err("secretary.errors.duplicateAthlete".into());
+        }
+        let doc = normalize_document(record.document.as_ref());
+        if !doc.is_empty() {
+            let doc_key = (doc, record.birth_date);
+            let name_key = MatchKey::of(&record.full_name);
+            if let Some(existing) = document_owners.get(&doc_key) {
+                if *existing != name_key {
+                    return Err("secretary.errors.duplicateDocument".into());
+                }
+            } else {
+                document_owners.insert(doc_key, name_key);
+            }
         }
         if let Some(&index) = identities.get(&key) {
             let athlete = &mut entries[index];
@@ -5680,6 +5717,95 @@ mod group_edit_tests {
             store.load_division(id).unwrap().0.entrants.len(),
             division.entrants.len() + 1
         );
+    }
+
+    #[test]
+    fn sec09_mandate_clears_document_note_and_persists_after_reopen() {
+        let dir = tempfile::tempdir().unwrap();
+        let path0 = dir.path().join("mandate_note_0.champ");
+        let path1 = dir.path().join("mandate_note_1.champ");
+        let path2 = dir.path().join("mandate_note_2.champ");
+        let path3 = dir.path().join("mandate_note_3.champ");
+        prepare(&path0, data(2)).unwrap();
+        let initial = load(&path0).unwrap();
+        let id = initial.preview.athletes[0].id;
+
+        mandate(
+            &path0,
+            &path1,
+            &format!("{id}\t\tyes\t\tMissing certificate\tmandate\tyes"),
+        )
+        .unwrap();
+        assert_eq!(
+            load(&path1).unwrap().preview.athletes[0]
+                .document_note
+                .as_deref(),
+            Some("Missing certificate")
+        );
+
+        // Legacy 3-column TSV omits column 5 -> must preserve existing note.
+        mandate(&path1, &path2, &format!("{id}\t\tyes")).unwrap();
+        assert_eq!(
+            load(&path2).unwrap().preview.athletes[0]
+                .document_note
+                .as_deref(),
+            Some("Missing certificate")
+        );
+
+        // Explicit empty column 5 -> must clear note in SQLite.
+        mandate(&path2, &path3, &format!("{id}\t\tyes\t\t\tmandate\tyes")).unwrap();
+        assert_eq!(
+            load(&path3).unwrap().preview.athletes[0].document_note,
+            None
+        );
+    }
+
+    #[test]
+    fn sec10_ldj_duplicate_document_and_dob_with_different_name_is_rejected() {
+        let mut input = data(1);
+        input.signups.clear();
+        input.ldj_files = vec![
+            champ_core::LdjFile {
+                id: champ_core::LdjFileId(1),
+                source_name: "a.xlsx".into(),
+                region: "Region A".into(),
+                rows: vec![champ_core::LdjRow {
+                    row_no: 1,
+                    document: "RU-01-123456".into(),
+                    full_name: "Иванов Иван".into(),
+                    sex: "М".into(),
+                    birth_date: "10.05.2010".into(),
+                    sport_qual: "".into(),
+                    tech_qual: "4 гуп".into(),
+                    weight: "55".into(),
+                    disciplines: vec![(Discipline::Sparring(SparringVariant::Standard), true)],
+                    department: "".into(),
+                    club: "Club A".into(),
+                    coach: "".into(),
+                }],
+            },
+            champ_core::LdjFile {
+                id: champ_core::LdjFileId(2),
+                source_name: "b.xlsx".into(),
+                region: "Region B".into(),
+                rows: vec![champ_core::LdjRow {
+                    row_no: 1,
+                    document: "RU-01-123456 ".into(),
+                    full_name: "Петров Пётр".into(),
+                    sex: "М".into(),
+                    birth_date: "10.05.2010".into(),
+                    sport_qual: "".into(),
+                    tech_qual: "4 гуп".into(),
+                    weight: "55".into(),
+                    disciplines: vec![(Discipline::Sparring(SparringVariant::Standard), true)],
+                    department: "".into(),
+                    club: "Club B".into(),
+                    coach: "".into(),
+                }],
+            },
+        ];
+        let err = preview(input).unwrap_err();
+        assert_eq!(err, "secretary.errors.duplicateDocument");
     }
 }
 

@@ -1,6 +1,5 @@
 import type { SecretaryDayPlan, SecretaryInput } from "../api";
 import { serializeCategoryRules } from "./CategorySchemeEditor";
-import { defaultDayPlan } from "./DayEstimate";
 import regGrammar from "./regulation-grammar.json";
 
 export type SecretaryDate = SecretaryInput["date"];
@@ -34,7 +33,7 @@ export interface ParsedRegulation {
   categoryRows: string[][];
   categoryRules: string;
   missing: MissingField[];
-  warnings: ("scannedPdf" | "noCategories")[];
+  warnings: ("scannedPdf" | "noCategories" | "lateStartTime" | "missingWeights" | "ambiguousTulsCount")[];
   rawTextLength: number;
 }
 
@@ -44,12 +43,15 @@ const rx = (pattern: string, flags = "i") => new RegExp(pattern, flags);
 
 const RX = {
   gupTypo: rx(regGrammar.gupTypo, "gi"),
+  ruDateCrossYear: rx(P.ruDateCrossYear),
+  ruDateCrossMonth: rx(P.ruDateCrossMonth),
   ruDateRange: rx(P.ruDateRange),
   ruDateSingle: rx(P.ruDateSingle),
   datePriority: rx(P.datePriority),
   dateDeadline: rx(P.dateDeadline),
   titleHeader: rx(P.titleHeader),
   titleStop: rx(P.titleStop),
+  titleStopExtra: rx(P.titleStopExtra),
   titleFallback: rx(P.titleFallback),
   titleSkip: rx(P.titleSkip),
   startTime: rx(P.startTime),
@@ -70,6 +72,8 @@ const RX = {
   blackBelt: rx(P.blackBelt),
   colorBelt: rx(P.colorBelt),
   weightTrigger: rx(P.weightTrigger),
+  weightParenInclude: rx(P.weightParenInclude),
+  weightParenExclude: rx(P.weightParenExclude),
   weightOpenStrip: rx(P.weightOpenStrip, "gi"),
   weightNum: rx(P.weightNum, "gi"),
   weightDo: rx(P.weightDo),
@@ -104,6 +108,7 @@ const RX = {
   sepRegion: rx(P.sepRegion),
   sepCoach: rx(P.sepCoach),
   twoTuls: rx(P.twoTuls),
+  twoTulsScoped: rx(P.twoTulsScoped),
   modelHeader: rx(P.modelHeader),
   festivalWord: rx(P.festivalWord),
   footerStop: rx(P.footerStop),
@@ -520,10 +525,52 @@ function isValidCalendarDate(year: number, month: number, day: number): boolean 
   return dt.getUTCFullYear() === year && dt.getUTCMonth() === month - 1 && dt.getUTCDate() === day;
 }
 
+function findMonthRu(token: string): number | undefined {
+  const low = token.toLowerCase();
+  return Object.entries(regGrammar.monthsRu).find(([stem]) => low.startsWith(stem))?.[1];
+}
+
 function extractDateFromSlice(slice: string): { date?: SecretaryDate; endDate?: SecretaryDate } {
+  const ruCrossYear = RX.ruDateCrossYear.exec(slice);
+  if (ruCrossYear) {
+    const m1 = findMonthRu(ruCrossYear[2]);
+    const m2 = findMonthRu(ruCrossYear[5]);
+    const d1 = Number(ruCrossYear[1]);
+    const y1 = Number(ruCrossYear[3]);
+    const d2 = Number(ruCrossYear[4]);
+    const y2 = Number(ruCrossYear[6]);
+    if (
+      m1 && m2 &&
+      isValidCalendarDate(y1, m1, d1) &&
+      isValidCalendarDate(y2, m2, d2) &&
+      (y2 > y1 || (y2 === y1 && (m2 > m1 || (m2 === m1 && d2 >= d1))))
+    ) {
+      return {
+        date: { year: y1, month: m1, day: d1 },
+        endDate: y1 !== y2 || m1 !== m2 || d1 !== d2 ? { year: y2, month: m2, day: d2 } : undefined,
+      };
+    }
+  }
+  const ruCrossMonth = RX.ruDateCrossMonth.exec(slice);
+  if (ruCrossMonth) {
+    const m1 = findMonthRu(ruCrossMonth[2]);
+    const m2 = findMonthRu(ruCrossMonth[4]);
+    const d1 = Number(ruCrossMonth[1]);
+    const d2 = Number(ruCrossMonth[3]);
+    const y2 = Number(ruCrossMonth[5]);
+    if (m1 && m2) {
+      const y1 = m2 < m1 ? y2 - 1 : y2;
+      if (isValidCalendarDate(y1, m1, d1) && isValidCalendarDate(y2, m2, d2)) {
+        return {
+          date: { year: y1, month: m1, day: d1 },
+          endDate: y1 !== y2 || m1 !== m2 || d1 !== d2 ? { year: y2, month: m2, day: d2 } : undefined,
+        };
+      }
+    }
+  }
   const ruRange = RX.ruDateRange.exec(slice);
   if (ruRange) {
-    const month = Object.entries(regGrammar.monthsRu).find(([stem]) => ruRange[3].toLowerCase().startsWith(stem))?.[1];
+    const month = findMonthRu(ruRange[3]);
     if (month) {
       const year = Number(ruRange[4]);
       const d1 = Number(ruRange[1]);
@@ -538,7 +585,7 @@ function extractDateFromSlice(slice: string): { date?: SecretaryDate; endDate?: 
   }
   const ruSingle = RX.ruDateSingle.exec(slice);
   if (ruSingle) {
-    const month = Object.entries(regGrammar.monthsRu).find(([stem]) => ruSingle[2].toLowerCase().startsWith(stem))?.[1];
+    const month = findMonthRu(ruSingle[2]);
     const day = Number(ruSingle[1]);
     const year = Number(ruSingle[3]);
     if (month && isValidCalendarDate(year, month, day)) {
@@ -568,20 +615,59 @@ function extractDateFromSlice(slice: string): { date?: SecretaryDate; endDate?: 
   return {};
 }
 
-function parseDates(lines: string[], normalized: string): { date?: SecretaryDate; endDate?: SecretaryDate } {
+function stripDeadlineClause(text: string): string {
+  const match = RX.dateDeadline.exec(text);
+  return match && match.index > 0 ? text.slice(0, match.index) : match ? "" : text;
+}
+
+function parseDates(lines: string[]): { date?: SecretaryDate; endDate?: SecretaryDate } {
   for (let i = 0; i < lines.length; i++) {
     if (RX.datePriority.test(lines[i])) {
-      const windowText = `${lines[i]} ${lines[i + 1] ?? ""}`;
-      const found = extractDateFromSlice(windowText);
-      if (found.date) return found;
+      const firstPart = stripDeadlineClause(lines[i]);
+      const secondLine = lines[i + 1] && !RX.dateDeadline.test(lines[i + 1]) ? lines[i + 1] : "";
+      const windowText = `${firstPart} ${secondLine}`.trim();
+      if (windowText) {
+        const found = extractDateFromSlice(windowText);
+        if (found.date) return found;
+      }
     }
   }
+  const nonDeadlineLines: string[] = [];
   for (const line of lines) {
-    if (RX.dateDeadline.test(line)) continue;
+    if (RX.dateDeadline.test(line)) {
+      const before = stripDeadlineClause(line).trim();
+      if (before) {
+        const found = extractDateFromSlice(before);
+        if (found.date) return found;
+        nonDeadlineLines.push(before);
+      }
+      continue;
+    }
     const found = extractDateFromSlice(line);
     if (found.date) return found;
+    nonDeadlineLines.push(line);
   }
-  return extractDateFromSlice(normalized);
+  return extractDateFromSlice(nonDeadlineLines.join(" "));
+}
+
+function isStructuredTitleStop(line: string): boolean {
+  return (
+    RX.titleStop.test(line) ||
+    RX.titleStopExtra.test(line) ||
+    RX.ruDateCrossYear.test(line) ||
+    RX.ruDateCrossMonth.test(line) ||
+    RX.ruDateRange.test(line) ||
+    RX.ruDateSingle.test(line) ||
+    RX.datePriority.test(line) ||
+    RX.dateDeadline.test(line) ||
+    RX.ageRange.test(line) ||
+    RX.usesBirthYears.test(line) ||
+    RX.singleGup.test(line) ||
+    RX.singleDan.test(line) ||
+    RX.hdrTul.test(line) ||
+    RX.hdrWeights.test(line) ||
+    RX.modelHeader.test(line)
+  );
 }
 
 function parseTitle(lines: string[]): string | undefined {
@@ -590,7 +676,7 @@ function parseTitle(lines: string[]): string | undefined {
     const parts: string[] = [];
     for (let i = headerIdx + 1; i < Math.min(lines.length, headerIdx + 6); i++) {
       const l = lines[i].trim();
-      if (!l || RX.titleStop.test(l) || l.length > 100) break;
+      if (!l || isStructuredTitleStop(l) || l.length > 100) break;
       parts.push(l);
     }
     if (parts.length > 0) {
@@ -600,7 +686,13 @@ function parseTitle(lines: string[]): string | undefined {
   }
   for (const line of lines.slice(0, 20)) {
     const clean = line.trim();
-    if (clean.length >= 6 && clean.length <= 140 && RX.titleFallback.test(clean) && !RX.titleSkip.test(clean)) {
+    if (
+      clean.length >= 6 &&
+      clean.length <= 140 &&
+      RX.titleFallback.test(clean) &&
+      !RX.titleSkip.test(clean) &&
+      !isStructuredTitleStop(clean)
+    ) {
       return clean;
     }
   }
@@ -698,9 +790,25 @@ function parseQualBuckets(line: string): [string, string][] {
   return buckets;
 }
 
+function countValidWeights(text: string): number {
+  const cleaned = text.replace(RX.weightOpenStrip, "");
+  const nums: number[] = [];
+  for (const m of cleaned.matchAll(RX.weightNum)) {
+    const n = Number(m[1].replace(",", "."));
+    if (n >= 16 && n <= 130 && !nums.includes(n)) nums.push(n);
+  }
+  return nums.length;
+}
+
+function isWeightParen(p: string): boolean {
+  if (RX.ageRange.test(p) || RX.usesBirthYears.test(p) || RX.agePlus.test(p)) return false;
+  if (RX.weightParenExclude.test(p)) return false;
+  return RX.weightParenInclude.test(p) || countValidWeights(p) >= 2;
+}
+
 function parseWeights(line: string): string {
   const parens = [...line.matchAll(/\(([^)]+)\)/g)].map((m) => m[1]);
-  const weightParen = parens.find((p) => !RX.ageRange.test(p) && !RX.usesBirthYears.test(p) && !RX.agePlus.test(p));
+  const weightParen = parens.find(isWeightParen);
   const target = weightParen ?? line.replace(/\([^)]*\)/g, " ");
   if (!weightParen && !RX.weightTrigger.test(target)) {
     return "";
@@ -838,7 +946,7 @@ export function parseRegulationText(
   }
 
   const name = parseTitle(lines);
-  const { date, endDate } = parseDates(lines, normalized);
+  const { date, endDate } = parseDates(lines);
   const refYear = options?.yearOverride ?? date?.year ?? new Date().getFullYear();
   const details = parseDetails(lines, normalized);
 
@@ -868,15 +976,18 @@ export function parseRegulationText(
   const dayPlanPatch: Partial<SecretaryDayPlan> = {};
   if (details.startTime) {
     const [hh] = details.startTime.split(":").map(Number);
-    if (hh < 16) {
-      dayPlanPatch.start = details.startTime;
-    } else if (hh < 21) {
-      dayPlanPatch.start = details.startTime;
-      dayPlanPatch.end = "23:00";
+    dayPlanPatch.start = details.startTime;
+    if (hh >= 16) {
+      warnings.push("lateStartTime");
     }
   }
 
-  const tulsCount = RX.twoTuls.test(normalized) ? "2" : "1";
+  const twoTulLines = lines.filter((line) => RX.twoTuls.test(line));
+  const hasScopedTwoTuls = twoTulLines.length > 0 && twoTulLines.some((line) => RX.twoTulsScoped.test(line));
+  const tulsCount = twoTulLines.length > 0 && !hasScopedTwoTuls ? "2" : "1";
+  if (hasScopedTwoTuls) {
+    warnings.push("ambiguousTulsCount");
+  }
   const categoryRows: string[][] = [];
   const seenKeys = new Set<string>();
 
@@ -891,6 +1002,7 @@ export function parseRegulationText(
     discipline: string;
     weights?: string;
     format?: "standard" | "festival";
+    tuls?: "1" | "2";
     attempts?: string;
     labelSuffix?: string;
   }) => {
@@ -915,7 +1027,7 @@ export function parseRegulationText(
       params.discipline,
       needsWeights ? (params.weights ?? "") : "",
       isTul && params.format === "festival" ? "festival" : "standard",
-      isTul ? tulsCount : "1",
+      isTul ? (params.tuls ?? tulsCount) : "1",
       isAttemptDisc ? (params.attempts ?? "") : "",
     ];
     const key = [row[1], row[2], row[3], row[4], row[5], row[6], row[7], row[8], row[9], row[11]].join("|");
@@ -1174,6 +1286,7 @@ export function parseRegulationText(
               discipline,
               weights,
               format: discipline === PROG.tul && festival ? "festival" : "standard",
+              tuls: discipline === PROG.tul && RX.twoTuls.test(line) && !RX.twoTulsScoped.test(line) ? "2" : undefined,
               attempts: parseAttemptsFromParens(line),
             });
           }
@@ -1228,6 +1341,9 @@ export function parseRegulationText(
   if (categoryRows.length === 0) {
     warnings.push("noCategories");
   }
+  if (categoryRows.some((r) => r[1] === "individual" && weightDiscs.has(r[7]) && !r[8])) {
+    warnings.push("missingWeights");
+  }
 
   const missing: MissingField[] = [];
   if (!name) missing.push("name");
@@ -1244,7 +1360,7 @@ export function parseRegulationText(
     ageRule,
     tiedThird,
     separation,
-    dayPlanPatch: Object.keys(dayPlanPatch).length > 0 ? { ...defaultDayPlan, ...dayPlanPatch } : undefined,
+    dayPlanPatch: Object.keys(dayPlanPatch).length > 0 ? dayPlanPatch : undefined,
     details,
     categoryRows,
     categoryRules: categoryRows.length > 0 ? serializeCategoryRules(categoryRows) : "",

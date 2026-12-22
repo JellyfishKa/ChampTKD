@@ -233,4 +233,69 @@ endcmap`;
     const text = await extractPdfText(buf);
     expect(text).toContain("ТУ");
   });
+
+  it("REG-03 & REG-08: emits only explicitly parsed dayPlanPatch fields and warns on late start times", () => {
+    const parsedEarly = parseRegulationText("Начало соревнований в 09:30.");
+    expect(parsedEarly.dayPlanPatch).toEqual({ start: "09:30" });
+    expect(parsedEarly.warnings).not.toContain("lateStartTime");
+
+    const parsedEvening = parseRegulationText("Начало соревнований в 18:00.");
+    expect(parsedEvening.dayPlanPatch).toEqual({ start: "18:00" });
+    expect(parsedEvening.warnings).toContain("lateStartTime");
+
+    const parsedNight = parseRegulationText("Начало соревнований в 21:30.");
+    expect(parsedNight.dayPlanPatch).toEqual({ start: "21:30" });
+    expect(parsedNight.warnings).toContain("lateStartTime");
+  });
+
+  it("REG-04: separates registration deadlines and parses cross-month and cross-year Russian date ranges", () => {
+    const deadlineFirst = parseRegulationText(
+      "Заявки принимаются до 06 ноября 2026 года.\nСоревнования проводятся 22 ноября 2026 г.",
+    );
+    expect(deadlineFirst.date).toEqual({ year: 2026, month: 11, day: 22 });
+
+    const onlyDeadline = parseRegulationText("Заявки принимаются до 06 ноября 2026 года.");
+    expect(onlyDeadline.date).toBeUndefined();
+
+    const crossMonth = parseRegulationText("Сроки проведения: 30 ноября - 1 декабря 2026 года.");
+    expect(crossMonth.date).toEqual({ year: 2026, month: 11, day: 30 });
+    expect(crossMonth.endDate).toEqual({ year: 2026, month: 12, day: 1 });
+
+    const crossYear = parseRegulationText("Сроки проведения: 30 декабря 2026 - 2 января 2027 года.");
+    expect(crossYear.date).toEqual({ year: 2026, month: 12, day: 30 });
+    expect(crossYear.endDate).toEqual({ year: 2027, month: 1, day: 2 });
+
+    const crossYearShort = parseRegulationText("Сроки проведения: 30 декабря - 2 января 2027 года.");
+    expect(crossYearShort.date).toEqual({ year: 2026, month: 12, day: 30 });
+    expect(crossYearShort.endDate).toEqual({ year: 2027, month: 1, day: 2 });
+  });
+
+  it("REG-05: selects weight parentheticals after non-weight parentheticals and warns on missing weights", () => {
+    const parsed = parseRegulationText(
+      "Юниоры 14-15 лет\nСпарринг (1 дан) (до 50, 56, 62, 68, +68 кг)",
+    );
+    const sparring = parsed.categoryRows.find((r) => r[7] === "Спарринг");
+    expect(sparring?.[8]).toBe("50; 56; 62; 68");
+    expect(parsed.warnings).not.toContain("missingWeights");
+
+    const noWeight = parseRegulationText("Юниоры 14-15 лет\nСпарринг 4-1 гуп");
+    expect(noWeight.warnings).toContain("missingWeights");
+  });
+
+  it("REG-06: does not globally apply 2 tuls when the rule is scoped to a stage or group", () => {
+    const scoped = parseRegulationText(
+      "Финал: 2 туля.\nЮноши 12-13 лет\nТуль 10-7 гуп\nЮниоры 14-15 лет\nТуль 4-1 гуп",
+    );
+    expect(scoped.warnings).toContain("ambiguousTulsCount");
+    const tulRows = scoped.categoryRows.filter((r) => r[7] === "Туль");
+    expect(tulRows.length).toBeGreaterThanOrEqual(2);
+    expect(tulRows.every((r) => r[10] === "1")).toBe(true);
+  });
+
+  it("REG-07: stops title extraction before structured date, time, or grade lines", () => {
+    const parsed = parseRegulationText(
+      "ПОЛОЖЕНИЕ\nКубок Волги по тхэквондо\n22 ноября 2026 года\n10:00\nЮниоры 14-15 лет 4-1 гуп",
+    );
+    expect(parsed.name).toBe("Кубок Волги по тхэквондо");
+  });
 });

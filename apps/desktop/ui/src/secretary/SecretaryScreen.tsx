@@ -27,6 +27,7 @@ import {
   startLanHost,
   type LanHost,
   type SecretaryBracketEdit,
+  type SecretaryGroupEdit,
   type SecretaryInput,
   type SecretarySummary,
   type SecretaryWorkbook,
@@ -68,7 +69,7 @@ const errorKinds = new Set([
   "missingName", "tooLong", "noEntries", "rowColumns", "rowRequired", "rowYear", "rowSex",
   "rowWeight", "duplicateEntry", "invalidMat", "noBouts", "failed", "exists", "invalidDate", "invalidPlan",
   "alreadyStarted", "rowAthlete", "rowAdmission", "workbook", "workbookHeaders", "workbookRegion", "workbookFlag",
-  "invalidLdj", "rowQual", "rowDiscipline", "duplicateAthlete",
+  "invalidLdj", "rowQual", "rowDiscipline", "duplicateAthlete", "duplicateDocument",
   "legacyFormat", "workbookExtension",
   "invalidTeam", "unassigned", "noChanges", "groupEdit", "groupEligibility", "boutOnBoard", "rowScheme",
   "activeBoutExport", "backupInsideJournals", "confirmDocuments", "conflictingAthlete",
@@ -86,6 +87,7 @@ const SECRETARY_DRAFT_KEY = "champtkd.secretaryDraft";
 function hasDraftContent(draft: SecretaryInput): boolean {
   return Boolean(
     draft.name.trim() ||
+    draft.date ||
     draft.signups.trim() ||
     draft.signupRows?.length ||
     draft.ldjFiles?.length ||
@@ -116,11 +118,6 @@ function saveStoredSecretaryDraft(draft: SecretaryInput): boolean {
     }
     return true;
   } catch {
-    try {
-      window.localStorage.removeItem(SECRETARY_DRAFT_KEY);
-    } catch {
-      // Ignore restricted-mode errors.
-    }
     return false;
   }
 }
@@ -230,7 +227,11 @@ export default function SecretaryScreen({ onOpened, matOpen = false }: { onOpene
     .filter((number) => number >= 1 && number <= 50)
     .sort((a, b) => a - b);
   const [planDirty, setPlanDirty] = useState(false);
-  const [draftDirty, setDraftDirty] = useState(() => Boolean(initialDraft));
+  const [savedDraftSnapshot, setSavedDraftSnapshot] = useState<string | null>(() =>
+    initialDraft ? JSON.stringify(initialDraft) : null,
+  );
+  const [draftDirty, setDraftDirty] = useState(false);
+  const [draftSaveError, setDraftSaveError] = useState(false);
   const [editorDirty, setEditorDirty] = useState(false);
   const [weightDirty, setWeightDirty] = useState(false);
   const [formatsDirty, setFormatsDirty] = useState(false);
@@ -245,7 +246,12 @@ export default function SecretaryScreen({ onOpened, matOpen = false }: { onOpene
     void invoke("set_secretary_unsaved", { dirty: false }).catch(console.error);
   }, []);
   const [matDrafts, setMatDrafts] = useState<Record<string, string>>({});
-  const [pendingTransition, setPendingTransition] = useState<(() => void) | null>(null);
+  const [pendingTransition, setPendingTransition] = useState<{ action: () => void; leaveDestination?: string } | null>(null);
+  const [confirmGroupOverride, setConfirmGroupOverride] = useState<{
+    edit: Extract<SecretaryGroupEdit, { kind: "move" | "merge" }>;
+    sourceName: string;
+    targetName: string;
+  } | null>(null);
   const [mat, setMat] = useState(1);
   const [practice, setPractice] = useState(false);
   const [sortBy, setSortBy] = useState<"blackBelt" | "reporting">("blackBelt");
@@ -275,7 +281,6 @@ export default function SecretaryScreen({ onOpened, matOpen = false }: { onOpene
   const [showBoutFormats, setShowBoutFormats] = useState(false);
   const [showBracketPrint, setShowBracketPrint] = useState(false);
   const [showRegulationImport, setShowRegulationImport] = useState(false);
-  const [isSampleDraft, setIsSampleDraft] = useState(false);
   const [busy, setBusy] = useState(false);
   const [initialLoading, setInitialLoading] = useState(() => !initialDraft);
   const [initialLoadFailed, setInitialLoadFailed] = useState(false);
@@ -302,6 +307,8 @@ export default function SecretaryScreen({ onOpened, matOpen = false }: { onOpene
         const workspace = await loadSecretaryTournament();
         if (active && workspace) {
           clearStoredSecretaryDraft();
+    setSavedDraftSnapshot(null);
+    setDraftSaveError(false);
     setLivePlan(workspace);
           if (updateWorkspace) {
             setSummary(workspace.preview);
@@ -420,6 +427,8 @@ export default function SecretaryScreen({ onOpened, matOpen = false }: { onOpene
   ) {
     const { preservePlan = false, sameTournament = false } = options;
     clearStoredSecretaryDraft();
+    setSavedDraftSnapshot(null);
+    setDraftSaveError(false);
     setLivePlan(workspace);
     setWorkspaceRevision((revision) => revision + 1);
     if (!sameTournament) {
@@ -454,10 +463,16 @@ export default function SecretaryScreen({ onOpened, matOpen = false }: { onOpene
     }
   }
 
+  function persistDraft(next: SecretaryInput): boolean {
+    const ok = saveStoredSecretaryDraft(next);
+    setDraftSaveError(!ok);
+    return ok;
+  }
+
   function editDraft(next: SecretaryInput) {
     edited.current = true;
     setInput(next);
-    saveStoredSecretaryDraft(next);
+    persistDraft(next);
     setSummary(null);
     setSaved(false);
     setDraftDirty(true);
@@ -485,7 +500,7 @@ export default function SecretaryScreen({ onOpened, matOpen = false }: { onOpene
 
   function transition(action: () => void, dirty = unsaved) {
     if (inFlight.current) return;
-    if (dirty) setPendingTransition(() => action);
+    if (dirty) setPendingTransition({ action });
     else action();
   }
 
@@ -510,15 +525,27 @@ export default function SecretaryScreen({ onOpened, matOpen = false }: { onOpene
   }
 
   function back(destination = "#/") {
-    transition(() => {
-      clearStoredSecretaryDraft();
+    if (inFlight.current) return;
+    const isExplicitlySaved = !saved && savedDraftSnapshot === JSON.stringify(input) && hasDraftContent(input);
+    if (unsaved && !isExplicitlySaved) {
+      setPendingTransition({
+        action: () => {
+          clearStoredSecretaryDraft();
+          setSavedDraftSnapshot(null);
+          window.location.hash = destination;
+        },
+        leaveDestination: destination,
+      });
+    } else {
       window.location.hash = destination;
-    });
+    }
   }
 
   function clearDraft() {
     clearStoredSecretaryView();
     clearStoredSecretaryDraft();
+    setSavedDraftSnapshot(null);
+    setDraftSaveError(false);
     setLivePlan(null);
     setTransferId(null);
     setEditingMat(null);
@@ -607,7 +634,7 @@ export default function SecretaryScreen({ onOpened, matOpen = false }: { onOpene
       if (file.size > 1024 * 1024) throw t("secretary.errors.tooLong");
       const signups = (await file.text()).replace(/^\uFEFF/, "");
       const replace = () => { setDraftRevision((revision) => revision + 1); setEditorDirty(false); editRoster({ signups }); };
-      if (input.signups || draftDirty || planDirty || editorDirty) setPendingTransition(() => replace);
+      if (input.signups || draftDirty || planDirty || editorDirty) setPendingTransition({ action: replace });
       else replace();
     });
   }
@@ -799,12 +826,12 @@ export default function SecretaryScreen({ onOpened, matOpen = false }: { onOpene
         <div className="secretary-identity"><h1>{t("route.secretary")}</h1>{input.name && <p>{input.name}</p>}</div>
         {!saved && hasDraftContent(input) && (
           <button type="button" className="secretary-button" disabled={busy} onClick={() => {
-            if (saveStoredSecretaryDraft(input)) {
+            if (persistDraft(input)) {
+              setSavedDraftSnapshot(JSON.stringify(input));
+              setDraftDirty(false);
               const now = new Date();
               const time = `${String(now.getHours()).padStart(2, "0")}:${String(now.getMinutes()).padStart(2, "0")}`;
               setNotice(t("secretary.draftSaved", { time }));
-            } else {
-              setNotice(t("secretary.draftQuotaWarning"));
             }
           }}>{t("secretary.saveDraft")}</button>
         )}
@@ -938,6 +965,7 @@ export default function SecretaryScreen({ onOpened, matOpen = false }: { onOpene
 
       </div>
       {initialLoadFailed && <p className="secretary-error" role="alert">{t("secretary.errors.failed")}</p>}
+      {draftSaveError && <p className="secretary-error" role="alert">{t("secretary.draftQuotaWarning")}</p>}
       {notice && <p className="secretary-notice" role="status">{notice}</p>}
       {error !== null && (
         <div className="secretary-error" role="alert">
@@ -950,7 +978,7 @@ export default function SecretaryScreen({ onOpened, matOpen = false }: { onOpene
         <section className="secretary-panel" aria-labelledby="secretary-signups">
           <div className="secretary-panel-header">
             <h2 id="secretary-signups">{t("secretary.signups")}</h2>
-            <button type="button" className="secretary-button" disabled={busy} onClick={() => transition(() => { setDraftRevision((revision) => revision + 1); setEditorDirty(false); setIsSampleDraft(true); editDraft({
+            <button type="button" className="secretary-button" disabled={busy} onClick={() => transition(() => { setDraftRevision((revision) => revision + 1); setEditorDirty(false); editDraft({
               name: t("secretary.sampleName"),
               date: { year: 2026, month: 11, day: 14 },
               signups: t("secretary.sampleSignups"),
@@ -1103,10 +1131,46 @@ export default function SecretaryScreen({ onOpened, matOpen = false }: { onOpene
                 </LaunchPanel>
                 {tab === "groups" && <GroupEditor summary={summary} saved={saved} busy={busy}
                   onRegister={(group, row) => void run(async () => startWorkspace(await registerSecretaryLateEntry(group, row, true), { preservePlan: true, sameTournament: true }))}
-                  onGroup={(edit) => void run(async () => {
-                    const next = { ...input, groupEdits: [...(input.groupEdits ?? []), edit], bracketEdits: [], categoryCodes: undefined };
-                    setSummary(await previewSecretaryTournament(next)); setInput(next);
-                  })}
+                  onGroup={(edit) => {
+                    const applyGroupEdit = (candidate: SecretaryGroupEdit) => void run(async () => {
+                      const affected = new Set(
+                        candidate.kind === "place" ? [candidate.target]
+                          : candidate.kind === "split" ? [candidate.source]
+                            : [candidate.source, candidate.target],
+                      );
+                      const keptBracketEdits = (input.bracketEdits ?? []).filter((b) => !affected.has(b.group));
+                      const keptCodesEntries = Object.entries(input.categoryCodes ?? {}).filter(([id]) => !affected.has(id));
+                      const keptCodes = keptCodesEntries.length > 0 ? Object.fromEntries(keptCodesEntries) : undefined;
+                      const next: SecretaryInput = {
+                        ...input,
+                        groupEdits: [...(input.groupEdits ?? []), candidate],
+                        bracketEdits: keptBracketEdits,
+                        categoryCodes: keptCodes,
+                      };
+                      try {
+                        const nextSummary = await previewSecretaryTournament(next);
+                        setSummary(nextSummary);
+                        setInput(next);
+                        persistDraft(next);
+                        setDraftDirty(true);
+                      } catch (err) {
+                        const message = isCommandError(err) ? err.message : typeof err === "string" ? err : "";
+                        if (
+                          (candidate.kind === "move" || candidate.kind === "merge") &&
+                          !candidate.override &&
+                          message === "secretary.errors.groupEligibility"
+                        ) {
+                          const sourceName = summary.divisions.find((d) => d.id === candidate.source)?.name ?? candidate.source;
+                          const targetName = summary.divisions.find((d) => d.id === candidate.target)?.name ?? candidate.target;
+                          setError(null);
+                          setConfirmGroupOverride({ edit: candidate, sourceName, targetName });
+                          return;
+                        }
+                        throw err;
+                      }
+                    });
+                    applyGroupEdit(edit);
+                  }}
                   onBracket={changeBracket} />}
               </div>
               {!saved && Boolean(summary.unassigned?.length) && (
@@ -1312,9 +1376,8 @@ export default function SecretaryScreen({ onOpened, matOpen = false }: { onOpene
           current={input}
           onClose={() => setShowRegulationImport(false)}
           onApply={(patch) => {
-            const sampleClear = (isSampleDraft || input.signups.trim() === t("secretary.sampleSignups").trim())
+            const sampleClear = input.signups.trim() === t("secretary.sampleSignups").trim()
               ? { signups: "" } : {};
-            if (sampleClear.signups === "") setIsSampleDraft(false);
             const next = changedCategorySettings(input, { ...sampleClear, ...patch });
             editDraft(next);
             setNotice(t("secretary.regulation.appliedNotice"));
@@ -1350,12 +1413,11 @@ export default function SecretaryScreen({ onOpened, matOpen = false }: { onOpene
         onReload={() => void loadWorkbook(workbookMapping.kind, workbookMapping.replaceSource)}
         onImport={(action) => void run(async () => {
         const workbook = await action();
-        const isSample = isSampleDraft || input.signups.trim() === t("secretary.sampleSignups").trim();
+        const isSample = input.signups.trim() === t("secretary.sampleSignups").trim();
         const clearSample: Partial<SecretaryInput> = isSample ? {
           signups: "",
           ...(input.name.trim() === t("secretary.sampleName").trim() ? { name: "" } : {}),
         } : {};
-        if (isSample) setIsSampleDraft(false);
         let next: SecretaryInput;
         if (workbook.kind === "ldj") {
           next = changedRoster(input, { ...clearSample, ldjFiles: [...(input.ldjFiles ?? []), { ...workbook.data, id: Math.max(0, ...(input.ldjFiles ?? []).map((file) => file.id)) + 1 }] });
@@ -1389,10 +1451,48 @@ export default function SecretaryScreen({ onOpened, matOpen = false }: { onOpene
           setConfirmNew(false); clearDraft();
         } },
       ]}><p>{t("secretary.newDraftHint")}</p></Dialog>}
+      {confirmGroupOverride && <Dialog title={t("secretary.groupEditor.confirmOverrideTitle")} onClose={() => { setError(null); setConfirmGroupOverride(null); }} actions={[
+        { label: t("secretary.privateExport.cancel"), onClick: () => { setError(null); setConfirmGroupOverride(null); } },
+        { label: t("secretary.groupEditor.confirmOverrideApply"), tone: "danger", onClick: () => {
+          const overrideEdit: SecretaryGroupEdit = { ...confirmGroupOverride.edit, override: true };
+          setConfirmGroupOverride(null);
+          void run(async () => {
+            const affected = new Set([overrideEdit.source, overrideEdit.target]);
+            const keptBracketEdits = (input.bracketEdits ?? []).filter((b) => !affected.has(b.group));
+            const keptCodesEntries = Object.entries(input.categoryCodes ?? {}).filter(([id]) => !affected.has(id));
+            const keptCodes = keptCodesEntries.length > 0 ? Object.fromEntries(keptCodesEntries) : undefined;
+            const next: SecretaryInput = {
+              ...input,
+              groupEdits: [...(input.groupEdits ?? []), overrideEdit],
+              bracketEdits: keptBracketEdits,
+              categoryCodes: keptCodes,
+            };
+            const nextSummary = await previewSecretaryTournament(next);
+            setSummary(nextSummary);
+            setInput(next);
+            persistDraft(next);
+            setDraftDirty(true);
+          });
+        } },
+      ]}><p>{t("secretary.groupEditor.confirmOverrideBody", { source: confirmGroupOverride.sourceName, target: confirmGroupOverride.targetName })}</p></Dialog>}
       {pendingTransition && <Dialog title={t("secretary.unsaved.title")} onClose={() => setPendingTransition(null)} actions={[
         { label: t("secretary.unsaved.stay"), tone: "main", onClick: () => setPendingTransition(null) },
+        ...(pendingTransition.leaveDestination && !saved && hasDraftContent(input) ? [{
+          label: t("secretary.unsaved.saveAndLeave"),
+          onClick: () => {
+            const destination = pendingTransition.leaveDestination!;
+            if (persistDraft(input)) {
+              setSavedDraftSnapshot(JSON.stringify(input));
+              setDraftDirty(false);
+              setPendingTransition(null);
+              window.location.hash = destination;
+            } else {
+              setPendingTransition(null);
+            }
+          },
+        }] : []),
         { label: t("secretary.unsaved.discard"), tone: "danger", onClick: () => {
-          const action = pendingTransition;
+          const action = pendingTransition.action;
           setPendingTransition(null);
           action();
         } },

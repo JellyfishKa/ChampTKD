@@ -138,3 +138,30 @@ test("weighing batches multiple athletes and rejects an invalid weight", async (
   await user.click(submit);
   expect(save).toHaveBeenCalledWith({ 0: "60,1", 1: "59.8" });
 });
+
+test("SEC-08: pending weight edit in file B survives deleting file A", async () => {
+  const user = userEvent.setup();
+  const save = vi.fn();
+  const rowA: SecretarySignupRow = {
+    sourceFile: "A.xlsx", rowNo: 2, fullName: "Alpha", birthDate: "2010-01-01", sex: "M", sportQual: "",
+    techQual: "4 gup", weight: "", weightCategory: "", disciplines: "sparring",
+    city: "", region: "", district: "", department: "", club: "North", coach: "", medical: "",
+  };
+  const rowB: SecretarySignupRow = {
+    sourceFile: "B.xlsx", rowNo: 2, fullName: "Beta", birthDate: "2010-02-02", sex: "M", sportQual: "",
+    techQual: "4 gup", weight: "", weightCategory: "", disciplines: "sparring",
+    city: "", region: "", district: "", department: "", club: "South", coach: "", medical: "",
+  };
+  const { rerender } = render(
+    <Workbooks busy={false} signups={[rowA, rowB]} ldjFiles={[]} onImport={vi.fn()} onExport={vi.fn()}
+      onClearSignups={vi.fn()} onRemoveLdj={vi.fn()} onSaveWeights={save} onReplaceSignup={vi.fn()} onRemoveSignup={vi.fn()} />,
+  );
+  await user.type(screen.getByLabelText("Measured weight, kg — Beta"), "61.5");
+  rerender(
+    <Workbooks busy={false} signups={[rowB]} ldjFiles={[]} onImport={vi.fn()} onExport={vi.fn()}
+      onClearSignups={vi.fn()} onRemoveLdj={vi.fn()} onSaveWeights={save} onReplaceSignup={vi.fn()} onRemoveSignup={vi.fn()} />,
+  );
+  expect(screen.getByLabelText("Measured weight, kg — Beta")).toHaveValue("61.5");
+  await user.click(screen.getByRole("button", { name: "Save measured weights" }));
+  expect(save).toHaveBeenCalledWith({ 0: "61.5" });
+});

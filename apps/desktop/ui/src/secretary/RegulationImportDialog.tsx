@@ -1,7 +1,8 @@
-import { useState, type ChangeEvent } from "react";
+import { useRef, useState, type ChangeEvent } from "react";
 import { useTranslation } from "react-i18next";
 import type { SecretaryInput } from "../api";
 import { Dialog } from "../operator/Dialog";
+import { defaultDayPlan } from "./DayEstimate";
 import {
   extractDocxText,
   extractPdfText,
@@ -45,18 +46,20 @@ export function RegulationImportDialog({
   const [templateFallback, setTemplateFallback] = useState<number>(current.legacySchemeId ?? 0);
 
   const [fromPdf, setFromPdf] = useState(false);
+  const parseRequestRef = useRef(0);
 
   function runParse(text: string, isPdf = false, yearOverride?: number) {
     setFromPdf(isPdf);
     const result = parseRegulationText(text, { fromPdf: isPdf, yearOverride });
     setParsed(result);
     if (!yearOverride) {
-      if (result.name) setName(result.name);
-      if (result.date) setDateStr(dateToInput(result.date));
-      setEndDateStr(result.endDate ? dateToInput(result.endDate) : "");
-      if (result.ageRule) setAgeRule(result.ageRule);
-      if (result.tiedThird) setTiedThird(result.tiedThird);
-      if (result.separation) setSeparation(result.separation);
+      setName(result.name ?? current.name);
+      setDateStr(dateToInput(result.date ?? current.date));
+      setEndDateStr(dateToInput(result.endDate));
+      setAgeRule(result.ageRule ?? current.ageRule ?? "ByYear");
+      setTiedThird(result.tiedThird ?? current.tiedThird ?? "ShareTwoBronzes");
+      setSeparation(result.separation ?? current.separation ?? "Hierarchy");
+      setTemplateFallback(current.legacySchemeId ?? 0);
     }
   }
 
@@ -64,6 +67,8 @@ export function RegulationImportDialog({
     const file = event.target.files?.[0];
     event.target.value = "";
     if (!file) return;
+    const requestId = ++parseRequestRef.current;
+    setParsed(null);
     if (file.size > 15 * 1024 * 1024) {
       setFileError(t("secretary.regulation.readFailed"));
       return;
@@ -73,21 +78,24 @@ export function RegulationImportDialog({
     try {
       const lower = file.name.toLowerCase();
       let text = "";
-      let fromPdf = false;
+      let isPdf = false;
       if (lower.endsWith(".docx")) {
         text = await extractDocxText(await file.arrayBuffer());
       } else if (lower.endsWith(".pdf")) {
-        fromPdf = true;
+        isPdf = true;
         text = await extractPdfText(await file.arrayBuffer());
       } else {
         text = await file.text();
       }
+      if (requestId !== parseRequestRef.current) return;
       setRawText(text);
-      runParse(text, fromPdf);
+      runParse(text, isPdf);
     } catch {
+      if (requestId !== parseRequestRef.current) return;
+      setParsed(null);
       setFileError(t("secretary.regulation.readFailed"));
     } finally {
-      setBusy(false);
+      if (requestId === parseRequestRef.current) setBusy(false);
     }
   }
 
@@ -109,7 +117,7 @@ export function RegulationImportDialog({
       patch.categoryRules = "";
     }
     if (parsed.dayPlanPatch) {
-      patch.dayPlan = { ...(current.dayPlan ?? parsed.dayPlanPatch), ...parsed.dayPlanPatch } as SecretaryInput["dayPlan"];
+      patch.dayPlan = { ...(current.dayPlan ?? defaultDayPlan), ...parsed.dayPlanPatch };
     }
     onApply(patch);
     onClose();
@@ -153,7 +161,11 @@ export function RegulationImportDialog({
             value={rawText}
             disabled={busy}
             placeholder={t("secretary.regulation.pastePlaceholder")}
-            onChange={(e) => setRawText(e.target.value)}
+            onChange={(e) => {
+              parseRequestRef.current++;
+              setRawText(e.target.value);
+              setParsed(null);
+            }}
           />
         </details>
 
@@ -161,6 +173,15 @@ export function RegulationImportDialog({
           <div className="secretary-day">
             {parsed.warnings.includes("scannedPdf") && (
               <p role="alert">{t("secretary.regulation.scannedPdf")}</p>
+            )}
+            {parsed.warnings.includes("lateStartTime") && (
+              <p role="alert">{t("secretary.regulation.lateStartTime", { time: parsed.details.startTime ?? "" })}</p>
+            )}
+            {parsed.warnings.includes("missingWeights") && (
+              <p role="alert">{t("secretary.regulation.missingWeights")}</p>
+            )}
+            {parsed.warnings.includes("ambiguousTulsCount") && (
+              <p role="alert">{t("secretary.regulation.ambiguousTulsCount")}</p>
             )}
             <p role="status">
               {parsed.missing.length === 0

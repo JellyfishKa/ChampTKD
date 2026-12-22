@@ -69,13 +69,22 @@ export function replaceSignupFile(rows: SecretarySignupRow[], incoming: Secretar
   return { rows: [...rows.slice(0, first), ...replacements, ...rows.slice(first).filter((row) => !belongsToSource(row))] };
 }
 
+function normalizeSignupsText(text: string): string {
+  return text
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean)
+    .join("\n");
+}
+
 /** Imported rows change ordinal entry identifiers. Preserve source rows, discard
  * adjustments keyed to the old identifiers; the saved source file stays intact. */
 export function changedRoster(input: SecretaryInput, patch: Partial<SecretaryInput>): SecretaryInput {
   const previous = input.signupRows;
   const previousFiles = input.ldjFiles;
-  const { signupRows, ldjFiles } = patch;
+  const { signupRows, ldjFiles, signups } = patch;
   if (Object.keys(patch).length === 1 && (
+    (signups !== undefined && normalizeSignupsText(input.signups) === normalizeSignupsText(signups)) ||
     (signupRows && previous && previous.length === signupRows.length && previous.every((row, i) => sameSportData(row, signupRows[i]))) ||
     (ldjFiles && previousFiles && previousFiles.length === ldjFiles.length && previousFiles.every((file, i) => file.id === ldjFiles[i].id &&
       file.region === ldjFiles[i].region &&

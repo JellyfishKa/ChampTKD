@@ -19,7 +19,8 @@ export function GroupEditor({ summary, saved, busy, onGroup, onBracket, onRegist
   const group = summary.divisions.find((d) => d.id === source) ?? summary.divisions[0];
   const others = summary.divisions.filter((d) => d.id !== group?.id && (group?.compatibleGroupIds !== undefined
     ? group.compatibleGroupIds.includes(d.id) : !group?.discipline || !d.discipline || group.discipline === d.discipline));
-  const destination = others.find((d) => d.id === target) ?? others[0];
+  const destination = target ? others.find((d) => d.id === target) : others[0];
+  const targetMissing = Boolean(target) && !destination;
   const entrants = group?.entrants ?? [];
   const checked = selected.filter((id) => entrants.some((e) => e.id === id));
   const candidates = group?.lateEntries ?? [];
@@ -48,14 +49,15 @@ export function GroupEditor({ summary, saved, busy, onGroup, onBracket, onRegist
       </fieldset>
       {!saved && <>
         <p>{t("secretary.groupEditor.redraw")}</p>
-        {!destination && <p role="status">{t("secretaryUx.noCompatibleGroup")}</p>}
-        {destination && <label>{t("secretary.groupEditor.target")}{" "}<select value={destination.id} disabled={busy} onChange={(e) => setTarget(e.target.value)}>
+        {!others.length && <p role="status">{t("secretaryUx.noCompatibleGroup")}</p>}
+        {others.length > 0 && <label>{t("secretary.groupEditor.target")}{" "}<select value={destination?.id ?? ""} disabled={busy} onChange={(e) => setTarget(e.target.value)}>
+          {targetMissing && <option value="" disabled>{t("secretary.groupEditor.chooseTarget")}</option>}
           {others.map((d) => <option key={d.id} value={d.id}>{d.name}</option>)}
         </select></label>}
         <div className="secretary-actions">
-          <button className="secretary-button" type="button" disabled={busy || !destination} onClick={() => destination && onGroup({ kind: "merge", source: group.id, target: destination.id, override: true })}>{t("secretary.groupEditor.merge")}</button>
+          <button className="secretary-button" type="button" disabled={busy || !destination} onClick={() => destination && onGroup({ kind: "merge", source: group.id, target: destination.id, override: false })}>{t("secretary.groupEditor.merge")}</button>
           <button className="secretary-button" type="button" disabled={busy || !checked.length || checked.length === entrants.length} onClick={() => onGroup({ kind: "split", source: group.id, entrants: checked })}>{t("secretary.groupEditor.split")}</button>
-          <button className="secretary-button" type="button" disabled={busy || !destination || checked.length !== 1} onClick={() => destination && onGroup({ kind: "move", source: group.id, target: destination.id, entrant: checked[0], override: true })}>{t("secretary.groupEditor.move")}</button>
+          <button className="secretary-button" type="button" disabled={busy || !destination || checked.length !== 1} onClick={() => destination && onGroup({ kind: "move", source: group.id, target: destination.id, entrant: checked[0], override: false })}>{t("secretary.groupEditor.move")}</button>
         </div>
       </>}
       {group.discipline !== "scored" && <>

@@ -20,16 +20,25 @@ export function Workbooks({ busy, signups, ldjFiles, onImport, onExport, onClear
 }) {
   const { t } = useTranslation();
   const [remove, setRemove] = useState<(() => void) | null>(null);
-  const [weightDraft, setWeightDraft] = useState<Record<number, { row: SecretarySignupRow; value: string; checked: boolean }>>({});
-  const changes = Object.fromEntries(Object.entries(weightDraft).flatMap(([key, { row, value }]) =>
-    signups[Number(key)] === row && value.trim() !== row.weight.trim() ? [[key, value.trim()]] : []));
+  const [weightDraft, setWeightDraft] = useState<Record<string, { value: string; checked: boolean }>>({});
+  const rowKey = (row: SecretarySignupRow) => JSON.stringify([row.sourceFile ?? "", row.rowNo, row.fullName, row.birthDate]);
+  const changes: Record<number, string> = {};
+  signups.forEach((row, index) => {
+    const entry = weightDraft[rowKey(row)];
+    if (entry && entry.value.trim() !== row.weight.trim()) {
+      changes[index] = entry.value.trim();
+    }
+  });
   const weightDirty = Object.keys(changes).length > 0;
   useEffect(() => { onWeightDirtyChange?.(weightDirty); }, [onWeightDirtyChange, weightDirty]);
   const invalidWeight = (value: string) => value !== "" && (
     !/^\d+(?:[.,]\d{1,3})?$/.test(value) || Number(value.replace(",", ".")) <= 0 || Number(value.replace(",", ".")) > 300
   );
   const hasInvalidWeight = Object.values(changes).some(invalidWeight);
-  const showWeightError = Object.entries(changes).some(([index, value]) => weightDraft[Number(index)]?.checked && invalidWeight(value));
+  const showWeightError = Object.entries(changes).some(([index, value]) => {
+    const row = signups[Number(index)];
+    return row && weightDraft[rowKey(row)]?.checked && invalidWeight(value);
+  });
   const hasWeightCategories = signups.some((row) => row.weightCategory);
   const signupFiles = [...new Set(signups.flatMap((row) => row.sourceFile ? [row.sourceFile] : []))];
   const blankLdj: LdjWorkbook = { kind: "ldj", data: { id: 0, source_name: "", region: "", rows: [] } };
@@ -64,18 +73,22 @@ export function Workbooks({ busy, signups, ldjFiles, onImport, onExport, onClear
         <div className="secretary-import-table">
           <table className="secretary-table">
             <thead><tr><th>{t("secretary.mandate.athlete")}</th><th>{t("secretary.mandate.club")}</th>{hasWeightCategories && <th>{t("secretary.workbooks.weightCategory")}</th>}<th>{t("secretary.mandate.weight")}</th></tr></thead>
-            <tbody>{signups.map((row, index) => <tr key={`${row.fullName}-${index}`}>
+            <tbody>{signups.map((row, index) => {
+              const key = rowKey(row);
+              const draft = weightDraft[key];
+              return <tr key={key}>
               <th scope="row">{row.fullName}</th><td>{row.club}</td>{hasWeightCategories && <td>{row.weightCategory || "—"}</td>}<td>{onSaveWeights
                 ? <input type="text" inputMode="decimal" aria-label={t("secretary.workbooks.weightFor", { name: row.fullName })}
-                    aria-describedby="signup-weight-hint" aria-invalid={weightDraft[index]?.checked && invalidWeight(changes[index] ?? "") || undefined}
-                    disabled={busy} value={weightDraft[index]?.row === row ? weightDraft[index].value : row.weight}
+                    aria-describedby="signup-weight-hint" aria-invalid={draft?.checked && invalidWeight(changes[index] ?? "") || undefined}
+                    disabled={busy} value={draft ? draft.value : row.weight}
                     onChange={(event) => {
                       const value = event.target.value;
-                      setWeightDraft((draft) => ({ ...draft, [index]: { row, value, checked: draft[index]?.row === row && draft[index].checked } }));
+                      setWeightDraft((current) => ({ ...current, [key]: { value, checked: current[key]?.checked ?? false } }));
                     }}
-                    onBlur={() => setWeightDraft((draft) => draft[index]?.row === row ? { ...draft, [index]: { ...draft[index], checked: true } } : draft)} />
+                    onBlur={() => setWeightDraft((current) => current[key] ? { ...current, [key]: { ...current[key], checked: true } } : current)} />
                 : row.weight || "—"}</td>
-            </tr>)}</tbody>
+            </tr>;
+            })}</tbody>
           </table>
         </div>
         {showWeightError && <p role="alert" className="secretary-error">{t("secretary.workbooks.weightBatchError")}</p>}
