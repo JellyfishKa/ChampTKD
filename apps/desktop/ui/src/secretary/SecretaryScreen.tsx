@@ -1318,9 +1318,10 @@ export default function SecretaryScreen({ onOpened, matOpen = false }: { onOpene
         onReload={() => void loadWorkbook(workbookMapping.kind, workbookMapping.replaceSource)}
         onImport={(action) => void run(async () => {
         const workbook = await action();
+        const clearSample = input.signups.trim() === t("secretary.sampleSignups").trim() ? { signups: "" } : {};
         let next: SecretaryInput;
         if (workbook.kind === "ldj") {
-          next = changedRoster(input, { ldjFiles: [...(input.ldjFiles ?? []), { ...workbook.data, id: Math.max(0, ...(input.ldjFiles ?? []).map((file) => file.id)) + 1 }] });
+          next = changedRoster(input, { ...clearSample, ldjFiles: [...(input.ldjFiles ?? []), { ...workbook.data, id: Math.max(0, ...(input.ldjFiles ?? []).map((file) => file.id)) + 1 }] });
         } else {
           const source = workbookMapping.workbook.sourceName;
           const result = replaceSignupFile(input.signupRows ?? [], workbook.data, source, workbookMapping.replaceSource);
@@ -1328,7 +1329,7 @@ export default function SecretaryScreen({ onOpened, matOpen = false }: { onOpene
             athlete: result.duplicate.fullName, row: result.duplicate.rowNo,
             source: result.existing.sourceFile || t("secretary.workbooks.title"), existingRow: result.existing.rowNo,
           });
-          next = changedRoster(input, { signupRows: result.rows });
+          next = changedRoster(input, { ...clearSample, signupRows: result.rows });
         }
         await previewSecretaryTournament({ ...next, name: next.name.trim() || workbookMapping.workbook.sourceName, date: next.date ?? dateOf(new Date()) });
         setWorkbookMapping(null);
