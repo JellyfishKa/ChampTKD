@@ -107,15 +107,21 @@ function readStoredSecretaryDraft(): SecretaryInput | null {
   }
 }
 
-function saveStoredSecretaryDraft(draft: SecretaryInput) {
+function saveStoredSecretaryDraft(draft: SecretaryInput): boolean {
   try {
     if (hasDraftContent(draft)) {
       window.localStorage.setItem(SECRETARY_DRAFT_KEY, JSON.stringify(draft));
     } else {
       window.localStorage.removeItem(SECRETARY_DRAFT_KEY);
     }
+    return true;
   } catch {
-    // Ignore storage quota or restricted-mode errors.
+    try {
+      window.localStorage.removeItem(SECRETARY_DRAFT_KEY);
+    } catch {
+      // Ignore restricted-mode errors.
+    }
+    return false;
   }
 }
 
@@ -269,6 +275,7 @@ export default function SecretaryScreen({ onOpened, matOpen = false }: { onOpene
   const [showBoutFormats, setShowBoutFormats] = useState(false);
   const [showBracketPrint, setShowBracketPrint] = useState(false);
   const [showRegulationImport, setShowRegulationImport] = useState(false);
+  const [isSampleDraft, setIsSampleDraft] = useState(false);
   const [busy, setBusy] = useState(false);
   const [initialLoading, setInitialLoading] = useState(() => !initialDraft);
   const [initialLoadFailed, setInitialLoadFailed] = useState(false);
@@ -348,8 +355,13 @@ export default function SecretaryScreen({ onOpened, matOpen = false }: { onOpene
   }, [tab]);
 
   useEffect(() => {
-    if (initialDraft) return;
     let active = true;
+    if (initialDraft) {
+      void loadSecretaryTournament().then((workspace) => {
+        if (active && workspace) setHasWorkspace(true);
+      }, () => {});
+      return () => { active = false; };
+    }
     void loadSecretaryTournament().then((workspace) => {
       if (active && workspace && !edited.current && !inFlight.current) {
         const stored = readStoredSecretaryView(tournamentViewKey(workspace));
@@ -377,6 +389,11 @@ export default function SecretaryScreen({ onOpened, matOpen = false }: { onOpene
       .finally(() => { if (active) setInitialLoading(false); });
     return () => { active = false; };
   }, [initialDraft]);
+
+  useEffect(() => {
+    if (saved) return;
+    saveStoredSecretaryDraft(input);
+  }, [saved, input]);
 
   useEffect(() => {
     if (!saved || unsaved || !livePlan) return;
@@ -780,6 +797,17 @@ export default function SecretaryScreen({ onOpened, matOpen = false }: { onOpene
     <main className="secretary" data-route="secretary" aria-busy={busy}>
       <header className="secretary-header">
         <div className="secretary-identity"><h1>{t("route.secretary")}</h1>{input.name && <p>{input.name}</p>}</div>
+        {!saved && hasDraftContent(input) && (
+          <button type="button" className="secretary-button" disabled={busy} onClick={() => {
+            if (saveStoredSecretaryDraft(input)) {
+              const now = new Date();
+              const time = `${String(now.getHours()).padStart(2, "0")}:${String(now.getMinutes()).padStart(2, "0")}`;
+              setNotice(t("secretary.draftSaved", { time }));
+            } else {
+              setNotice(t("secretary.draftQuotaWarning"));
+            }
+          }}>{t("secretary.saveDraft")}</button>
+        )}
         {!saved && <ServiceSettings className="secretary-button" />}
         <button type="button" className="secretary-button" disabled={busy} onClick={() => back("#/home")}>{t("route.home")}</button>
         {matOpen && <button type="button" className="secretary-button" disabled={busy} onClick={() => back()}>{t("secretary.back")}</button>}
@@ -922,7 +950,7 @@ export default function SecretaryScreen({ onOpened, matOpen = false }: { onOpene
         <section className="secretary-panel" aria-labelledby="secretary-signups">
           <div className="secretary-panel-header">
             <h2 id="secretary-signups">{t("secretary.signups")}</h2>
-            <button type="button" className="secretary-button" disabled={busy} onClick={() => transition(() => { setDraftRevision((revision) => revision + 1); setEditorDirty(false); editDraft({
+            <button type="button" className="secretary-button" disabled={busy} onClick={() => transition(() => { setDraftRevision((revision) => revision + 1); setEditorDirty(false); setIsSampleDraft(true); editDraft({
               name: t("secretary.sampleName"),
               date: { year: 2026, month: 11, day: 14 },
               signups: t("secretary.sampleSignups"),
@@ -1284,7 +1312,11 @@ export default function SecretaryScreen({ onOpened, matOpen = false }: { onOpene
           current={input}
           onClose={() => setShowRegulationImport(false)}
           onApply={(patch) => {
-            editDraft({ ...input, ...patch });
+            const sampleClear = (isSampleDraft || input.signups.trim() === t("secretary.sampleSignups").trim())
+              ? { signups: "" } : {};
+            if (sampleClear.signups === "") setIsSampleDraft(false);
+            const next = changedCategorySettings(input, { ...sampleClear, ...patch });
+            editDraft(next);
             setNotice(t("secretary.regulation.appliedNotice"));
           }}
         />
@@ -1318,7 +1350,12 @@ export default function SecretaryScreen({ onOpened, matOpen = false }: { onOpene
         onReload={() => void loadWorkbook(workbookMapping.kind, workbookMapping.replaceSource)}
         onImport={(action) => void run(async () => {
         const workbook = await action();
-        const clearSample = input.signups.trim() === t("secretary.sampleSignups").trim() ? { signups: "" } : {};
+        const isSample = isSampleDraft || input.signups.trim() === t("secretary.sampleSignups").trim();
+        const clearSample: Partial<SecretaryInput> = isSample ? {
+          signups: "",
+          ...(input.name.trim() === t("secretary.sampleName").trim() ? { name: "" } : {}),
+        } : {};
+        if (isSample) setIsSampleDraft(false);
         let next: SecretaryInput;
         if (workbook.kind === "ldj") {
           next = changedRoster(input, { ...clearSample, ldjFiles: [...(input.ldjFiles ?? []), { ...workbook.data, id: Math.max(0, ...(input.ldjFiles ?? []).map((file) => file.id)) + 1 }] });

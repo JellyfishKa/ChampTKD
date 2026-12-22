@@ -2660,7 +2660,8 @@ fn import_workbooks(
                 }
             }
         } else {
-            record.id = EntryId(entries.len() as i64 + 1);
+            let id = entries.iter().map(|e| e.id.0).max().unwrap_or(0) + 1;
+            record.id = EntryId(id);
             entries.push(record);
         }
     }
@@ -5356,6 +5357,7 @@ mod group_edit_tests {
                 .unwrap()
                 .entrants[0]
                 .id,
+            allow_override: false,
         });
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("groups.champ");
@@ -5365,6 +5367,7 @@ mod group_edit_tests {
         input.group_edits.push(GroupEdit::Merge {
             source: new_id,
             target: id,
+            allow_override: false,
         });
         let merged = preview(input).unwrap();
         assert_eq!(merged.division_count, 1);
@@ -5408,10 +5411,12 @@ mod group_edit_tests {
                 source: heavy.id.clone(),
                 target: light.id.clone(),
                 entrant: heavy.entrants[0].id,
+                allow_override: false,
             },
             GroupEdit::Merge {
                 source: heavy.id.clone(),
                 target: light.id.clone(),
+                allow_override: false,
             },
         ] {
             let mut edited = input.clone();
@@ -5421,6 +5426,33 @@ mod group_edit_tests {
                 crate::secretary_groups::INELIGIBLE
             );
         }
+        // Explicit Chief Secretary override allows moving/merging across weight or belt classes within the same discipline.
+        let mut overridden_move = input.clone();
+        overridden_move.group_edits.push(GroupEdit::Move {
+            source: heavy.id.clone(),
+            target: light.id.clone(),
+            entrant: heavy.entrants[0].id,
+            allow_override: true,
+        });
+        let after_move = preview(overridden_move).unwrap();
+        assert_eq!(
+            after_move
+                .divisions
+                .iter()
+                .find(|d| d.id == light.id)
+                .unwrap()
+                .entrants
+                .len(),
+            light.entrants.len() + 1
+        );
+        let mut overridden_merge = input.clone();
+        overridden_merge.group_edits.push(GroupEdit::Merge {
+            source: heavy.id.clone(),
+            target: light.id.clone(),
+            allow_override: true,
+        });
+        let after_merge = preview(overridden_merge).unwrap();
+        assert_eq!(after_merge.divisions.len(), 1);
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("restricted.champ");
         prepare(&path, input).unwrap();

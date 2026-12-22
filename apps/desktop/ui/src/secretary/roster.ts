@@ -43,8 +43,11 @@ export function replaceSignupFile(rows: SecretarySignupRow[], incoming: Secretar
   }
   const identity = (row: SecretarySignupRow) => {
     const date = row.birthDate.trim().replace(/^(\d{2})\.(\d{2})\.(\d{4})$/, "$3-$2-$1");
-    const sex = row.sex.trim().toLowerCase().replace(/^[\u043cm]$/, "m").replace(/^[\u0436f]$/, "f");
-    return JSON.stringify([row.fullName.trim().toLowerCase().replace(/\s+/g, " "), date, sex]);
+    const sexRaw = row.sex.trim().toLowerCase();
+    const sex = /^(\u043c|\u043c\u0443\u0436|m|male)/.test(sexRaw) ? "m"
+      : /^(\u0436|\u0436\u0435\u043d|f|female)/.test(sexRaw) ? "f" : sexRaw;
+    const name = row.fullName.trim().toLowerCase().replace(/\u0451/g, "\u0435").replace(/\s+/g, " ");
+    return JSON.stringify([name, date, sex]);
   };
   const previous = new Map(original.map((row) => [identity(row), row]));
   const replacements = incoming.map((row) => ({

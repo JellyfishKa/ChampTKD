@@ -868,23 +868,32 @@ fn import_rows(
                     weight_category: column(header, "Весовая категория")
                         .map_or("", |col| cell(row, col))
                         .into(),
-                    disciplines: if columns[7].is_some() {
-                        get(7)
-                    } else {
-                        let mut programmes = Vec::new();
-                        for (col, label) in &flag_columns {
-                            match cell(row, *col) {
-                                "+" => programmes.push(label.clone()),
-                                "" | "-" | "−" => {}
-                                _ => {
+                    disciplines: {
+                        let explicit = if columns[7].is_some() {
+                            get(7)
+                        } else {
+                            String::new()
+                        };
+                        if !explicit.is_empty() || flag_columns.is_empty() {
+                            explicit
+                        } else {
+                            let mut programmes = Vec::new();
+                            for (col, label) in &flag_columns {
+                                let raw = cell(row, *col);
+                                if raw == "+"
+                                    || raw.eq_ignore_ascii_case("да")
+                                    || raw.to_lowercase() == "да"
+                                {
+                                    programmes.push(label.clone());
+                                } else if !matches!(raw, "" | "-" | "−") {
                                     return Err(format!(
                                         "secretary.errors.workbookFlag:{}",
                                         row_no + 1
-                                    ))
+                                    ));
                                 }
                             }
+                            programmes.join(", ")
                         }
-                        programmes.join(", ")
                     },
                     city: get(8),
                     region: row_region,
@@ -945,10 +954,15 @@ fn import_rows(
                 }
                 let disciplines = programme_columns
                     .iter()
-                    .map(|&(col, discipline)| match cell(row, col) {
-                        "+" => Ok((discipline, true)),
-                        "" | "-" | "−" => Ok((discipline, false)),
-                        _ => Err(format!("secretary.errors.workbookFlag:{}", row_no + 1)),
+                    .map(|&(col, discipline)| {
+                        let raw = cell(row, col);
+                        if raw == "+" || raw.to_lowercase() == "да" {
+                            Ok((discipline, true))
+                        } else if matches!(raw, "" | "-" | "−") {
+                            Ok((discipline, false))
+                        } else {
+                            Err(format!("secretary.errors.workbookFlag:{}", row_no + 1))
+                        }
                     })
                     .collect::<Result<_, _>>()?;
                 entries.push(LdjRow {

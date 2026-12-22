@@ -91,7 +91,7 @@ test("position_line_has_no_bout_number", () => {
   expect(within(header).getByText("Полуфинал")).toBeInTheDocument();
   expect(within(header).getByTestId("position").textContent).toBe("бой 1 из 2");
   expect(within(header).getByText("До Янг № 3")).toBeInTheDocument();
-  expect(within(header).getByText("Мужчины, 14-15 лет")).toBeInTheDocument();
+  expect(within(header).getByText("Юниоры, 14-15 лет")).toBeInTheDocument();
   // No discipline word and no running bout number.
   expect(header.textContent).not.toMatch(/спарринг|массоги|бой №/i);
 });

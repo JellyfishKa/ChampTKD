@@ -1,5 +1,8 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+#[cfg(all(not(debug_assertions), dev))]
+compile_error!("Release builds must enable --features tauri/custom-protocol so frontendDist is embedded instead of localhost:1420.");
+
 use champtkd_desktop::board_window::{self, BOARD_LABEL, MAIN_LABEL};
 use champtkd_desktop::commands::{self, AppState};
 use champtkd_desktop::{logging, mat, paths, settings, startup};

@@ -184,8 +184,9 @@ fn label(d: &Division, lang: Lang, with_discipline: bool) -> String {
 }
 
 fn sex_text(sex: Sex, age: Option<&AgeRange>, lang: Lang) -> &'static str {
-    let is_youth = age.is_some_and(|a| a.to.is_some_and(|to| to <= 13));
-    let is_junior = age.is_some_and(|a| a.from >= 14 && a.to.is_some_and(|to| to <= 17));
+    let is_youth =
+        age.is_some_and(|a| a.to.is_some_and(|to| to <= 13 || (a.from < 14 && to <= 14)));
+    let is_junior = age.is_some_and(|a| !is_youth && a.to.is_some_and(|to| to <= 17));
     match (sex, lang, is_youth, is_junior) {
         (Sex::Male, Lang::Ru, true, _) => "Юноши",
         (Sex::Female, Lang::Ru, true, _) => "Девушки",
@@ -653,7 +654,7 @@ mod tests {
         d.name = None;
         assert_eq!(
             category_label(&d, Lang::En),
-            "Sparring, Men, 12-13 y, 30-35.5 kg"
+            "Sparring, Boys, 12-13 y, 30-35.5 kg"
         );
         assert_eq!(
             category_label(&d, Lang::Ru),

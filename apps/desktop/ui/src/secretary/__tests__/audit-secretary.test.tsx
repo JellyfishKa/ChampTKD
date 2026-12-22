@@ -79,7 +79,7 @@ test("audit: failed draw save retains group edits and dirty guard for a retry", 
   await user.click(screen.getByRole("button", { name: "Merge groups" }));
   await user.click(screen.getByRole("button", { name: "Draw brackets and save" }));
   await screen.findByRole("alert");
-  expect(calls("secretary_prepare")[0][1]).toEqual(expect.objectContaining({ input: expect.objectContaining({ groupEdits: [{ kind: "merge", source: "one", target: "two" }] }) }));
+  expect(calls("secretary_prepare")[0][1]).toEqual(expect.objectContaining({ input: expect.objectContaining({ groupEdits: [{ kind: "merge", source: "one", target: "two", override: true }] }) }));
   await user.click(screen.getByRole("button", { name: "Home" }));
   await user.click(screen.getByRole("button", { name: "Keep editing" }));
   prepareFails = false;

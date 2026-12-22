@@ -17,7 +17,7 @@
         "warnings": 0
       },
       "header": {
-        "category": "Мужчины, 14-15 лет",
+        "category": "Юниоры, 14-15 лет",
         "mat": 3,
         "position": {
           "count": 1,
@@ -90,7 +90,7 @@
     {
       "bouts": 1,
       "id": 5,
-      "label": "Туль, Мужчины, 14-15 лет",
+      "label": "Туль, Юниоры, 14-15 лет",
       "onBoard": true,
       "played": 0,
       "scored": false,
@@ -151,7 +151,7 @@
       "thirdPlace": null
     },
     "id": 5,
-    "label": "Туль, Мужчины, 14-15 лет",
+    "label": "Туль, Юниоры, 14-15 лет",
     "scored": null
   },
   "tulPicker": [

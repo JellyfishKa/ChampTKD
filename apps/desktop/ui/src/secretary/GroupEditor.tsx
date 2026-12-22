@@ -53,9 +53,9 @@ export function GroupEditor({ summary, saved, busy, onGroup, onBracket, onRegist
           {others.map((d) => <option key={d.id} value={d.id}>{d.name}</option>)}
         </select></label>}
         <div className="secretary-actions">
-          <button className="secretary-button" type="button" disabled={busy || !destination} onClick={() => destination && onGroup({ kind: "merge", source: group.id, target: destination.id })}>{t("secretary.groupEditor.merge")}</button>
+          <button className="secretary-button" type="button" disabled={busy || !destination} onClick={() => destination && onGroup({ kind: "merge", source: group.id, target: destination.id, override: true })}>{t("secretary.groupEditor.merge")}</button>
           <button className="secretary-button" type="button" disabled={busy || !checked.length || checked.length === entrants.length} onClick={() => onGroup({ kind: "split", source: group.id, entrants: checked })}>{t("secretary.groupEditor.split")}</button>
-          <button className="secretary-button" type="button" disabled={busy || !destination || checked.length !== 1} onClick={() => destination && onGroup({ kind: "move", source: group.id, target: destination.id, entrant: checked[0] })}>{t("secretary.groupEditor.move")}</button>
+          <button className="secretary-button" type="button" disabled={busy || !destination || checked.length !== 1} onClick={() => destination && onGroup({ kind: "move", source: group.id, target: destination.id, entrant: checked[0], override: true })}>{t("secretary.groupEditor.move")}</button>
         </div>
       </>}
       {group.discipline !== "scored" && <>

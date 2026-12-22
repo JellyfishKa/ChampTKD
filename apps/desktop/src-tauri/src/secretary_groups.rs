@@ -14,6 +14,8 @@ pub enum GroupEdit {
     Merge {
         source: String,
         target: String,
+        #[serde(default, rename = "override")]
+        allow_override: bool,
     },
     Split {
         source: String,
@@ -23,6 +25,8 @@ pub enum GroupEdit {
         source: String,
         target: String,
         entrant: i64,
+        #[serde(default, rename = "override")]
+        allow_override: bool,
     },
     Place {
         participant: Participant,
@@ -250,19 +254,41 @@ pub fn apply_groups(
                 + 1,
         );
         match edit {
-            GroupEdit::Merge { source, target } => {
+            GroupEdit::Merge {
+                source,
+                target,
+                allow_override,
+            } => {
                 let a = index(grouping, source)?;
                 let b = index(grouping, target)?;
                 if a == b {
                     return Err(INVALID.into());
                 }
-                if grouping.divisions[a]
+                if *allow_override {
+                    let from_div = &grouping.divisions[a];
+                    let to_div = &grouping.divisions[b];
+                    if from_div.mode != to_div.mode || from_div.discipline != to_div.discipline {
+                        return Err(INELIGIBLE.into());
+                    }
+                    if from_div.entrants.iter().any(|entry| {
+                        to_div
+                            .entrants
+                            .iter()
+                            .any(|existing| existing.participant == entry.participant)
+                    }) {
+                        return Err(INVALID.into());
+                    }
+                } else if grouping.divisions[a]
                     .entrants
                     .iter()
                     .any(|entry| !eligible(&grouping.divisions[b], entry.participant))
                 {
                     return Err(INELIGIBLE.into());
                 }
+                let target_label =
+                    champ_mat::board_category(&grouping.divisions[b], champ_mat::Lang::Ru);
+                let source_label =
+                    champ_mat::board_category(&grouping.divisions[a], champ_mat::Lang::Ru);
                 let mut merged = Division::merge(
                     &grouping.divisions[b],
                     &grouping.divisions[a],
@@ -270,12 +296,14 @@ pub fn apply_groups(
                 )
                 .map_err(|_| INVALID)?;
                 merged.source_category = grouping.divisions[b].source_category;
-                merged.name = Some(format!("Объединённая группа {} + {}", target, source));
+                merged.name = Some(format!("{target_label} + {source_label}"));
                 grouping.divisions[b] = merged;
                 grouping.divisions.remove(a);
             }
             GroupEdit::Split { source, entrants } => {
                 let at = index(grouping, source)?;
+                let source_label =
+                    champ_mat::board_category(&grouping.divisions[at], champ_mat::Lang::Ru);
                 let id =
                     DivisionId(grouping.divisions.iter().map(|d| d.id.0).max().unwrap_or(0) + 1);
                 let selected: Vec<_> = entrants.iter().map(|&id| DivisionEntryId(id)).collect();
@@ -296,7 +324,7 @@ pub fn apply_groups(
                     .clone();
                 category.id = CategoryId(-(step as i64 + 1));
                 new.source_category = Some(category.id);
-                new.name = Some(format!("Группа {} — часть 2", source));
+                new.name = Some(format!("{source_label} — часть 2"));
                 group.categories.push(category);
                 grouping.divisions[at] = rest;
                 grouping.divisions.push(new);
@@ -305,6 +333,7 @@ pub fn apply_groups(
                 source,
                 target,
                 entrant,
+                allow_override,
             } => {
                 let a = index(grouping, source)?;
                 let b = index(grouping, target)?;
@@ -319,7 +348,18 @@ pub fn apply_groups(
                     .find(|entry| entry.id == DivisionEntryId(*entrant))
                     .ok_or(INVALID)?
                     .participant;
-                if !eligible(&to, participant) {
+                if *allow_override {
+                    if from.mode != to.mode || from.discipline != to.discipline {
+                        return Err(INELIGIBLE.into());
+                    }
+                    if to
+                        .entrants
+                        .iter()
+                        .any(|entry| entry.participant == participant)
+                    {
+                        return Err(INVALID.into());
+                    }
+                } else if !eligible(&to, participant) {
                     return Err(INELIGIBLE.into());
                 }
                 champ_core::move_entrant(&mut from, &mut to, DivisionEntryId(*entrant), next_entry)

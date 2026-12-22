@@ -504,7 +504,7 @@ test("the_small_board_has_red_on_the_left", () => {
 
 test("the_bracket_header_counts_entrants_and_bouts", () => {
   renderPanels(withBracket);
-  expect(screen.getByTestId("bracket-title")).toHaveTextContent("Спарринг, Мужчины, 14-15 лет");
+  expect(screen.getByTestId("bracket-title")).toHaveTextContent("Спарринг, Юниоры, 14-15 лет");
   expect(screen.getByTestId("bracket-sub")).toHaveTextContent("Участников: 6 · сыграно 2 из 6");
 });
 

@@ -796,9 +796,9 @@ export function finishEquipmentCheck(): Promise<void> {
 
 export type SecretaryParticipant = { Athlete: number } | { Team: number };
 export type SecretaryGroupEdit =
-  | { kind: "merge"; source: string; target: string }
+  | { kind: "merge"; source: string; target: string; override?: boolean }
   | { kind: "split"; source: string; entrants: number[] }
-  | { kind: "move"; source: string; target: string; entrant: number }
+  | { kind: "move"; source: string; target: string; entrant: number; override?: boolean }
   | { kind: "place"; participant: SecretaryParticipant; target: string };
 export type SecretaryBracketEdit =
   | { kind: "thirdPlace"; group: string; enabled: boolean }

@@ -93,6 +93,12 @@ const COMMANDS: &[&str] = &[
 fn main() {
     // Windows embeds icon.ico into resource.lib; Tauri does not track icon changes here.
     println!("cargo:rerun-if-changed=icons");
+    println!("cargo:rerun-if-changed=../ui/dist/index.html");
+    if std::env::var("PROFILE").as_deref() == Ok("release")
+        && !std::path::Path::new("../ui/dist/index.html").exists()
+    {
+        panic!("Missing apps/desktop/ui/dist/index.html; run `npm --prefix apps/desktop/ui run build` before release build.");
+    }
     tauri_build::try_build(
         tauri_build::Attributes::new()
             .app_manifest(tauri_build::AppManifest::new().commands(COMMANDS)),

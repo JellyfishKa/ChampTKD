@@ -17,7 +17,7 @@
         "warnings": 0
       },
       "header": {
-        "category": "Мужчины, 14-15 лет",
+        "category": "Юниоры, 14-15 лет",
         "mat": 3,
         "position": {
           "count": 2,
@@ -81,7 +81,7 @@
     {
       "bouts": 1,
       "id": 1,
-      "label": "Спарринг, Мужчины, 14-15 лет",
+      "label": "Спарринг, Юниоры, 14-15 лет",
       "onBoard": false,
       "played": 1,
       "scored": false,
@@ -91,7 +91,7 @@
     {
       "bouts": 3,
       "id": 2,
-      "label": "Спарринг, Мужчины, 14-15 лет",
+      "label": "Спарринг, Юниоры, 14-15 лет",
       "onBoard": true,
       "played": 0,
       "scored": false,
@@ -208,7 +208,7 @@
       "thirdPlace": null
     },
     "id": 2,
-    "label": "Спарринг, Мужчины, 14-15 лет",
+    "label": "Спарринг, Юниоры, 14-15 лет",
     "scored": null
   }
 }

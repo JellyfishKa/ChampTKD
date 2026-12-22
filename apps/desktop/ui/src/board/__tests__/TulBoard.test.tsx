@@ -149,7 +149,7 @@ test("team_tul_shows_the_round", () => {
   expect(stageLine(container)).toBe("ТУЛЬ");
   expect(screen.getByText("Финал")).toBeInTheDocument();
   expect(screen.getByText("До Янг № 3")).toBeInTheDocument();
-  expect(screen.getByText("Мужчины, 14-15 лет")).toBeInTheDocument();
+  expect(screen.getByText("Юниоры, 14-15 лет")).toBeInTheDocument();
   expect(total(container, "blue")).toBe("4");
   expect(total(container, "red")).toBe("1");
 });
