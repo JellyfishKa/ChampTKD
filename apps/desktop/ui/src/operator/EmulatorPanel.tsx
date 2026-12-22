@@ -76,9 +76,6 @@ export function EmulatorPanel({ board, commands }: { board: HandsetBoard | null;
     onPointerCancel: () => {
       gestureRef.current = null;
     },
-    onPointerLeave: () => {
-      gestureRef.current = null;
-    },
     onClick: (e: MouseEvent<HTMLButtonElement>) => {
       if (e.detail > 0) {
         const g = gestureRef.current;

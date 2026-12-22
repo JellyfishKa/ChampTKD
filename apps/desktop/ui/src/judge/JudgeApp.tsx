@@ -351,13 +351,19 @@ export default function JudgeApp() {
     if (!sessionToken) return;
     let active = true;
     let streamLive = false;
+    let lastScopeKey: string | null = null;
     const es = new EventSource(`/api/events?token=${encodeURIComponent(sessionToken)}`);
     es.onmessage = (event) => {
       if (!active) return;
       try {
         const env = JSON.parse(event.data as string) as StateEnvelope;
+        const wasLive = streamLive;
         streamLive = true;
-        gestureGenRef.current += 1;
+        const nextScopeKey = `${roleKey(env.role)}|${env.state.attempt}|${env.state.board?.screen ?? ""}|${boutIdentityKey(env.state.board)}`;
+        if (!wasLive || (lastScopeKey !== null && lastScopeKey !== nextScopeKey)) {
+          gestureGenRef.current += 1;
+        }
+        lastScopeKey = nextScopeKey;
         setOnline(true);
         setSession((prev) =>
           prev
@@ -872,9 +878,6 @@ function useScopedGesture(scope: string, genRef: React.MutableRefObject<number>)
       gestureRef.current = { scope, gen: genRef.current, id };
     },
     onPointerCancel: () => {
-      gestureRef.current = null;
-    },
-    onPointerLeave: () => {
       gestureRef.current = null;
     },
     onClick: (e: React.MouseEvent<HTMLButtonElement>) => {

@@ -323,5 +323,33 @@ test("INPUT-01: held pointer across bout/attempt/SSE change sends zero points", 
     fireEvent.click(btn, { detail: 1 });
   });
   expect(f.mock.calls.filter(([url]) => url === "/api/press")).toHaveLength(1);
+
+  // Mobile touchscreen tap fires pointerDown -> pointerUp -> pointerLeave -> click;
+  // and a routine same-bout/same-attempt SSE frame must not cancel the tap.
+  await act(async () => {
+    es[0].onmessage?.(new MessageEvent("message", { data: JSON.stringify({
+      role: { kind: "judge", judge: 3 }, allowTimekeeper: true,
+      state: {
+        mat: 2, tournament: "Open Cup", deviceKind: "Manual", attempt: 12,
+        hybridJudges: ["Default", "Default", "Default", "Default", "Default"],
+        boutOnBoard: true, callSheet: [], board: boardFor("sparring"),
+      },
+    }) }));
+  });
+  await act(async () => {
+    fireEvent.pointerDown(btn);
+    es[0].onmessage?.(new MessageEvent("message", { data: JSON.stringify({
+      role: { kind: "judge", judge: 3 }, allowTimekeeper: true,
+      state: {
+        mat: 2, tournament: "Open Cup", deviceKind: "Manual", attempt: 12,
+        hybridJudges: ["Default", "Default", "Default", "Default", "Default"],
+        boutOnBoard: true, callSheet: [], board: boardFor("sparring"),
+      },
+    }) }));
+    fireEvent.pointerUp(btn);
+    fireEvent.pointerLeave(btn);
+    fireEvent.click(btn, { detail: 1 });
+  });
+  expect(f.mock.calls.filter(([url]) => url === "/api/press")).toHaveLength(2);
 });
 

@@ -74,6 +74,8 @@
 }
 
 @media (max-width: 500px) {
+  .jg-cs-tabs { padding: 6px 8px; gap: 6px; }
+  .jg-cs-corner-head .jg-cs-name-btn { flex-basis: 0; min-width: 110px; }
   .jg-cs-wrap .jg-call-pair { grid-template-columns: minmax(0, 1fr); }
   .jg-cs-wrap .jg-call-card { padding: 8px; }
   .jg-cs-wrap .jg-scroll { padding: 8px; }

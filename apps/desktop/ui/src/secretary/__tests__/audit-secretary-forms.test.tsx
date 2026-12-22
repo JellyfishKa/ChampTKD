@@ -165,3 +165,42 @@ test("SEC-08: pending weight edit in file B survives deleting file A", async () 
   await user.click(screen.getByRole("button", { name: "Save measured weights" }));
   expect(save).toHaveBeenCalledWith({ 0: "61.5" });
 });
+
+test("SEC-V1 & SEC-V3: Mandate captures source/paid per edited row and clears reverted edits", async () => {
+  const user = userEvent.setup();
+  const onApply = vi.fn().mockResolvedValue(true);
+  render(
+    <Mandate
+      athletes={[
+        { id: 1, name: "Alex", club: "North", admitted: true, weightGrams: 50000 },
+        { id: 2, name: "Sam", club: "South", admitted: true, weightGrams: 60000 },
+      ]}
+      busy={false}
+      onApply={onApply}
+      onExport={vi.fn()}
+    />,
+  );
+  // Edit Alex under default mandate/paid.
+  const alexWeight = screen.getByLabelText("Weight for Alex");
+  await user.clear(alexWeight);
+  await user.type(alexWeight, "51");
+
+  // Switch toolbar to email (which unchecks paid) and edit Sam.
+  await user.selectOptions(screen.getByLabelText("Correction source"), "email");
+  const samWeight = screen.getByLabelText("Weight for Sam");
+  await user.clear(samWeight);
+  await user.type(samWeight, "62");
+
+  // SEC-V3: revert Sam back to 60 -> dirty count drops to 1 (Alex only).
+  await user.clear(samWeight);
+  await user.type(samWeight, "60");
+  expect(screen.getByRole("button", { name: "Save corrections (1)" })).toBeEnabled();
+
+  // Edit Sam again under email/unpaid and save.
+  await user.clear(samWeight);
+  await user.type(samWeight, "62");
+  await user.click(screen.getByRole("button", { name: "Save corrections (2)" }));
+  expect(onApply).toHaveBeenCalledWith(
+    "1\t51\tyes\t\t\tmandate\tyes\n2\t62\tyes\t\t\temail\tno",
+  );
+});

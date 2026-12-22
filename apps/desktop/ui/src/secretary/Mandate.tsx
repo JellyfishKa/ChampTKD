@@ -3,7 +3,14 @@ import { useTranslation } from "react-i18next";
 import type { SecretaryAthlete, SecretaryCorrection } from "../api";
 import { Printout } from "../print/Printout";
 
-type Correction = { weight: string; admitted: boolean; qualification: string; note: string };
+type Correction = {
+  weight: string;
+  admitted: boolean;
+  qualification: string;
+  note: string;
+  source: string;
+  paid: boolean;
+};
 
 export function Mandate({ athletes, corrections = [], busy, onApply, onExport, onDirtyChange }: {
   athletes: SecretaryAthlete[];
@@ -27,7 +34,7 @@ export function Mandate({ athletes, corrections = [], busy, onApply, onExport, o
   const submitEdits = () => {
     if (!dirtyCount) return;
     const rows = Object.entries(edits).map(([id, edit]) => [id, edit.weight, edit.admitted ? "yes" : "no", edit.qualification,
-      edit.note.replace(/[\t\r\n]/g, " "), source, paid ? "yes" : "no",
+      edit.note.replace(/[\t\r\n]/g, " "), edit.source, edit.paid ? "yes" : "no",
     ].join("\t")).join("\n");
     void onApply(rows).then((applied) => { if (applied) setEdits({}); });
   };
@@ -93,11 +100,31 @@ export function Mandate({ athletes, corrections = [], busy, onApply, onExport, o
               <th>{t("secretary.mandate.note")}</th>
             </tr></thead>
             <tbody>{visible.map((athlete) => {
+              const baseWeight = athlete.weightGrams == null ? "" : String(athlete.weightGrams / 1000);
+              const baseQual = athlete.qualification ?? "";
+              const baseNote = athlete.documentNote ?? "";
               const edit = edits[athlete.id] ?? {
-                weight: athlete.weightGrams == null ? "" : String(athlete.weightGrams / 1000), admitted: athlete.admitted,
-                qualification: athlete.qualification ?? "", note: athlete.documentNote ?? "",
+                weight: baseWeight,
+                admitted: athlete.admitted,
+                qualification: baseQual,
+                note: baseNote,
+                source,
+                paid,
               };
-              const change = (next: Correction) => setEdits((current) => ({ ...current, [athlete.id]: next }));
+              const change = (next: Correction) => setEdits((current) => {
+                const sameAsBase =
+                  next.weight.trim() === baseWeight.trim() &&
+                  next.admitted === athlete.admitted &&
+                  next.qualification.trim() === baseQual.trim() &&
+                  next.note.trim() === baseNote.trim();
+                if (sameAsBase) {
+                  if (!(athlete.id in current)) return current;
+                  const rest = { ...current };
+                  delete rest[athlete.id];
+                  return rest;
+                }
+                return { ...current, [athlete.id]: next };
+              });
               return <tr key={athlete.id}>
                 <th scope="row">{athlete.name}</th>
                 <td>{athlete.club}</td>
