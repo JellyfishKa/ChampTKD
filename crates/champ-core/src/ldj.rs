@@ -64,16 +64,23 @@ pub struct LdjIssue {
     pub kind: LdjIssueKind,
 }
 
-/// «на оформлении» in any case is `Pending`; `RU-` followed by something is a number.
+/// «на оформлении» in any case is `Pending`; `RU-` followed by something or a legacy
+/// numeric passport number (3-12 ASCII digits) is `Numbered`.
 pub fn parse_document(s: &str) -> Option<AthleteDocument> {
     let t = s.trim();
     if t.to_lowercase() == "на оформлении" {
         return Some(AthleteDocument::Pending);
     }
-    match t.strip_prefix("RU-") {
-        Some(rest) if !rest.is_empty() => Some(AthleteDocument::Numbered(t.to_string())),
-        _ => None,
+    if let Some(rest) = t.strip_prefix("RU-") {
+        if !rest.is_empty() {
+            return Some(AthleteDocument::Numbered(t.to_string()));
+        }
+        return None;
     }
+    if (3..=12).contains(&t.len()) && t.bytes().all(|b| b.is_ascii_digit()) {
+        return Some(AthleteDocument::Numbered(t.to_string()));
+    }
+    None
 }
 
 /// Strict ДД.ММ.ГГГГ; other forms (including the American Excel one) are refused.
@@ -342,11 +349,16 @@ mod tests {
             Some(AthleteDocument::Numbered("RU-00-000000".into()))
         );
         assert_eq!(
+            parse_document("53895"),
+            Some(AthleteDocument::Numbered("53895".into()))
+        );
+        assert_eq!(
             parse_document("На оформлении"),
             Some(AthleteDocument::Pending)
         );
         assert_eq!(parse_document(""), None);
-        assert_eq!(parse_document("12345"), None);
+        assert_eq!(parse_document("12"), None);
+        assert_eq!(parse_document("abc"), None);
         assert_eq!(parse_document("RU-"), None);
     }
 
@@ -468,7 +480,7 @@ mod tests {
     #[test]
     fn bad_cells_are_reported() {
         let mut f = file(1, "Мордовия", 1);
-        f.rows[0].document = "12345".into();
+        f.rows[0].document = "abc".into();
         f.rows[0].full_name = "  ".into();
         f.rows[0].sex = "M".into();
         f.rows[0].birth_date = "3/5/2012".into();

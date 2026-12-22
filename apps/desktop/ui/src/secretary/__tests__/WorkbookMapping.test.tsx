@@ -74,3 +74,53 @@ test("replacing a signup preserves ordinal entries, measured weights and plan wh
   const sameName = replaceSignupFile(input.signupRows!, [{ ...other, fullName: "New athlete" }], "north.xlsx");
   expect(sameName.rows?.map((row) => row.sourceFile)).toEqual(["north.xlsx", "north.xlsx", "south.xlsx", "north.xlsx (2)"]);
 });
+
+test("auto-maps legacy MFT LDJ headers and pre-fills region from preamble", () => {
+  const workbook = {
+    sourceName: "ВИГОР.xlsx",
+    sheets: [{
+      name: "список спортсменов",
+      rows: {
+        "8": { "3": "Список участников соревнований от региона :", "7": "Пензенская область" },
+        "10": {
+          "1": "№", "2": "№ паспорта", "3": "ФИО", "4": "пол", "5": "дата рождения",
+          "6": "спорт квал", "7": "техн квал", "8": "весовая \nкатегория",
+          "9": "масоги", "10": "туль", "11": "сила", "12": "спец техн",
+          "13": "ведомство", "14": "клуб", "15": "тренер",
+        },
+        "11": {
+          "2": "53895", "3": "Алексеев Иван Сергеевич", "4": "м", "5": "01.06.2013",
+          "6": "1 Юн.", "7": "1 гуп", "8": "50",
+          "9": "+", "10": "+", "11": "+", "12": "-",
+          "13": "СамФСО", "14": "ВИГОР", "15": "Щербаков Артём Викторович",
+        },
+      },
+    }],
+  };
+  render(<WorkbookMapping workbook={workbook} kind="ldj" busy={false} error={null} onClose={vi.fn()} onReload={vi.fn()} onImport={(action) => void action()} />);
+  expect(screen.getByRole("button", { name: "Validate and add" })).toBeEnabled();
+  fireEvent.click(screen.getByRole("button", { name: "Validate and add" }));
+  expect(api.importMappedSecretaryWorkbook).toHaveBeenCalledWith(
+    workbook,
+    0,
+    10,
+    expect.objectContaining({
+      "Паспорт спортсмена или дан-карта": 2,
+      "ФИО": 3,
+      "Пол": 4,
+      "Дата рождения": 5,
+      "Спортивная квалификация": 6,
+      "Техническая квалификация": 7,
+      "Вес, кг": 8,
+      "Спарринг": 9,
+      "Туль": 10,
+      "Силомер": 11,
+      "Спецтехника": 12,
+      "СамФСО": 13,
+      "ДЮСШ, клуб": 14,
+      "ФИО тренера": 15,
+    }),
+    "Пензенская область",
+    "ldj",
+  );
+});

@@ -136,11 +136,14 @@ const PROGRAMMES: [(&str, Discipline); 9] = [
 
 pub fn discipline_named(name: &str) -> Option<Discipline> {
     let name = normalize(name);
-    if name == normalize(STRIKE_POWER) {
+    if name == normalize(STRIKE_POWER) || name == "сила" {
         return Some(Discipline::PowerMeter);
     }
     if matches!(name.as_str(), "масоги" | "мацоги") {
         return Some(Discipline::Sparring(SparringVariant::Standard));
+    }
+    if matches!(name.as_str(), "спец техн" | "спец. техн" | "спец. техн.") {
+        return Some(Discipline::SpecialTechnique);
     }
     PROGRAMMES
         .iter()
@@ -163,26 +166,39 @@ fn normalize(s: &str) -> String {
 
 fn matches_header(value: &str, label: &str) -> bool {
     let value = normalize(value);
+    let trimmed = value.trim_end_matches(':').trim();
     let label = normalize(label);
     value == label
+        || trimmed == label
         || match label.as_str() {
             "фио" => matches!(
-                value.as_str(),
+                trimmed,
                 "ф.и.о." | "фамилия имя отчество" | "фио спортсмена" | "имя"
             ),
+            "дата рождения" => matches!(trimmed, "дата рожд" | "дата рожд."),
             "паспорт спортсмена или дан-карта" => matches!(
-                value.as_str(),
-                "паспорт спортсмена" | "дан-карта" | "номер паспорта спортсмена"
+                trimmed,
+                "паспорт спортсмена"
+                    | "дан-карта"
+                    | "номер паспорта спортсмена"
+                    | "№ паспорта"
+                    | "номер паспорта"
+                    | "паспорт"
             ),
             "разряд или звание" | "спортивная квалификация" => {
                 matches!(
-                    value.as_str(),
-                    "разряд" | "разряд, звание" | "спортивная квалификация"
+                    trimmed,
+                    "разряд"
+                        | "разряд, звание"
+                        | "спортивная квалификация"
+                        | "спорт квал"
+                        | "спорт. квал"
+                        | "спорт. квал."
                 )
             }
             "техническая квалификация" => {
                 matches!(
-                    value.as_str(),
+                    trimmed,
                     "гуп/дан"
                         | "гуп или дан"
                         | "техн квал"
@@ -192,15 +208,19 @@ fn matches_header(value: &str, label: &str) -> bool {
                         | "тех. квал."
                 )
             }
-            "вес, кг" => matches!(value.as_str(), "вес" | "вес (кг)"),
+            "вес, кг" => matches!(trimmed, "вес" | "вес (кг)"),
+            "весовая категория" => matches!(trimmed, "весовая кат" | "весовая кат."),
             "самфсо" => matches!(
-                value.as_str(),
+                trimmed,
                 "самфсо или командирующая организация" | "ведомство"
             ),
-            "дюсш, клуб" => matches!(value.as_str(), "дюсш" | "клуб"),
-            "фио тренера" => matches!(value.as_str(), "тренер" | "ф.и.о. тренера"),
-            "дисциплины" => value == "спортивные дисциплины",
-            "регион" => value == "регион заявителя",
+            "дюсш, клуб" => matches!(trimmed, "дюсш" | "клуб"),
+            "фио тренера" => matches!(trimmed, "тренер" | "ф.и.о. тренера"),
+            "дисциплины" => trimmed == "спортивные дисциплины",
+            "регион" => matches!(
+                trimmed,
+                "регион заявителя" | "список участников соревнований от региона"
+            ),
             _ => false,
         }
 }
@@ -692,7 +712,10 @@ fn import_rows(
             Ok(WorkbookImport::Signup(signups))
         }
         WorkbookKind::Ldj => {
-            let fixed = LDJ.map(|label| column(header, label));
+            let mut fixed = LDJ.map(|label| column(header, label));
+            if fixed[6].is_none() {
+                fixed[6] = column(header, "Весовая категория");
+            }
             let programme_columns: Vec<_> = header
                 .iter()
                 .filter_map(|(&col, text)| {
@@ -707,8 +730,9 @@ fn import_rows(
                 .find_map(|(_, row)| {
                     let key = column(row, "Регион")?;
                     row.range((key + 1)..)
-                        .next()
-                        .map(|(_, value)| value.clone())
+                        .map(|(_, value)| value.trim())
+                        .find(|v| !v.is_empty() && !(v.starts_with('<') && v.ends_with('>')))
+                        .map(str::to_owned)
                 })
                 .unwrap_or_default();
             let region_column = column(header, "Регион");
@@ -716,11 +740,10 @@ fn import_rows(
             for (&row_no, row) in data {
                 let get =
                     |i: usize| -> String { fixed[i].map_or("", |col| cell(row, col)).to_owned() };
-                if (0..LDJ.len()).all(|i| get(i).is_empty())
-                    && programme_columns
-                        .iter()
-                        .all(|&(col, _)| cell(row, col).is_empty())
-                {
+                let has_flag = programme_columns
+                    .iter()
+                    .any(|&(col, _)| !matches!(cell(row, col), "" | "-" | "−"));
+                if (0..LDJ.len()).all(|i| get(i).is_empty()) && !has_flag {
                     continue;
                 }
                 if let Some(col) = region_column {

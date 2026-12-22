@@ -4,7 +4,7 @@ import { useTranslation } from "react-i18next";
 import { importMappedSecretaryWorkbook, type SecretaryWorkbookImport, type SecretaryWorkbookPreview } from "../api";
 import { Dialog } from "../operator/Dialog";
 
-const { signupFields, ldjFields } = workbookFields;
+const { signupFields, ldjFields, regionLabels } = workbookFields;
 const aliases: Record<string, string[]> = workbookFields.headerAliases;
 const normal = (value: string) => value.toLowerCase().replace(/[\s.,:()№/—–_-]/g, "");
 function matchesHeader(label: string, value: string) {
@@ -15,11 +15,42 @@ function suggested(rows: Record<string, Record<string, string>>) {
   const keys = Object.keys(rows);
   return Number(keys.find((key) => Object.values(rows[key]).some((value) => matchesHeader(workbookFields.name, value))) ?? keys[0] ?? 0);
 }
+function suggestedRegion(rows: Record<string, Record<string, string>>, headerRow: number): string {
+  const regionKeys = new Set(regionLabels.map(normal));
+  for (const [rowKey, row] of Object.entries(rows)) {
+    if (Number(rowKey) >= headerRow) continue;
+    const cols = Object.entries(row).map(([col, val]) => [Number(col), val.trim()] as const).sort((a, b) => a[0] - b[0]);
+    const idx = cols.findIndex(([, val]) => regionKeys.has(normal(val)));
+    if (idx < 0) continue;
+    const next = cols.slice(idx + 1).find(([, val]) => val && !(val.startsWith("<") && val.endsWith(">")));
+    if (next) return next[1];
+  }
+  return "";
+}
 function mapped(header: Record<string, string>, fields: string[]) {
-  return Object.fromEntries(fields.flatMap((label) => {
-    const column = Object.entries(header).find(([, value]) => matchesHeader(label, value));
-    return column ? [[label, Number(column[0])]] : [];
-  }));
+  const result: Record<string, number> = {};
+  const used = new Set<number>();
+  const entries = Object.entries(header).map(([col, value]) => [Number(col), normal(value)] as const);
+  // Exact matches first so dedicated columns (like weight category in signup) are not stolen by aliases.
+  for (const label of fields) {
+    const key = normal(label);
+    const hit = entries.find(([col, val]) => !used.has(col) && val === key);
+    if (hit) {
+      result[label] = hit[0];
+      used.add(hit[0]);
+    }
+  }
+  for (const label of fields) {
+    if (result[label] !== undefined) continue;
+    const list = aliases[label];
+    if (!list) continue;
+    const hit = entries.find(([col, val]) => !used.has(col) && list.some((alias) => normal(alias) === val));
+    if (hit) {
+      result[label] = hit[0];
+      used.add(hit[0]);
+    }
+  }
+  return result;
 }
 
 export function WorkbookMapping({ workbook, kind, busy, error, onClose, onImport, onReload }: {
@@ -36,7 +67,7 @@ export function WorkbookMapping({ workbook, kind, busy, error, onClose, onImport
   const [sheet, setSheet] = useState(0);
   const [headerRow, setHeaderRow] = useState(() => suggested(workbook.sheets[0]?.rows ?? {}));
   const [mapping, setMapping] = useState<Record<string, number>>(() => mapped(workbook.sheets[0]?.rows[headerRow] ?? {}, fields));
-  const [region, setRegion] = useState("");
+  const [region, setRegion] = useState(() => kind === "ldj" ? suggestedRegion(workbook.sheets[0]?.rows ?? {}, suggested(workbook.sheets[0]?.rows ?? {})) : "");
   const rows = workbook.sheets[sheet]?.rows ?? {};
   const isTeamSignup = kind === "signup" && rows[0]?.[0] === workbookFields.teamSignupMarker;
   const columns = [...new Set(Object.values(rows).flatMap((row) => Object.keys(row).map(Number)))].sort((a, b) => a - b);
@@ -74,6 +105,7 @@ export function WorkbookMapping({ workbook, kind, busy, error, onClose, onImport
       <label>{t("secretary.mapping.sheet")}<select value={sheet} onChange={(e) => {
         const next = Number(e.target.value); const header = suggested(workbook.sheets[next].rows);
         setSheet(next); setHeaderRow(header); setMapping(mapped(workbook.sheets[next].rows[header] ?? {}, fields));
+        if (kind === "ldj") setRegion(suggestedRegion(workbook.sheets[next].rows, header));
       }}>{workbook.sheets.map((item, index) => <option key={index} value={index}>{item.name}</option>)}</select></label>
       <label>{t("secretary.mapping.header")}<select value={headerRow} onChange={(e) => {
         const next = Number(e.target.value); setHeaderRow(next); setMapping(mapped(rows[next] ?? {}, fields));
