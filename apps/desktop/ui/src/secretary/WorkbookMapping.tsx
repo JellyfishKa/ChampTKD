@@ -67,7 +67,7 @@ export function WorkbookMapping({ workbook, kind, busy, error, onClose, onImport
   const [sheet, setSheet] = useState(0);
   const [headerRow, setHeaderRow] = useState(() => suggested(workbook.sheets[0]?.rows ?? {}));
   const [mapping, setMapping] = useState<Record<string, number>>(() => mapped(workbook.sheets[0]?.rows[headerRow] ?? {}, fields));
-  const [region, setRegion] = useState(() => kind === "ldj" ? suggestedRegion(workbook.sheets[0]?.rows ?? {}, suggested(workbook.sheets[0]?.rows ?? {})) : "");
+  const [region, setRegion] = useState(() => suggestedRegion(workbook.sheets[0]?.rows ?? {}, suggested(workbook.sheets[0]?.rows ?? {})));
   const rows = workbook.sheets[sheet]?.rows ?? {};
   const isTeamSignup = kind === "signup" && rows[0]?.[0] === workbookFields.teamSignupMarker;
   const columns = [...new Set(Object.values(rows).flatMap((row) => Object.keys(row).map(Number)))].sort((a, b) => a - b);
@@ -105,12 +105,13 @@ export function WorkbookMapping({ workbook, kind, busy, error, onClose, onImport
       <label>{t("secretary.mapping.sheet")}<select value={sheet} onChange={(e) => {
         const next = Number(e.target.value); const header = suggested(workbook.sheets[next].rows);
         setSheet(next); setHeaderRow(header); setMapping(mapped(workbook.sheets[next].rows[header] ?? {}, fields));
-        if (kind === "ldj") setRegion(suggestedRegion(workbook.sheets[next].rows, header));
+        setRegion(suggestedRegion(workbook.sheets[next].rows, header));
       }}>{workbook.sheets.map((item, index) => <option key={index} value={index}>{item.name}</option>)}</select></label>
       <label>{t("secretary.mapping.header")}<select value={headerRow} onChange={(e) => {
         const next = Number(e.target.value); setHeaderRow(next); setMapping(mapped(rows[next] ?? {}, fields));
+        setRegion(suggestedRegion(rows, next));
       }}>{Object.keys(rows).map((index) => <option key={index} value={index}>{Number(index) + 1}: {Object.values(rows[index]).slice(0, 3).join(" · ")}</option>)}</select></label>
-      {kind === "ldj" && <label>{t("secretary.mapping.region")}<input value={region} onChange={(e) => setRegion(e.target.value)} /></label>}
+      {(kind === "ldj" || region) && <label>{t("secretary.mapping.region")}<input value={region} onChange={(e) => setRegion(e.target.value)} /></label>}
       <div className="secretary-table-wrap"><table className="secretary-table"><thead><tr><th>{t("secretary.mapping.field")}</th><th>{t("secretary.mapping.column")}</th><th>{t("secretary.mapping.example")}</th></tr></thead><tbody>
         {fields.map((field) => <tr key={field}><th><label htmlFor={`map-${field}`}>{field}{required.includes(field) ? " *" : ""}</label></th><td>
           <select id={`map-${field}`} aria-required={required.includes(field)} value={mapping[field] ?? ""} onChange={(e) => { const next = { ...mapping }; if (e.target.value === "") delete next[field]; else next[field] = Number(e.target.value); setMapping(next); }}>

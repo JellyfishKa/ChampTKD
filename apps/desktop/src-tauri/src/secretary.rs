@@ -2590,6 +2590,7 @@ fn import_workbooks(
                 &file.region,
                 Affiliation {
                     region: file.region.clone(),
+                    district: crate::secretary_excel::district_for_region(&file.region).to_owned(),
                     ..Affiliation::default()
                 },
             );

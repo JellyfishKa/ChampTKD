@@ -1285,7 +1285,7 @@ fn board_has_no_bout_number_or_discipline() {
             .map(String::as_str)
             .collect();
         assert_eq!(keys, BTreeSet::from(["mat", "category", "position"]));
-        assert_eq!(header["category"], "Мужчины, 14-15 лет");
+        assert_eq!(header["category"], "Юниоры, 14-15 лет");
         assert_eq!(header["mat"], 3);
         assert_eq!(header["position"]["stage"]["kind"], "semifinal");
         assert_eq!(header["position"]["count"], 2);
@@ -1755,7 +1755,7 @@ fn a_store_that_cannot_be_read_keeps_the_last_view() {
         panic!("still the bout, never the waiting screen");
     };
     assert_eq!(red.cells[0], Some(4));
-    assert_eq!(header.category, "Мужчины, 14-15 лет");
+    assert_eq!(header.category, "Юниоры, 14-15 лет");
     mat.session.store().fail_reads(false);
 }
 

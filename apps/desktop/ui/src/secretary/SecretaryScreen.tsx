@@ -348,12 +348,19 @@ export default function SecretaryScreen({ onOpened, matOpen = false }: { onOpene
 
   useEffect(() => {
     let active = true;
+    const storedDraft = readStoredSecretaryDraft();
+    if (storedDraft) {
+      setInput(storedDraft);
+      setDraftDirty(true);
+      setInitialLoading(false);
+      return () => { active = false; };
+    }
     void loadSecretaryTournament().then((workspace) => {
       if (active && workspace && !edited.current && !inFlight.current) {
         const stored = readStoredSecretaryView(tournamentViewKey(workspace));
         const divisionMats = workspace.preview.divisions.map((division) => division.mat);
         clearStoredSecretaryDraft();
-    setLivePlan(workspace);
+        setLivePlan(workspace);
         setInput(workspace.input);
         setSummary(workspace.preview);
         setSaved(true);
@@ -369,12 +376,6 @@ export default function SecretaryScreen({ onOpened, matOpen = false }: { onOpene
         } else {
           setTab("groups");
           setMat(divisionMats[0] ?? 1);
-        }
-      } else if (active && !workspace && !edited.current && !inFlight.current) {
-        const storedDraft = readStoredSecretaryDraft();
-        if (storedDraft) {
-          setInput(storedDraft);
-          setDraftDirty(true);
         }
       }
     }, () => { if (active) setInitialLoadFailed(true); })

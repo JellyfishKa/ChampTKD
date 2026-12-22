@@ -232,6 +232,167 @@ fn column(row: &SheetRow, label: &str) -> Option<u32> {
         .find_map(|(col, value)| matches_header(value, label).then_some(*col))
 }
 
+fn preamble_value(rows: &BTreeMap<u32, SheetRow>, header_no: u32, label: &str) -> String {
+    rows.range(..header_no)
+        .find_map(|(_, row)| {
+            let key = column(row, label)?;
+            row.range((key + 1)..)
+                .map(|(_, value)| value.trim())
+                .find(|v| !v.is_empty() && !(v.starts_with('<') && v.ends_with('>')))
+                .map(str::to_owned)
+        })
+        .unwrap_or_default()
+}
+
+pub(crate) fn district_for_region(region: &str) -> &'static str {
+    let low = normalize(region);
+    if low.is_empty() {
+        return "";
+    }
+    if [
+        "мордовия",
+        "пензен",
+        "татарстан",
+        "башкортостан",
+        "марий эл",
+        "удмурт",
+        "чуваш",
+        "пермск",
+        "кировск",
+        "нижегород",
+        "оренбург",
+        "самарск",
+        "саратов",
+        "ульянов",
+    ]
+    .iter()
+    .any(|k| low.contains(k))
+    {
+        return "Приволжский федеральный округ";
+    }
+    if [
+        "москва",
+        "московск",
+        "белгород",
+        "брянск",
+        "владимир",
+        "воронеж",
+        "ивановск",
+        "калужск",
+        "костром",
+        "курск",
+        "липецк",
+        "орловск",
+        "рязанск",
+        "смоленск",
+        "тамбовск",
+        "тверск",
+        "тульск",
+        "ярослав",
+    ]
+    .iter()
+    .any(|k| low.contains(k))
+    {
+        return "Центральный федеральный округ";
+    }
+    if [
+        "санкт-петербург",
+        "ленинград",
+        "карел",
+        "коми",
+        "архангельск",
+        "вологод",
+        "калининград",
+        "мурманск",
+        "новгородск",
+        "псковск",
+        "ненецк",
+    ]
+    .iter()
+    .any(|k| low.contains(k))
+    {
+        return "Северо-Западный федеральный округ";
+    }
+    if [
+        "адыгея",
+        "калмык",
+        "крым",
+        "краснодар",
+        "астрахан",
+        "волгоград",
+        "ростовск",
+        "севастопол",
+    ]
+    .iter()
+    .any(|k| low.contains(k))
+    {
+        return "Южный федеральный округ";
+    }
+    if [
+        "дагестан",
+        "ингушет",
+        "кабардин",
+        "карачаев",
+        "осети",
+        "чечен",
+        "ставропол",
+    ]
+    .iter()
+    .any(|k| low.contains(k))
+    {
+        return "Северо-Кавказский федеральный округ";
+    }
+    if [
+        "курганск",
+        "свердлов",
+        "тюменск",
+        "челябинск",
+        "ханты-мансий",
+        "ямало-ненец",
+    ]
+    .iter()
+    .any(|k| low.contains(k))
+    {
+        return "Уральский федеральный округ";
+    }
+    if [
+        "алтай",
+        "тыва",
+        "хакас",
+        "красноярск",
+        "иркутск",
+        "кемеров",
+        "новосибирск",
+        "омск",
+        "томск",
+    ]
+    .iter()
+    .any(|k| low.contains(k))
+    {
+        return "Сибирский федеральный округ";
+    }
+    if [
+        "бурятия",
+        "саха",
+        "якутия",
+        "забайкал",
+        "камчат",
+        "приморск",
+        "хабаровск",
+        "амурск",
+        "магадан",
+        "сахалин",
+        "еврейск",
+        "чукот",
+    ]
+    .iter()
+    .any(|k| low.contains(k))
+    {
+        return "Дальневосточный федеральный округ";
+    }
+    ""
+}
+
 fn read_sheet(path: &Path) -> Result<BTreeMap<u32, SheetRow>, String> {
     Ok(preview(path)?.sheets.into_iter().next().ok_or(ERROR)?.rows)
 }
@@ -567,7 +728,10 @@ pub fn import_mapped(
         .rows
         .into_iter()
         .filter(|(index, row)| {
-            *index > header_row || (*index < header_row && column(row, "Регион").is_some())
+            *index > header_row
+                || (*index < header_row
+                    && (column(row, "Регион").is_some()
+                        || column(row, "Федеральный округ").is_some()))
         })
         .collect();
     rows.insert(header_row, header);
@@ -632,6 +796,8 @@ fn import_rows(
             if columns[7].is_none() && flag_columns.is_empty() {
                 return Err(HEADERS.into());
             }
+            let preamble_region = preamble_value(&rows, header_no, "Регион");
+            let preamble_district = preamble_value(&rows, header_no, "Федеральный округ");
             let mut signups = Vec::new();
             for (&row_no, row) in data {
                 let get =
@@ -657,6 +823,24 @@ fn import_rows(
                         }
                     }
                 }
+                let row_region = {
+                    let direct = get(9);
+                    if direct.is_empty() {
+                        preamble_region.clone()
+                    } else {
+                        direct
+                    }
+                };
+                let row_district = {
+                    let direct = get(10);
+                    if !direct.is_empty() {
+                        direct
+                    } else if !preamble_district.is_empty() {
+                        preamble_district.clone()
+                    } else {
+                        district_for_region(&row_region).to_owned()
+                    }
+                };
                 signups.push(SignupRow {
                     source_file: String::new(),
                     programmes_specified: true,
@@ -700,8 +884,8 @@ fn import_rows(
                         programmes.join(", ")
                     },
                     city: get(8),
-                    region: get(9),
-                    district: get(10),
+                    region: row_region,
+                    district: row_district,
                     department: get(11),
                     federation: column(header, "Федерация")
                         .map_or("", |col| cell(row, col))

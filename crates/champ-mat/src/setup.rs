@@ -168,7 +168,7 @@ fn label(d: &Division, lang: Lang, with_discipline: bool) -> String {
         parts.push(programme(d, lang).to_string());
     }
     if let Some(sex) = d.sex {
-        parts.push(sex_text(sex, lang).to_string());
+        parts.push(sex_text(sex, d.age.as_ref(), lang).to_string());
     }
     if let Some(age) = &d.age {
         parts.push(age_text(age, lang));
@@ -183,12 +183,22 @@ fn label(d: &Division, lang: Lang, with_discipline: bool) -> String {
     parts.join(", ")
 }
 
-fn sex_text(sex: Sex, lang: Lang) -> &'static str {
-    match (sex, lang) {
-        (Sex::Male, Lang::Ru) => "Мужчины",
-        (Sex::Female, Lang::Ru) => "Женщины",
-        (Sex::Male, Lang::En) => "Men",
-        (Sex::Female, Lang::En) => "Women",
+fn sex_text(sex: Sex, age: Option<&AgeRange>, lang: Lang) -> &'static str {
+    let is_youth = age.is_some_and(|a| a.to.is_some_and(|to| to <= 13));
+    let is_junior = age.is_some_and(|a| a.from >= 14 && a.to.is_some_and(|to| to <= 17));
+    match (sex, lang, is_youth, is_junior) {
+        (Sex::Male, Lang::Ru, true, _) => "Юноши",
+        (Sex::Female, Lang::Ru, true, _) => "Девушки",
+        (Sex::Male, Lang::Ru, false, true) => "Юниоры",
+        (Sex::Female, Lang::Ru, false, true) => "Юниорки",
+        (Sex::Male, Lang::Ru, _, _) => "Мужчины",
+        (Sex::Female, Lang::Ru, _, _) => "Женщины",
+        (Sex::Male, Lang::En, true, _) => "Boys",
+        (Sex::Female, Lang::En, true, _) => "Girls",
+        (Sex::Male, Lang::En, false, true) => "Junior men",
+        (Sex::Female, Lang::En, false, true) => "Junior women",
+        (Sex::Male, Lang::En, _, _) => "Men",
+        (Sex::Female, Lang::En, _, _) => "Women",
     }
 }
 
@@ -636,7 +646,7 @@ mod tests {
         d.name = None;
         assert_eq!(
             board_category(&d, Lang::Ru),
-            "Мужчины, 12-13 лет, 30-35,5 кг"
+            "Юноши, 12-13 лет, 30-35,5 кг"
         );
     }
 
@@ -650,7 +660,7 @@ mod tests {
         );
         assert_eq!(
             category_label(&d, Lang::Ru),
-            "Спарринг, Мужчины, 12-13 лет, 30-35,5 кг"
+            "Спарринг, Юноши, 12-13 лет, 30-35,5 кг"
         );
     }
 }
