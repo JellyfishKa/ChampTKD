@@ -163,8 +163,8 @@ describe("regulationParser", () => {
     // Check Festival Sparring M vs F weight separation
     const festSparM = parsed.categoryRows.find((r) => r[7] === "Спарринг" && r[2] === "M" && r[3] === "10" && r[5] === "6 гуп");
     const festSparF = parsed.categoryRows.find((r) => r[7] === "Спарринг" && r[2] === "F" && r[3] === "10" && r[5] === "6 гуп");
-    expect(festSparM?.[8]).toBe("30, 36, 42, 48, 54");
-    expect(festSparF?.[8]).toBe("30, 36, 42, 48");
+    expect(festSparM?.[8]).toBe("30; 36; 42; 48; 54");
+    expect(festSparF?.[8]).toBe("30; 36; 42; 48");
 
     // Check Pervenstvo Junior Dan Tul (12/15/18 exercises -> 1/2/3 dan)
     const pervTulM = parsed.categoryRows.filter((r) => r[7] === "Туль" && r[2] === "M" && r[3] === "14" && r[4] === "17");
@@ -173,8 +173,8 @@ describe("regulationParser", () => {
     // Check Pervenstvo Junior Sparring (handles broken "Юниор" + "ы" and "Юниорки 1" + "дан")
     const pervSparM = parsed.categoryRows.find((r) => r[7] === "Спарринг" && r[2] === "M" && r[3] === "14" && r[5] === "1 дан");
     const pervSparF = parsed.categoryRows.find((r) => r[7] === "Спарринг" && r[2] === "F" && r[3] === "14" && r[5] === "1 дан");
-    expect(pervSparM?.[8]).toBe("50, 56, 62, 68, 75");
-    expect(pervSparF?.[8]).toBe("45, 50, 55, 60, 65");
+    expect(pervSparM?.[8]).toBe("50; 56; 62; 68; 75");
+    expect(pervSparF?.[8]).toBe("45; 50; 55; 60; 65");
 
     // Check PowerMeter (Силомер) & Breaking (Разбивание досок)
     const powerRow = parsed.categoryRows.find((r) => r[7] === "Силомер" && r[3] === "14" && r[4] === "17");

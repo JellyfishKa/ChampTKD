@@ -704,7 +704,7 @@ function parseWeights(line: string): string {
     if (n >= 16 && n <= 130 && !nums.includes(n)) nums.push(n);
   }
   const sorted = nums.sort((a, b) => a - b);
-  return sorted.length >= 2 ? sorted.join(", ") : sorted.length === 1 && RX.weightDo.test(cleaned) ? String(sorted[0]) : "";
+  return sorted.length >= 2 ? sorted.join("; ") : sorted.length === 1 && RX.weightDo.test(cleaned) ? String(sorted[0]) : "";
 }
 
 function parseAges(line: string, refYear: number): [string, string][] {

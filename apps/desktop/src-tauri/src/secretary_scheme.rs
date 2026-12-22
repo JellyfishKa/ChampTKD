@@ -84,7 +84,14 @@ pub(super) fn custom_scheme(text: &str) -> Result<CategoryScheme, String> {
         let weights = if matches!(discipline, Discipline::Sparring(_)) && mode == Mode::Individual {
             let mut boundaries = Vec::new();
             if !fields[8].is_empty() {
-                for limit in fields[8].split(';') {
+                let parts: Vec<&str> = if fields[8].contains(';') {
+                    fields[8].split(';').collect()
+                } else if parse_weight(fields[8]).is_some() {
+                    vec![fields[8]]
+                } else {
+                    fields[8].split(',').collect()
+                };
+                for limit in parts {
                     let weight = parse_weight(limit.trim()).ok_or_else(error)?;
                     if boundaries
                         .last()
