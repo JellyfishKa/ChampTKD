@@ -116,6 +116,7 @@ describe("regulationParser", () => {
 4-3 гуп (30, 36, 42, 48, св. 48)
 Сила удара
 Юноши
+2019-2021, 2017-2018 г.р., (2)*
 2015-2016 г.р. 6 гуп и выше (2, 4)*
 Девушки
 2016-2017, 2014-2015 г.р., 2013 г.р. (2)*
@@ -183,6 +184,11 @@ describe("regulationParser", () => {
     expect(powerRow?.[11]).toBe("2");
     const powerGirls2013 = parsed.categoryRows.find((r) => r[7] === "Силомер" && r[2] === "F" && r[3] === "13" && r[4] === "13");
     expect(powerGirls2013?.[11]).toBe("1");
+    // Missing younger female PowerMeter ages (2019-2021 -> 5-7, 2018 -> 8-8) are filled from boys
+    const powerGirls57 = parsed.categoryRows.find((r) => r[7] === "Силомер" && r[2] === "F" && r[3] === "5" && r[4] === "7");
+    const powerGirls8 = parsed.categoryRows.find((r) => r[7] === "Силомер" && r[2] === "F" && r[3] === "8" && r[4] === "8");
+    expect(powerGirls57?.[11]).toBe("1");
+    expect(powerGirls8?.[11]).toBe("1");
     const breakingM = parsed.categoryRows.find((r) => r[7] === "Разбивание досок" && r[2] === "M" && r[3] === "14");
     expect(breakingM?.[11]).toBe("5");
 

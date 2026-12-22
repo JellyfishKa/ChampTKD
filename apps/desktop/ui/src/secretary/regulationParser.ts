@@ -1166,6 +1166,31 @@ export function parseRegulationText(
     }
   }
 
+  // Fill missing younger female PowerMeter age gaps when a regulation table omits them
+  // (e.g. boys list 2019-2021, 2017-2018 while girls table starts at 2016-2017).
+  const fPowerRows = categoryRows.filter((r) => r[7] === PROG.powerMeter && r[2] === "F");
+  const mPowerRows = categoryRows.filter((r) => r[7] === PROG.powerMeter && r[2] === "M");
+  if (fPowerRows.length > 0 && mPowerRows.length > 0) {
+    const fMinAge = Math.min(...fPowerRows.map((r) => Number(r[3])).filter((n) => Number.isFinite(n) && n > 0));
+    if (Number.isFinite(fMinAge)) {
+      for (const mRow of mPowerRows) {
+        const mFrom = Number(mRow[3]);
+        const mTo = mRow[4] ? Number(mRow[4]) : mFrom;
+        if (Number.isFinite(mFrom) && mFrom < fMinAge) {
+          const gapTo = Math.min(mTo, fMinAge - 1);
+          pushRow({
+            mode: "individual",
+            sex: "F",
+            ages: [String(mFrom), String(gapTo)],
+            qual: [mRow[5], mRow[6]],
+            discipline: PROG.powerMeter,
+            attempts: mRow[11],
+          });
+        }
+      }
+    }
+  }
+
   if (categoryRows.length === 0) {
     warnings.push("noCategories");
   }
