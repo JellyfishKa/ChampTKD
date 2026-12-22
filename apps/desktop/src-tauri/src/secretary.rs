@@ -2501,7 +2501,7 @@ fn import_workbooks(
         } else {
             Some(parse_qualification(&row.tul_qual).ok_or_else(|| error("rowQual"))?)
         };
-        let programmes = if row.disciplines.trim().is_empty()
+        let mut programmes = if row.disciplines.trim().is_empty()
             && (row.programmes_specified || !row.legacy_team_flags.is_empty())
         {
             BTreeSet::new()
@@ -2513,6 +2513,13 @@ fn import_workbooks(
                 .map(|name| discipline_named(name.trim()).ok_or_else(|| error("rowDiscipline")))
                 .collect::<Result<BTreeSet<_>, _>>()?
         };
+        if matches!(qual.kind(), champ_core::QualKind::Dan(_))
+            && programmes.contains(&Discipline::PowerMeter)
+            && !programmes.contains(&Discipline::Breaking)
+        {
+            programmes.remove(&Discipline::PowerMeter);
+            programmes.insert(Discipline::Breaking);
+        }
         let weight = if row.weight.trim().is_empty()
             && (legacy_rows
                 || crate::secretary_excel::valid_weight_category(&row.weight_category)

@@ -1166,6 +1166,24 @@ export function parseRegulationText(
     }
   }
 
+  // Remove overlapping stale sub-range PowerMeter rows when a broader junior row
+  // (e.g. 14-17 yrs, 10-1 gup) covers the same sex and age span.
+  const broadPowerRanges = categoryRows
+    .filter((r) => r[7] === PROG.powerMeter && r[3] && r[4] && Number(r[4]) - Number(r[3]) >= 3)
+    .map((r) => ({ sex: r[2], from: Number(r[3]), to: Number(r[4]) }));
+  if (broadPowerRanges.length > 0) {
+    for (let i = categoryRows.length - 1; i >= 0; i--) {
+      const r = categoryRows[i];
+      if (r[7] !== PROG.powerMeter || !r[3] || !r[4]) continue;
+      const aFrom = Number(r[3]);
+      const aTo = Number(r[4]);
+      const subsumed = broadPowerRanges.some(
+        (b) => b.sex === r[2] && aFrom >= b.from && aTo <= b.to && (aFrom !== b.from || aTo !== b.to),
+      );
+      if (subsumed) categoryRows.splice(i, 1);
+    }
+  }
+
   // Fill missing younger female PowerMeter age gaps when a regulation table omits them
   // (e.g. boys list 2019-2021, 2017-2018 while girls table starts at 2016-2017).
   const fPowerRows = categoryRows.filter((r) => r[7] === PROG.powerMeter && r[2] === "F");
