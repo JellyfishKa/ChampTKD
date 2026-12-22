@@ -85,3 +85,17 @@ test("preserves unsaved editor draft when adding or removing categories of the s
   expect(screen.getByLabelText("Tuls per meeting")).toHaveValue("1");
   expect(reset).toBeDisabled();
 });
+
+test("UX-02: preserves unsaved rounds draft when unchecking and rechecking the sole category", () => {
+  const save = vi.fn();
+  const solo = makeDivisions()[3];
+  render(<BoutFormats divisions={[solo]} busy={false} onSave={save} />);
+  fireEvent.change(screen.getByLabelText("Discipline"), { target: { value: "sparring" } });
+  const box = screen.getByRole("checkbox", { name: "10104 · Sparring" });
+  fireEvent.click(box);
+  fireEvent.change(screen.getByLabelText("Number of rounds"), { target: { value: "3" } });
+  fireEvent.click(box);
+  fireEvent.click(box);
+  expect(screen.getByLabelText("Number of rounds")).toHaveValue(3);
+  expect(screen.getByRole("button", { name: "Save settings" })).toBeEnabled();
+});

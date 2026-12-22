@@ -434,6 +434,11 @@
   flex: 1;
   min-height: 0;
   overflow: auto;
+  background:
+    linear-gradient(to right, var(--op-panel) 30%, transparent) left center / 24px 100% no-repeat local,
+    linear-gradient(to left, var(--op-panel) 30%, transparent) right center / 24px 100% no-repeat local,
+    radial-gradient(farthest-side at 0 50%, rgba(15, 23, 42, 0.16), transparent) left center / 10px 100% no-repeat scroll,
+    radial-gradient(farthest-side at 100% 50%, rgba(15, 23, 42, 0.16), transparent) right center / 10px 100% no-repeat scroll;
 }
 
 .op-centre > .op-bracket-scroll:focus-visible {
@@ -726,6 +731,15 @@ button.op-pair {
 .op-right {
   width: var(--op-right-w, max(380px, 30vw));
   flex: none;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  overflow: hidden;
+  scroll-padding-block: 76px;
+}
+
+.op-right :is(button, input, select, summary) {
+  scroll-margin-block: 72px;
 }
 
 .op-mini-board {
@@ -882,6 +896,16 @@ button.op-pair {
   font-size: max(12px, calc(40 * var(--u)));
 }
 
+.op-mini-board .board-compact .board-cell,
+.op-mini-board .board-compact .board-total,
+.op-mini-board .board-compact .board-clock {
+  font-size: max(12px, calc(52 * var(--u)));
+}
+
+.op-mini-board .board-compact .sb-cell {
+  font-size: max(12px, calc(40 * var(--u)));
+}
+
 .op-mini-board .board-compact .board-box {
   font-size: max(12px, calc(34 * var(--u)));
 }
@@ -952,11 +976,14 @@ button.op-pair {
 }
 
 .op-actions {
-  flex: 1;
+  flex: 1 1 auto;
   min-height: 0;
   display: flex;
   flex-direction: column;
   gap: 8px;
+  overflow: auto;
+  overscroll-behavior: contain;
+  scroll-padding-block: 76px;
 }
 
 .op-banner,
@@ -1119,11 +1146,12 @@ button.op-pair {
 }
 
 .op-actions-fill {
-  flex: 1;
+  flex: 1 0 auto;
   min-height: 0;
   display: flex;
   flex-direction: column;
-  overflow: auto;
+  overflow: visible;
+  scroll-padding-block: 76px;
 }
 
 .op-prompts {
@@ -1623,12 +1651,12 @@ button.op-pair {
 /* Keep the print and equipment actions inside the centre panel on 1024px screens. */
 .op-centre > .pr-tools { flex-wrap: wrap; }
 
-/* Compact laptop windows retain readable controls and independent scrolling. */
+/* Compact laptop windows retain readable controls and independent scrolling without overlapping the board. */
 @media (max-height: 680px) {
   .op-screen { padding: 8px; gap: 6px; }
-  .op-right { overflow: auto; overscroll-behavior: contain; }
-  .op-right > .op-actions { flex: 0 0 auto; }
-  .op-mini-board { max-block-size: var(--op-board-h, 180px); }
+  .op-right { overflow: hidden; }
+  .op-right > .op-actions { flex: 1 1 auto; min-height: 0; overflow: auto; }
+  .op-mini-board { max-block-size: var(--op-board-h, clamp(110px, 24vh, 170px)); }
   .op-banner { min-height: 50px; padding-block: 6px; }
   .op-bout-status { min-height: 52px; padding: 6px 10px; }
   .op-stored-as { font-size: 13px; line-height: 1.3; }
@@ -1645,8 +1673,8 @@ button.op-pair {
   .op-division-list-grouped { flex-direction: column; }
   .op-division { min-height: 48px; }
   .op-divisions > .op-button { align-self: flex-start; min-height: 32px; padding: 4px 10px; }
-  .op-right { width: auto; overflow: auto; overscroll-behavior: contain; }
-  .op-right > .op-actions { flex: 0 0 auto; }
+  .op-right { width: auto; overflow: hidden; }
+  .op-right > .op-actions { flex: 1 1 auto; min-height: 0; overflow: auto; }
   .op-panel { min-width: 0; padding: 8px; }
   .op-centre > .pr-tools > * { max-inline-size: 100%; white-space: normal; }
   .op-centre-title, .op-centre-sub { white-space: normal; overflow-wrap: anywhere; }

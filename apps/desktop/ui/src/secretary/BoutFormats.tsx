@@ -35,10 +35,14 @@ export default function BoutFormats({ divisions, busy, onSave, onDirtyChange, in
   const select = (ids: string[], preserveDraft = false) => {
     const filtered = ids.filter((id) => availableIds.has(id));
     setCategoryIds(filtered);
-    if (preserveDraft && filtered.length > 0 && !selectionChanged && !editor.mixed) {
-      editor.keepDraftFor(available.filter(d => filtered.includes(d.id)).map(d => d.boutFormat!));
-    } else {
+    if (!preserveDraft) {
       editor.reset();
+    } else if (filtered.length > 0) {
+      if (!selectionChanged && !editor.mixed) {
+        editor.keepDraftFor(available.filter(d => filtered.includes(d.id)).map(d => d.boutFormat!));
+      } else {
+        editor.reset();
+      }
     }
   };
   const save = () => {
@@ -124,6 +128,11 @@ export default function BoutFormats({ divisions, busy, onSave, onDirtyChange, in
       <button type="button" className="secretary-button" disabled={busy || !targets.length || !editor.dirty} onClick={editor.reset}>
         {t("secretary.boutFormats.reset")}
       </button>
+      {targets.length > 0 && (
+        <span className="secretary-muted bout-save-summary" role="status">
+          {formatBadge(editor.valueFor(targets[0].boutFormat!), t)}
+        </span>
+      )}
     </div>
   </form>;
 }

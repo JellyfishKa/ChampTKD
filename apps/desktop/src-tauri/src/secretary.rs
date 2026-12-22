@@ -36,7 +36,7 @@ const DEMO_DATE: Date = Date {
     day: 14,
 };
 const SPARRING: Discipline = Discipline::Sparring(SparringVariant::Standard);
-const MAX_SIGNUPS: usize = 2_000;
+const MAX_SIGNUPS: usize = 5_000;
 const MAX_MATS: u8 = 50;
 const FAILED: &str = "secretary.errors.failed";
 
@@ -1390,7 +1390,7 @@ pub fn mandate(source: &Path, target: &Path, rows: &str) -> Result<SecretaryDocu
     }
     let started = mat_state.is_some() || !store.load_outbox().map_err(report_failure)?.is_empty();
     let mut entries = store.load_entries().map_err(report_failure)?;
-    if rows.len() > 160_000 {
+    if rows.len() > 800_000 {
         return Err("secretary.errors.tooLong".into());
     }
     let known: BTreeSet<_> = document
@@ -1682,7 +1682,7 @@ fn draft(mut input: SecretaryInput) -> Result<Draft, String> {
     if name.is_empty() {
         return Err("secretary.errors.missingName".into());
     }
-    if name.chars().count() > 160 || input.signups.len() > 160_000 {
+    if name.chars().count() > 160 || input.signups.len() > 800_000 {
         return Err("secretary.errors.tooLong".into());
     }
     validate_plan(&input)?;
@@ -1731,7 +1731,10 @@ fn draft(mut input: SecretaryInput) -> Result<Draft, String> {
         return Err("secretary.errors.noEntries".into());
     }
     if entries.len() > MAX_SIGNUPS {
-        return Err("secretary.errors.tooLong".into());
+        return Err(format!(
+            "secretary.errors.tooManySignups:{}:{MAX_SIGNUPS}",
+            entries.len()
+        ));
     }
     for entry in &mut entries {
         if let Some(corrected) = input.entry_overrides.get(&entry.id.0) {
@@ -2408,7 +2411,10 @@ fn parse_signups(
             return Err(row_error("rowRequired"));
         }
         if entries.len() >= MAX_SIGNUPS {
-            return Err("secretary.errors.tooLong".into());
+            return Err(format!(
+                "secretary.errors.tooManySignups:{}:{MAX_SIGNUPS}",
+                entries.len() + 1
+            ));
         }
         let year: i32 = year.parse().map_err(|_| row_error("rowYear"))?;
         if !(event_year - 120..=event_year).contains(&year) {
@@ -4568,8 +4574,14 @@ fn edit_bracket_with_signup(
     let mut delegations = store.load_delegations().map_err(report_failure)?;
     let roster_changed = new_signup.is_some();
     if let Some(mut row) = new_signup {
-        if division.mode != Mode::Individual || entries.len() >= MAX_SIGNUPS {
+        if division.mode != Mode::Individual {
             return Err("secretary.errors.groupEdit".into());
+        }
+        if entries.len() >= MAX_SIGNUPS {
+            return Err(format!(
+                "secretary.errors.tooManySignups:{}:{MAX_SIGNUPS}",
+                entries.len() + 1
+            ));
         }
         let programme = match division.discipline {
             Discipline::Tul => "туль",
@@ -5806,6 +5818,41 @@ mod group_edit_tests {
         ];
         let err = preview(input).unwrap_err();
         assert_eq!(err, "secretary.errors.duplicateDocument");
+    }
+
+    #[test]
+    fn sec11_supports_3500_signups_and_rejects_above_max_without_creating_file() {
+        let make_rows = |count: usize| -> String {
+            let mut out = String::with_capacity(count * 36);
+            for i in 0..count {
+                let sex = if i % 2 == 0 { "М" } else { "Ж" };
+                let weight = 45 + (i % 35);
+                out.push_str(&format!(
+                    "Athlete {i}\tClub {}\t2010\t{sex}\t{weight}\n",
+                    i % 50
+                ));
+            }
+            out
+        };
+
+        let mut ok_input = data(1);
+        ok_input.signups = make_rows(3_500);
+        let ok_preview = preview(ok_input).unwrap();
+        assert_eq!(ok_preview.athlete_count, 3_500);
+
+        let mut over_input = data(1);
+        over_input.signups = make_rows(MAX_SIGNUPS + 1);
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("over_limit.champ");
+        let err = prepare(&target, over_input).unwrap_err();
+        assert_eq!(
+            err,
+            format!(
+                "secretary.errors.tooManySignups:{}:{MAX_SIGNUPS}",
+                MAX_SIGNUPS + 1
+            )
+        );
+        assert!(!target.exists());
     }
 }
 

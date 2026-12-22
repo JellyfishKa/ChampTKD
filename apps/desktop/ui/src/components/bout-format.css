@@ -46,7 +46,8 @@
   gap: 8px;
 }
 .bout-scroll { min-height: 0; overflow: auto; padding: 3px; }
-.bout-save { flex: none; padding-top: 8px; border-top: 1px solid var(--border-subtle, #d7e0eb); }
+.bout-save { flex: none; padding-top: 8px; border-top: 1px solid var(--border-subtle, #d7e0eb); flex-wrap: wrap; align-items: center; }
+.bout-save-summary { margin-inline-start: auto; font-variant-numeric: tabular-nums; font-weight: 600; }
 .bout-stage-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
 .bout-format .bout-stage-action {
   justify-self: start;
@@ -81,6 +82,12 @@
   text-underline-offset: 3px;
   cursor: pointer;
 }
-@media (max-height: 650px) {
-  .op-dialog .secretary-bout-category-list { max-block-size: 8rem; }
+@media (max-height: 700px) {
+  .op-dialog .secretary-bout-category-list { max-block-size: 6.5rem; }
+  .op-dialog .secretary-bout-category-list label { min-block-size: 34px; padding: 4px 8px; }
+  .op-dialog .bout-bulk .secretary-form { gap: 6px; }
+}
+@media (max-height: 540px) {
+  .op-dialog .secretary-bout-category-list { max-block-size: 4.5rem; }
+  .op-dialog .bout-bulk .secretary-form { gap: 4px; }
 }

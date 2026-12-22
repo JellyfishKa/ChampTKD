@@ -935,6 +935,7 @@
       "invalidCategoryCode": "Check the category code: one digit for the day, two for the assigned mat and two for the category number.",
       "duplicateCategoryCode": "Category codes must be unique. Change a duplicate code or number the categories again.",
       "tooLong": "The tournament name or entry list is too long.",
+      "tooManySignups": "Too many athletes ({{count}}). A single tournament supports at most {{max}} athletes.",
       "noEntries": "Add at least one athlete.",
       "rowColumns": "Row {{line}} must contain five columns.",
       "rowRequired": "Enter a name and club in row {{line}}.",
