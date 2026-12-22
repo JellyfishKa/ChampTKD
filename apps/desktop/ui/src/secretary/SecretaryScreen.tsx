@@ -212,7 +212,8 @@ function LiveMatStatus({ saved, workspaceRevision }: { saved: boolean; workspace
 
 export default function SecretaryScreen({ onOpened, matOpen = false }: { onOpened: () => void; matOpen?: boolean }) {
   const { t } = useTranslation();
-  const [input, setInput] = useState<SecretaryInput>({ name: "", signups: "" });
+  const [initialDraft] = useState<SecretaryInput | null>(() => readStoredSecretaryDraft());
+  const [input, setInput] = useState<SecretaryInput>(() => initialDraft ?? { name: "", signups: "" });
   const [summary, setSummary] = useState<SecretarySummary | null>(null);
   const [saved, setSaved] = useState(false);
   const [workspaceRevision, setWorkspaceRevision] = useState(0);
@@ -223,7 +224,7 @@ export default function SecretaryScreen({ onOpened, matOpen = false }: { onOpene
     .filter((number) => number >= 1 && number <= 50)
     .sort((a, b) => a - b);
   const [planDirty, setPlanDirty] = useState(false);
-  const [draftDirty, setDraftDirty] = useState(false);
+  const [draftDirty, setDraftDirty] = useState(() => Boolean(initialDraft));
   const [editorDirty, setEditorDirty] = useState(false);
   const [weightDirty, setWeightDirty] = useState(false);
   const [formatsDirty, setFormatsDirty] = useState(false);
@@ -269,7 +270,7 @@ export default function SecretaryScreen({ onOpened, matOpen = false }: { onOpene
   const [showBracketPrint, setShowBracketPrint] = useState(false);
   const [showRegulationImport, setShowRegulationImport] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [initialLoading, setInitialLoading] = useState(true);
+  const [initialLoading, setInitialLoading] = useState(() => !initialDraft);
   const [initialLoadFailed, setInitialLoadFailed] = useState(false);
   const [confirmNew, setConfirmNew] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -347,14 +348,8 @@ export default function SecretaryScreen({ onOpened, matOpen = false }: { onOpene
   }, [tab]);
 
   useEffect(() => {
+    if (initialDraft) return;
     let active = true;
-    const storedDraft = readStoredSecretaryDraft();
-    if (storedDraft) {
-      setInput(storedDraft);
-      setDraftDirty(true);
-      setInitialLoading(false);
-      return () => { active = false; };
-    }
     void loadSecretaryTournament().then((workspace) => {
       if (active && workspace && !edited.current && !inFlight.current) {
         const stored = readStoredSecretaryView(tournamentViewKey(workspace));
@@ -381,7 +376,7 @@ export default function SecretaryScreen({ onOpened, matOpen = false }: { onOpene
     }, () => { if (active) setInitialLoadFailed(true); })
       .finally(() => { if (active) setInitialLoading(false); });
     return () => { active = false; };
-  }, []);
+  }, [initialDraft]);
 
   useEffect(() => {
     if (!saved || unsaved || !livePlan) return;
