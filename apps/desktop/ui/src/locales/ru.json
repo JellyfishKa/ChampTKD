@@ -1337,7 +1337,8 @@
       "eliminated": "ВЫБЫЛ",
       "withdrawn": "СНЯТ",
       "reround": "ПЕРЕБИВКА"
-    }
+    },
+    "nextCategory": "Следующая категория"
   },
   "operator": {
     "layout": {

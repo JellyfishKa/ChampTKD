@@ -61,13 +61,34 @@ export default function WaitingBoard({
     </div>
   );
 
+  const nextCategoryText = upcoming
+    ? upcoming.remaining > 0
+      ? t("board.upcoming", { category: upcoming.category, count: upcoming.remaining })
+      : upcoming.category
+    : null;
+
   return (
     <div
-      className={`board board-waiting${next ? "" : " board-waiting-empty"}${perspective === "operator" ? " board-compact" : ""}`}
+      className={`board board-waiting${next ? "" : " board-waiting-empty"}${bannerUrl ? " board-waiting-has-banner" : ""}${perspective === "operator" ? " board-compact" : ""}`}
     >
-      {upcoming && <BoardTicker upcoming={upcoming} animations={animations} />}
+      {bannerUrl && (
+        <img className="board-waiting-backdrop" src={bannerUrl} alt="" aria-hidden="true" />
+      )}
+      {upcoming && next && <BoardTicker upcoming={upcoming} animations={animations} />}
       {bannerUrl ? (
-        <img className="board-waiting-banner" src={bannerUrl} alt={view.tournament} />
+        <div className="board-waiting-hero">
+          <img className="board-waiting-banner" src={bannerUrl} alt={view.tournament} />
+          <div className="board-waiting-info">
+            <FitText
+              className="board-tournament board-waiting-hero-title"
+              text={view.tournament}
+              max={64}
+              min={28}
+              floor={floorOf(perspective)}
+            />
+            {tournamentDate && <div className="board-waiting-date board-waiting-date-pill">{tournamentDate}</div>}
+          </div>
+        </div>
       ) : (
         <>
           <FitText
@@ -89,6 +110,12 @@ export default function WaitingBoard({
               <Fragment key={side}>{person(side, side === "Red" ? next.red : next.blue)}</Fragment>
             ))}
           </div>
+        </div>
+      )}
+      {!next && nextCategoryText && (
+        <div className="board-waiting-footer" role="status" data-testid="board-ticker">
+          <span className="board-waiting-footer-tag">{t("board.nextCategory")}</span>
+          <span className="board-waiting-footer-text">{nextCategoryText}</span>
         </div>
       )}
     </div>

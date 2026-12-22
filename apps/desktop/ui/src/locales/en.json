@@ -1337,7 +1337,8 @@
       "eliminated": "OUT",
       "withdrawn": "WITHDRAWN",
       "reround": "RE-STRIKE"
-    }
+    },
+    "nextCategory": "Next category"
   },
   "operator": {
     "layout": {

@@ -485,17 +485,114 @@
   100% { transform: translateX(-50%); }
 }
 
+.board-waiting-has-banner {
+  position: relative;
+  overflow: hidden;
+  padding: calc(36 * var(--u)) calc(48 * var(--u));
+  gap: calc(28 * var(--u));
+}
+
+.board-waiting-backdrop {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  filter: blur(36px) brightness(0.42) saturate(1.18);
+  transform: scale(1.12);
+  z-index: 0;
+  pointer-events: none;
+}
+
+.board-waiting-hero {
+  position: relative;
+  z-index: 1;
+  display: grid;
+  grid-template-columns: minmax(0, 1.05fr) minmax(0, 1fr);
+  align-items: center;
+  justify-items: center;
+  gap: calc(48 * var(--u));
+  width: 100%;
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
 .board-waiting-banner {
   max-width: 100%;
-  max-height: calc(340 * var(--u));
+  max-height: 76vh;
+  width: auto;
+  height: auto;
   object-fit: contain;
-  border-radius: var(--radius);
-  align-self: center;
+  border-radius: calc(18 * var(--u));
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.58);
+}
+
+.board-waiting-info {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: center;
+  gap: calc(24 * var(--u));
+  width: 100%;
+  text-align: left;
+}
+
+.board-waiting-hero-title {
+  text-align: left;
+  text-shadow: 0 4px 20px rgba(0, 0, 0, 0.55);
 }
 
 .board-waiting-date {
   font-size: max(12px, calc(34 * var(--u)));
   color: #c2c5cc;
+}
+
+.board-waiting-date-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: calc(10 * var(--u)) calc(24 * var(--u));
+  border-radius: calc(12 * var(--u));
+  background: rgba(244, 196, 78, 0.18);
+  border: 2px solid rgba(244, 196, 78, 0.72);
+  color: #ffe28a;
+  font-weight: 700;
+  font-size: max(14px, calc(38 * var(--u)));
+  letter-spacing: 0.03em;
+}
+
+.board-waiting-footer {
+  position: relative;
+  z-index: 1;
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: calc(20 * var(--u));
+  padding: calc(16 * var(--u)) calc(24 * var(--u));
+  border-radius: calc(12 * var(--u));
+  background: rgba(9, 14, 24, 0.76);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  backdrop-filter: blur(8px);
+}
+
+.board-waiting-footer-tag {
+  flex: 0 0 auto;
+  padding: calc(6 * var(--u)) calc(14 * var(--u));
+  border-radius: calc(8 * var(--u));
+  background: #1d5fd6;
+  color: #fff;
+  font-weight: 700;
+  font-size: max(12px, calc(22 * var(--u)));
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.board-waiting-footer-text {
+  font-size: max(14px, calc(30 * var(--u)));
+  font-weight: 600;
+  color: #f3f6fc;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 /* ---- waiting ---- */
