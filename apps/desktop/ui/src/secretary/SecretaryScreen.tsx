@@ -61,6 +61,7 @@ import { Results } from "./Results";
 import { Protests } from "./Protests";
 import { Statistics } from "./Statistics";
 import { CategoryCodes, validateCategoryCodes } from "./CategoryCodes";
+import { RegulationImportDialog } from "./RegulationImportDialog";
 import "./secretary.css";
 
 const errorKinds = new Set([
@@ -221,6 +222,7 @@ export default function SecretaryScreen({ onOpened, matOpen = false }: { onOpene
   const [bannerStatus, setBannerStatus] = useState("");
   const [showBoutFormats, setShowBoutFormats] = useState(false);
   const [showBracketPrint, setShowBracketPrint] = useState(false);
+  const [showRegulationImport, setShowRegulationImport] = useState(false);
   const [busy, setBusy] = useState(false);
   const [initialLoading, setInitialLoading] = useState(true);
   const [initialLoadFailed, setInitialLoadFailed] = useState(false);
@@ -787,6 +789,9 @@ export default function SecretaryScreen({ onOpened, matOpen = false }: { onOpene
           <input type="file" accept="image/*" hidden onChange={onSelectBanner} />
         </label>
         {hasBanner && <button type="button" className="secretary-button" onClick={clearBanner}>{t("secretary.banner.clear")}</button>}
+        {!saved && <button type="button" className="secretary-button" disabled={busy} onClick={() => setShowRegulationImport(true)}>
+          {t("secretary.regulation.openButton")}
+        </button>}
         {bannerStatus && <span className="secretary-muted" role="status">{bannerStatus}</span>}
         {saved && <button type="button" className="secretary-button" disabled={busy || unsaved}
           onClick={() => setShowBracketPrint(true)}>{t("print.batch.title")}</button>}
@@ -1219,6 +1224,16 @@ export default function SecretaryScreen({ onOpened, matOpen = false }: { onOpene
         </section>
         )}
       </div>
+      {!saved && showRegulationImport && (
+        <RegulationImportDialog
+          current={input}
+          onClose={() => setShowRegulationImport(false)}
+          onApply={(patch) => {
+            editDraft({ ...input, ...patch });
+            setNotice(t("secretary.regulation.appliedNotice"));
+          }}
+        />
+      )}
       {saved && showBracketPrint && <BracketPrintDialog divisions={sortedDivisions} onClose={() => setShowBracketPrint(false)} />}
       {saved && transfer && <TransferCategory division={transfer} matHints={matTransferHints} onClose={() => setTransferId(null)}
         onSaved={() => {
