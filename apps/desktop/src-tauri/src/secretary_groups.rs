@@ -364,8 +364,12 @@ pub fn apply_groups(
                 }
                 champ_core::move_entrant(&mut from, &mut to, DivisionEntryId(*entrant), next_entry)
                     .map_err(|_| INVALID)?;
-                grouping.divisions[a] = from;
                 grouping.divisions[b] = to;
+                if from.entrants.is_empty() {
+                    grouping.divisions.remove(a);
+                } else {
+                    grouping.divisions[a] = from;
+                }
             }
             GroupEdit::Place {
                 participant,

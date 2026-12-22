@@ -5434,7 +5434,8 @@ mod group_edit_tests {
             entrant: heavy.entrants[0].id,
             allow_override: true,
         });
-        let after_move = preview(overridden_move).unwrap();
+        let after_move = preview(overridden_move.clone()).unwrap();
+        assert_eq!(after_move.divisions.len(), 1);
         assert_eq!(
             after_move
                 .divisions
@@ -5445,6 +5446,11 @@ mod group_edit_tests {
                 .len(),
             light.entrants.len() + 1
         );
+        // Preparing after moving the sole entrant out of a 1-person division must succeed cleanly.
+        let move_dir = tempfile::tempdir().unwrap();
+        let move_path = move_dir.path().join("moved_sole_entrant.champ");
+        let prepared_after_move = prepare(&move_path, overridden_move).unwrap();
+        assert_eq!(prepared_after_move.divisions.len(), 1);
         let mut overridden_merge = input.clone();
         overridden_merge.group_edits.push(GroupEdit::Merge {
             source: heavy.id.clone(),
