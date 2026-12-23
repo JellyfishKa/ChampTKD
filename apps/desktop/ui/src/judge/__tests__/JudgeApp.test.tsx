@@ -1,5 +1,10 @@
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import JudgeApp from "../JudgeApp";
+
+async function latestEventSource(): Promise<FakeEventSource> {
+  await waitFor(() => expect(FakeEventSource.instances.length).toBeGreaterThan(0));
+  return FakeEventSource.instances[FakeEventSource.instances.length - 1];
+}
 
 class FakeEventSource {
   static instances: FakeEventSource[] = [];
@@ -202,7 +207,7 @@ test("unified tul pad shows 0.2, 0.5 (disabled in individual, active in team), a
   fireEvent.click(screen.getByRole("button", { name: "Закрыть" }));
 
   // SSE update switches to team Tul -> 0.5 becomes enabled
-  const es = FakeEventSource.instances[FakeEventSource.instances.length - 1];
+  const es = await latestEventSource();
   await act(async () => {
     es.onmessage?.(new MessageEvent("message", {
       data: JSON.stringify({ role: { kind: "judge", judge: 1 }, allowTimekeeper: true, state: tulState(true) }),
@@ -312,7 +317,7 @@ test("a source switch discards queued presses but preserves unconfirmed taps for
   fireEvent.change(screen.getByLabelText(/PIN-код/), { target: { value: "1111" } });
   fireEvent.click(screen.getByRole("button", { name: "Подключиться" }));
   const button = (await screen.findAllByRole("button", { name: /^\+1 ·/ }))[0];
-  const es = FakeEventSource.instances[FakeEventSource.instances.length - 1];
+  const es = await latestEventSource();
   const update = (attempt: number, boardOverrides: Record<string, unknown> = {}, source = "Phone") => act(() => {
     es.onmessage?.(new MessageEvent("message", {
       data: JSON.stringify({
@@ -401,7 +406,7 @@ test("STOP still needs timekeeper confirmation when judge scoring is locked", as
   fireEvent.click(screen.getByRole("button", { name: /Арбитр/ }));
   fireEvent.change(screen.getByLabelText(/PIN-код/), { target: { value: "1111" } });
   await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Подключиться" })); });
-  const es = FakeEventSource.instances[FakeEventSource.instances.length - 1];
+  const es = await latestEventSource();
   const update = (attempt: number) => act(() => {
     es.onmessage?.(new MessageEvent("message", {
       data: JSON.stringify({ role, state: { ...state, attempt }, allowTimekeeper: true }),
@@ -624,7 +629,7 @@ test("!allowTimekeeper locks TimekeeperView, disarms confirmStop, and shows time
   fireEvent.click(screen.getByRole("button", { name: "СТОП" }));
   expect(screen.getByRole("button", { name: "Подтвердить СТОП" })).toBeVisible();
 
-  const es = FakeEventSource.instances[FakeEventSource.instances.length - 1];
+  const es = await latestEventSource();
   act(() => {
     es.onmessage?.(new MessageEvent("message", {
       data: JSON.stringify({ role, state, allowTimekeeper: false }),
@@ -707,7 +712,7 @@ test("bracketOpen and nested athlete modal reset when kicked, and stale_attempt 
   // Stale attempt notice must survive immediate SSE attempt update
   await act(async () => { fireEvent.click(screen.getAllByRole("button", { name: /^\+1 ·/ })[0]); });
   expect(screen.getByText(/изменился источник оценок/)).toBeVisible();
-  const es = FakeEventSource.instances[FakeEventSource.instances.length - 1];
+  const es = await latestEventSource();
   act(() => {
     es.onmessage?.(new MessageEvent("message", {
       data: JSON.stringify({ role, state: { ...state, attempt: 12 }, allowTimekeeper: true }),
@@ -830,7 +835,7 @@ test("callSheet clears AthleteInfoModal on category switch and kicks cleanly on 
   expect(await screen.findByText("Pak S.")).toBeInTheDocument();
 
   // Operator switches category -> athletes list no longer contains #1:Smirnov A.
-  const es = FakeEventSource.instances[FakeEventSource.instances.length - 1];
+  const es = await latestEventSource();
   act(() => {
     es.onmessage?.(new MessageEvent("message", {
       data: JSON.stringify({
