@@ -12,7 +12,7 @@ import type { UpcomingCategory } from "../board/BoardParts";
 import { useOperatorView } from "../lib/useView";
 import { CallSheetButton } from "../print/CallSheet";
 import { PrintBracketButton } from "../print/PrintBracket";
-import type { BoutKey, BracketCell, DivisionRow, MatCommand, OperatorView, Side } from "../lib/view";
+import type { BoardView, BoutKey, BracketCell, DivisionRow, MatCommand, OperatorView, Side } from "../lib/view";
 import { Banner, DeviceLine } from "./Banner";
 import { AttendanceContext, AttendanceControl, useMatAttendance } from "./Attendance";
 import { BoutJournal } from "./BoutJournal";
@@ -167,6 +167,55 @@ function upcomingCategoryOf(divisions: DivisionRow[]): UpcomingCategory | null {
   return next ? { category: next.label, remaining } : null;
 }
 
+function shortBoardName(full: string): string {
+  const parts = full.trim().split(/\s+/);
+  return parts[0] ?? "";
+}
+
+function duelStickyScore(board: BoardView | null | undefined): {
+  redName: string;
+  redScore: string;
+  blueScore: string;
+  blueName: string;
+  time: string | null;
+} | null {
+  if (!board || !("red" in board) || !("blue" in board)) return null;
+  let redScore: string;
+  let blueScore: string;
+  if ("votes" in board && board.votes) {
+    redScore = String(board.votes.red);
+    blueScore = String(board.votes.blue);
+  } else if ("tally" in board) {
+    redScore = String(board.tally.red);
+    blueScore = String(board.tally.blue);
+  } else if (board.red.total !== null && board.blue.total !== null) {
+    const isTenths = board.screen === "tul" || board.screen === "traditional";
+    redScore = isTenths ? (board.red.total / 10).toFixed(1) : String(board.red.total);
+    blueScore = isTenths ? (board.blue.total / 10).toFixed(1) : String(board.blue.total);
+  } else {
+    let redLeads = 0;
+    let blueLeads = 0;
+    const len = Math.min(board.red.cells.length, board.blue.cells.length);
+    for (let i = 0; i < len; i += 1) {
+      const r = board.red.cells[i];
+      const b = board.blue.cells[i];
+      if (r === null && b === null) continue;
+      if ((r ?? -Infinity) > (b ?? -Infinity)) redLeads += 1;
+      else if ((b ?? -Infinity) > (r ?? -Infinity)) blueLeads += 1;
+    }
+    redScore = String(redLeads);
+    blueScore = String(blueLeads);
+  }
+  const time = "time" in board && typeof board.time === "string" ? board.time : null;
+  return {
+    redName: shortBoardName(board.red.name),
+    redScore,
+    blueScore,
+    blueName: shortBoardName(board.blue.name),
+    time,
+  };
+}
+
 export function OperatorPanels({
   view,
   send,
@@ -240,6 +289,7 @@ export function OperatorPanels({
   /** The played bout whose protocol is open over its details. */
   const [journalKey, setJournalKey] = useState<BoutKey | null>(null);
   const [phonesOpen, setPhonesOpen] = useState(false);
+  const [miniBoardHidden, setMiniBoardHidden] = useState(false);
   const [notice, setNotice] = useState<(Notice & { where: Where }) | null>(null);
   const [busy, setBusy] = useState(false);
   const [editor, setEditor] = useState<{
@@ -398,6 +448,7 @@ export function OperatorPanels({
   const bracket = division?.bracket ?? null;
   const scored = division?.scored ?? null;
   const clockOnScreen = handsets && handsetBoard !== null && !scored;
+  const stickyScore = miniBoardHidden && !scored ? duelStickyScore(bout?.board) : null;
   const openBracket = (initialTarget?: BracketTarget) => {
     if (inProgress || !bracket || !division || !ready() || editor) return;
     const request = { division: division.id, initialTarget };
@@ -740,12 +791,22 @@ export function OperatorPanels({
           ref={boutTools}
           tabIndex={-1}
           className={`op-panel op-right${handsets && !scored ? " op-right-with-handsets" : ""}`}
+          onScroll={(event) => {
+            const pane = event.currentTarget;
+            const mini = pane.querySelector<HTMLElement>(".op-mini-board");
+            if (!mini) {
+              setMiniBoardHidden(false);
+              return;
+            }
+            const hidden = mini.getBoundingClientRect().bottom < pane.getBoundingClientRect().top + 12;
+            setMiniBoardHidden((prev) => (prev === hidden ? prev : hidden));
+          }}
           onFocusCapture={(event) => {
             const container = event.currentTarget;
             const target = event.target;
             if (!(target instanceof HTMLElement) || target === container) return;
-            if (target.closest(".op-clock-controls")) return;
-            const sticky = container.querySelector<HTMLElement>(":scope > .op-clock-controls");
+            if (target.closest(".op-right-sticky, .op-clock-controls")) return;
+            const sticky = container.querySelector<HTMLElement>(":scope > .op-right-sticky, :scope > .op-clock-controls");
             const containerRect = container.getBoundingClientRect();
             const targetRect = target.getBoundingClientRect();
             const topEdge = sticky
@@ -794,7 +855,22 @@ export function OperatorPanels({
             onKeyDown={(event) => stepResize("board", event)}
             onDoubleClick={resetPaneSizes}
           />
-          {clockOnScreen && <ClockControls commands={commands} />}
+          {(stickyScore || clockOnScreen) && (
+            <div className="op-right-sticky">
+              {stickyScore && (
+                <div className="op-sticky-score" role="status" aria-label={t("operator.board.preview")}>
+                  <span className="op-sticky-name op-sticky-red">{stickyScore.redName}</span>
+                  <span className="op-sticky-nums">
+                    <span>{stickyScore.redScore}</span>
+                    {stickyScore.time && <span className="op-sticky-time">{stickyScore.time}</span>}
+                    <span>{stickyScore.blueScore}</span>
+                  </span>
+                  <span className="op-sticky-name op-sticky-blue">{stickyScore.blueName}</span>
+                </div>
+              )}
+              {clockOnScreen && <ClockControls commands={commands} />}
+            </div>
+          )}
           {view.winnerDisplay !== undefined && (
             <button type="button" className="op-button op-winner-display" disabled={busy} onClick={() => {
               if (ready()) void commands.run({ SetWinnerDisplay: { visible: !view.winnerDisplay } });

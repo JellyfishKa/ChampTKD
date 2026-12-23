@@ -143,12 +143,28 @@ def exercise(browser, url, output, baseline):
         const r = timer.getBoundingClientRect();
         const cx = r.left + r.width / 2, cy = r.top + r.height / 2;
         const hit = document.elementFromPoint(cx, cy);
-        const sticky = pane.querySelector(':scope > .op-clock-controls');
+        const sticky = pane.querySelector(':scope > .op-right-sticky, :scope > .op-clock-controls');
         if (sticky && hit && sticky.contains(hit)) return { reason: 'sticky-occlusion', hit: hit.outerHTML.slice(0, 120) };
         if (!hit || !timer.contains(hit)) return { reason: 'not-hit', hit: hit?.outerHTML?.slice(0, 120) ?? null };
         return null;
     }""")
     assert occluded is None, ("UX-01 focus occluded at 1024x600", occluded)
+    sticky_strip = page.evaluate("""async () => {
+        const pane = document.querySelector('.op-right');
+        if (!pane) return 'missing-pane';
+        pane.scrollTop = pane.scrollHeight;
+        await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+        const el = pane.querySelector('.op-sticky-score');
+        if (!el) return 'missing-sticky-score';
+        const r = el.getBoundingClientRect();
+        const fontSize = parseFloat(getComputedStyle(el).fontSize);
+        if (r.width <= 0 || r.height <= 0 || r.top < 0 || r.bottom > innerHeight) {
+            return { reason: 'out-of-viewport', rect: r.toJSON() };
+        }
+        if (fontSize < 12) return { reason: 'font-too-small', fontSize };
+        return null;
+    }""")
+    assert sticky_strip is None, ("UX-04 sticky score strip check failed at 1024x600", sticky_strip)
     page.evaluate("""() => {
         localStorage.setItem('champtkd.compact','0');
         localStorage.setItem('champtkd.opPaneSizes', JSON.stringify({left:460, right:620, board:460}));

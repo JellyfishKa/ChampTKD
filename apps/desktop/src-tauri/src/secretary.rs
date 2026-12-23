@@ -5835,14 +5835,38 @@ mod group_edit_tests {
             out
         };
 
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("scale_3500.champ");
+        let general_xlsx = dir.path().join("scale_3500_general.xlsx");
+        let final_xlsx = dir.path().join("scale_3500_final.xlsx");
+
         let mut ok_input = data(1);
         ok_input.signups = make_rows(3_500);
-        let ok_preview = preview(ok_input).unwrap();
+        let ok_preview = preview(ok_input.clone()).unwrap();
         assert_eq!(ok_preview.athlete_count, 3_500);
+        prepare(&db_path, ok_input).unwrap();
+        crate::secretary_protocol::export(&db_path, &general_xlsx, false).unwrap();
+        crate::secretary_protocol::export(&db_path, &final_xlsx, true).unwrap();
+
+        let count_protocol_rows = |path: &Path| -> usize {
+            use calamine::{open_workbook, Data, Reader, Xlsx};
+            let mut book: Xlsx<_> = open_workbook(path).unwrap();
+            let range = book.worksheet_range("Протокол").unwrap();
+            range
+                .rows()
+                .filter(|row| match row.first() {
+                    Some(Data::Int(n)) => *n >= 1,
+                    Some(Data::Float(f)) => *f >= 1.0 && f.fract() == 0.0,
+                    Some(Data::String(s)) => s.trim().parse::<u64>().is_ok_and(|n| n >= 1),
+                    _ => false,
+                })
+                .count()
+        };
+        assert!(count_protocol_rows(&general_xlsx) >= 3_500);
+        assert!(count_protocol_rows(&final_xlsx) >= 3_500);
 
         let mut over_input = data(1);
         over_input.signups = make_rows(MAX_SIGNUPS + 1);
-        let dir = tempfile::tempdir().unwrap();
         let target = dir.path().join("over_limit.champ");
         let err = prepare(&target, over_input).unwrap_err();
         assert_eq!(
