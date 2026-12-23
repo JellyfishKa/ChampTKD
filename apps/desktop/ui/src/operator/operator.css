@@ -976,14 +976,11 @@ button.op-pair {
 }
 
 .op-actions {
-  flex: 1 1 auto;
+  flex: 1;
   min-height: 0;
   display: flex;
   flex-direction: column;
   gap: 8px;
-  overflow: auto;
-  overscroll-behavior: contain;
-  scroll-padding-block: 76px;
 }
 
 .op-banner,
@@ -1146,12 +1143,11 @@ button.op-pair {
 }
 
 .op-actions-fill {
-  flex: 1 0 auto;
+  flex: 1;
   min-height: 0;
   display: flex;
   flex-direction: column;
-  overflow: visible;
-  scroll-padding-block: 76px;
+  overflow: auto;
 }
 
 .op-prompts {
@@ -1651,12 +1647,12 @@ button.op-pair {
 /* Keep the print and equipment actions inside the centre panel on 1024px screens. */
 .op-centre > .pr-tools { flex-wrap: wrap; }
 
-/* Compact laptop windows retain readable controls and independent scrolling without overlapping the board. */
+/* Compact laptop windows retain readable controls and independent scrolling. */
 @media (max-height: 680px) {
   .op-screen { padding: 8px; gap: 6px; }
-  .op-right { overflow: hidden; }
-  .op-right > .op-actions { flex: 1 1 auto; min-height: 0; overflow: auto; }
-  .op-mini-board { max-block-size: var(--op-board-h, clamp(110px, 24vh, 170px)); }
+  .op-right { overflow: auto; overscroll-behavior: contain; }
+  .op-right > .op-actions { flex: 0 0 auto; overflow: visible; }
+  .op-mini-board { max-block-size: var(--op-board-h, 180px); }
   .op-banner { min-height: 50px; padding-block: 6px; }
   .op-bout-status { min-height: 52px; height: auto; padding: 6px 10px; white-space: normal; overflow-wrap: anywhere; }
   .op-stored-as { font-size: 13px; line-height: 1.3; white-space: normal; overflow-wrap: anywhere; }
@@ -1673,8 +1669,8 @@ button.op-pair {
   .op-division-list-grouped { flex-direction: column; }
   .op-division { min-height: 48px; }
   .op-divisions > .op-button { align-self: flex-start; min-height: 32px; padding: 4px 10px; }
-  .op-right { width: auto; overflow: hidden; }
-  .op-right > .op-actions { flex: 1 1 auto; min-height: 0; overflow: auto; }
+  .op-right { width: auto; overflow: auto; overscroll-behavior: contain; }
+  .op-right > .op-actions { flex: 0 0 auto; overflow: visible; }
   .op-panel { min-width: 0; padding: 8px; }
   .op-centre > .pr-tools > * { max-inline-size: 100%; white-space: normal; }
   .op-centre-title, .op-centre-sub { white-space: normal; overflow-wrap: anywhere; }

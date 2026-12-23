@@ -244,7 +244,17 @@
 .op-all-keys { flex: none; }
 .op-all-keys > summary { cursor: pointer; min-block-size: 40px; }
 @media (max-height: 800px) {
-  .op-panel.op-right { gap: 5px; padding: 8px; overflow-y: auto; }
+  .op-panel.op-right {
+    gap: 5px;
+    padding: 8px;
+    overflow-y: auto;
+    scroll-padding-top: 72px;
+    scroll-padding-bottom: 16px;
+  }
+  .op-panel.op-right :is(button, input, select, summary) {
+    scroll-margin-top: 72px;
+    scroll-margin-bottom: 16px;
+  }
   .op-right .op-handset-mode { padding-block: 3px; }
   .op-right .op-device { padding-block: 4px; }
   .op-right .op-mini-board { max-block-size: var(--op-board-h, clamp(138px, 26vh, 204px)); }

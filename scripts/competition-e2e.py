@@ -118,8 +118,37 @@ def exercise(browser, url, output, baseline):
         assert row["timers"] == 4 and row["overflow"] == 0, (scene, row)
         assert row["pause"] == (scene != "hardware"), (scene, row)
         assert page.locator(".op-divisions").bounding_box()["width"] >= 390
+        if scene == "manual":
+            tiny_scores = page.evaluate("""() => {
+                const els = [...document.querySelectorAll('.op-mini-board .board-compact :is(.board-cell, .board-mark, .board-total, .board-box)')];
+                return els.filter(el => {
+                    const r = el.getBoundingClientRect();
+                    return r.width > 0 && r.height > 0 && parseFloat(getComputedStyle(el).fontSize) < 12;
+                }).map(el => ({ cls: el.className, size: getComputedStyle(el).fontSize }));
+            }""")
+            assert not tiny_scores, ("UX-04 mini-board score text below 12px at 800x540", tiny_scores)
         page.screenshot(path=output / f"minimum-{scene}.png")
     page.set_viewport_size({"width": 1024, "height": 600})
+    page.goto(url + "/?scene=manual")
+    page.locator(".op-right").wait_for()
+    page.locator(".op-timer").first.wait_for()
+    occluded = page.evaluate("""async () => {
+        const pane = document.querySelector('.op-right');
+        const timer = document.querySelector('.op-timer');
+        if (!pane || !timer) return 'missing';
+        pane.scrollTop = pane.scrollHeight;
+        await new Promise(r => requestAnimationFrame(r));
+        timer.focus();
+        await new Promise(r => requestAnimationFrame(r));
+        const r = timer.getBoundingClientRect();
+        const cx = r.left + r.width / 2, cy = r.top + r.height / 2;
+        const hit = document.elementFromPoint(cx, cy);
+        const sticky = pane.querySelector(':scope > .op-clock-controls');
+        if (sticky && hit && sticky.contains(hit)) return { reason: 'sticky-occlusion', hit: hit.outerHTML.slice(0, 120) };
+        if (!hit || !timer.contains(hit)) return { reason: 'not-hit', hit: hit?.outerHTML?.slice(0, 120) ?? null };
+        return null;
+    }""")
+    assert occluded is None, ("UX-01 focus occluded at 1024x600", occluded)
     page.evaluate("""() => {
         localStorage.setItem('champtkd.compact','0');
         localStorage.setItem('champtkd.opPaneSizes', JSON.stringify({left:460, right:620, board:460}));

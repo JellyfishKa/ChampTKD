@@ -736,7 +736,28 @@ export function OperatorPanels({
           onDoubleClick={resetPaneSizes}
         />
 
-        <aside ref={boutTools} tabIndex={-1} className={`op-panel op-right${handsets && !scored ? " op-right-with-handsets" : ""}`}>
+        <aside
+          ref={boutTools}
+          tabIndex={-1}
+          className={`op-panel op-right${handsets && !scored ? " op-right-with-handsets" : ""}`}
+          onFocusCapture={(event) => {
+            const container = event.currentTarget;
+            const target = event.target;
+            if (!(target instanceof HTMLElement) || target === container) return;
+            if (target.closest(".op-clock-controls")) return;
+            const sticky = container.querySelector<HTMLElement>(":scope > .op-clock-controls");
+            const containerRect = container.getBoundingClientRect();
+            const targetRect = target.getBoundingClientRect();
+            const topEdge = sticky
+              ? Math.max(containerRect.top, sticky.getBoundingClientRect().bottom) + 4
+              : containerRect.top + 4;
+            if (targetRect.top < topEdge) {
+              container.scrollTop -= topEdge - targetRect.top;
+            } else if (targetRect.bottom > containerRect.bottom - 4) {
+              container.scrollTop += targetRect.bottom - (containerRect.bottom - 4);
+            }
+          }}
+        >
           {!scored?.powerMeter && (
             <DeviceLine
               device={view.device}

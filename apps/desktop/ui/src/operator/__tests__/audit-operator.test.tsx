@@ -162,3 +162,25 @@ test('regression: modal includes textarea and links in focus order and restores 
   expect(background).toHaveFocus();
   background.remove();
 });
+
+test('UX-01: focusing a control behind sticky .op-clock-controls scrolls .op-right up to uncover it', () => {
+  const { container } = render(
+    <OperatorPanels view={view} send={vi.fn()} />,
+  );
+  const pane = container.querySelector<HTMLElement>('.op-right')!;
+  expect(pane).toBeTruthy();
+  const sticky = document.createElement('div');
+  sticky.className = 'op-clock-controls';
+  pane.prepend(sticky);
+  const target = pane.querySelector<HTMLElement>('button')!;
+  expect(target).toBeTruthy();
+
+  pane.scrollTop = 200;
+  pane.getBoundingClientRect = () => ({ top: 100, bottom: 500, left: 0, right: 380, width: 380, height: 400, x: 0, y: 100, toJSON: () => ({}) });
+  sticky.getBoundingClientRect = () => ({ top: 100, bottom: 160, left: 0, right: 380, width: 380, height: 60, x: 0, y: 100, toJSON: () => ({}) });
+  target.getBoundingClientRect = () => ({ top: 120, bottom: 156, left: 0, right: 160, width: 160, height: 36, x: 0, y: 120, toJSON: () => ({}) });
+
+  fireEvent.focus(target);
+  // topEdge = 160 + 4 = 164; target.top = 120 -> delta = 44 -> scrollTop = 200 - 44 = 156.
+  expect(pane.scrollTop).toBe(156);
+});
