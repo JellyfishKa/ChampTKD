@@ -211,6 +211,21 @@ def stage_journey(page, url, output):
         return page.evaluate("window.stageWrites.at(-1)")
 
     open_formats()
+    # UX-02 & UX-03: sole-category draft survives unchecking/rechecking and summary stays visible at 800x540.
+    first_cat = dialog.locator('input[name="categories"]:not(:disabled)').first
+    first_cat.check()
+    tuls_select = dialog.get_by_label("Тулей на встречу")
+    tuls_select.select_option("2")
+    summary_box = dialog.locator(".bout-save-summary").bounding_box()
+    assert summary_box is not None and 0 <= summary_box["y"] and summary_box["y"] + summary_box["height"] <= 540, (
+        "UX-03 active format summary must be visible inside 800x540 viewport",
+        summary_box,
+    )
+    first_cat.uncheck()
+    first_cat.check()
+    assert tuls_select.input_value() == "2", "UX-02 draft lost after unchecking and rechecking sole category"
+    dialog.get_by_role("button", name="Сбросить").click()
+    assert tuls_select.input_value() == "1"
     dialog.get_by_role("button", name="Отметить все показанные").click()
     dialog.get_by_label("Другой формат на поздних этапах").check()
     dialog.get_by_label("Когда менять формат").select_option("semi")

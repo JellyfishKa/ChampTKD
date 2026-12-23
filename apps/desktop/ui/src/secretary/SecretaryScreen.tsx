@@ -66,7 +66,7 @@ import { RegulationImportDialog } from "./RegulationImportDialog";
 import "./secretary.css";
 
 const errorKinds = new Set([
-  "missingName", "tooLong", "tooManySignups", "noEntries", "rowColumns", "rowRequired", "rowYear", "rowSex",
+  "missingName", "tooLong", "tooManySignups", "noEntries", "notPrepared", "teamSignup", "rowColumns", "rowRequired", "rowYear", "rowSex",
   "rowWeight", "duplicateEntry", "invalidMat", "noBouts", "failed", "exists", "invalidDate", "invalidPlan",
   "alreadyStarted", "rowAthlete", "rowAdmission", "workbook", "workbookHeaders", "workbookRegion", "workbookFlag",
   "invalidLdj", "rowQual", "rowDiscipline", "duplicateAthlete", "duplicateDocument",
@@ -582,17 +582,20 @@ export default function SecretaryScreen({ onOpened, matOpen = false }: { onOpene
       return true;
     } catch (error) {
       const message = isCommandError(error) ? error.message : typeof error === "string" ? error : "";
-      const match = /^secretary\.errors\.(\w+)(?::(\d+))?(?::(\d+))?$/.exec(message);
+      const match = /^secretary\.errors\.(\w+)(?::([\s\S]+))?$/.exec(message);
       if (isCommandError(error) && (error.kind === "SecretaryBoutOnBoard" || error.kind === "SecretaryEmptyMat")) {
         setError(t(error.kind === "SecretaryEmptyMat" ? "secretary.errors.emptyMat" : "secretary.errors.boutOnBoard"));
       } else {
         const key = match?.[1];
+        const rest = match?.[2] ?? "";
+        const nums = /^(\d+)(?::(\d+))?$/.exec(rest);
         setError(
           key && errorKinds.has(key)
             ? t(`secretary.errors.${key}`, {
-              line: match?.[2] ?? "—",
-              count: match?.[2] ?? "—",
-              max: match?.[3] ?? "—",
+              line: nums?.[1] ?? "—",
+              count: nums?.[1] ?? "—",
+              max: nums?.[2] ?? "—",
+              details: rest,
             })
             : message,
         );

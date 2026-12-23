@@ -936,6 +936,8 @@
       "duplicateCategoryCode": "Category codes must be unique. Change a duplicate code or number the categories again.",
       "tooLong": "The tournament name or entry list is too long.",
       "tooManySignups": "Too many athletes ({{count}}). A single tournament supports at most {{max}} athletes.",
+      "notPrepared": "Prepare and save the tournament first.",
+      "teamSignup": "Check the team entry workbook:\n{{details}}",
       "noEntries": "Add at least one athlete.",
       "rowColumns": "Row {{line}} must contain five columns.",
       "rowRequired": "Enter a name and club in row {{line}}.",
