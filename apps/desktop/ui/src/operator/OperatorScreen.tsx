@@ -798,7 +798,7 @@ export function OperatorPanels({
               setMiniBoardHidden(false);
               return;
             }
-            const hidden = mini.getBoundingClientRect().bottom < pane.getBoundingClientRect().top + 12;
+            const hidden = mini.getBoundingClientRect().top < pane.getBoundingClientRect().top + 4;
             setMiniBoardHidden((prev) => (prev === hidden ? prev : hidden));
           }}
           onFocusCapture={(event) => {
