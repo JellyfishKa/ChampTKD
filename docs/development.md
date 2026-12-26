@@ -1,6 +1,6 @@
 # Сборка, проверка и сопровождение ChampTKD
 
-[Документация](README.md) · [Приёмка 1.2.5](qa-1.2.5.md) · [Проверки GitHub](../.github/workflows/ci.yml)
+[Документация](README.md) · [Проверка команд и импорта](qa-command-scope.md) · [Проверки GitHub](../.github/workflows/ci.yml)
 
 Команды ниже выполняются в PowerShell из корня репозитория. Примеры рассчитаны на Windows x64, MSVC Build Tools с C++ и Windows SDK, Rust stable, Node.js 22, Python 3.12 и Microsoft Edge. Для графического приложения нужен WebView2. Параметры Rust указаны в [rust-toolchain.toml](../rust-toolchain.toml). Версия приложения берётся из [Cargo.toml](../Cargo.toml).
 
