@@ -728,14 +728,10 @@ impl MatSession {
                     .filter_map(|n| self.chosen_tul(n))
                     .map(|t| t.0.to_lowercase())
                     .collect();
-                let filtered: Vec<_> = pool
-                    .iter()
+                let available: Vec<_> = pool
+                    .into_iter()
                     .filter(|t| !used.contains(&t.0.to_lowercase()))
-                    .cloned()
                     .collect();
-                // Forbid repeating a tul while unused tuls remain in the pool; fall back only
-                // when the pool itself is exhausted (e.g. single-tul 10 gup or extended tie-break).
-                let available = if filtered.is_empty() { pool } else { filtered };
                 TulPick {
                     pass_no,
                     tie_break,
