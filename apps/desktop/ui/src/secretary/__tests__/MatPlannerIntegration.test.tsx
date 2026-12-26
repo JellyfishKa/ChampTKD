@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
 import * as api from "../../api";
 import { initI18n } from "../../i18n";
 import SecretaryScreen from "../SecretaryScreen";
@@ -24,14 +24,22 @@ beforeEach(async () => {
   vi.mocked(api.registeredSecretaryWorkbooks).mockResolvedValue([]);
 });
 
-test("the desk carries new mats from group preview to the day plan and passes assignments into the draw", async () => {
+test("the day plan keeps new mats when revisiting group preview and passes assignments into the draw", async () => {
   render(<SecretaryScreen onOpened={vi.fn()} />);
   fireEvent.click(await screen.findByRole("button", { name: "Load sample entries" }));
   fireEvent.click(screen.getByRole("button", { name: "Create groups" }));
-  fireEvent.click(await screen.findByRole("button", { name: "Create mat 2" }));
+  await screen.findByRole("rowheader", { name: "Group A" });
+  expect(screen.queryByRole("region", { name: "Mat assignments" })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Assign to mats" }));
+  fireEvent.click(screen.getByRole("button", { name: "Create mat 2" }));
+  fireEvent.click(screen.getByRole("button", { name: "Groups and draws" }));
+  expect(screen.queryByRole("region", { name: "Mat assignments" })).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "Mats and day plan" }));
-  expect(screen.getByRole("button", { name: "Create mat 3" })).toBeVisible();
-  fireEvent.click(screen.getByRole("checkbox", { name: /Group B.*Mat/ }));
+  const planner = within(screen.getByRole("region", { name: "Mat assignments" }));
+  expect(planner.getByRole("button", { name: "Create mat 3" })).toBeVisible();
+  fireEvent.click(planner.getByRole("button", { name: /Choose groups/ }));
+  fireEvent.change(planner.getByRole("combobox", { name: "Destination mat" }), { target: { value: "2" } });
+  fireEvent.click(planner.getByRole("checkbox", { name: /Group B.*Mat/ }));
   fireEvent.click(screen.getByRole("button", { name: "Assign to mat 2 · 1" }));
   expect(screen.getByRole("spinbutton", { name: "Mat for Group A" })).toHaveValue(1);
   expect(screen.getByRole("spinbutton", { name: "Mat for Group B" })).toHaveValue(2);
@@ -46,6 +54,8 @@ test("bulk assignment cannot bypass the network transfer dialog", async () => {
   });
   render(<SecretaryScreen onOpened={vi.fn()} />);
   expect(await screen.findByRole("button", { name: "Move Group A from mat 1" })).toBeEnabled();
+  fireEvent.click(screen.getByRole("button", { name: "Mats and day plan" }));
+  expect(screen.getByRole("button", { name: "Move Group A from mat 1" })).toBeEnabled();
   expect(screen.queryByRole("region", { name: "Mat assignments" })).toBeNull();
 });
 

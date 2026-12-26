@@ -505,6 +505,8 @@ test("exports all brackets and offers separate general and final protocols", asy
 
 test("secretary shows connection instructions before saving and live details for a saved tournament", async () => {
   const { unmount } = render(<SecretaryScreen onOpened={vi.fn()} />);
+  fireEvent.click(await screen.findByText("Create or open a tournament", { selector: "summary" }));
+  expect(await screen.findByText("How to connect another laptop", { selector: "summary" })).toBeVisible();
   fireEvent.click(await screen.findByText("How to connect another laptop", { selector: "summary" }));
   expect(screen.getByText(/Mat referee on the local network/)).toBeVisible();
   expect(screen.getByRole("button", { name: "Enable network and show details" })).toBeDisabled();
@@ -516,6 +518,8 @@ test("secretary shows connection instructions before saving and live details for
   });
   vi.mocked(api.startLanHost).mockResolvedValue({ address: "192.168.1.10:47831", code: "test-code" });
   render(<SecretaryScreen onOpened={vi.fn()} />);
+  fireEvent.click(await screen.findByText("Tournament, backups and export", { selector: "summary" }));
+  expect(await screen.findByText("How to connect another laptop", { selector: "summary" })).toBeVisible();
   fireEvent.click(await screen.findByText("How to connect another laptop", { selector: "summary" }));
   fireEvent.click(screen.getByRole("button", { name: "Enable network and show details" }));
 
@@ -637,6 +641,8 @@ test("saving a plan and refreshing LAN brackets keep the chosen mat, training mo
   vi.mocked(api.startLanHost).mockResolvedValue({ address: "192.168.1.10:47831", code: "test-code" });
   render(<SecretaryScreen onOpened={vi.fn()} />);
   const plan = await screen.findByRole("button", { name: "Mats and day plan" });
+  fireEvent.click(await screen.findByText("Tournament, backups and export", { selector: "summary" }));
+  expect(await screen.findByText("How to connect another laptop", { selector: "summary" })).toBeVisible();
   fireEvent.click(screen.getByText("How to connect another laptop", { selector: "summary" }));
   await act(async () => fireEvent.click(screen.getByRole("button", { name: "Enable network and show details" })));
   await act(async () => fireEvent.click(plan));
