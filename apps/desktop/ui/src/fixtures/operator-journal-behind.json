@@ -100,10 +100,21 @@
     }
   ],
   "hints": [],
+  "lastResultTarget": {
+    "division": 2,
+    "key": {
+      "Main": {
+        "pair": 0,
+        "round": 2
+      }
+    },
+    "revision": 1
+  },
   "primaryAction": {
     "action": "none"
   },
   "prompts": [],
+  "resultRevision": 1,
   "resultsBehind": 1,
   "ruleTimers": {
     "active": null,

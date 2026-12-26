@@ -33,6 +33,7 @@
     }
   ],
   "hints": [],
+  "lastResultTarget": null,
   "primaryAction": {
     "action": "nextBout",
     "division": 2,
@@ -44,6 +45,7 @@
     }
   },
   "prompts": [],
+  "resultRevision": 1,
   "resultsBehind": 0,
   "ruleTimers": {
     "active": null,

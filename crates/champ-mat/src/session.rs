@@ -61,6 +61,7 @@ impl PartialEq for PhoneSeat {
 /// Identifies the exact division and bout a command targets.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BoutTarget {
+    pub revision: u64,
     pub division: DivisionId,
     pub key: BoutKey,
 }
@@ -484,6 +485,7 @@ pub struct MatSession {
     chosen_tuls: Vec<ChosenTul>,
     tul_draw_preview: Option<(DivisionId, BoutKey, ChosenTul)>,
     board: Option<OnBoard>,
+    off_board_revision: u64,
     last_confirmed: Option<Confirmed>,
     frame: Option<BoutState>,
     hints: Vec<Hint>,
@@ -568,6 +570,7 @@ impl MatSession {
             chosen_tuls: Vec::new(),
             tul_draw_preview: None,
             board: None,
+            off_board_revision: next_phone_attempt(),
             last_confirmed: None,
             frame: None,
             hints: Vec::new(),
@@ -813,6 +816,18 @@ impl MatSession {
         self.behind.len()
     }
 
+    pub fn result_revision(&self) -> u64 {
+        self.phone_attempt().unwrap_or(self.off_board_revision)
+    }
+
+    pub(crate) fn last_result_target(&self) -> Option<BoutTarget> {
+        self.last_confirmed.as_ref().map(|last| BoutTarget {
+            revision: self.result_revision(),
+            division: last.division,
+            key: last.key,
+        })
+    }
+
     pub(crate) fn phone_attempt(&self) -> Option<u64> {
         self.board.as_ref().map(|board| board.phone_attempt)
     }
@@ -907,6 +922,19 @@ impl MatSession {
     // ---- commands ----
 
     pub fn handle(&mut self, cmd: MatCommand, now: UnixMillis) -> Result<(), MatError> {
+        // Recheck on the mat thread, after any earlier commands have run.
+        match &cmd {
+            MatCommand::ConfirmResult {
+                target: Some(t), ..
+            }
+            | MatCommand::AwardVictory {
+                target: Some(t), ..
+            }
+            | MatCommand::UndoResult {
+                target: Some(t), ..
+            } if t.revision != self.result_revision() => return Err(MatError::StaleTarget),
+            _ => {}
+        }
         let writes = matches!(
             cmd,
             MatCommand::ConfirmResult { .. }
@@ -1733,6 +1761,7 @@ impl MatSession {
             .as_ref()
             .is_some_and(|s| s.division == division && s.key == key);
         if !same {
+            self.off_board_revision = next_phone_attempt();
             self.tul_draw_preview = None;
             self.chosen_tuls.clear();
             self.leaders_on_board = None;
@@ -1750,6 +1779,7 @@ impl MatSession {
 
     /// Closes the bout's journal and forgets what was shown with it.
     fn drop_board(&mut self) -> Result<(), MatError> {
+        self.off_board_revision = next_phone_attempt();
         self.cancel_panel_setup();
         for hint in &self.hints {
             if let Hint::PhoneDisconnected { judge } = hint {
@@ -3040,6 +3070,7 @@ impl MatSession {
         board.record_operator(now, OperatorAction::WinnerConfirmed { winner, by });
         let behind = board.writer.is_none();
         let path = board.path.clone();
+        self.off_board_revision = next_phone_attempt();
         self.last_confirmed = Some(Confirmed {
             division,
             key,

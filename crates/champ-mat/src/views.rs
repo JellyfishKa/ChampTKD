@@ -514,6 +514,8 @@ pub enum PrimaryAction {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct OperatorView {
+    pub result_revision: u64,
+    pub last_result_target: Option<crate::BoutTarget>,
     /// Mat-scoped, immutable source for on-demand phone requests. Never sent to a webview.
     #[serde(skip)]
     pub mat_brackets: MatBrackets,
@@ -606,6 +608,8 @@ impl MatSession {
         let data = self.view_data();
         let rule_clock = self.rule_clock();
         OperatorView {
+            result_revision: self.result_revision(),
+            last_result_target: self.last_result_target(),
             mat_brackets: MatBrackets {
                 data: self.shared_view_data(),
                 lang: self.lang(),

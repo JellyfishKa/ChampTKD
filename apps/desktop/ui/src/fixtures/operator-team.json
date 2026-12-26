@@ -118,6 +118,7 @@
     }
   ],
   "hints": [],
+  "lastResultTarget": null,
   "primaryAction": {
     "action": "none"
   },
@@ -140,6 +141,7 @@
       }
     }
   ],
+  "resultRevision": 1,
   "resultsBehind": 0,
   "ruleTimers": {
     "active": null,

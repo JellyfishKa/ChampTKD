@@ -747,7 +747,15 @@ impl Mat {
     }
 
     fn operator_json(&self) -> Value {
-        serde_json::to_value(self.session.operator_view()).unwrap()
+        // The atomic sequence depends on test order. Preserve the wire shape and
+        // check that the undo target belongs to this snapshot before normalizing.
+        let mut view = self.session.operator_view();
+        if let Some(target) = &mut view.last_result_target {
+            assert_eq!(target.revision, view.result_revision);
+            target.revision = 1;
+        }
+        view.result_revision = 1;
+        serde_json::to_value(view).unwrap()
     }
 }
 

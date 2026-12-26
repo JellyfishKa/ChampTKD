@@ -428,6 +428,8 @@ export type PrimaryAction =
   | { action: "none" };
 
 export interface OperatorView {
+  resultRevision?: number;
+  lastResultTarget?: BoutTarget | null;
   finalRecovery?: { division: number; untilMs: number; interlude: number | null };
   extraPair?: { division: DivisionId; key: BoutKey; untilMs: number };
   panelResume?: { attempt: number; timer: ClockTime; round: number };
@@ -510,6 +512,7 @@ export type ReroundBasis = { DrawnStrike: number } | { ChairChoice: "Hand" | "Fo
 export type DeviceChoice = "Auto" | "Hardware" | "Emulator" | "Manual";
 
 export interface BoutTarget {
+  revision?: number;
   division: DivisionId;
   key: BoutKey;
 }
@@ -612,7 +615,7 @@ export const KNOWN_KEYS: ReadonlySet<string> = new Set([
   "strikesTotal", "finished", "eliminated", "withdrawn", "inReround",
   // operator
   "device", "link", "banner", "resultsBehind", "hints", "divisions", "selectedDivision", "bout",
-  "prompts", "ruleTimers", "primaryAction", "canUndo", "winnerDisplay", "id", "label", "state", "played", "bouts",
+  "prompts", "ruleTimers", "primaryAction", "canUndo", "resultRevision", "lastResultTarget", "revision", "winnerDisplay", "id", "label", "state", "played", "bouts",
   "scored", "closed", "canClose", "powerMeter", "selected", "onBoard", "bracket", "rounds", "thirdPlace", "places", "key", "number",
   "place", "entrant", "rerounds", "division", "phase", "board", "prompt", "active", "seconds",
   "medicalLeft", "action", "by", "storedAs", "mode", "coach", "region", "details",

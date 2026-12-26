@@ -142,7 +142,7 @@ function mainOf(
         ConfirmResult: {
           winner: choice.winner,
           by,
-          ...(bout ? { target: { division: bout.division, key: bout.key } } : {}),
+          ...(bout ? { target: { division: bout.division, key: bout.key, revision: view.resultRevision } } : {}),
         },
       },
     };
@@ -159,7 +159,7 @@ function mainOf(
           ConfirmResult: {
             winner: action.winner,
             by: action.by,
-            ...(bout ? { target: { division: bout.division, key: bout.key } } : {}),
+            ...(bout ? { target: { division: bout.division, key: bout.key, revision: view.resultRevision } } : {}),
           },
         },
       };
@@ -279,7 +279,7 @@ export function BoutPanel({ view, commands, notice, printTools, clockOnScreen }:
 }) {
   const { t } = useTranslation();
   const { run, busy, ready, dialogClosed } = commands;
-  const [chosen, setChosen] = useState<{ prompt: PromptId; winner: Side } | null>(null);
+  const [chosen, setChosen] = useState<{ prompt: PromptId; winner: Side; boutIdentity: string } | null>(null);
   const [askUndo, setAskUndo] = useState<{
     scope: UndoScope;
     target?: BoutTarget;
@@ -293,11 +293,11 @@ export function BoutPanel({ view, commands, notice, printTools, clockOnScreen }:
   const [timeClosedFor, setTimeClosedFor] = useState<string | null>(null);
 
   const bout = view.bout;
-  const boutIdentity = bout ? JSON.stringify([bout.division, bout.key, bout.onBoard]) : "";
+  const boutIdentity = JSON.stringify([bout?.division, bout?.key, bout?.onBoard, view.resultRevision, view.lastResultTarget]);
   const names = bout ? namesOf(bout.board) : null;
   const choosing = view.prompts.find((p) => asksForWinner(p.prompt)) ?? null;
   // A choice holds while its prompt is shown.
-  const chosenPrompt = chosen ? view.prompts.find((p) => p.id === chosen.prompt) : undefined;
+  const chosenPrompt = chosen?.boutIdentity === boutIdentity ? view.prompts.find((p) => p.id === chosen.prompt) : undefined;
   const choice = chosen && chosenPrompt ? { prompt: chosenPrompt.prompt, winner: chosen.winner } : null;
   const main = mainOf(view, names, choice, choosing?.prompt ?? null, clockOnScreen, t);
   const action = view.primaryAction;
@@ -337,7 +337,7 @@ export function BoutPanel({ view, commands, notice, printTools, clockOnScreen }:
     const winVotes = Math.max(votes.red, votes.blue);
     const loseVotes = Math.min(votes.red, votes.blue);
     const name = winner === "Red" ? bout.board.red.name : bout.board.blue.name;
-    const key = JSON.stringify([bout.division, bout.key, bout.board.stage, bout.board.tulName,
+    const key = JSON.stringify([view.resultRevision, bout.division, bout.key, bout.board.stage, bout.board.tulName,
       bout.board.red.name, bout.board.blue.name, votes.red, votes.draw, votes.blue]);
     return { key, winner, name, score: `${winVotes}–${loseVotes}` };
   })();
@@ -365,7 +365,7 @@ export function BoutPanel({ view, commands, notice, printTools, clockOnScreen }:
   const askToUndo = () => {
     if (view.canUndo && ready()) {
       const scope: UndoScope = bout?.onBoard ? "Board" : "LastConfirmed";
-      const target = bout?.onBoard ? { division: bout.division, key: bout.key } : undefined;
+      const target = bout?.onBoard ? { division: bout.division, key: bout.key, revision: view.resultRevision } : view.lastResultTarget ?? undefined;
       setAskUndo({ scope, target, boutIdentity, number: bout?.number ?? "", words: undoWords });
     }
   };
@@ -406,7 +406,7 @@ export function BoutPanel({ view, commands, notice, printTools, clockOnScreen }:
           names={names}
           chosen={choice ? chosen : null}
           busy={busy}
-          onChoose={(prompt, winner) => setChosen({ prompt, winner })}
+          onChoose={(prompt, winner) => setChosen({ prompt, winner, boutIdentity })}
           onDismiss={(id) => {
             if (ready()) void run({ DismissPrompt: id });
           }}
@@ -530,7 +530,7 @@ export function BoutPanel({ view, commands, notice, printTools, clockOnScreen }:
                   ConfirmResult: {
                     winner: tulLead.winner,
                     by: "Operator",
-                    ...(bout ? { target: { division: bout.division, key: bout.key } } : {}),
+                    ...(bout ? { target: { division: bout.division, key: bout.key, revision: view.resultRevision } } : {}),
                   },
                 });
               },
@@ -552,7 +552,7 @@ export function BoutPanel({ view, commands, notice, printTools, clockOnScreen }:
                 AwardVictory: {
                   winner,
                   by: award.by,
-                  ...(bout ? { target: { division: bout.division, key: bout.key } } : {}),
+                  ...(bout ? { target: { division: bout.division, key: bout.key, revision: view.resultRevision } } : {}),
                 },
               });
             },

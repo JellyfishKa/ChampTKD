@@ -1679,10 +1679,10 @@
         "undo": "Undo the confirmation"
       },
       "undoUnplayed": {
-        "title": "Undo the action on this mat?",
-        "text": "If there is a confirmed result, it will be undone. The current bout will be taken off the board.",
+        "title": "Take bout {{number}} off the board?",
+        "text": "The previous result will stay recorded. You can show this bout again later.",
         "keep": "Return to the bout",
-        "undo": "Undo the action"
+        "undo": "Take off the board"
       },
       "undoBoard": {
         "title": "Take bout {{number}} off the board?",

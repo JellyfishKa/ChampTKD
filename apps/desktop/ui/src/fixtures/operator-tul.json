@@ -106,6 +106,7 @@
     }
   ],
   "hints": [],
+  "lastResultTarget": null,
   "primaryAction": {
     "action": "confirmWinner",
     "by": "Votes",
@@ -114,6 +115,7 @@
     "winner": "Blue"
   },
   "prompts": [],
+  "resultRevision": 1,
   "resultsBehind": 0,
   "ruleTimers": {
     "active": null,

@@ -4484,6 +4484,7 @@ fn mat01_and_mat02_paused_zero_bout_cannot_be_dropped_or_cancel_previous_result(
         winner: Side::Red,
         by: WinBy::Votes,
         target: Some(champ_mat::BoutTarget {
+            revision: mat.session.result_revision(),
             division: sf1.division,
             key: sf1.key,
         }),
@@ -4519,6 +4520,7 @@ fn mat01_and_mat02_paused_zero_bout_cannot_be_dropped_or_cancel_previous_result(
             winner: Side::Blue,
             by: WinBy::Votes,
             target: Some(champ_mat::BoutTarget {
+                revision: mat.session.result_revision(),
                 division: sf1.division,
                 key: sf1.key,
             }),
@@ -4530,6 +4532,7 @@ fn mat01_and_mat02_paused_zero_bout_cannot_be_dropped_or_cancel_previous_result(
             winner: Side::Blue,
             by: WinBy::NoShow,
             target: Some(champ_mat::BoutTarget {
+                revision: mat.session.result_revision(),
                 division: sf1.division,
                 key: sf1.key,
             }),
@@ -4542,6 +4545,7 @@ fn mat01_and_mat02_paused_zero_bout_cannot_be_dropped_or_cancel_previous_result(
         confirmed: true,
         scope: Some(champ_mat::UndoScope::Board),
         target: Some(champ_mat::BoutTarget {
+            revision: mat.session.result_revision(),
             division: sf2.division,
             key: sf2.key,
         }),
@@ -4562,6 +4566,7 @@ fn mat01_and_mat02_paused_zero_bout_cannot_be_dropped_or_cancel_previous_result(
             confirmed: true,
             scope: Some(champ_mat::UndoScope::Board),
             target: Some(champ_mat::BoutTarget {
+                revision: mat.session.result_revision(),
                 division: sf2.division,
                 key: sf2.key,
             }),
@@ -4694,4 +4699,52 @@ fn mat06_stale_scored_strike_revision_is_rejected_but_new_edit_succeeds() {
             .get(&1),
         Some(&champ_core::StrikeResult::Points(134))
     );
+}
+
+#[test]
+fn same_pair_restarted_rejects_old_board_undo() {
+    let mut mat = open(two_divisions());
+    mat.cmd(MatCommand::ShowOnBoard).unwrap();
+    let (division, key) = mat.session.on_board().unwrap();
+    let undo = MatCommand::UndoResult {
+        confirmed: true,
+        scope: Some(champ_mat::UndoScope::Board),
+        target: Some(champ_mat::BoutTarget {
+            revision: mat.session.operator_view().result_revision,
+            division,
+            key,
+        }),
+    };
+    mat.cmd(undo.clone()).unwrap();
+    mat.cmd(MatCommand::ShowOnBoard).unwrap();
+    mat.frame(idle());
+    mat.frame(board([2; 4], [0; 4], true));
+    assert!(matches!(mat.cmd(undo), Err(MatError::StaleTarget)));
+    assert_eq!(mat.session.on_board(), Some((division, key)));
+}
+
+#[test]
+fn delayed_last_result_undo_cannot_cancel_next_winner() {
+    let mut mat = open(two_divisions());
+    let award = MatCommand::AwardVictory {
+        winner: Side::Red,
+        by: WinBy::NoShow,
+        target: None,
+    };
+    mat.cmd(award.clone()).unwrap();
+    let undo = MatCommand::UndoResult {
+        confirmed: true,
+        scope: Some(champ_mat::UndoScope::LastConfirmed),
+        target: Some(mat.session.operator_view().last_result_target.unwrap()),
+    };
+    mat.cmd(award).unwrap();
+    assert!(matches!(mat.cmd(undo), Err(MatError::StaleTarget)));
+    assert_eq!(mat.session.store().load_outbox().unwrap().len(), 2);
+    mat.cmd(MatCommand::UndoResult {
+        confirmed: true,
+        scope: Some(champ_mat::UndoScope::LastConfirmed),
+        target: mat.session.operator_view().last_result_target,
+    })
+    .unwrap();
+    assert_eq!(mat.session.store().load_outbox().unwrap().len(), 3);
 }

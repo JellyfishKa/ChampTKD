@@ -145,6 +145,7 @@
     }
   ],
   "hints": [],
+  "lastResultTarget": null,
   "panelResume": {
     "attempt": 1,
     "round": 2,
@@ -157,6 +158,7 @@
     "action": "none"
   },
   "prompts": [],
+  "resultRevision": 1,
   "resultsBehind": 0,
   "ruleTimers": {
     "active": null,

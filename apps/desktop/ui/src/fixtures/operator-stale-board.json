@@ -98,10 +98,12 @@
   "hints": [
     "StaleBoard"
   ],
+  "lastResultTarget": null,
   "primaryAction": {
     "action": "none"
   },
   "prompts": [],
+  "resultRevision": 1,
   "resultsBehind": 0,
   "ruleTimers": {
     "active": null,

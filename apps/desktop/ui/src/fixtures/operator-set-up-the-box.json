@@ -117,12 +117,14 @@
       ]
     }
   ],
+  "lastResultTarget": null,
   "primaryAction": {
     "action": "setUpBox",
     "mode": "Sparring",
     "time": "2:00"
   },
   "prompts": [],
+  "resultRevision": 1,
   "resultsBehind": 0,
   "ruleTimers": {
     "active": null,

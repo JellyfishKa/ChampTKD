@@ -47,7 +47,7 @@ test("an operator can award victory before putting the bout on the board", () =>
   const dialog = screen.getByRole("dialog");
   fireEvent.change(within(dialog).getByRole("combobox"), { target: { value: "NoShow" } });
   fireEvent.click(within(dialog).getAllByRole("button", { name: /^Победа:/ })[1]);
-  expect(send).toHaveBeenCalledExactlyOnceWith({ AwardVictory: expect.objectContaining({ winner: "Blue", by: "NoShow", target: { division: selected.bout!.division, key: selected.bout!.key } }) });
+  expect(send).toHaveBeenCalledExactlyOnceWith({ AwardVictory: expect.objectContaining({ winner: "Blue", by: "NoShow", target: { revision: selected.resultRevision, division: selected.bout!.division, key: selected.bout!.key } }) });
 });
 
 vi.mock("../../api", async (importActual) => {
@@ -178,7 +178,7 @@ test("primary_button_matches_action", () => {
   const second = renderPanels(confirm);
   expect(primary()).toHaveTextContent("Подтвердить победителя");
   fireEvent.click(primary());
-  expect(second.send).toHaveBeenLastCalledWith({ ConfirmResult: { winner: "Red", by: "Votes", target: { division: confirm.bout!.division, key: confirm.bout!.key } } });
+  expect(second.send).toHaveBeenLastCalledWith({ ConfirmResult: { winner: "Red", by: "Votes", target: { revision: confirm.resultRevision, division: confirm.bout!.division, key: confirm.bout!.key } } });
   second.unmount();
 
   const third = renderPanels(nextBout);
@@ -254,7 +254,7 @@ test("the_stored_ground_shows_beside_the_confirm_button", () => {
   expect(primary()).toHaveTextContent("в дополнительном раунде");
   expect(screen.getByTestId("stored-as")).toHaveTextContent("В сетку запишется: по голосам судей");
   fireEvent.click(primary());
-  expect(send).toHaveBeenCalledWith({ ConfirmResult: { winner: "Red", by: "ExtraRound", target: { division: confirm.bout!.division, key: confirm.bout!.key } } });
+  expect(send).toHaveBeenCalledWith({ ConfirmResult: { winner: "Red", by: "ExtraRound", target: { revision: confirm.resultRevision, division: confirm.bout!.division, key: confirm.bout!.key } } });
 });
 
 test("differs_prompt_shows_both_votes_and_leaves_the_choice", async () => {
@@ -271,7 +271,7 @@ test("differs_prompt_shows_both_votes_and_leaves_the_choice", async () => {
   expect(before(prompt, primary())).toBe(true);
   expect(primary()).toBeEnabled();
   await act(async () => { fireEvent.click(primary()); });
-  expect(send).toHaveBeenCalledWith({ ConfirmResult: { winner: "Red", by: "Votes", target: { division: confirm.bout!.division, key: confirm.bout!.key } } });
+  expect(send).toHaveBeenCalledWith({ ConfirmResult: { winner: "Red", by: "Votes", target: { revision: confirm.resultRevision, division: confirm.bout!.division, key: confirm.bout!.key } } });
   await act(async () => { fireEvent.click(within(prompt).getByRole("button", { name: "Понятно" })); });
   expect(send).toHaveBeenLastCalledWith({ DismissPrompt: 7 });
 });
@@ -295,7 +295,7 @@ test("three_warnings_prompt_shows", () => {
   expect(primary()).toBeEnabled();
   expect(primary()).toHaveTextContent(board.red.name);
   fireEvent.click(primary());
-  expect(send).toHaveBeenCalledWith({ ConfirmResult: { winner: "Red", by: "Warnings", target: { division: view.bout!.division, key: view.bout!.key } } });
+  expect(send).toHaveBeenCalledWith({ ConfirmResult: { winner: "Red", by: "Warnings", target: { revision: view.resultRevision, division: view.bout!.division, key: view.bout!.key } } });
 });
 
 test("a_traditional_winner_held_is_chosen_by_hand", async () => {
@@ -497,7 +497,7 @@ test("undo_asks_first", () => {
   expect(dialog).toHaveTextContent("Отменить последнее подтверждение?");
   expect(send).not.toHaveBeenCalled();
   fireEvent.click(within(dialog).getByRole("button", { name: "Отменить подтверждение" }));
-  expect(send).toHaveBeenCalledWith({ UndoResult: { confirmed: true, scope: "LastConfirmed" } });
+  expect(send).toHaveBeenCalledWith({ UndoResult: { confirmed: true, scope: "LastConfirmed", target: afterConfirm.lastResultTarget } });
 });
 
 test("ctrl_z_asks_too_and_only_when_there_is_something_to_undo", () => {
@@ -523,13 +523,13 @@ test("undo_of_a_running_bout_says_it_leaves_the_board", () => {
   expect(screen.getByRole("dialog")).toHaveTextContent("Снять бой 1 с табло?");
 });
 
-test("undo_of_an_unplayed_bout_explains_both_effects", () => {
+test("undo_of_an_unplayed_bout_preserves_previous_result", () => {
   renderPanels({ ...running, bout: { ...running.bout!, phase: "ready" } });
   openBoutActions();
   fireEvent.click(within(panel()).getByRole("button", { name: /Отменить/ }));
   const dialog = screen.getByRole("dialog");
-  expect(dialog).toHaveTextContent("Если есть подтверждённый результат");
-  expect(dialog).toHaveTextContent("Текущий бой будет снят с табло");
+  expect(dialog).toHaveTextContent("Предыдущий результат сохранится");
+  expect(dialog).toHaveTextContent("Этот бой можно будет вывести на табло снова");
 });
 
 test("a failed panel write offers an explicit retry scoped to this attempt", () => {
@@ -796,7 +796,7 @@ test("MAT-01 & MAT-05: switching bouts clears undo and award dialogs permanently
     UndoResult: {
       confirmed: true,
       scope: "Board",
-      target: { division: onBoardA.bout!.division, key: onBoardA.bout!.key },
+      target: { revision: onBoardA.resultRevision, division: onBoardA.bout!.division, key: onBoardA.bout!.key },
     },
   });
 });

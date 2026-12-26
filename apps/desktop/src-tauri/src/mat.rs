@@ -180,9 +180,17 @@ impl From<MatError> for CommandError {
 
 /// What the UI sent, read here so that a bad command is a clean error and not the bridge's.
 pub fn parse_command(json: serde_json::Value) -> Result<MatCommand, CommandError> {
-    serde_json::from_value(json).map_err(|e| {
+    let cmd = serde_json::from_value(json).map_err(|e| {
         CommandError::new("BadCommand", &format!("the command is not understood: {e}"))
-    })
+    })?;
+    // Only synchronous local callers can omit the target. An IPC request can arrive late.
+    match cmd {
+        MatCommand::AwardVictory { target: None, .. }
+        | MatCommand::ConfirmResult { target: None, .. }
+        | MatCommand::UndoResult { target: None, .. }
+        | MatCommand::UndoResult { scope: None, .. } => Err(MatError::StaleTarget.into()),
+        _ => Ok(cmd),
+    }
 }
 
 /// The bouts' journals sit beside the tournament file, in a folder named after it.
@@ -669,14 +677,14 @@ mod tests {
             parse_command(serde_json::json!("Refresh")),
             Ok(MatCommand::Refresh)
         );
-        assert_eq!(
-            parse_command(serde_json::json!({"UndoResult": {"confirmed": true}})),
-            Ok(MatCommand::UndoResult {
-                confirmed: true,
-                scope: None,
-                target: None,
-            })
-        );
+        for unbound in [
+            serde_json::json!({"UndoResult": {"confirmed": true}}),
+            serde_json::json!({"UndoResult": {"confirmed": true, "scope":"LastConfirmed"}}),
+            serde_json::json!({"AwardVictory": {"winner":"Red", "by":"NoShow"}}),
+            serde_json::json!({"ConfirmResult": {"winner":"Red", "by":"Votes"}}),
+        ] {
+            assert_eq!(parse_command(unbound), Err(MatError::StaleTarget.into()));
+        }
     }
     #[test]
     fn mat_errors_reach_the_ui_by_kind() {
