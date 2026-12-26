@@ -353,3 +353,38 @@ test("INPUT-01: held pointer across bout/attempt/SSE change sends zero points", 
   expect(f.mock.calls.filter(([url]) => url === "/api/press")).toHaveLength(2);
 });
 
+
+test.each(["sparring", "tul"] as const)("Space held into the next %s attempt cannot score there", async (kind) => {
+  const f = await setup(kind);
+  const btn = document.querySelector<HTMLButtonElement>(".jg-side-red .jg-pad button")!;
+  fireEvent.keyDown(btn, { key: " " });
+  act(() => {
+    es[0].onmessage?.(new MessageEvent("message", { data: JSON.stringify({
+      role: { kind: "judge", judge: 3 }, allowTimekeeper: true,
+      state: {
+        mat: 2, tournament: "Open Cup", deviceKind: "Manual", attempt: 12,
+        boutOnBoard: true, callSheet: [], board: boardFor(kind),
+      },
+    }) }));
+  });
+  const presses = () => f.mock.calls.filter(([url]) => url === "/api/press");
+  await act(async () => {
+    fireEvent.keyUp(btn, { key: " " });
+    fireEvent.click(btn, { detail: 0 });
+  });
+  expect(presses()).toHaveLength(0);
+  // A fresh Space and two separate rapid taps must still work.
+  await act(async () => {
+    fireEvent.keyDown(btn, { key: " " });
+    fireEvent.keyUp(btn, { key: " " });
+    fireEvent.click(btn, { detail: 0 });
+  });
+  for (const detail of [1, 2]) {
+    await act(async () => {
+      fireEvent.pointerDown(btn);
+      fireEvent.pointerUp(btn);
+      fireEvent.click(btn, { detail });
+    });
+  }
+  expect(presses()).toHaveLength(3);
+});

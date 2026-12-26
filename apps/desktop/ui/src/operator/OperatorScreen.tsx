@@ -1,3 +1,4 @@
+import { OperatorAttempt } from "../lib/useScopedGesture";
 import {
   useCallback, useEffect, useId, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent,
   type PointerEvent as ReactPointerEvent, type ReactNode,
@@ -855,6 +856,7 @@ export function OperatorPanels({
             onKeyDown={(event) => stepResize("board", event)}
             onDoubleClick={resetPaneSizes}
           />
+          <OperatorAttempt.Provider value={JSON.stringify([view.resultRevision, bout?.division, bout?.key, bout?.onBoard])}>
           {(stickyScore || clockOnScreen) && (
             <div className="op-right-sticky">
               {stickyScore && (
@@ -905,6 +907,7 @@ export function OperatorPanels({
               )}
             </>
           )}
+          </OperatorAttempt.Provider>
         </aside>
       </div>
       <div className="op-footer">{footer}</div>

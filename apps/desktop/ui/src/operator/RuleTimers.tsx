@@ -1,3 +1,4 @@
+import { useScopedGesture } from "../lib/useScopedGesture";
 import { useTranslation } from "react-i18next";
 import type { RuleTimerKind, RuleTimersView, Side } from "../lib/view";
 
@@ -30,6 +31,7 @@ export function RuleTimers({
   disabled: boolean;
 }) {
   const { t } = useTranslation();
+  const bind = useScopedGesture();
   const { active, medicalLeft } = timers;
   const row = (side: Side, kind: "Medical" | "Equipment") => {
     const on = active?.kind === kind && active.side === side;
@@ -58,7 +60,7 @@ export function RuleTimers({
         disabled={off}
         aria-pressed={on}
         aria-label={[t("monitor." + side), label, value, on && t(active.paused ? "operator.bout.timers.resume" : "operator.bout.timers.pause")].filter(Boolean).join(" ")}
-        onClick={() => on ? onPause(!active.paused) : onStart(kind, side)}
+        {...bind(side + kind, () => on ? onPause(!active.paused) : onStart(kind, side), true)}
       >
         <span>{label}</span>
         <span className="op-timer-value">{value}</span>
@@ -76,7 +78,7 @@ export function RuleTimers({
         </div>
       ))}
       {active && (
-        <button type="button" className="op-button op-timer-stop" disabled={disabled} onClick={onStop}>
+        <button type="button" className="op-button op-timer-stop" disabled={disabled} {...bind("stop", onStop, true)}>
           {t("operator.bout.timers.stop")}
         </button>
       )}

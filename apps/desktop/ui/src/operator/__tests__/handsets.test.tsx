@@ -97,3 +97,23 @@ test("manual_tul_accepts_decimal_points", async () => {
   await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Записать" })); });
   expect(send).toHaveBeenCalledWith({ ManualEdit: { Points: { side: "Red", judge: 1, value: 95 } } });
 });
+
+test.each(["Manual", "Emulator"] as const)("reject held Space and duplicate stop on %s", async (kind) => {
+  const send = sendCommand();
+  const view = viewOf(kind);
+  const { rerender } = render(<OperatorPanels view={{ ...view, resultRevision: 10 }} send={send} />);
+  const button = screen.getByRole("button", { name: "Стоп" });
+  fireEvent.keyDown(button, { key: " " });
+  rerender(<OperatorPanels view={{ ...view, resultRevision: 11 }} send={send} />);
+  fireEvent.keyUp(button, { key: " " });
+  fireEvent.click(button, { detail: 0 });
+  expect(send).not.toHaveBeenCalled();
+  for (const detail of [1, 2]) {
+    await act(async () => {
+      fireEvent.pointerDown(button);
+      fireEvent.pointerUp(button);
+      fireEvent.click(button, { detail });
+    });
+  }
+  expect(send).toHaveBeenCalledTimes(1);
+});

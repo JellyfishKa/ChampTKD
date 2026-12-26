@@ -1,3 +1,4 @@
+import { useScopedGesture } from "../lib/useScopedGesture";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { BoardSide, BoardView, Input, JudgeId, Side, TkButton, TulButton } from "../lib/view";
 import ruCopy from "../locales/judge-ru.json";
@@ -868,29 +869,6 @@ function BoutStatusBar({ board, copy }: { board: Extract<BoardView, { red: Board
   );
 }
 
-function useScopedGesture(scope: string, genRef: React.MutableRefObject<number>) {
-  const gestureRef = useRef<{ scope: string; gen: number; id: string } | null>(null);
-  useLayoutEffect(() => {
-    gestureRef.current = null;
-  }, [scope]);
-  return (id: string, action: () => void) => ({
-    onPointerDown: () => {
-      gestureRef.current = { scope, gen: genRef.current, id };
-    },
-    onPointerCancel: () => {
-      gestureRef.current = null;
-    },
-    onClick: (e: React.MouseEvent<HTMLButtonElement>) => {
-      if (e.detail > 0) {
-        const g = gestureRef.current;
-        gestureRef.current = null;
-        if (!g || g.scope !== scope || g.gen !== genRef.current || g.id !== id) return;
-      }
-      action();
-    },
-  });
-}
-
 function JudgeScoringView({
   judge,
   judgeLocked,
@@ -1083,23 +1061,25 @@ function TimekeeperView({
   copy: Copy;
   onInput: (input: Input, keyId: string) => void;
 }) {
-  const bindGesture = useScopedGesture(gestureScope, gestureGenRef);
-  const [confirmStop, setConfirmStop] = useState(false);
+  const bind = useScopedGesture(gestureScope, gestureGenRef);
+  const bindGesture = (id: string, action: () => void) => bind(id, action, true);
+  const [stopScope, setStopScope] = useState<string | null>(null);
+  const confirmStop = stopScope === gestureScope;
   const blocked = !allowTimekeeper || deviceKind === "Hardware" || !online;
   const canStop = !blocked && !!board;
-  if (!canStop && confirmStop) setConfirmStop(false);
+  if (stopScope !== null && (!canStop || !confirmStop)) setStopScope(null);
   useEffect(() => {
     if (!confirmStop) return;
-    const t = setTimeout(() => setConfirmStop(false), 3000);
+    const t = setTimeout(() => setStopScope(null), 3000);
     return () => clearTimeout(t);
   }, [confirmStop]);
 
   const pressTk = (btn: TkButton) => {
-    setConfirmStop(false);
+    setStopScope(null);
     onInput({ Timekeeper: btn }, `tk-${btn}`);
   };
   const pressPen = (side: Side, kind: "Remark" | "Warning", cancel: boolean) => {
-    setConfirmStop(false);
+    setStopScope(null);
     onInput({ Penalty: { side, kind, cancel } }, `pen-${side}-${kind}-${String(cancel)}`);
   };
 
@@ -1137,7 +1117,7 @@ function TimekeeperView({
             type="button"
             className="jg-tk-btn jg-tk-stop"
             disabled={!canStop || confirmStop}
-            {...bindGesture("tk-StopAsk", () => setConfirmStop(true))}
+            {...bindGesture("tk-StopAsk", () => setStopScope(gestureScope))}
           >
             {copy.stop}
           </button>
@@ -1146,10 +1126,10 @@ function TimekeeperView({
           <div className="jg-tk-confirm">
             {confirmStop ? (
               <>
-                <button type="button" className="jg-tk-btn jg-tk-stop" onClick={() => pressTk("Stop")}>
+                <button type="button" className="jg-tk-btn jg-tk-stop" {...bindGesture("tk-Stop", () => pressTk("Stop"))}>
                   {copy.stopConfirm}
                 </button>
-                <button type="button" className="jg-tk-sec" onClick={() => setConfirmStop(false)}>
+                <button type="button" className="jg-tk-sec" onClick={() => setStopScope(null)}>
                   {copy.cancelStop}
                 </button>
               </>
@@ -1157,20 +1137,20 @@ function TimekeeperView({
           </div>
         )}
         <div className="jg-tk-pauses">
-          <button type="button" className="jg-tk-sec" disabled={blocked || !board} onClick={() => pressTk("Doctor")}>
+          <button type="button" className="jg-tk-sec" disabled={blocked || !board} {...bindGesture("tk-Doctor", () => pressTk("Doctor"))}>
             {copy.doctor}
           </button>
-          <button type="button" className="jg-tk-sec" disabled={blocked || !board} onClick={() => pressTk("Equipment")}>
+          <button type="button" className="jg-tk-sec" disabled={blocked || !board} {...bindGesture("tk-Equipment", () => pressTk("Equipment"))}>
             {copy.equipment}
           </button>
-          <button type="button" className="jg-tk-sec" disabled={blocked || !board} onClick={() => pressTk("TechPause")}>
+          <button type="button" className="jg-tk-sec" disabled={blocked || !board} {...bindGesture("tk-TechPause", () => pressTk("TechPause"))}>
             {copy.techPause}
           </button>
           <button
             type="button"
             className="jg-tk-sec"
             disabled={blocked || !board}
-            onClick={() => pressTk("FirstTechnical")}
+            {...bindGesture("tk-FirstTechnical", () => pressTk("FirstTechnical"))}
           >
             {copy.firstTechnical}
           </button>
