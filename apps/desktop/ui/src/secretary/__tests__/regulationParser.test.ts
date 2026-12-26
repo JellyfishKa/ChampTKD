@@ -299,3 +299,61 @@ endcmap`;
     expect(parsed.name).toBe("Кубок Волги по тхэквондо");
   });
 });
+describe("Audit 1.2.13 — regulation import", () => {
+  it("never converts a tournament date to the start clock or a registration deadline to the event date", () => {
+    for (let month = 1; month <= 12; month++) {
+      for (let day = 1; day <= 28; day++) {
+        const date = [day, month, 2026].map((n) => String(n).padStart(2, "0")).join(".");
+        for (const prefix of ["Начало соревнований", "Дата проведения"]) {
+          const result = parseRegulationText(prefix + " " + date);
+          expect(result.date).toEqual({ day, month, year: 2026 });
+          expect(result.dayPlanPatch).toBeUndefined();
+        }
+        expect(parseRegulationText("Срок подачи заявок до " + date).date).toBeUndefined();
+      }
+    }
+  });
+
+  it("ignores weighing and deadlines and keeps only valid clock values", () => {
+    const input = "Срок подачи заявок до 12.11.2026\nВзвешивание 21.11.2026\nНачало соревнований 22.11.2026";
+    expect(parseRegulationText(input).date).toEqual({ day: 22, month: 11, year: 2026 });
+    expect(parseRegulationText(input).details.startTime).toBeUndefined();
+    const inline = parseRegulationText(input.replace(/\n/g, ". ") + " в 09:30");
+    expect(inline.date).toEqual({ day: 22, month: 11, year: 2026 });
+    expect(inline.details.startTime).toBe("09:30");
+    for (const clock of ["24:00", "28.12.2026", "11:61", "09:004"]) {
+      expect(parseRegulationText("Начало соревнований в " + clock).details.startTime).toBeUndefined();
+    }
+    for (const clock of ["9.30", "09:30"]) {
+      expect(parseRegulationText("Начало соревнований в " + clock).details.startTime).toBe("09:30");
+    }
+  });
+
+  it("parses short numeric ranges without falling back to one day for reversed or invalid intervals", () => {
+    for (const range of ["21–22.11.2026", "21.11.2026–22.11.2026"]) {
+      const result = parseRegulationText("Дата проведения " + range);
+      expect(result.date).toEqual({ day: 21, month: 11, year: 2026 });
+      expect(result.endDate).toEqual({ day: 22, month: 11, year: 2026 });
+    }
+    for (const range of ["22–21 ноября 2026", "22–21.11.2026", "29–31.11.2026", "22.11.2026–21.11.2026"]) {
+      expect(parseRegulationText("Дата проведения " + range).date).toBeUndefined();
+    }
+  });
+
+  it.each(["Только с 3 круга два туля.", "Два туля НЕ выполняются.", "На втором этапе 2 туля."])(
+    "requires confirmation of ambiguous format %s", (rule) => {
+      const input = ["Юниоры 14-17 лет", "Туль: 1 дан", rule, "Девушки 12-13 лет", "Туль: 7-5 гуп"];
+      const result = parseRegulationText(input.join("\n"));
+      expect(result.categoryRows.map((r) => r[10])).toEqual(["1", "1"]);
+      expect(result.warnings).toContain("ambiguousTulsCount");
+    },
+  );
+});
+
+it("keeps the event date and explicit clock separate from nearby administrative dates", () => {
+  expect(parseRegulationText("Срок подачи заявок до\n15.11.2026").date).toBeUndefined();
+  expect(parseRegulationText("Дата проведения 22.11.2026\nТоржественное открытие 20 ноября 2026").date?.day).toBe(22);
+  for (const date of ["21–22.11.2026", "22.11", "22.11.26", "22 ноября 2026 года", "2026-11-22"]) {
+    expect(parseRegulationText("Начало соревнований " + date + " в 9:30").details.startTime).toBe("09:30");
+  }
+});

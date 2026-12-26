@@ -54,6 +54,9 @@ const RX = {
   titleStopExtra: rx(P.titleStopExtra),
   titleFallback: rx(P.titleFallback),
   titleSkip: rx(P.titleSkip),
+  shortDateBeforeClock: rx(P.shortDateBeforeClock, "gi"),
+  namedDateBeforeClock: rx(P.namedDateBeforeClock, "gi"),
+  dateJoin: rx(P.dateJoin),
   startTime: rx(P.startTime),
   venueLine: rx(P.venueLine),
   venueAfterDate: rx(P.venueAfterDate),
@@ -531,6 +534,9 @@ function findMonthRu(token: string): number | undefined {
 }
 
 function extractDateFromSlice(slice: string): { date?: SecretaryDate; endDate?: SecretaryDate } {
+  // Expand a shared month before looking for a single date. An invalid range
+  // must not fall through to a successful match of just the second day.
+  slice = slice.replace(/(?<![\d.])(\d{1,2})\s*-\s*(\d{1,2})\.(\d{1,2})\.(20\d{2})\b/g, "$1.$3.$4-$2.$3.$4");
   const ruCrossYear = RX.ruDateCrossYear.exec(slice);
   if (ruCrossYear) {
     const m1 = findMonthRu(ruCrossYear[2]);
@@ -550,6 +556,7 @@ function extractDateFromSlice(slice: string): { date?: SecretaryDate; endDate?: 
         endDate: y1 !== y2 || m1 !== m2 || d1 !== d2 ? { year: y2, month: m2, day: d2 } : undefined,
       };
     }
+    if (m1 && m2) return {};
   }
   const ruCrossMonth = RX.ruDateCrossMonth.exec(slice);
   if (ruCrossMonth) {
@@ -560,12 +567,13 @@ function extractDateFromSlice(slice: string): { date?: SecretaryDate; endDate?: 
     const y2 = Number(ruCrossMonth[5]);
     if (m1 && m2) {
       const y1 = m2 < m1 ? y2 - 1 : y2;
-      if (isValidCalendarDate(y1, m1, d1) && isValidCalendarDate(y2, m2, d2)) {
+      if (isValidCalendarDate(y1, m1, d1) && isValidCalendarDate(y2, m2, d2) && (m1 !== m2 || d1 <= d2)) {
         return {
           date: { year: y1, month: m1, day: d1 },
           endDate: y1 !== y2 || m1 !== m2 || d1 !== d2 ? { year: y2, month: m2, day: d2 } : undefined,
         };
       }
+      return {};
     }
   }
   const ruRange = RX.ruDateRange.exec(slice);
@@ -581,6 +589,7 @@ function extractDateFromSlice(slice: string): { date?: SecretaryDate; endDate?: 
           endDate: d2 !== d1 ? { year, month, day: d2 } : undefined,
         };
       }
+      return {};
     }
   }
   const ruSingle = RX.ruDateSingle.exec(slice);
@@ -601,12 +610,16 @@ function extractDateFromSlice(slice: string): { date?: SecretaryDate; endDate?: 
       if (numMatches.length > 1) {
         const second = numMatches[1];
         const d2: SecretaryDate = { year: Number(second[3]), month: Number(second[2]), day: Number(second[1]) };
+        const joined = RX.dateJoin.test(slice.slice(first.index! + first[0].length, second.index));
+        if (!joined) return { date: d1 };
         if (
           isValidCalendarDate(d2.year, d2.month, d2.day) &&
           (d2.year > d1.year ||
             (d2.year === d1.year && (d2.month > d1.month || (d2.month === d1.month && d2.day > d1.day))))
         ) {
           endDate = d2;
+        } else if (d1.day !== d2.day || d1.month !== d2.month || d1.year !== d2.year) {
+          return {};
         }
       }
       return { date: d1, endDate };
@@ -623,7 +636,9 @@ function stripDeadlineClause(text: string): string {
 function parseDates(lines: string[]): { date?: SecretaryDate; endDate?: SecretaryDate } {
   for (let i = 0; i < lines.length; i++) {
     if (RX.datePriority.test(lines[i])) {
-      const firstPart = stripDeadlineClause(lines[i]);
+      const firstPart = stripDeadlineClause(lines[i].slice(lines[i].search(RX.datePriority)));
+      const inline = extractDateFromSlice(firstPart);
+      if (inline.date) return inline;
       const secondLine = lines[i + 1] && !RX.dateDeadline.test(lines[i + 1]) ? lines[i + 1] : "";
       const windowText = `${firstPart} ${secondLine}`.trim();
       if (windowText) {
@@ -633,7 +648,11 @@ function parseDates(lines: string[]): { date?: SecretaryDate; endDate?: Secretar
     }
   }
   const nonDeadlineLines: string[] = [];
+  let deadlineContinues = false;
   for (const line of lines) {
+    const continuation = deadlineContinues && /^\s*\d/.test(line);
+    deadlineContinues = RX.dateDeadline.test(line) && !/\d/.test(line);
+    if (continuation) continue;
     if (RX.dateDeadline.test(line)) {
       const before = stripDeadlineClause(line).trim();
       if (before) {
@@ -701,10 +720,17 @@ function parseTitle(lines: string[]): string | undefined {
 
 function parseDetails(lines: string[], normalized: string): RegulationDetails {
   const details: RegulationDetails = {};
-  const startMatch = RX.startTime.exec(normalized);
+  // A date may precede the explicit start clock in the same sentence.
+  const withoutDates = normalized
+    .replace(/\b(?:\d{1,2}\s*-\s*)?\d{1,2}\.\d{1,2}\.(?:20)?\d{2}\b/g, " ")
+    .replace(/\b20\d{2}-\d{2}-\d{2}\b/g, " ")
+    .replace(RX.shortDateBeforeClock, " ")
+    .replace(RX.namedDateBeforeClock,
+      (text, month) => findMonthRu(month) ? " " : text);
+  const startMatch = RX.startTime.exec(withoutDates);
   if (startMatch) {
-    const hh = String(Math.min(23, Number(startMatch[1]))).padStart(2, "0");
-    const mm = String(Math.min(59, Number(startMatch[2]))).padStart(2, "0");
+    const hh = startMatch[1].padStart(2, "0");
+    const mm = startMatch[2].padStart(2, "0");
     details.startTime = `${hh}:${mm}`;
   }
 
