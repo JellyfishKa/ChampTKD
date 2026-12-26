@@ -91,12 +91,11 @@ export function PhoneRemotesPanel({
   }, []);
 
   useEffect(() => {
-    if (wifiSsid.trim()) return;
     let active = true;
     void (async () => {
       try {
         const detected = await getCurrentWifiSsid();
-        if (active && detected) setWifiSsid(detected);
+        if (active && detected) setWifiSsid((prev) => (prev.trim() ? prev : detected));
       } catch {
         // Optional helper; manual SSID entry always works.
       }

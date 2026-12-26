@@ -2085,6 +2085,7 @@ fn saved_result_receipts(path: &Path) -> BTreeSet<String> {
             path,
             rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
         )?;
+        let _ = db.busy_timeout(Duration::from_secs(5));
         let has_receipts: bool = db.query_row(
             "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='lan_result_receipt')",
             [],
@@ -2108,6 +2109,7 @@ fn saved_local_receipts(path: &Path) -> Result<BTreeSet<String>, String> {
     let db =
         rusqlite::Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
             .map_err(message)?;
+    let _ = db.busy_timeout(Duration::from_secs(5));
     let exists: bool = db
         .query_row(
             "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name='lan_local_result_receipt')",
@@ -2761,11 +2763,14 @@ impl Client {
             })
             .collect::<Vec<_>>();
         let changed = membership_changed || !metadata.is_empty();
+        let pure_removal = !removed.is_empty() && incoming.is_empty() && metadata.is_empty();
         if changed
             && local
                 .load_mat_state()
                 .map_err(message)?
-                .is_some_and(|state| state.on_board)
+                .is_some_and(|state| {
+                    state.on_board && (!pure_removal || removed.contains(&state.division))
+                })
         {
             return Err(BRACKET_WAITING.into());
         }

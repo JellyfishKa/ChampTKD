@@ -2645,6 +2645,7 @@ fn tournament_snapshot(source: &Path, target: &Path) -> Result<tempfile::NamedTe
     let connection =
         rusqlite::Connection::open_with_flags(source, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
             .map_err(|error| error.to_string())?;
+    let _ = connection.busy_timeout(std::time::Duration::from_secs(5));
     if target.exists() {
         return Err("secretary.errors.exists".into());
     }

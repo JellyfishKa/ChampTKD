@@ -178,8 +178,13 @@ impl Ready {
     ) -> Option<(DivisionId, BoutKey)> {
         let (day, block, _, _) = queue_order(&before.division);
         let (next_day, next_block, _, _) = queue_order(&self.division);
+        let programme = |d: champ_core::Discipline| match d {
+            champ_core::Discipline::Tul => 0u8,
+            champ_core::Discipline::Sparring(_) | champ_core::Discipline::Traditional => 1,
+            _ => 2,
+        };
         if (day, block) != (next_day, next_block)
-            || self.division.discipline != before.division.discipline
+            || programme(self.division.discipline) != programme(before.division.discipline)
         {
             return None;
         }

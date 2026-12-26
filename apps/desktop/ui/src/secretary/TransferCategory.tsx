@@ -78,6 +78,9 @@ function TransferCategoryDialog({ division, matHints, onClose, onSaved, request 
             setWaiting(null);
             setError("operator.assignment.expired");
           }
+        } else if (!waiting && row && row.label === label && row.pendingTo != null) {
+          setWaiting({ to: row.pendingTo, revision: row.assignmentRevision ?? null });
+          setDestination(row.pendingTo);
         }
         // Readiness can change; the original assignment tokens cannot.
         if (row?.secretary) {

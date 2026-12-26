@@ -39,6 +39,14 @@ function emptySignupRow(template?: SecretarySignupRow): SecretarySignupRow {
   };
 }
 
+function hasDiscipline(current: string, pattern: RegExp): boolean {
+  return current
+    .split(/[,;]+/)
+    .map((s) => s.trim())
+    .filter(Boolean)
+    .some((part) => pattern.test(part));
+}
+
 function toggleDisciplineText(current: string, label: string, pattern: RegExp, enabled: boolean): string {
   const parts = current
     .split(/[,;]+/)
@@ -190,7 +198,7 @@ export function AthleteModal({
       <fieldset className="rm-disc-box" disabled={busy}>
         <legend>{t("secretary.rosterManager.quickDisciplines")}</legend>
         {KNOWN_DISCIPLINES.map((d) => {
-          const active = d.match.test(form.disciplines);
+          const active = hasDiscipline(form.disciplines, d.match);
           return (
             <label key={d.key}>
               <input
@@ -274,7 +282,7 @@ export function RosterManager({
       if (clubFilter !== "all" && row.club !== clubFilter) return false;
       if (discFilter !== "all") {
         const spec = KNOWN_DISCIPLINES.find((d) => d.key === discFilter);
-        if (spec && !spec.match.test(row.disciplines)) return false;
+        if (spec && !hasDiscipline(row.disciplines, spec.match)) return false;
       }
       if (!words.length) return true;
       const cats = divisionsForRow(summary, row.fullName).map((d) => d.name).join(" ");

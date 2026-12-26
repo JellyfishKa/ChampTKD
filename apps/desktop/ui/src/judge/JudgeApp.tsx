@@ -355,11 +355,13 @@ export default function JudgeApp() {
     let streamLive = false;
     let lastEventAt = Date.now();
     let lastScopeKey: string | null = null;
-    const applyEnvelope = (env: StateEnvelope) => {
+    const applyEnvelope = (env: StateEnvelope, fromStream: boolean) => {
       if (!active) return;
       const wasLive = streamLive;
-      streamLive = true;
-      lastEventAt = Date.now();
+      if (fromStream) {
+        streamLive = true;
+        lastEventAt = Date.now();
+      }
       const nextScopeKey = `${roleKey(env.role)}|${env.state.attempt}|${env.state.board?.screen ?? ""}|${boutIdentityKey(env.state.board)}`;
       if (!wasLive || (lastScopeKey !== null && lastScopeKey !== nextScopeKey)) {
         gestureGenRef.current += 1;
@@ -380,7 +382,7 @@ export default function JudgeApp() {
     const resync = () => {
       void fetchJudgeState(sessionToken)
         .then((env) => {
-          if (env && active) applyEnvelope(env);
+          if (env && active) applyEnvelope(env, false);
         })
         .catch(() => {
           // Next heartbeat retries.
@@ -390,7 +392,7 @@ export default function JudgeApp() {
     es.onmessage = (event) => {
       if (!active) return;
       try {
-        applyEnvelope(JSON.parse(event.data as string) as StateEnvelope);
+        applyEnvelope(JSON.parse(event.data as string) as StateEnvelope, true);
       } catch {
         // ignore malformed frame
       }
@@ -421,7 +423,7 @@ export default function JudgeApp() {
     const onVisibility = () => {
       if (active && document.visibilityState === "visible") {
         resync();
-        if (!streamLive || Date.now() - lastEventAt > 12_000) {
+        if (es.readyState !== EventSource.OPEN || !streamLive || Date.now() - lastEventAt > 12_000) {
           es.close();
           setStreamRetry((n) => n + 1);
         }

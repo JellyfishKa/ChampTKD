@@ -1358,13 +1358,29 @@ pub fn save_plan(path: &Path, plan: SecretaryPlan) -> Result<SecretaryDocument, 
     if changed {
         for (index, division) in document.preview.divisions.iter_mut().enumerate() {
             division.order = index as u32 + 1;
-            if !order_mode_changed
-                && previous.get(&division.id)
-                    == Some(&(division.mat, division.order, division.reporting))
-            {
+            let unchanged = previous.get(&division.id)
+                == Some(&(division.mat, division.order, division.reporting));
+            if unchanged && !order_mode_changed {
                 continue;
             }
             let division_id = division_ids[&division.id];
+            if unchanged {
+                transaction
+                    .execute(
+                        "UPDATE division SET seq = ?1 WHERE id = ?2",
+                        (
+                            division.order
+                                | if document.input.order_by_division.is_empty() {
+                                    0
+                                } else {
+                                    champ_mat::setup::EXPLICIT_ORDER
+                                },
+                            division_id,
+                        ),
+                    )
+                    .map_err(report_failure)?;
+                continue;
+            }
             let started: bool = transaction
                 .query_row(
                     "SELECT EXISTS(SELECT 1 FROM division d WHERE d.id = ?1 AND (
@@ -1746,8 +1762,13 @@ pub fn edit_group_saved(
         return Ok(document);
     }
 
-    let started = mat_state.is_some() || !store.load_outbox().map_err(report_failure)?.is_empty();
-    if started {
+    let has_results = !store.load_outbox().map_err(report_failure)?.is_empty()
+        || document
+            .preview
+            .divisions
+            .iter()
+            .any(|d| d.scored_played > 0 || d.matches.iter().any(|m| m.winner.is_some()));
+    if has_results {
         return Err("secretary.errors.alreadyStarted".into());
     }
 
@@ -1792,8 +1813,13 @@ pub fn update_roster_saved(
     if mat_state.as_ref().is_some_and(|state| state.on_board) {
         return Err("secretary.errors.boutOnBoard".into());
     }
-    let started = mat_state.is_some() || !store.load_outbox().map_err(report_failure)?.is_empty();
-    if started {
+    let has_results = !store.load_outbox().map_err(report_failure)?.is_empty()
+        || document
+            .preview
+            .divisions
+            .iter()
+            .any(|d| d.scored_played > 0 || d.matches.iter().any(|m| m.winner.is_some()));
+    if has_results {
         return Err("secretary.errors.alreadyStarted".into());
     }
     let old_keys: Vec<(String, String, String)> = document

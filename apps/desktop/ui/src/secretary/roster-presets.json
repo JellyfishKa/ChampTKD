@@ -14,7 +14,7 @@
     { "key": "tul", "label": "Туль", "pattern": "^(туль?|tul)$" },
     { "key": "sparring", "label": "Спарринг", "pattern": "^(спарринг|спаринг|масоги|мацоги|sparring|sparring_standard)$" },
     { "key": "power", "label": "Силомер", "pattern": "^(силомер|сила(\\s+удара)?|силовой\\s+тест|power(_meter)?)$" },
-    { "key": "breaking", "label": "Разбивание досок", "pattern": "^(разбивание(\\s+досок)?|breaking)$" }
+    { "key": "breaking", "label": "Разбивание досок", "pattern": "^((силовое\\s+)?разбивание(\\s+досок)?|breaking)$" }
   ],
   "categoryPatterns": {
     "female": "(девуш|девоч|юниорк|женщин|ж\\b)",

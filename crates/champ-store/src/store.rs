@@ -608,8 +608,20 @@ impl Store {
         marks: Option<&[crate::attendance::Mark]>,
     ) -> Result<(), StoreError> {
         self.write(|c| {
-            if c.query_row("SELECT EXISTS(SELECT 1 FROM mat_state WHERE on_board=1)", [], |r| r.get::<_, bool>(0))? {
-                return Err(StoreError::Corrupt("active bout cannot change assignments".into()));
+            let on_board_div: Option<i64> = c
+                .query_row(
+                    "SELECT division_id FROM mat_state WHERE on_board=1 LIMIT 1",
+                    [],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            let pure_removal = !removed.is_empty() && incoming.is_empty() && metadata.is_empty();
+            if let Some(active_div) = on_board_div {
+                if !pure_removal || removed.contains(&DivisionId(active_div)) {
+                    return Err(StoreError::Corrupt(
+                        "active bout cannot change assignments".into(),
+                    ));
+                }
             }
             receive_assignment_history(c, incoming, canonical_history)?;
             if !incoming.is_empty() {

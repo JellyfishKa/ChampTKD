@@ -245,16 +245,23 @@ export async function sendHeartbeat(token: string): Promise<HeartbeatStatus> {
     // Battery API is optional.
   }
   const started = performance.now();
-  const res = await fetch("/api/heartbeat", {
-    method: "POST",
-    signal: AbortSignal.timeout?.(3000),
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      token,
-      rttMs: lastHeartbeatRttMs,
-      batteryPct,
-    }),
-  });
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 3000);
+  let res: Response;
+  try {
+    res = await fetch("/api/heartbeat", {
+      method: "POST",
+      signal: controller.signal,
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        token,
+        rttMs: lastHeartbeatRttMs,
+        batteryPct,
+      }),
+    });
+  } finally {
+    clearTimeout(timer);
+  }
   lastHeartbeatRttMs = Math.max(1, Math.round(performance.now() - started));
   if (res.ok) return "ok";
   if (res.status === 401 || res.status === 403) return "unauthorized";
