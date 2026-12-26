@@ -185,7 +185,7 @@ jobs:
             $stage = Join-Path $root "release-stage-$($arch.name)"
             New-Item -ItemType Directory -Force $stage | Out-Null
             Copy-Item "$root\target\$($arch.target)\release\champtkd.exe" "$stage\champtkd.exe"
-            Copy-Item "$root\LICENSE", "$root\NOTICE", "$root\THIRD-PARTY-NOTICES.txt", "$root\scripts\allow-firewall.bat" $stage
+            Copy-Item "$root\LICENSE", "$root\NOTICE", "$root\THIRD-PARTY-NOTICES.txt", "$root\scripts\allow-firewall.bat", "$root\scripts\setup-hall-network.bat" $stage
             Compress-Archive -Path "$stage\*" -DestinationPath "$root\release-assets\ChampTKD-$ver-portable-$($arch.name).zip" -Force
           }
 
@@ -205,7 +205,8 @@ jobs:
           }
           $kit = "$env:RUNNER_TEMP\rehearsal-kit"
           Copy-Item -LiteralPath "docs/rehearsal-kit.md" -Destination "$kit\README.txt"
-          Compress-Archive -LiteralPath "$kit\01-training.champ", "$kit\02-three-mats.champ", "$kit\README.txt" -DestinationPath "$root\release-assets\ChampTKD-$ver-test-kit.zip"
+          Copy-Item -LiteralPath "scripts/setup-hall-network.bat", "scripts/allow-firewall.bat" -Destination "$kit"
+          Compress-Archive -LiteralPath "$kit\01-training.champ", "$kit\02-three-mats.champ", "$kit\README.txt", "$kit\setup-hall-network.bat", "$kit\allow-firewall.bat" -DestinationPath "$root\release-assets\ChampTKD-$ver-test-kit.zip"
           Copy-Item -LiteralPath "target/release-assets/ChampTKD-$ver-guide.html", "target/release-assets/ChampTKD-$ver-desk.pdf" -Destination release-assets -ErrorAction Stop
           Get-ChildItem -File release-assets | Where-Object Name -ne 'SHA256SUMS.txt' | Sort-Object Name | ForEach-Object {
             $hash = (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
@@ -229,7 +230,7 @@ jobs:
             - `*-setup-x86.exe` для 32-разрядной Windows.
             - `*-portable-*.zip` для запуска без установки. Распакуйте весь архив и запустите `champtkd.exe`.
             - `*-guide.html` для чтения всех инструкций без интернета. Сохраните файл на ноутбук и откройте его в браузере.
-            - `*-test-kit.zip` с двумя учебными турнирами для проверки судейства и сети на трёх коврах.
+            - `*-test-kit.zip` с двумя учебными турнирами для проверки судейства и сети на трёх коврах, а также скриптами настройки сети и брандмауэра (`setup-hall-network.bat`, `allow-firewall.bat`).
             - `*-desk.pdf` для печати памятки судейской бригаде на одном листе A4.
 
             Перед обновлением сохраните резервную копию турнира и журналы ковров. Закройте ChampTKD. Установите одну версию на головной ноутбук и все ковры. Проверьте на копии турнира связь, форматы встреч и поступление одного результата в сетку.
