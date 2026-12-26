@@ -1710,7 +1710,9 @@ pub fn edit_group_saved(
     }
 
     let affected: BTreeSet<String> = match &edit {
-        crate::secretary_groups::GroupEdit::Place { target, .. } => BTreeSet::from([target.clone()]),
+        crate::secretary_groups::GroupEdit::Place { target, .. } => {
+            BTreeSet::from([target.clone()])
+        }
         crate::secretary_groups::GroupEdit::Split { source, .. }
         | crate::secretary_groups::GroupEdit::Rename { source, .. } => {
             BTreeSet::from([source.clone()])
@@ -1774,11 +1776,8 @@ pub fn update_roster_saved(
             )
         })
         .collect();
-    let ordinal_shifted = old_keys.len() != new_keys.len()
-        || old_keys
-            .iter()
-            .zip(&new_keys)
-            .any(|(a, b)| a != b);
+    let ordinal_shifted =
+        old_keys.len() != new_keys.len() || old_keys.iter().zip(&new_keys).any(|(a, b)| a != b);
     document.input.signup_rows = signup_rows;
     document.input.ldj_files = ldj_files;
     if ordinal_shifted {
@@ -1789,9 +1788,10 @@ pub fn update_roster_saved(
         document.input.mandate_by_athlete.clear();
         document.input.teams.clear();
         document.input.bracket_edits.clear();
-        document.input.group_edits.retain(|edit| {
-            matches!(edit, crate::secretary_groups::GroupEdit::Rename { .. })
-        });
+        document
+            .input
+            .group_edits
+            .retain(|edit| matches!(edit, crate::secretary_groups::GroupEdit::Rename { .. }));
     }
     if let Ok(next_preview) = preview(document.input.clone()) {
         let valid_ids: BTreeSet<String> = next_preview
@@ -1804,9 +1804,10 @@ pub fn update_roster_saved(
             .category_codes
             .retain(|id, _| valid_ids.contains(id));
     } else if !document.input.group_edits.is_empty() {
-        document.input.group_edits.retain(|edit| {
-            matches!(edit, crate::secretary_groups::GroupEdit::Rename { .. })
-        });
+        document
+            .input
+            .group_edits
+            .retain(|edit| matches!(edit, crate::secretary_groups::GroupEdit::Rename { .. }));
         if let Ok(next_preview) = preview(document.input.clone()) {
             let valid_ids: BTreeSet<String> = next_preview
                 .divisions

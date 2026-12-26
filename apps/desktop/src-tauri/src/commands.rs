@@ -292,9 +292,9 @@ impl AppState {
     fn saved_lan_host_path(&self) -> Option<PathBuf> {
         let settings = self.current();
         let path = settings.secretary_tournament?;
-        let remote_mat_open = settings.last_tournament.is_some_and(|last| {
-            last != path && last.with_extension("mat").is_file()
-        });
+        let remote_mat_open = settings
+            .last_tournament
+            .is_some_and(|last| last != path && last.with_extension("mat").is_file());
         if lock(&self.notice).is_some() || remote_mat_open || !lan::has_saved_host(&path) {
             return None;
         }

@@ -885,6 +885,36 @@ export default function SecretaryScreen({ onOpened, matOpen = false }: { onOpene
     </main>
   );
 
+  const lanTools = (
+      <details className="secretary-panel secretary-lan">
+        <summary>{t("lan.host")}</summary>
+        <ol>
+          <li>{t("lan.hostNetwork")}</li>
+          <li>{t("lan.hostOpen", { section: t("lan.matRole") })}</li>
+          <li>{t("lan.hostEnter", { button: t("lan.join") })}</li>
+        </ol>
+        {(!saved || unsaved) && <p>{t("lan.hostSave")}</p>}
+        <button type="button" className="secretary-button" disabled={!saved || unsaved || busy} onClick={() => void run(async () => {
+          setLanHost(await startLanHost());
+        })}>{t("lan.hostShow")}</button>
+        <div role="status">
+          {saved && lanHost && <dl className="secretary-counts">
+            <div><dt>{t("lan.address")}</dt><dd><code>{lanHost.address}</code></dd></div>
+            <div><dt>{t("lan.code")}</dt><dd><code>{lanHost.code}</code></dd></div>
+            <div><dt>{t("lan.matNumber")}</dt><dd>{assignedMats.length ? assignedMats.join(", ") : t("lan.hostNoMats")}</dd></div>
+          </dl>}
+          {saved && lanHost?.address.startsWith("127.") && <p>{t("lan.hostLocalOnly")}</p>}
+        </div>
+        {saved && lanHost && <button type="button" className="secretary-button" disabled={busy || unsaved} onClick={() => void run(async () => {
+          const workspace = await loadSecretaryTournament();
+          if (workspace) {
+            setInput(workspace.input);
+            setSummary(workspace.preview);
+          }
+        })}>{t("lan.refresh")}</button>}
+      </details>
+  );
+
   return (
     <main className="secretary" data-route="secretary" aria-busy={busy}>
       <header className="secretary-header">
@@ -1024,33 +1054,7 @@ export default function SecretaryScreen({ onOpened, matOpen = false }: { onOpene
           })}>{t("secretary.publish.vkCoach")}</button>
         </div>
       </details>}
-      </details>
-      <details className="secretary-panel secretary-lan">
-        <summary>{t("lan.host")}</summary>
-        <ol>
-          <li>{t("lan.hostNetwork")}</li>
-          <li>{t("lan.hostOpen", { section: t("lan.matRole") })}</li>
-          <li>{t("lan.hostEnter", { button: t("lan.join") })}</li>
-        </ol>
-        {(!saved || unsaved) && <p>{t("lan.hostSave")}</p>}
-        <button type="button" className="secretary-button" disabled={!saved || unsaved || busy} onClick={() => void run(async () => {
-          setLanHost(await startLanHost());
-        })}>{t("lan.hostShow")}</button>
-        <div role="status">
-          {saved && lanHost && <dl className="secretary-counts">
-            <div><dt>{t("lan.address")}</dt><dd><code>{lanHost.address}</code></dd></div>
-            <div><dt>{t("lan.code")}</dt><dd><code>{lanHost.code}</code></dd></div>
-            <div><dt>{t("lan.matNumber")}</dt><dd>{assignedMats.length ? assignedMats.join(", ") : t("lan.hostNoMats")}</dd></div>
-          </dl>}
-          {saved && lanHost?.address.startsWith("127.") && <p>{t("lan.hostLocalOnly")}</p>}
-        </div>
-        {saved && lanHost && <button type="button" className="secretary-button" disabled={busy || unsaved} onClick={() => void run(async () => {
-          const workspace = await loadSecretaryTournament();
-          if (workspace) {
-            setInput(workspace.input);
-            setSummary(workspace.preview);
-          }
-        })}>{t("lan.refresh")}</button>}
+      {lanTools}
       </details>
 
       </div>
@@ -1217,7 +1221,7 @@ export default function SecretaryScreen({ onOpened, matOpen = false }: { onOpene
           </div>
           {summary ? (
             <>
-              {(!saved || !networked) && <MatPlanner
+              {tab === "plan" && (!saved || !networked) && <MatPlanner
                 divisions={codeDivisions}
                 visibleIds={visibleDivisions.filter(({ division, finished }) =>
                   !finished && !(saved && division.formatLock)).map(({ division }) => division.id)}

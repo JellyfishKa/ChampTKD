@@ -85,6 +85,25 @@ def exercise(browser, url, output, baseline):
         page.keyboard.press("Escape")
         dialog.wait_for(state="detached")
         print("Secretary: first category visible, tul before sparring and exact format preselection OK", flush=True)
+        planner = page.get_by_role("region", name="Распределение по коврам", exact=True)
+        assert planner.count() == 0, "Bulk mat planning must not displace the category workflow"
+        documents = page.locator(".secretary-tool-groups > details").filter(has_text="Турнир, копии и экспорт")
+        connection = documents.locator("summary").filter(has_text="Как подключить другой ноутбук")
+        assert not connection.is_visible()
+        documents.locator(":scope > summary").click()
+        connection.click()
+        assert connection.locator("..").get_by_role("button").first.is_visible()
+        connection.click()
+        documents.locator(":scope > summary").click()
+        page.get_by_role("button", name="Ковры и план дня", exact=True).click()
+        planner.wait_for()
+        picker = planner.get_by_role("button", name="Выбрать группы")
+        picker.click()
+        assert picker.get_attribute("aria-expanded") == "true"
+        assign = planner.get_by_role("button", name="Назначить на ковёр")
+        assert assign.is_disabled()
+        planner.locator(".mat-planner-list input[type=checkbox]").first.check()
+        assert assign.is_enabled(), "Bulk assignment must remain usable in the day plan"
         for width, height in SIZES:
             page.set_viewport_size({"width":width, "height":height})
             page.goto(url + f"/?width={width}&scene=secretary-journey#/secretary")
