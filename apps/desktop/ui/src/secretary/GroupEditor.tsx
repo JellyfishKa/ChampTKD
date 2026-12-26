@@ -164,10 +164,10 @@ export function GroupEditor({ summary, saved, busy, onGroup, onBracket, onRegist
   const details = useMemo(() => {
     const kg = new Intl.NumberFormat(i18n.language, { maximumFractionDigits: 3 });
     return new Map(summary.athletes?.map(({ id, age, qualification, weightGrams }) => {
-      const rank = qualification?.match(/^(\d+) (гуп|дан)$/i);
+      const rank = qualification?.match(/^(\d+) (\u0433\u0443\u043f|\u0434\u0430\u043d)$/i);
       const parts = [
         age != null && t("secretary.groupEditor.age", { count: age }),
-        rank ? t(rank[2].toLowerCase() === "гуп" ? "statistics.gup" : "statistics.dan", { number: rank[1] }) : qualification,
+        rank ? t(rank[2].toLowerCase() === "\u0433\u0443\u043f" ? "statistics.gup" : "statistics.dan", { number: rank[1] }) : qualification,
         weightGrams != null && weightGrams > 0 && t("secretary.groupEditor.weight", { value: kg.format(weightGrams / 1000) }),
       ].filter(Boolean);
       return [id, parts.join(" · ")] as const;

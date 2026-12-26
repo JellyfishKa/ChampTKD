@@ -7,8 +7,8 @@ export type PlanAssignment = { id: string; mat: number };
 export function juniorRedBlack(d: PlanDivision) {
   if (d.discipline === "scored" || !/(?:^|\D)14\s*[-–—−]\s*17(?!\d)/.test(d.name)) return false;
   // Do not move an entire mixed belt group (e.g. 4–1 gup) without the operator's choice.
-  const belt = d.name.match(/(?:^|\D)(\d{1,2})\s*(?:[-–—−]\s*\d+\s*)?(гуп|gup|дан|dan)/i);
-  return !!belt && (/дан|dan/i.test(belt[2]) || [1, 2].includes(Number(belt[1])));
+  const belt = d.name.match(/(?:^|\D)(\d{1,2})\s*(?:[-–—−]\s*\d+\s*)?(\u0433\u0443\u043f|gup|\u0434\u0430\u043d|dan)/i);
+  return !!belt && (/\u0434\u0430\u043d|dan/i.test(belt[2]) || [1, 2].includes(Number(belt[1])));
 }
 
 export function reservedForScoring(divisions: PlanDivision[], mat: number) {

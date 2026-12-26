@@ -738,7 +738,7 @@ export default function SecretaryScreen({ onOpened, matOpen = false }: { onOpene
   const explicitOrder = Boolean(Object.keys(input.orderByDivision ?? {}).length);
   const juniorBelts = new Set(summary?.athletes?.filter(a =>
     a.age != null && a.age >= 14 && a.age <= 17 &&
-    /^(?:[12]\s*(?:гуп|gup)|\d+\s*(?:дан|dan))$/i.test(a.qualification?.trim() ?? "")
+    /^(?:[12]\s*(?:\u0433\u0443\u043f|gup)|\d+\s*(?:\u0434\u0430\u043d|dan))$/i.test(a.qualification?.trim() ?? "")
   ).map(a => a.id));
   const query = categorySearch.trim().toLocaleLowerCase();
   const matOf = (d: SecretarySummary["divisions"][number]) => input.matByDivision?.[d.id] ?? d.mat;

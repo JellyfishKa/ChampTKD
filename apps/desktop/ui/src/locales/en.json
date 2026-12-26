@@ -671,6 +671,8 @@
       "oneStrike": "1 strike",
       "twoStrikes": "2 strikes",
       "strikeCount_one": "{{count}} strike",
+      "strikeCount_few": "{{count}} strikes",
+      "strikeCount_many": "{{count}} strikes",
       "strikeCount_other": "{{count}} strikes",
       "legacyStrikes": "Some selected categories allow more than two strikes. To keep their current format, deselect them before saving.",
       "mixedStrikes": "Selected categories have different strike counts.",
@@ -1173,6 +1175,8 @@
     },
     "groupEditor": {
       "age_one": "{{count}} year",
+      "age_few": "{{count}} years",
+      "age_many": "{{count}} years",
       "age_other": "{{count}} years",
       "weight": "{{value}} kg",
       "title": "Edit groups and brackets",
