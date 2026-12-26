@@ -5,7 +5,10 @@ use std::{
     path::Path,
 };
 
-use champ_core::{places, Affiliation, Discipline, Mode, Participant, Place, QualKind};
+use champ_core::{
+    places, Affiliation, AttemptOutcome, Discipline, DivisionEntryId, Mode, Participant, Place,
+    QualKind, Side, WinMethod,
+};
 use champ_mat::{board_category, Lang};
 use champ_store::{ReportOfficials, ResultsSnapshot, Store};
 use rust_xlsxwriter::{Format, FormatAlign, FormatBorder, Workbook, Worksheet, XlsxError};
@@ -156,6 +159,47 @@ fn workbook(mut snapshot: ResultsSnapshot, final_results: bool) -> Result<Workbo
         } else {
             BTreeMap::new()
         };
+        let dsq_entrants: BTreeSet<DivisionEntryId> = if final_results {
+            data.bracket
+                .as_ref()
+                .map(|bracket| {
+                    let mut out = BTreeSet::new();
+                    for (&key, bout) in &bracket.bouts {
+                        if let Some(AttemptOutcome::Winner { side, method }) =
+                            bout.attempts.last().map(|a| &a.outcome)
+                        {
+                            if matches!(
+                                method,
+                                WinMethod::OpponentDisqualified
+                                    | WinMethod::OpponentAccumulatedPenalties
+                            ) {
+                                if let Ok((red, blue)) = bracket.bout_entrants(key) {
+                                    let loser = match side {
+                                        Side::Red => blue,
+                                        Side::Blue => red,
+                                    };
+                                    if let Some(id) = loser {
+                                        out.insert(id);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    for (&id, &method) in &bracket.withdraw_methods {
+                        if matches!(
+                            method,
+                            WinMethod::OpponentDisqualified
+                                | WinMethod::OpponentAccumulatedPenalties
+                        ) {
+                            out.insert(id);
+                        }
+                    }
+                    out
+                })
+                .unwrap_or_default()
+        } else {
+            BTreeSet::new()
+        };
         for entrant in &division.entrants {
             let (name, date, sport_rank, qualification, affiliation) = match entrant.participant {
                 Participant::Athlete(id) => athletes.get(&id).map(|entry| {
@@ -196,7 +240,10 @@ fn workbook(mut snapshot: ResultsSnapshot, final_results: bool) -> Result<Workbo
                         .into(),
                         code.clone(),
                         label.clone(),
-                        place_text(placings.get(&entrant.id).copied()),
+                        place_text(
+                            placings.get(&entrant.id).copied(),
+                            dsq_entrants.contains(&entrant.id),
+                        ),
                     ]);
             }
             sheet.write_number(row, 0, number)?;
@@ -216,22 +263,27 @@ fn workbook(mut snapshot: ResultsSnapshot, final_results: bool) -> Result<Workbo
             {
                 sheet.write_string(row, col as u16 + 1, value)?;
             }
+            let is_dsq = dsq_entrants.contains(&entrant.id);
             if let Some(place) = placings.get(&entrant.id) {
-                match place {
-                    Place::Exact(value) => {
-                        sheet.write_number(row, 10, *value)?;
-                    }
-                    Place::SharedThird => {
-                        sheet.write_number(row, 10, 3)?;
-                    }
-                    Place::Range { from, to } => {
-                        sheet.write_string(row, 10, format!("{from}–{to}"))?;
-                    }
-                    Place::Eliminated => {
-                        sheet.write_string(row, 10, "Выбыл")?;
-                    }
-                    Place::Withdrawn => {
-                        sheet.write_string(row, 10, "Снят")?;
+                if is_dsq {
+                    sheet.write_string(row, 10, place_text(Some(*place), true))?;
+                } else {
+                    match place {
+                        Place::Exact(value) => {
+                            sheet.write_number(row, 10, *value)?;
+                        }
+                        Place::SharedThird => {
+                            sheet.write_number(row, 10, 3)?;
+                        }
+                        Place::Range { from, to } => {
+                            sheet.write_string(row, 10, format!("{from}–{to}"))?;
+                        }
+                        Place::Eliminated => {
+                            sheet.write_string(row, 10, "Выбыл")?;
+                        }
+                        Place::Withdrawn => {
+                            sheet.write_string(row, 10, "Снят")?;
+                        }
                     }
                 }
             } else if final_results {
@@ -327,14 +379,19 @@ fn nonempty(value: &str, fallback: &str) -> String {
     }
 }
 
-fn place_text(place: Option<Place>) -> String {
-    match place {
+fn place_text(place: Option<Place>, dsq: bool) -> String {
+    let base = match place {
         Some(Place::Exact(value)) => value.to_string(),
         Some(Place::SharedThird) => "3".into(),
         Some(Place::Range { from, to }) => format!("{from}–{to}"),
         Some(Place::Eliminated) => "Выбыл".into(),
         Some(Place::Withdrawn) => "Снят".into(),
         None => "Место не определено".into(),
+    };
+    if dsq && place.is_some() {
+        format!("{base} (DSQ)")
+    } else {
+        base
     }
 }
 
@@ -610,5 +667,45 @@ mod tests {
             .unwrap();
         let book: Xlsx<_> = open_workbook(&path).unwrap();
         assert_eq!(book.sheet_names(), ["Протокол"]);
+    }
+
+    #[test]
+    fn dsq_preserves_stage_place_with_dsq_note_in_main_and_region_sheets() {
+        // 7.2: An entrant disqualified in the final keeps 2nd place with "(DSQ)" marker.
+        let mut data = mixed_snapshot();
+        data.entries[0].affiliation.region = "Мордовия".into();
+        data.entries[1].affiliation.region = "Мордовия".into();
+        let bracket = data.divisions[0].bracket.as_mut().unwrap();
+        for bout in bracket.bouts.values_mut() {
+            if let Some(last) = bout.attempts.last_mut() {
+                if let AttemptOutcome::Winner { method, .. } = &mut last.outcome {
+                    *method = WinMethod::OpponentDisqualified;
+                }
+            }
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("dsq_protocol.xlsx");
+        workbook(data, true).unwrap().save(&path).unwrap();
+        let mut book: Xlsx<_> = open_workbook(&path).unwrap();
+        let main_sheet = book.worksheet_range("Протокол").unwrap();
+        let main_places: Vec<String> = main_sheet
+            .rows()
+            .filter(|r| matches!(r.first(), Some(Data::Float(_)) | Some(Data::Int(_))))
+            .map(|r| r[10].to_string())
+            .collect();
+        assert!(
+            main_places.iter().any(|p| p == "2 (DSQ)"),
+            "expected preserved 2nd place with DSQ marker, got {main_places:?}"
+        );
+        let region_sheet = book.worksheet_range("Мордовия").unwrap();
+        let region_places: Vec<String> = region_sheet
+            .rows()
+            .skip(3)
+            .filter_map(|r| r.get(7).map(|c| c.to_string()))
+            .collect();
+        assert!(
+            region_places.iter().any(|p| p == "2 (DSQ)"),
+            "expected DSQ marker in regional sheet, got {region_places:?}"
+        );
     }
 }

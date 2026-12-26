@@ -2875,19 +2875,30 @@ fn escape_wifi_qr_field(value: &str) -> String {
     out
 }
 
-#[tauri::command(async)]
-pub fn phone_wifi_qr(ssid: String, password: String) -> Result<String, String> {
+fn build_wifi_qr_payload(ssid: &str, password: &str, hidden: bool) -> Result<String, String> {
     let ssid = ssid.trim();
     if ssid.is_empty() || ssid.len() > 128 || password.len() > 128 {
         return Err("Invalid Wi-Fi credentials".into());
     }
     let esc_ssid = escape_wifi_qr_field(ssid);
-    let payload = if password.is_empty() {
-        format!("WIFI:T:nopass;S:{esc_ssid};;")
+    let hidden_flag = if hidden { "H:true;" } else { "" };
+    if password.is_empty() {
+        Ok(format!("WIFI:T:nopass;S:{esc_ssid};{hidden_flag};"))
     } else {
-        let esc_pass = escape_wifi_qr_field(&password);
-        format!("WIFI:T:WPA;S:{esc_ssid};P:{esc_pass};;")
-    };
+        let esc_pass = escape_wifi_qr_field(password);
+        Ok(format!(
+            "WIFI:T:WPA;S:{esc_ssid};P:{esc_pass};{hidden_flag};"
+        ))
+    }
+}
+
+#[tauri::command(async)]
+pub fn phone_wifi_qr(
+    ssid: String,
+    password: String,
+    hidden: Option<bool>,
+) -> Result<String, String> {
+    let payload = build_wifi_qr_payload(&ssid, &password, hidden.unwrap_or(false))?;
     champ_phone::qr::render_svg(&payload).map_err(|e| e.to_string())
 }
 
@@ -3516,8 +3527,8 @@ mod tests {
     #[test]
     fn phone_wifi_qr_escapes_special_chars_and_rejects_empty_ssid() {
         assert_eq!(escape_wifi_qr_field(r"a;b,c:d\e"), r"a\;b\,c\:d\\e");
-        assert!(phone_wifi_qr("  ".into(), "secret".into()).is_err());
-        let svg = phone_wifi_qr("TP-Link_Hall".into(), "pass;word:1".into()).unwrap();
+        assert!(phone_wifi_qr("  ".into(), "secret".into(), None).is_err());
+        let svg = phone_wifi_qr("TP-Link_Hall".into(), "pass;word:1".into(), None).unwrap();
         assert!(svg.starts_with("<svg "));
     }
 
@@ -3637,5 +3648,37 @@ mod tests {
         for command in BOARD_ONLY {
             assert!(!permissions.contains(&allow(command)), "{command}");
         }
+    }
+
+    #[test]
+    fn wifi_qr_handles_open_hidden_cyrillic_and_special_characters() {
+        // 4.2: Open network (no password)
+        assert_eq!(
+            build_wifi_qr_payload("Hall Free WiFi", "", false).unwrap(),
+            "WIFI:T:nopass;S:Hall Free WiFi;;"
+        );
+        // 4.2: Hidden open network
+        assert_eq!(
+            build_wifi_qr_payload("HiddenHall", "", true).unwrap(),
+            "WIFI:T:nopass;S:HiddenHall;H:true;;"
+        );
+        // 4.2: Special chars (;, :, \, ", ,) + Cyrillic + hidden WPA
+        let payload = build_wifi_qr_payload(r#"Зал №1;Ковёр:2"#, r#"p;a:s\s,"w"#, true).unwrap();
+        assert_eq!(
+            payload,
+            r#"WIFI:T:WPA;S:Зал №1\;Ковёр\:2;P:p\;a\:s\\s\,\"w;H:true;;"#
+        );
+        // SVG renders cleanly for complex payload
+        let svg = phone_wifi_qr(
+            r#"Зал №1;Ковёр:2"#.into(),
+            r#"p;a:s\s,"w"#.into(),
+            Some(true),
+        )
+        .unwrap();
+        assert!(svg.contains("<svg"));
+        // Rejects empty SSID and oversized credentials
+        assert!(build_wifi_qr_payload("   ", "12345678", false).is_err());
+        assert!(build_wifi_qr_payload(&"A".repeat(129), "12345678", false).is_err());
+        assert!(build_wifi_qr_payload("Hall", &"P".repeat(129), false).is_err());
     }
 }

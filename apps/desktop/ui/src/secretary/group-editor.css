@@ -205,3 +205,9 @@
   background: #f1f6fb;
   border: 1px solid #d5dfe9;
 }
+
+.ge-badge-pair {
+  background: #fff4d6;
+  color: #7c4a03;
+  border-color: #e6c166;
+}

@@ -564,6 +564,7 @@
       "scored": "Power and other scored events",
       "showFinished": "Completed ({{total}})",
       "allDone": "All categories in this list are complete.",
+      "finalPair": "2 entr. · final",
       "formats": "Rounds and patterns",
       "patterns": "Tul × {{total}}",
       "stages": " · by stage",
@@ -859,7 +860,14 @@
     "order": {
       "title": "Order",
       "up": "Move {{name}} up",
-      "down": "Move {{name}} down"
+      "down": "Move {{name}} down",
+      "top": "To top",
+      "bottom": "To bottom",
+      "select": "Select {{name}} for reordering",
+      "selected": "Selected: {{name}}",
+      "clearSelect": "Clear",
+      "dragHint": "Drag a row (including across mats) or select a category to use move buttons.",
+      "movedToMat": "Moved {{name}} to mat #{{mat}}."
     },
     "draw": {
       "title": "Drawn pairs",
@@ -1200,6 +1208,16 @@
       "reasonSolo": "solo match",
       "rename": "Rename category",
       "renameTarget": "Rename target",
+      "finalPairBadge": "2 entrants · direct final",
+      "mergeBest": "Merge with «{{name}}»",
+      "autoRenameTitle": "Update category name?",
+      "autoRenameBody": "The category roster changed after transfer.\nCurrent: {{current}}\nSuggested: {{suggested}}",
+      "autoRenameManualBody": "This category was renamed manually. Choose what to do:\nCurrent: {{current}}\nSuggested: {{suggested}}",
+      "autoRenameApply": "Update name",
+      "autoRenameKeep": "Keep current",
+      "autoAgeRange": "{{min}}-{{max}} yrs",
+      "autoWeightRange": "{{min}}-{{max}} kg",
+      "autoWeightUpTo": "up to {{max}} kg",
       "renameInput": "New category name",
       "renameSave": "Save name",
       "selectTargetEntrant": "Target entrants (pick 1 to swap across)",
@@ -2025,7 +2043,7 @@
     "draftTitle": "Unsaved changes",
     "draftBody": "Close ChampTKD and discard unsaved secretary changes?",
     "boutTitle": "A bout is on the board",
-    "boutBody": "A bout is on the board and its result is not confirmed yet. If you close the program, the bout goes on from the same place the next time it starts.\n\nClose the program?"
+    "boutBody": "A bout is active on the board and its result is not confirmed yet. Closing the app is blocked until the current bout finishes or is stopped."
   },
   "start": {
     "training": "Start a training tournament",

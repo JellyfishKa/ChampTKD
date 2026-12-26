@@ -3,6 +3,7 @@ import { useTranslation } from "react-i18next";
 import type { SecretaryBracketEdit, SecretaryDivision, SecretaryGroupEdit, SecretaryParticipant, SecretarySummary, SecretarySignupRow } from "../api";
 import { LateEntrantForm } from "./LateEntrantForm";
 import { Dialog } from "../operator/Dialog";
+import { suggestCategoryName } from "./categoryAutoName";
 import presets from "./roster-presets.json";
 import "./group-editor.css";
 
@@ -186,6 +187,8 @@ export function GroupEditor({ summary, saved, busy, onGroup, onBracket, onRegist
   const [soloOnly, setSoloOnly] = useState(false);
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [renameText, setRenameText] = useState("");
+  const [manualRenamedIds, setManualRenamedIds] = useState<string[]>([]);
+  const [autoRenameWatch, setAutoRenameWatch] = useState<{ divisionId: string; prevSignature: string } | null>(null);
   const [add, setAdd] = useState("");
   const [pending, setPending] = useState<SecretaryBracketEdit | null>(null);
 
@@ -262,9 +265,45 @@ export function GroupEditor({ summary, saved, busy, onGroup, onBracket, onRegist
       setRenamingId(null);
       return;
     }
+    setManualRenamedIds((prev) => (prev.includes(div.id) ? prev : [...prev, div.id]));
     onGroup({ kind: "rename", source: div.id, name: trimmed });
     setRenamingId(null);
   }
+
+  function signatureOf(div: SecretaryDivision | undefined): string {
+    return (div?.entrants ?? []).map((e) => e.id).sort((a, b) => a - b).join(",");
+  }
+
+  function dispatchGroupEdit(edit: SecretaryGroupEdit) {
+    if (edit.kind === "move" || edit.kind === "merge" || edit.kind === "swapBetween") {
+      const targetDiv = summary.divisions.find((d) => d.id === edit.target);
+      if (targetDiv) {
+        setAutoRenameWatch({ divisionId: targetDiv.id, prevSignature: signatureOf(targetDiv) });
+      }
+    }
+    onGroup(edit);
+  }
+
+  const autoRenamePrompt = useMemo(() => {
+    if (!autoRenameWatch) return null;
+    const div = summary.divisions.find((d) => d.id === autoRenameWatch.divisionId);
+    if (!div || signatureOf(div) === autoRenameWatch.prevSignature) return null;
+    const suggested = suggestCategoryName(div, summary.athletes, {
+      ageRange: (min, max) => t("secretary.groupEditor.autoAgeRange", { min, max }),
+      ageSingle: (age) => t("secretary.groupEditor.age", { count: age }),
+      gup: (number) => t("statistics.gup", { number }),
+      dan: (number) => t("statistics.dan", { number }),
+      weightRange: (min, max) => t("secretary.groupEditor.autoWeightRange", { min, max }),
+      weightUpTo: (max) => t("secretary.groupEditor.autoWeightUpTo", { max }),
+    });
+    if (!suggested) return null;
+    return {
+      divisionId: div.id,
+      current: div.name,
+      suggested,
+      wasManual: manualRenamedIds.includes(div.id),
+    };
+  }, [autoRenameWatch, manualRenamedIds, summary.athletes, summary.divisions, t]);
 
   return <section className="secretary-day ge-root" aria-label={t("secretary.groupEditor.title")}>
     {(summary.unassigned?.length ?? 0) > 0 && <div role="status">
@@ -283,10 +322,24 @@ export function GroupEditor({ summary, saved, busy, onGroup, onBracket, onRegist
           <div className="ge-pane">
             <div className="ge-pane-head">
               <span className="ge-pane-title">{t("secretary.groupEditor.sourcePane")}</span>
-              {group && <span className={`ge-badge${group.athleteCount < 2 ? " ge-badge-solo" : ""}`}>
-                {t("secretary.groupEditor.count", { count: group.athleteCount })}
+              {group && <span className={`ge-badge${group.athleteCount < 2 ? " ge-badge-solo" : group.athleteCount === 2 && group.discipline !== "scored" ? " ge-badge-pair" : ""}`}>
+                {group.athleteCount === 2 && group.discipline !== "scored"
+                  ? t("secretary.groupEditor.finalPairBadge")
+                  : t("secretary.groupEditor.count", { count: group.athleteCount })}
               </span>}
             </div>
+            {group && group.athleteCount < 2 && suggestions.length > 0 && (
+              <div className="ge-toolbar">
+                <button
+                  type="button"
+                  className="secretary-button secretary-primary"
+                  disabled={busy}
+                  onClick={() => dispatchGroupEdit({ kind: "merge", source: group.id, target: suggestions[0].division.id, override: false })}
+                >
+                  {t("secretary.groupEditor.mergeBest", { name: suggestions[0].division.name })}
+                </button>
+              </div>
+            )}
             <div className="ge-toolbar">
               <input
                 type="search"
@@ -377,7 +430,7 @@ export function GroupEditor({ summary, saved, busy, onGroup, onBracket, onRegist
                         className="secretary-button ge-quick-move"
                         disabled={busy}
                         title={t("secretary.groupEditor.quickMoveTitle", { name: e.name, target: destination.name })}
-                        onClick={() => onGroup({ kind: "move", source: group.id, target: destination.id, entrant: e.id, override: false })}
+                        onClick={() => dispatchGroupEdit({ kind: "move", source: group.id, target: destination.id, entrant: e.id, override: false })}
                       >
                         →
                       </button>
@@ -521,7 +574,7 @@ export function GroupEditor({ summary, saved, busy, onGroup, onBracket, onRegist
             className="secretary-button secretary-primary"
             type="button"
             disabled={busy || !destination || checked.length !== 1}
-            onClick={() => destination && onGroup({ kind: "move", source: group.id, target: destination.id, entrant: checked[0], override: false })}
+            onClick={() => destination && dispatchGroupEdit({ kind: "move", source: group.id, target: destination.id, entrant: checked[0], override: false })}
           >
             {t("secretary.groupEditor.move")}
           </button>
@@ -529,7 +582,7 @@ export function GroupEditor({ summary, saved, busy, onGroup, onBracket, onRegist
             className="secretary-button"
             type="button"
             disabled={busy || !destination || checked.length !== 1 || activeTargetEntrant === null}
-            onClick={() => destination && activeTargetEntrant !== null && onGroup({
+            onClick={() => destination && activeTargetEntrant !== null && dispatchGroupEdit({
               kind: "swapBetween",
               source: group.id,
               target: destination.id,
@@ -544,7 +597,7 @@ export function GroupEditor({ summary, saved, busy, onGroup, onBracket, onRegist
             className="secretary-button"
             type="button"
             disabled={busy || !destination}
-            onClick={() => destination && onGroup({ kind: "merge", source: group.id, target: destination.id, override: false })}
+            onClick={() => destination && dispatchGroupEdit({ kind: "merge", source: group.id, target: destination.id, override: false })}
           >
             {t("secretary.groupEditor.merge")}
           </button>
@@ -587,5 +640,16 @@ export function GroupEditor({ summary, saved, busy, onGroup, onBracket, onRegist
       { label: t("secretary.privateExport.cancel"), onClick: () => setPending(null) },
       { label: t("secretary.groupEditor.apply"), tone: "main", onClick: () => { onBracket(pending, true); setPending(null); } },
     ]}><p>{t("secretary.groupEditor.confirmBody")}</p></Dialog>}
+    {autoRenamePrompt && <Dialog title={t("secretary.groupEditor.autoRenameTitle")} onClose={() => setAutoRenameWatch(null)} actions={[
+      { label: t("secretary.groupEditor.autoRenameKeep"), onClick: () => setAutoRenameWatch(null) },
+      {
+        label: t("secretary.groupEditor.autoRenameApply"),
+        tone: "main",
+        onClick: () => {
+          onGroup({ kind: "rename", source: autoRenamePrompt.divisionId, name: autoRenamePrompt.suggested });
+          setAutoRenameWatch(null);
+        },
+      },
+    ]}><p style={{ whiteSpace: "pre-line" }}>{t(autoRenamePrompt.wasManual ? "secretary.groupEditor.autoRenameManualBody" : "secretary.groupEditor.autoRenameBody", { current: autoRenamePrompt.current, suggested: autoRenamePrompt.suggested })}</p></Dialog>}
   </section>;
 }

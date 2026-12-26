@@ -275,6 +275,9 @@ export default function SecretaryScreen({ onOpened, matOpen = false }: { onOpene
   const [filterType, setFilterType] = useState("");
   const [showFinished, setShowFinished] = useState(false);
   const [allowAlternating, setAllowAlternating] = useState(false);
+  const [selectedOrderId, setSelectedOrderId] = useState<string | null>(null);
+  const [draggedDivisionId, setDraggedDivisionId] = useState<string | null>(null);
+  const [dropTargetId, setDropTargetId] = useState<string | null>(null);
   const [formatCategory, setFormatCategory] = useState<string>();
   const [moveStatus, setMoveStatus] = useState("");
   const [livePlan, setLivePlan] = useState<SecretaryWorkspace | null>(null);
@@ -717,6 +720,58 @@ export default function SecretaryScreen({ onOpened, matOpen = false }: { onOpene
   function setDivisionOrder(ids: string[]) {
     setInput({ ...input, orderByDivision: Object.fromEntries(ids.map((division, order) => [division, order + 1])) });
     setPlanDirty(true);
+  }
+
+  function reorderDivisionTo(sourceId: string, targetId: string) {
+    if (sourceId === targetId) return;
+    const sourceDiv = sortedDivisions.find((d) => d.id === sourceId);
+    const targetDiv = sortedDivisions.find((d) => d.id === targetId);
+    if (!sourceDiv || !targetDiv || isDivisionFinished(sourceDiv) || sourceDiv.formatLock) return;
+    const ids = sortedDivisions.map((d) => d.id).filter((id) => id !== sourceId);
+    const targetIndex = ids.indexOf(targetId);
+    if (targetIndex < 0) return;
+    ids.splice(targetIndex, 0, sourceId);
+    const orderByDivision = Object.fromEntries(ids.map((division, order) => [division, order + 1]));
+    const sourceMat = matOf(sourceDiv);
+    const targetMat = matOf(targetDiv);
+    if (sourceMat !== targetMat && !networked && targetMat > 0) {
+      setMatDrafts((prev) => ({ ...prev, [sourceId]: String(targetMat) }));
+      setInput((prev) => ({
+        ...prev,
+        matByDivision: { ...prev.matByDivision, [sourceId]: targetMat },
+        orderByDivision,
+      }));
+      setPlanDirty(true);
+      setMoveStatus(t("secretary.order.movedToMat", { name: sourceDiv.name, mat: targetMat }));
+    } else {
+      setInput((prev) => ({ ...prev, orderByDivision }));
+      setPlanDirty(true);
+      setMoveStatus(t("secretary.queue.moved", {
+        name: sourceDiv.name,
+        other: targetDiv.name,
+        direction: t("secretary.queue.before"),
+      }));
+    }
+  }
+
+  function moveDivisionToEdge(id: string, block: string[], edge: "top" | "bottom") {
+    if (block.length < 2) return;
+    const targetId = edge === "top" ? block[0] : block[block.length - 1];
+    if (!targetId || targetId === id) return;
+    const ids = sortedDivisions.map((d) => d.id).filter((item) => item !== id);
+    const targetIdx = ids.indexOf(targetId);
+    if (targetIdx < 0) return;
+    ids.splice(edge === "top" ? targetIdx : targetIdx + 1, 0, id);
+    setDivisionOrder(ids);
+    const movedDiv = sortedDivisions.find((d) => d.id === id);
+    const targetDiv = sortedDivisions.find((d) => d.id === targetId);
+    if (movedDiv && targetDiv) {
+      setMoveStatus(t("secretary.queue.moved", {
+        name: movedDiv.name,
+        other: targetDiv.name,
+        direction: t(edge === "top" ? "secretary.queue.before" : "secretary.queue.after"),
+      }));
+    }
   }
 
   function loadWorkbook(kind: SecretaryWorkbookImport["kind"], replaceSource?: string) {
@@ -1427,7 +1482,7 @@ export default function SecretaryScreen({ onOpened, matOpen = false }: { onOpene
               <span className="secretary-muted" role="status">{moveStatus}</span>
               {tab === "plan" && (
                 <div className="secretary-actions">
-                  <p className="secretary-muted">{t(allowAlternating ? "secretary.queue.alternatingHint" : "secretary.queue.orderHint")}</p>
+                  <p className="secretary-muted">{t(allowAlternating ? "secretary.queue.alternatingHint" : "secretary.queue.orderHint")} {t("secretary.order.dragHint")}</p>
                   <label>
                     <input
                       type="checkbox"
@@ -1439,6 +1494,33 @@ export default function SecretaryScreen({ onOpened, matOpen = false }: { onOpene
                   </label>
                 </div>
               )}
+              {tab === "plan" && selectedOrderId && (() => {
+                const picked = visibleDivisions.find(({ division, finished }) => division.id === selectedOrderId && !finished);
+                if (!picked) return null;
+                const { division } = picked;
+                const block = swappable.get(
+                  allowAlternating
+                    ? [dayOf(division), matOf(division)].join("/")
+                    : [dayOf(division), matOf(division), programmeBlock(division)].join("/"),
+                ) ?? [];
+                const idx = block.indexOf(division.id);
+                return (
+                  <div className="secretary-actions secretary-order-bar" role="region" aria-label={t("secretary.order.title")}>
+                    <strong>{t("secretary.order.selected", { name: division.name })}</strong>
+                    <button type="button" className="secretary-button" disabled={busy || idx <= 0}
+                      onClick={() => moveDivisionToEdge(division.id, block, "top")}>{t("secretary.order.top")}</button>
+                    <button type="button" className="secretary-button" disabled={busy || idx <= 0}
+                      onClick={() => moveDivision(division.id, block[idx - 1])}>↑</button>
+                    <button type="button" className="secretary-button" disabled={busy || idx < 0 || idx === block.length - 1}
+                      onClick={() => moveDivision(division.id, block[idx + 1])}>↓</button>
+                    <button type="button" className="secretary-button" disabled={busy || idx < 0 || idx === block.length - 1}
+                      onClick={() => moveDivisionToEdge(division.id, block, "bottom")}>{t("secretary.order.bottom")}</button>
+                    <button type="button" className="secretary-button" onClick={() => setSelectedOrderId(null)}>
+                      {t("secretary.order.clearSelect")}
+                    </button>
+                  </div>
+                );
+              })()}
               {!visibleDivisions.length && <p role="status">{t(finishedCount ? "secretary.queue.allDone" : "secretary.noCategoryMatches")}</p>}
               <div className="secretary-table-wrap">
                 <table className="secretary-table">
@@ -1460,8 +1542,35 @@ export default function SecretaryScreen({ onOpened, matOpen = false }: { onOpene
                     ) ?? [];
                     const index = block.indexOf(division.id);
                     const fmt = division.boutFormat;
+                    const canDrag = tab === "plan" && !busy && !finished && !division.formatLock;
                     return (
-                    <tr key={division.id} className={finished ? "secretary-division-finished" : undefined} data-finished={finished ? "true" : undefined}>
+                    <tr
+                      key={division.id}
+                      className={finished ? "secretary-division-finished" : undefined}
+                      data-finished={finished ? "true" : undefined}
+                      data-selected-order={tab === "plan" && selectedOrderId === division.id ? "true" : undefined}
+                      data-drop-target={tab === "plan" && dropTargetId === division.id ? "true" : undefined}
+                      draggable={canDrag}
+                      onDragStart={canDrag ? (event) => {
+                        setDraggedDivisionId(division.id);
+                        event.dataTransfer.effectAllowed = "move";
+                        event.dataTransfer.setData("text/plain", division.id);
+                      } : undefined}
+                      onDragOver={tab === "plan" && draggedDivisionId && draggedDivisionId !== division.id && !finished ? (event) => {
+                        event.preventDefault();
+                        event.dataTransfer.dropEffect = "move";
+                        if (dropTargetId !== division.id) setDropTargetId(division.id);
+                      } : undefined}
+                      onDragLeave={tab === "plan" && dropTargetId === division.id ? () => setDropTargetId(null) : undefined}
+                      onDrop={tab === "plan" && draggedDivisionId && !finished ? (event) => {
+                        event.preventDefault();
+                        const source = draggedDivisionId || event.dataTransfer.getData("text/plain");
+                        if (source && source !== division.id) reorderDivisionTo(source, division.id);
+                        setDraggedDivisionId(null);
+                        setDropTargetId(null);
+                      } : undefined}
+                      onDragEnd={() => { setDraggedDivisionId(null); setDropTargetId(null); }}
+                    >
                       <th scope="row">
                         {finished && <span className="secretary-division-check" aria-hidden="true">✓</span>}
                         <span className="secretary-division-name">{division.name}</span>
@@ -1476,7 +1585,12 @@ export default function SecretaryScreen({ onOpened, matOpen = false }: { onOpene
                         </button>}
                       </th>
                       <td>{input.categoryCodes?.[division.id] ?? division.code ?? "—"}</td>
-                      <td>{division.athleteCount}</td>
+                      <td>
+                        {division.athleteCount}
+                        {!finished && division.athleteCount === 2 && division.discipline !== "scored" && (
+                          <span className="secretary-pair-badge">{t("secretary.queue.finalPair")}</span>
+                        )}
+                      </td>
                       <td>{division.discipline === "scored" ? t("secretary.scoredAttempts", { count: division.performanceCount ?? 0 }) : division.boutCount}</td>
                       <td>{finished ? matOf(division) || "—" : saved && (networked || division.formatLock) ? (
                         <button className="secretary-button" type="button" disabled={busy || unsaved}
@@ -1521,6 +1635,18 @@ export default function SecretaryScreen({ onOpened, matOpen = false }: { onOpene
                           setPlanDirty(true);
                         }} /></td>}
                       {tab === "plan" && <td className="secretary-order">
+                        {canDrag && (
+                          <button
+                            type="button"
+                            className="secretary-drag-handle"
+                            aria-pressed={selectedOrderId === division.id}
+                            aria-label={t("secretary.order.select", { name: division.name })}
+                            title={t("secretary.order.dragHint")}
+                            onClick={() => setSelectedOrderId((prev) => (prev === division.id ? null : division.id))}
+                          >
+                            ⋮⋮
+                          </button>
+                        )}
                         <button className="secretary-button" type="button" disabled={busy || index <= 0} onClick={() => moveDivision(division.id, block[index - 1])}
                           aria-label={t("secretary.order.up", { name: division.name })}>↑</button>
                         <button className="secretary-button" type="button" disabled={busy || index < 0 || index === block.length - 1} onClick={() => moveDivision(division.id, block[index + 1])}

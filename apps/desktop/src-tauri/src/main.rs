@@ -21,10 +21,13 @@ fn close_main(app: AppHandle) {
             let app = app_for_close;
             let state = app.state::<AppState>();
             let language = state.current().language;
-            let can_close = (!state.bout_on_board()
-                || ask_to_close(&app, language, "close.boutTitle", "close.boutBody"))
-                && (!state.secretary_unsaved()
-                    || ask_to_close(&app, language, "close.draftTitle", "close.draftBody"));
+            if state.bout_on_board() {
+                notify_close_blocked(&app, language, "close.boutTitle", "close.boutBody");
+                state.close_cancelled();
+                return;
+            }
+            let can_close = !state.secretary_unsaved()
+                || ask_to_close(&app, language, "close.draftTitle", "close.draftBody");
             if can_close {
                 app.exit(0);
             } else {
@@ -35,6 +38,20 @@ fn close_main(app: AppHandle) {
         app.state::<AppState>().close_cancelled();
         tracing::error!("cannot ask before closing, the program stays open: {e}");
     }
+}
+
+/// Hard-block closing while a bout is active on the board (any discipline).
+fn notify_close_blocked(app: &AppHandle, language: settings::Language, title: &str, body: &str) {
+    let mut dialog = rfd::MessageDialog::new();
+    if let Some(main) = app.get_webview_window(MAIN_LABEL) {
+        dialog = dialog.set_parent(&main);
+    }
+    dialog
+        .set_level(rfd::MessageLevel::Warning)
+        .set_title(startup::text(language, title))
+        .set_description(startup::text(language, body))
+        .set_buttons(rfd::MessageButtons::Ok)
+        .show();
 }
 
 /// The question has the main window for its parent, so it stays above it and is not lost.
