@@ -4,8 +4,10 @@ import { useTranslation } from "react-i18next";
 import {
   isCommandError,
   editSecretaryBracket,
+  editSecretaryGroup,
   correctSecretaryEntry,
   registerSecretaryLateEntry,
+  updateSecretaryRoster,
   applySecretaryMandate,
   exportSecretaryTournament,
   importSecretaryJournals,
@@ -30,6 +32,7 @@ import {
   type SecretaryBracketEdit,
   type SecretaryGroupEdit,
   type SecretaryInput,
+  type SecretarySignupRow,
   type SecretarySummary,
   type SecretaryWorkbook,
   type SecretaryWorkbookImport,
@@ -57,6 +60,8 @@ import { BracketPrintDialog } from "./BracketPrintDialog";
 import { SavedEntryEditor } from "./SavedEntryEditor";
 import { RegisteredForms } from "./RegisteredForms";
 import { ApplicantEditor } from "./ApplicantEditor";
+import { AthleteModal, RosterManager } from "./RosterManager";
+import rosterPresets from "./roster-presets.json";
 import { Teams } from "./Teams";
 import { GroupSettings } from "./GroupSettings";
 import { Workbooks } from "./Workbooks";
@@ -117,7 +122,9 @@ function readStoredSecretaryDraft(): SecretaryInput | null {
 function saveStoredSecretaryDraft(draft: SecretaryInput): boolean {
   try {
     if (hasDraftContent(draft)) {
-      window.localStorage.setItem(SECRETARY_DRAFT_KEY, JSON.stringify(draft));
+      const { tournamentBanner: _banner, ...withoutBanner } = draft;
+      void _banner;
+      window.localStorage.setItem(SECRETARY_DRAFT_KEY, JSON.stringify(withoutBanner));
     } else {
       window.localStorage.removeItem(SECRETARY_DRAFT_KEY);
     }
@@ -254,10 +261,11 @@ export default function SecretaryScreen({ onOpened, matOpen = false }: { onOpene
   const [matDrafts, setMatDrafts] = useState<Record<string, string>>({});
   const [pendingTransition, setPendingTransition] = useState<{ action: () => void; leaveDestination?: string } | null>(null);
   const [confirmGroupOverride, setConfirmGroupOverride] = useState<{
-    edit: Extract<SecretaryGroupEdit, { kind: "move" | "merge" }>;
+    edit: Extract<SecretaryGroupEdit, { kind: "move" | "merge" | "swapBetween" }>;
     sourceName: string;
     targetName: string;
   } | null>(null);
+  const [inspectedRowIndex, setInspectedRowIndex] = useState<number | null>(null);
   const [mat, setMat] = useState(1);
   const [practice, setPractice] = useState(false);
   const [sortBy, setSortBy] = useState<"blackBelt" | "reporting">("blackBelt");
@@ -452,9 +460,16 @@ export default function SecretaryScreen({ onOpened, matOpen = false }: { onOpene
       setBackupMissing(null);
     }
     const keepPlan = preservePlan && planDirty;
+    const validDivIds = new Set(workspace.preview.divisions.map((d) => d.id));
+    const prunedCodes = Object.fromEntries(
+      Object.entries(input.categoryCodes ?? {}).filter(
+        ([id]) => validDivIds.has(id) && id in (workspace.input.categoryCodes ?? {}),
+      ),
+    );
     setInput(keepPlan ? { ...workspace.input, matByDivision: input.matByDivision,
+      extraMats: input.extraMats,
       orderByDivision: input.orderByDivision, reportingByDivision: input.reportingByDivision,
-      dayPlan: input.dayPlan, categoryCodes: input.categoryCodes } : workspace.input);
+      dayPlan: input.dayPlan, categoryCodes: prunedCodes } : workspace.input);
     setSummary(workspace.preview);
     setSaved(true);
     setHasWorkspace(true);
@@ -898,6 +913,7 @@ export default function SecretaryScreen({ onOpened, matOpen = false }: { onOpene
             if (persistDraft(input)) {
               setSavedDraftSnapshot(JSON.stringify(input));
               setDraftDirty(false);
+              setPlanDirty(false);
               const now = new Date();
               const time = `${String(now.getHours()).padStart(2, "0")}:${String(now.getMinutes()).padStart(2, "0")}`;
               setNotice(t("secretary.draftSaved", { time }));
@@ -1133,6 +1149,38 @@ export default function SecretaryScreen({ onOpened, matOpen = false }: { onOpene
         </>}
         {saved && <p className="secretary-notice">{t("secretary.savedEntryHint")}</p>}
         </>}
+        {tab === "entries" && ((input.signupRows?.length ?? 0) > 0 || (saved && !input.signups.trim() && !(input.ldjFiles?.length))) && (
+          <RosterManager
+            rows={input.signupRows ?? []}
+            summary={summary}
+            busy={busy}
+            error={error}
+            onReplaceRows={async (nextRows) => {
+              if (saved) {
+                return run(async () => {
+                  startWorkspace(await updateSecretaryRoster(nextRows, input.ldjFiles ?? []), { preservePlan: true, sameTournament: true });
+                  setNotice(t("secretary.rosterManager.updated"));
+                });
+              }
+              const next = changedRoster(input, { signupRows: nextRows });
+              if (next.teams !== input.teams && hasRosterAdjustments(input)) {
+                setConfirmRosterImport(next);
+                return true;
+              }
+              if (summary) {
+                return run(async () => {
+                  const nextSummary = await previewSecretaryTournament({ ...next, date: currentDate });
+                  setInput(next);
+                  persistDraft(next);
+                  setSummary(nextSummary);
+                  setDraftDirty(true);
+                });
+              }
+              editDraft(next);
+              return true;
+            }}
+          />
+        )}
         {!saved && tab === "entries" && ((input.signupRows?.length ?? 0) > 0 || ldjFiles.length > 0) && <ApplicantEditor input={input} busy={busy} onChange={reviewRosterEdit} />}
         {saved && tab === "entries" && <SavedEntryEditor key={JSON.stringify(input.correctionLog)} busy={busy} onDirtyChange={setEditorDirty} onSave={(payload) => run(async () => {
           startWorkspace(await correctSecretaryEntry(payload), { preservePlan: true, sameTournament: true });
@@ -1225,12 +1273,39 @@ export default function SecretaryScreen({ onOpened, matOpen = false }: { onOpene
               {!saved && solo.length > 0 && <p role="alert" className="secretary-error">{t("secretary.drawSolo", { names: solo.map(d => d.name).join(", ") })}</p>}
                 {tab === "groups" && <GroupEditor summary={summary} saved={saved} busy={busy}
                   onRegister={(group, row) => void run(async () => startWorkspace(await registerSecretaryLateEntry(group, row, true), { preservePlan: true, sameTournament: true }))}
+                  onInspectAthlete={(input.signupRows?.length ?? 0) > 0 ? (name) => {
+                    const norm = (s: string) => s.trim().replace(/\s+/g, " ").toLowerCase().replace(new RegExp(rosterPresets.yo, "g"), rosterPresets.ye);
+                    const target = norm(name);
+                    const idx = (input.signupRows ?? []).findIndex((r) => norm(r.fullName) === target);
+                    if (idx >= 0) setInspectedRowIndex(idx);
+                  } : undefined}
                   onGroup={(edit) => {
                     const applyGroupEdit = (candidate: SecretaryGroupEdit) => void run(async () => {
+                      if (saved) {
+                        try {
+                          startWorkspace(await editSecretaryGroup(candidate), { preservePlan: true, sameTournament: true });
+                        } catch (err) {
+                          const message = isCommandError(err) ? err.message : typeof err === "string" ? err : "";
+                          if (
+                            (candidate.kind === "move" || candidate.kind === "merge" || candidate.kind === "swapBetween") &&
+                            !candidate.override &&
+                            message === "secretary.errors.groupEligibility"
+                          ) {
+                            const sourceName = summary.divisions.find((d) => d.id === candidate.source)?.name ?? candidate.source;
+                            const targetName = summary.divisions.find((d) => d.id === candidate.target)?.name ?? candidate.target;
+                            setError(null);
+                            setConfirmGroupOverride({ edit: candidate, sourceName, targetName });
+                            return;
+                          }
+                          throw err;
+                        }
+                        return;
+                      }
                       const affected = new Set(
-                        candidate.kind === "place" ? [candidate.target]
-                          : candidate.kind === "split" ? [candidate.source]
-                            : [candidate.source, candidate.target],
+                        candidate.kind === "rename" ? []
+                          : candidate.kind === "place" ? [candidate.target]
+                            : candidate.kind === "split" ? [candidate.source]
+                              : [candidate.source, candidate.target],
                       );
                       const keptBracketEdits = (input.bracketEdits ?? []).filter((b) => !affected.has(b.group));
                       const keptCodesEntries = Object.entries(input.categoryCodes ?? {}).filter(([id]) => !affected.has(id));
@@ -1250,7 +1325,7 @@ export default function SecretaryScreen({ onOpened, matOpen = false }: { onOpene
                       } catch (err) {
                         const message = isCommandError(err) ? err.message : typeof err === "string" ? err : "";
                         if (
-                          (candidate.kind === "move" || candidate.kind === "merge") &&
+                          (candidate.kind === "move" || candidate.kind === "merge" || candidate.kind === "swapBetween") &&
                           !candidate.override &&
                           message === "secretary.errors.groupEligibility"
                         ) {
@@ -1551,6 +1626,10 @@ export default function SecretaryScreen({ onOpened, matOpen = false }: { onOpene
           const overrideEdit: SecretaryGroupEdit = { ...confirmGroupOverride.edit, override: true };
           setConfirmGroupOverride(null);
           void run(async () => {
+            if (saved) {
+              startWorkspace(await editSecretaryGroup(overrideEdit), { preservePlan: true, sameTournament: true });
+              return;
+            }
             const affected = new Set([overrideEdit.source, overrideEdit.target]);
             const keptBracketEdits = (input.bracketEdits ?? []).filter((b) => !affected.has(b.group));
             const keptCodesEntries = Object.entries(input.categoryCodes ?? {}).filter(([id]) => !affected.has(id));
@@ -1569,6 +1648,63 @@ export default function SecretaryScreen({ onOpened, matOpen = false }: { onOpene
           });
         } },
       ]}><p>{t("secretary.groupEditor.confirmOverrideBody", { source: confirmGroupOverride.sourceName, target: confirmGroupOverride.targetName })}</p></Dialog>}
+      {inspectedRowIndex !== null && input.signupRows?.[inspectedRowIndex] && (() => {
+        const rows = input.signupRows;
+        const currentRow = rows[inspectedRowIndex];
+        const norm = (s: string) => s.trim().replace(/\s+/g, " ").toLowerCase().replace(new RegExp(rosterPresets.yo, "g"), rosterPresets.ye);
+        const rowDivs = (summary?.divisions ?? []).filter((d) =>
+          (d.entrants ?? []).some((e) => norm(e.name) === norm(currentRow.fullName)),
+        );
+        const suggestions = {
+          clubs: [...new Set(rows.map((r) => r.club).filter(Boolean))].sort(),
+          coaches: [...new Set(rows.map((r) => r.coach).filter(Boolean))].sort(),
+          regions: [...new Set(rows.map((r) => r.region).filter(Boolean))].sort(),
+          districts: [...new Set(rows.map((r) => r.district).filter(Boolean))].sort(),
+          departments: [...new Set(rows.map((r) => r.department).filter(Boolean))].sort(),
+        };
+        const applyRows = async (nextRows: SecretarySignupRow[]): Promise<boolean> => {
+          let ok = true;
+          if (saved) {
+            ok = await run(async () => {
+              startWorkspace(await updateSecretaryRoster(nextRows, input.ldjFiles ?? []), { preservePlan: true, sameTournament: true });
+              setNotice(t("secretary.rosterManager.updated"));
+            });
+          } else {
+            const next = changedRoster(input, { signupRows: nextRows });
+            if (next.teams !== input.teams && hasRosterAdjustments(input)) {
+              setConfirmRosterImport(next);
+              setInspectedRowIndex(null);
+              return true;
+            }
+            if (summary) {
+              ok = await run(async () => {
+                const nextSummary = await previewSecretaryTournament({ ...next, date: currentDate });
+                setInput(next);
+                persistDraft(next);
+                setSummary(nextSummary);
+                setDraftDirty(true);
+              });
+            } else {
+              editDraft(next);
+            }
+          }
+          if (ok) setInspectedRowIndex(null);
+          return ok;
+        };
+        return (
+          <AthleteModal
+            initial={currentRow}
+            isNew={false}
+            busy={busy}
+            error={error}
+            divisions={rowDivs}
+            suggestions={suggestions}
+            onSave={(updated) => applyRows(rows.map((r, i) => (i === inspectedRowIndex ? updated : r)))}
+            onDelete={() => applyRows(rows.filter((_, i) => i !== inspectedRowIndex))}
+            onClose={() => setInspectedRowIndex(null)}
+          />
+        );
+      })()}
       {pendingTransition && <Dialog title={t("secretary.unsaved.title")} onClose={() => setPendingTransition(null)} actions={[
         { label: t("secretary.unsaved.stay"), tone: "main", onClick: () => setPendingTransition(null) },
         ...(pendingTransition.leaveDestination && !saved && hasDraftContent(input) ? [{
@@ -1578,6 +1714,7 @@ export default function SecretaryScreen({ onOpened, matOpen = false }: { onOpene
             if (persistDraft(input)) {
               setSavedDraftSnapshot(JSON.stringify(input));
               setDraftDirty(false);
+              setPlanDirty(false);
               setPendingTransition(null);
               window.location.hash = destination;
             } else {

@@ -164,6 +164,7 @@ fn load_overview(path: &Path, secretary: bool) -> Result<Overview, String> {
     crate::secretary::load(path)?;
     let store = Store::open(path).map_err(failure)?;
     let db = rusqlite::Connection::open(path).map_err(failure)?;
+    let _ = db.busy_timeout(std::time::Duration::from_secs(5));
     let mut revisions: BTreeMap<i64, String> = if db
         .table_exists(None, "host_assignment_revision")
         .map_err(failure)?
@@ -462,6 +463,7 @@ pub(crate) fn write_assignment(
     requested_by: u16,
 ) -> Result<Overview, String> {
     let mut db = rusqlite::Connection::open(path).map_err(failure)?;
+    let _ = db.busy_timeout(std::time::Duration::from_secs(5));
     let tx = db
         .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
         .map_err(failure)?;

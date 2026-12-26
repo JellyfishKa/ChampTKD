@@ -2,30 +2,51 @@
 chcp 65001 >nul
 setlocal
 
-:: Auto-elevate to Administrator if needed
 net session >nul 2>&1
 if %errorlevel% neq 0 (
     echo Requesting Administrator rights...
-    powershell -NoProfile -Command "Start-Process -FilePath '%~f0' -Verb RunAs"
+    set "CHAMPTKD_SCRIPT=%~f0"
+    powershell -NoProfile -Command "Start-Process -FilePath $env:CHAMPTKD_SCRIPT -Verb RunAs"
     exit /b
 )
 
-echo === ChampTKD: Настройка сети зала ===
+echo === ChampTKD: Hall Network Setup ===
 echo.
 
-echo [1/3] Разрешаем исходящие подключения в брандмауэре Windows (исправляет ошибку 11050)...
+echo [1/4] Allowing outbound traffic in Windows Firewall (fixes error 11050)...
 powershell -NoProfile -Command "Set-NetFirewallProfile -Profile Domain,Private,Public -DefaultOutboundAction Allow"
+if %errorlevel% neq 0 (
+    echo [ERROR] Failed to set DefaultOutboundAction Allow.
+    pause
+    exit /b 1
+)
 
-echo [2/3] Открываем входящие порты TCP 47831 (ковры) и 47832 (пульты телефонов)...
+echo [2/4] Removing any inbound Block rules for ChampTKD...
+powershell -NoProfile -Command "Get-NetFirewallRule -Direction Inbound -Action Block -ErrorAction SilentlyContinue | Where-Object { $_.DisplayName -match 'champtkd' } | Remove-NetFirewallRule -ErrorAction SilentlyContinue"
+
+echo [3/4] Opening inbound TCP ports 47831 (mats) and 47832 (judge phones) on all profiles...
+netsh advfirewall firewall delete rule name="ChampTKD LAN (47831)" >nul 2>&1
 netsh advfirewall firewall delete rule name="ChampTKD LAN Mats (47831)" >nul 2>&1
-netsh advfirewall firewall add rule name="ChampTKD LAN Mats (47831)" dir=in action=allow protocol=TCP localport=47831 profile=any >nul
 netsh advfirewall firewall delete rule name="ChampTKD Phone Remotes (47832)" >nul 2>&1
-netsh advfirewall firewall add rule name="ChampTKD Phone Remotes (47832)" dir=in action=allow protocol=TCP localport=47832 profile=any >nul
 
-echo [3/3] Активные локальные адреса этого ноутбука:
+netsh advfirewall firewall add rule name="ChampTKD LAN Mats (47831)" dir=in action=allow protocol=TCP localport=47831 profile=any
+if %errorlevel% neq 0 (
+    echo [ERROR] Failed to add firewall rule for TCP 47831.
+    pause
+    exit /b 1
+)
+
+netsh advfirewall firewall add rule name="ChampTKD Phone Remotes (47832)" dir=in action=allow protocol=TCP localport=47832 profile=any
+if %errorlevel% neq 0 (
+    echo [ERROR] Failed to add firewall rule for TCP 47832.
+    pause
+    exit /b 1
+)
+
+echo [4/4] Active IPv4 addresses on this laptop:
 echo.
-powershell -NoProfile -Command "Get-NetAdapter -Physical | Where-Object Status -eq Up | ForEach-Object { $c = Get-NetIPConfiguration -InterfaceIndex $_.ifIndex; foreach ($ip in $c.IPv4Address) { if ($ip.IPAddress -notlike '169.254.*') { Write-Host ('  ' + $_.Name + ' (' + $_.InterfaceDescription + '): ' + $ip.IPAddress) } } }"
+powershell -NoProfile -Command "Get-NetAdapter | Where-Object Status -eq Up | ForEach-Object { $c = Get-NetIPConfiguration -InterfaceIndex $_.ifIndex; foreach ($ip in $c.IPv4Address) { if ($ip.AddressState -eq 'Preferred' -and $ip.IPAddress -notlike '169.254.*') { Write-Host ('  ' + $_.Name + ' (' + $_.InterfaceDescription + '): ' + $ip.IPAddress) } } }"
 
 echo.
-echo Готово! Для подключения ковров используйте IP:47831, для пультов телефонов - QR-код (порт 47832).
+echo [DONE] Ready! Mats: IP:47831, judge phones: QR code (port 47832).
 pause

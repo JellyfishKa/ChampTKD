@@ -16,8 +16,14 @@ export function followMatBanner() {
       const { dataUrl, date } = current;
       if (date) localStorage.setItem("champtkd.tournamentDate", date);
       else localStorage.removeItem("champtkd.tournamentDate");
-      if (dataUrl && validBanner(dataUrl)) localStorage.setItem("champtkd.tournamentBanner", dataUrl);
-      else localStorage.removeItem("champtkd.tournamentBanner");
+      if (dataUrl && validBanner(dataUrl)) {
+        try {
+          localStorage.setItem("champtkd.tournamentBanner", dataUrl);
+        } catch {
+          localStorage.removeItem("champtkd.tournamentBanner");
+          localStorage.setItem("champtkd.tournamentBanner", dataUrl);
+        }
+      } else localStorage.removeItem("champtkd.tournamentBanner");
       revision = current.revision;
     } catch {
       // Offline mats keep their last picture. Retry the same revision when the connection returns.

@@ -254,3 +254,56 @@
   padding: 8px 0;
   border-top: 1px solid var(--border-default, #b5c3d6);
 }
+
+.ph-wifi-box {
+  margin-top: 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--border-default, #b5c3d6);
+  border-radius: 10px;
+  background: #f7fafd;
+}
+
+.ph-wifi-box > summary {
+  cursor: pointer;
+  font-weight: 600;
+  color: #143451;
+}
+
+.ph-wifi-body {
+  display: grid;
+  gap: 10px;
+  margin-top: 10px;
+}
+
+.ph-wifi-fields {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: flex-end;
+}
+
+.ph-wifi-fields label {
+  display: grid;
+  gap: 4px;
+  font-size: 13px;
+  flex: 1 1 160px;
+}
+
+.ph-wifi-fields input {
+  padding: 6px 8px;
+  border: 1px solid var(--border-default, #b5c3d6);
+  border-radius: 6px;
+  background: #fff;
+}
+
+.ph-wifi-preview {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  align-items: center;
+}
+
+.ph-wifi-preview .ph-qr {
+  width: 156px;
+  height: 156px;
+}

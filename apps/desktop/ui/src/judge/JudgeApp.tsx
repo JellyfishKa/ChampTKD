@@ -4,6 +4,7 @@ import type { BoardSide, BoardView, Input, JudgeId, Side, TkButton, TulButton } 
 import ruCopy from "../locales/judge-ru.json";
 import enCopy from "../locales/judge-en.json";
 import {
+  fetchJudgeState,
   fetchPublicInfo,
   joinMat,
   leaveMat,
@@ -352,34 +353,57 @@ export default function JudgeApp() {
     if (!sessionToken) return;
     let active = true;
     let streamLive = false;
+    let lastEventAt = Date.now();
     let lastScopeKey: string | null = null;
+    const applyEnvelope = (env: StateEnvelope) => {
+      if (!active) return;
+      const wasLive = streamLive;
+      streamLive = true;
+      lastEventAt = Date.now();
+      const nextScopeKey = `${roleKey(env.role)}|${env.state.attempt}|${env.state.board?.screen ?? ""}|${boutIdentityKey(env.state.board)}`;
+      if (!wasLive || (lastScopeKey !== null && lastScopeKey !== nextScopeKey)) {
+        gestureGenRef.current += 1;
+      }
+      lastScopeKey = nextScopeKey;
+      setOnline(true);
+      setSession((prev) =>
+        prev
+          ? {
+              ...prev,
+              role: env.role,
+              allowTimekeeper: env.allowTimekeeper,
+              state: env.state,
+            }
+          : null,
+      );
+    };
+    const resync = () => {
+      void fetchJudgeState(sessionToken)
+        .then((env) => {
+          if (env && active) applyEnvelope(env);
+        })
+        .catch(() => {
+          // Next heartbeat retries.
+        });
+    };
     const es = new EventSource(`/api/events?token=${encodeURIComponent(sessionToken)}`);
     es.onmessage = (event) => {
       if (!active) return;
       try {
-        const env = JSON.parse(event.data as string) as StateEnvelope;
-        const wasLive = streamLive;
-        streamLive = true;
-        const nextScopeKey = `${roleKey(env.role)}|${env.state.attempt}|${env.state.board?.screen ?? ""}|${boutIdentityKey(env.state.board)}`;
-        if (!wasLive || (lastScopeKey !== null && lastScopeKey !== nextScopeKey)) {
-          gestureGenRef.current += 1;
-        }
-        lastScopeKey = nextScopeKey;
-        setOnline(true);
-        setSession((prev) =>
-          prev
-            ? {
-                ...prev,
-                role: env.role,
-                allowTimekeeper: env.allowTimekeeper,
-                state: env.state,
-              }
-            : null,
-        );
+        applyEnvelope(JSON.parse(event.data as string) as StateEnvelope);
       } catch {
         // ignore malformed frame
       }
     };
+    es.addEventListener("ping", () => {
+      if (!active) return;
+      lastEventAt = Date.now();
+      if (!streamLive) {
+        streamLive = true;
+        setOnline(true);
+        resync();
+      }
+    });
     es.addEventListener("kicked", () => {
       if (!active) return;
       streamLive = false;
@@ -394,6 +418,17 @@ export default function JudgeApp() {
       }
     };
 
+    const onVisibility = () => {
+      if (active && document.visibilityState === "visible") {
+        resync();
+        if (!streamLive || Date.now() - lastEventAt > 12_000) {
+          es.close();
+          setStreamRetry((n) => n + 1);
+        }
+      }
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+
     const hb = setInterval(() => {
       void sendHeartbeat(sessionToken)
         .then((status) => {
@@ -402,9 +437,13 @@ export default function JudgeApp() {
             streamLive = false;
             handleKicked();
           } else if (status === "ok") {
-            // CONNECTING retries automatically. CLOSED (e.g. HTTP 503) needs a new stream.
-            if (es.readyState === EventSource.CLOSED) setStreamRetry(n => n + 1);
-            else if (streamLive) setOnline(true);
+            if (es.readyState === EventSource.CLOSED || !streamLive || Date.now() - lastEventAt > 12_000) {
+              es.close();
+              resync();
+              setStreamRetry((n) => n + 1);
+            } else {
+              setOnline(true);
+            }
           } else {
             setOnline(false);
           }
@@ -416,6 +455,7 @@ export default function JudgeApp() {
 
     return () => {
       active = false;
+      document.removeEventListener("visibilitychange", onVisibility);
       es.close();
       clearInterval(hb);
     };
@@ -529,6 +569,20 @@ export default function JudgeApp() {
           } else if (err instanceof PressRejectedError) {
             const msg = (copy.errors as Record<string, string>)[code] ?? copy.errors.mat_refused;
             setPressNotice(msg);
+            if (code === "stale_attempt") {
+              void fetchJudgeState(token)
+                .then((env) => {
+                  if (env && scope === deliveryScope.current) {
+                    setSession((prev) =>
+                      prev
+                        ? { ...prev, role: env.role, allowTimekeeper: env.allowTimekeeper, state: env.state }
+                        : null,
+                    );
+                    setStreamRetry((n) => n + 1);
+                  }
+                })
+                .catch(() => {});
+            }
           } else if (queue === pressQueueRef.current) {
             setOnline(false);
           }

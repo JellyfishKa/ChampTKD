@@ -275,6 +275,7 @@ fn corrected_assignment_rejects_divergent_history_atomically() {
         id: DivisionId(99),
         code: None,
         seq: 1,
+        name: None,
     };
     let valid_history = [(division.id, vec![local.clone(), known.clone()])];
     assert!(store

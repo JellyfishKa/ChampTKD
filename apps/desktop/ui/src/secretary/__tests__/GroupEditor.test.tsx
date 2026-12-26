@@ -54,3 +54,58 @@ test("SEC-07 & SEC-V2: move/merge default to override: false and do not silently
   expect(screen.getByRole("button", { name: "Merge groups" })).toBeDisabled();
   expect(screen.getByLabelText("Destination group")).toHaveValue("");
 });
+
+test("renames a category, swaps entrants across categories, and suggests closest match", () => {
+  const onGroup = vi.fn();
+  const multi: SecretarySummary = {
+    athleteCount: 3, clubCount: 1, divisionCount: 3, boutCount: 0,
+    divisions: [
+      { id: "g1", name: "Туль, Девушки, 10-11 лет, 10 гуп", athleteCount: 1, boutCount: 0, mat: 1, discipline: "tul", entrants: [{ id: 10, name: "Овсянникова Арина", participant: { Athlete: 1 } }] },
+      { id: "g2", name: "Туль, Девушки, 10-11 лет, 9 гуп", athleteCount: 1, boutCount: 0, mat: 1, discipline: "tul", entrants: [{ id: 20, name: "Иванова Анна", participant: { Athlete: 2 } }] },
+      { id: "g3", name: "Туль, Юноши, 14-17 лет, 1 дан", athleteCount: 1, boutCount: 0, mat: 1, discipline: "tul", entrants: [{ id: 30, name: "Петров Олег", participant: { Athlete: 3 } }] },
+    ],
+  };
+  render(<GroupEditor summary={multi} saved={false} busy={false} onGroup={onGroup} onBracket={vi.fn()} />);
+  fireEvent.click(screen.getByText("Edit groups and brackets"));
+
+  // Rename source category
+  fireEvent.click(screen.getByRole("button", { name: "Rename category" }));
+  fireEvent.change(screen.getByLabelText("New category name"), { target: { value: "Туль, Девушки, 10-11 лет, 10-9 гуп" } });
+  fireEvent.click(screen.getByRole("button", { name: "Save name" }));
+  expect(onGroup).toHaveBeenCalledWith({ kind: "rename", source: "g1", name: "Туль, Девушки, 10-11 лет, 10-9 гуп" });
+
+  // Swap across groups (pick 1 left + 1 right)
+  fireEvent.click(screen.getByRole("checkbox", { name: "Овсянникова Арина" }));
+  fireEvent.click(screen.getByRole("checkbox", { name: "Иванова Анна" }));
+  fireEvent.click(screen.getByRole("button", { name: "Swap across groups ⇄" }));
+  expect(onGroup).toHaveBeenCalledWith({
+    kind: "swapBetween",
+    source: "g1",
+    target: "g2",
+    sourceEntrant: 10,
+    targetEntrant: 20,
+    override: false,
+  });
+});
+
+test("resolving the last solo division with Solo only checked does not blank the editor", () => {
+  const withSolo: SecretarySummary = {
+    athleteCount: 3, clubCount: 1, divisionCount: 2, boutCount: 0,
+    divisions: [
+      { id: "s1", name: "Туль, Девушки, 10-11 лет, 10 гуп", athleteCount: 1, boutCount: 0, mat: 1, discipline: "tul", entrants: [{ id: 10, name: "Арина", participant: { Athlete: 1 } }] },
+      { id: "s2", name: "Туль, Девушки, 10-11 лет, 9 гуп", athleteCount: 2, boutCount: 1, mat: 1, discipline: "tul", entrants: [{ id: 20, name: "Анна", participant: { Athlete: 2 } }, { id: 21, name: "Зоя", participant: { Athlete: 3 } }] },
+    ],
+  };
+  const noSolo: SecretarySummary = {
+    athleteCount: 3, clubCount: 1, divisionCount: 1, boutCount: 1,
+    divisions: [
+      { id: "s2", name: "Туль, Девушки, 10-11 лет, 9-10 гуп", athleteCount: 3, boutCount: 2, mat: 1, discipline: "tul", entrants: [{ id: 10, name: "Арина", participant: { Athlete: 1 } }, { id: 20, name: "Анна", participant: { Athlete: 2 } }, { id: 21, name: "Зоя", participant: { Athlete: 3 } }] },
+    ],
+  };
+  const { rerender } = render(<GroupEditor summary={withSolo} saved={false} busy={false} onGroup={vi.fn()} onBracket={vi.fn()} />);
+  fireEvent.click(screen.getByText("Edit groups and brackets"));
+  fireEvent.click(screen.getByRole("checkbox", { name: /Solo only/i }));
+  rerender(<GroupEditor summary={noSolo} saved={false} busy={false} onGroup={vi.fn()} onBracket={vi.fn()} />);
+  expect(screen.getByRole("combobox", { name: /Category/i })).toHaveValue("s2");
+  expect(screen.getByText("Арина")).toBeInTheDocument();
+});

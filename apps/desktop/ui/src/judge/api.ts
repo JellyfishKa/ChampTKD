@@ -75,6 +75,14 @@ export interface MatBracketReply {
   attendance: Record<string, AttendanceStatus>;
 }
 
+export async function fetchJudgeState(token: string): Promise<StateEnvelope | null> {
+  const res = await fetch(`/api/state?token=${encodeURIComponent(token)}`, { cache: "no-store" });
+  if (!res.ok) return null;
+  const data = (await res.json()) as Partial<StateEnvelope> | null;
+  if (!data || !data.state || !data.role) return null;
+  return data as StateEnvelope;
+}
+
 export async function fetchMatBracket(
   token: string,
   division: string | null,

@@ -99,6 +99,14 @@ export function getPhoneServerStatus(): Promise<PhoneServerStatus | null> {
   return invoke<PhoneServerStatus | null>("phone_server_status");
 }
 
+export function getPhoneWifiQr(ssid: string, password: string): Promise<string> {
+  return invoke<string>("phone_wifi_qr", { ssid, password });
+}
+
+export function getCurrentWifiSsid(): Promise<string | null> {
+  return invoke<string | null>("phone_current_wifi_ssid");
+}
+
 export function startPhoneServer(): Promise<PhoneServerStatus> {
   return invoke<PhoneServerStatus>("start_phone_server");
 }
@@ -817,7 +825,9 @@ export type SecretaryGroupEdit =
   | { kind: "merge"; source: string; target: string; override?: boolean }
   | { kind: "split"; source: string; entrants: number[] }
   | { kind: "move"; source: string; target: string; entrant: number; override?: boolean }
-  | { kind: "place"; participant: SecretaryParticipant; target: string };
+  | { kind: "place"; participant: SecretaryParticipant; target: string }
+  | { kind: "rename"; source: string; name: string }
+  | { kind: "swapBetween"; source: string; target: string; sourceEntrant: number; targetEntrant: number; override?: boolean };
 export type SecretaryBracketEdit =
   | { kind: "thirdPlace"; group: string; enabled: boolean }
   | { kind: "swap"; group: string; first: number; second: number }
@@ -828,6 +838,14 @@ export type SecretaryBracketEdit =
   | { kind: "add"; group: string; participant: SecretaryParticipant };
 export function editSecretaryBracket(edit: SecretaryBracketEdit, confirmed: boolean): Promise<SecretaryWorkspace> {
   return invoke<SecretaryWorkspace>("secretary_edit_bracket", { edit, confirmed });
+}
+
+export function editSecretaryGroup(edit: SecretaryGroupEdit): Promise<SecretaryWorkspace> {
+  return invoke<SecretaryWorkspace>("secretary_edit_group", { edit });
+}
+
+export function updateSecretaryRoster(signupRows: SecretarySignupRow[], ldjFiles: NonNullable<SecretaryInput["ldjFiles"]>): Promise<SecretaryWorkspace> {
+  return invoke<SecretaryWorkspace>("secretary_update_roster", { signupRows, ldjFiles });
 }
 
 export function loadMatBracketEditor(division: number): Promise<SecretaryDivision> {

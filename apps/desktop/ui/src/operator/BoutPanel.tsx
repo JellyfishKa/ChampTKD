@@ -342,6 +342,7 @@ export function BoutPanel({ view, commands, notice, printTools, clockOnScreen }:
     return { key, winner, name, score: `${winVotes}–${loseVotes}` };
   })();
   const canAward = bout && names && (bout.board.screen === "sparring" ||
+    bout.board.screen === "traditional" ||
     (bout.board.screen === "tul" && !bout.board.team));
   // Permanently clear stale dialogs whenever the active bout changes (MAT-01, MAT-05).
   if (award !== null && award.boutIdentity !== boutIdentity) setAward(null);

@@ -64,7 +64,7 @@
     "onBoard": true,
     "phase": "staleBoard"
   },
-  "canUndo": false,
+  "canUndo": true,
   "device": {
     "kind": "Hardware",
     "link": {

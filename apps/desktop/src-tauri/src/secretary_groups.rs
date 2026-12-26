@@ -32,6 +32,19 @@ pub enum GroupEdit {
         participant: Participant,
         target: String,
     },
+    Rename {
+        source: String,
+        name: String,
+    },
+    #[serde(rename_all = "camelCase")]
+    SwapBetween {
+        source: String,
+        target: String,
+        source_entrant: i64,
+        target_entrant: i64,
+        #[serde(default, rename = "override")]
+        allow_override: bool,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -393,6 +406,66 @@ pub fn apply_groups(
                     .add_participant(*participant, next_entry)
                     .map_err(|_| INVALID)?;
                 grouping.unassigned.remove(unassigned);
+            }
+            GroupEdit::Rename { source, name } => {
+                let at = index(grouping, source)?;
+                let trimmed = name.trim();
+                if trimmed.is_empty() || trimmed.chars().count() > 200 {
+                    return Err(INVALID.into());
+                }
+                grouping.divisions[at].name = Some(trimmed.to_owned());
+            }
+            GroupEdit::SwapBetween {
+                source,
+                target,
+                source_entrant,
+                target_entrant,
+                allow_override,
+            } => {
+                let a = index(grouping, source)?;
+                let b = index(grouping, target)?;
+                if a == b {
+                    return Err(INVALID.into());
+                }
+                let pos_a = grouping.divisions[a]
+                    .entrants
+                    .iter()
+                    .position(|entry| entry.id == DivisionEntryId(*source_entrant))
+                    .ok_or(INVALID)?;
+                let pos_b = grouping.divisions[b]
+                    .entrants
+                    .iter()
+                    .position(|entry| entry.id == DivisionEntryId(*target_entrant))
+                    .ok_or(INVALID)?;
+                let part_a = grouping.divisions[a].entrants[pos_a].participant;
+                let part_b = grouping.divisions[b].entrants[pos_b].participant;
+                if part_a == part_b {
+                    return Err(INVALID.into());
+                }
+                if grouping.divisions[a].mode != grouping.divisions[b].mode
+                    || grouping.divisions[a].discipline != grouping.divisions[b].discipline
+                {
+                    return Err(INELIGIBLE.into());
+                }
+                if grouping.divisions[b]
+                    .entrants
+                    .iter()
+                    .any(|entry| entry.participant == part_a)
+                    || grouping.divisions[a]
+                        .entrants
+                        .iter()
+                        .any(|entry| entry.participant == part_b)
+                {
+                    return Err(INVALID.into());
+                }
+                if !*allow_override
+                    && (!eligible(&grouping.divisions[b], part_a)
+                        || !eligible(&grouping.divisions[a], part_b))
+                {
+                    return Err(INELIGIBLE.into());
+                }
+                grouping.divisions[a].entrants[pos_a].participant = part_b;
+                grouping.divisions[b].entrants[pos_b].participant = part_a;
             }
         }
         grouping.divisions.retain(|d| !d.entrants.is_empty());

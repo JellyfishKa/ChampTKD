@@ -2,7 +2,9 @@ import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
   clearPhoneAttendance,
+  getCurrentWifiSsid,
   getPhoneServerStatus,
+  getPhoneWifiQr,
   kickPhoneRole,
   regeneratePhonePin,
   setPhoneServerOptions,
@@ -38,6 +40,14 @@ export function PhoneRemotesPanel({
   const { t } = useTranslation();
   const [status, setStatus] = useState<PhoneServerStatus | null>(null);
   const [selectedIp, setSelectedIp] = useState<string>("");
+  const [wifiSsid, setWifiSsid] = useState<string>(() => {
+    try { return window.localStorage.getItem("champtkd.wifiSsid") ?? ""; } catch { return ""; }
+  });
+  const [wifiPass, setWifiPass] = useState<string>(() => {
+    try { return window.localStorage.getItem("champtkd.wifiPass") ?? ""; } catch { return ""; }
+  });
+  const [wifiQrSvg, setWifiQrSvg] = useState<string>("");
+  const [wifiError, setWifiError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [review, setReview] = useState<JudgeSourceChange | null>(null);
@@ -79,6 +89,37 @@ export function PhoneRemotesPanel({
       if (timer !== undefined) clearTimeout(timer);
     };
   }, []);
+
+  useEffect(() => {
+    if (wifiSsid.trim()) return;
+    let active = true;
+    void (async () => {
+      try {
+        const detected = await getCurrentWifiSsid();
+        if (active && detected) setWifiSsid(detected);
+      } catch {
+        // Optional helper; manual SSID entry always works.
+      }
+    })();
+    return () => { active = false; };
+  }, []);
+
+  async function buildWifiQr() {
+    const ssid = wifiSsid.trim();
+    if (!ssid) return;
+    setWifiError(null);
+    try {
+      try {
+        window.localStorage.setItem("champtkd.wifiSsid", ssid);
+        window.localStorage.setItem("champtkd.wifiPass", wifiPass);
+      } catch {
+        // Ignore storage restrictions.
+      }
+      setWifiQrSvg(await getPhoneWifiQr(ssid, wifiPass));
+    } catch (err) {
+      setWifiError(formatError(err));
+    }
+  }
 
   const runAction = async (work: () => Promise<PhoneServerStatus | null>) => {
     const myAction = ++actionSeqRef.current;
@@ -337,6 +378,54 @@ export function PhoneRemotesPanel({
               </div>
             </div>
           </div>
+
+          <details className="ph-wifi-box">
+            <summary>{t("phones.wifiQrTitle")}</summary>
+            <div className="ph-wifi-body">
+              <div className="ph-wifi-fields">
+                <label>
+                  {t("phones.wifiSsid")}
+                  <input
+                    type="text"
+                    value={wifiSsid}
+                    placeholder="TP-Link_..."
+                    onChange={(e) => { setWifiSsid(e.target.value); setWifiQrSvg(""); }}
+                  />
+                </label>
+                <label>
+                  {t("phones.wifiPassword")}
+                  <input
+                    type="text"
+                    value={wifiPass}
+                    placeholder={t("phones.wifiPasswordPlaceholder")}
+                    onChange={(e) => { setWifiPass(e.target.value); setWifiQrSvg(""); }}
+                  />
+                </label>
+                <button
+                  type="button"
+                  className="ph-btn ph-btn-primary"
+                  disabled={!wifiSsid.trim()}
+                  onClick={() => void buildWifiQr()}
+                >
+                  {t("phones.wifiQrShow")}
+                </button>
+              </div>
+              {wifiError && <p className="op-failed" role="alert">{wifiError}</p>}
+              {wifiQrSvg && (
+                <div className="ph-wifi-preview">
+                  <img
+                    className="ph-qr"
+                    src={`data:image/svg+xml;utf8,${encodeURIComponent(wifiQrSvg)}`}
+                    alt={t("phones.wifiQrAlt", { ssid: wifiSsid.trim() })}
+                  />
+                  <div className="ph-seat-meta">
+                    <strong>{wifiSsid.trim()}</strong>
+                    <p>{t("phones.wifiQrStepHint")}</p>
+                  </div>
+                </div>
+              )}
+            </div>
+          </details>
 
           <div className="ph-toggles">
             <label className="ph-toggle">

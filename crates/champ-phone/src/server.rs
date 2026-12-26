@@ -1252,7 +1252,7 @@ fn handle_connection(mut stream: TcpStream, shared: Arc<Shared>, peer_ip: IpAddr
 
 fn stream_sse(mut stream: TcpStream, shared: Arc<Shared>, token: String) {
     let _ = stream.set_write_timeout(Some(Duration::from_secs(3)));
-    let header = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream; charset=utf-8\r\nCache-Control: no-cache\r\nConnection: keep-alive\r\nX-Accel-Buffering: no\r\n\r\n";
+    let header = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream; charset=utf-8\r\nCache-Control: no-cache\r\nConnection: keep-alive\r\nX-Accel-Buffering: no\r\n\r\nretry: 1500\n\n";
     if stream.write_all(header.as_bytes()).is_err() || stream.flush().is_err() {
         return;
     }
@@ -1300,7 +1300,7 @@ fn stream_sse(mut stream: TcpStream, shared: Arc<Shared>, token: String) {
                 Err(_) => Ok(()),
             },
             None => stream
-                .write_all(b": keepalive\n\n")
+                .write_all(b"event: ping\ndata: {}\n\n")
                 .and_then(|()| stream.flush()),
         };
         if write_result.is_err() {

@@ -785,7 +785,7 @@ impl MatSession {
 
     /// `UndoResult` has something to take back.
     pub(crate) fn can_undo(&self) -> bool {
-        self.last_confirmed.is_some() || self.bout_played()
+        self.last_confirmed.is_some() || self.board.is_some()
     }
 
     /// The setup of the bout on the board.
@@ -1478,8 +1478,21 @@ impl MatSession {
                 }
                 if self.board.is_none() {
                     let allowed = match self.selected() {
-                        Some((division, _)) => {
-                            local.contains(&division) && self.owns_results(division)?
+                        Some((division, key)) => {
+                            let owns = local.contains(&division) && self.owns_results(division)?;
+                            if !owns {
+                                false
+                            } else if let Some(bout_key) = key {
+                                self.load_bracket(division).ok().is_some_and(|(_, b)| {
+                                    b.bout(bout_key).is_ok_and(|bout| bout.winner.is_none())
+                                        && matches!(
+                                            b.bout_entrants(bout_key),
+                                            Ok((Some(_), Some(_)))
+                                        )
+                                })
+                            } else {
+                                true
+                            }
                         }
                         None => false,
                     };
@@ -1842,6 +1855,9 @@ impl MatSession {
 
     fn build_setup(&self, division: DivisionId, key: BoutKey) -> Result<BoutSetup, MatError> {
         let (d, b) = self.load_bracket(division)?;
+        if b.bout(key)?.winner.is_some() {
+            return Err(champ_core::BracketError::AlreadyDecided(key).into());
+        }
         let roster = Roster::build(
             &d,
             &self.store.load_entries()?,
@@ -2827,7 +2843,18 @@ impl MatSession {
             }
         }
         self.hints.retain(|h| !matches!(h, Hint::SetupNotSent(_)));
-        if let Some(board) = &mut self.board {
+        let recreate_tul = self.board.as_ref().is_some_and(|board| {
+            self.slot.kind() != DeviceKind::Hardware && board.journal.uses_tul_capture()
+        });
+        if recreate_tul {
+            if let Some((division, key)) = self.board.as_ref().map(|b| (b.division, b.key)) {
+                let board = self.new_board(division, key, setup.clone(), now);
+                let path = board.path.clone();
+                self.save_on_board(division, key, path)?;
+                self.board = Some(board);
+                self.send_setup(&setup);
+            }
+        } else if let Some(board) = &mut self.board {
             board.phone_attempt = next_phone_attempt();
             if self.explicit_hardware_tul
                 && setup.mode == Mode::Tul
@@ -3305,7 +3332,12 @@ impl MatSession {
         let rows = self.standing_rows(last.division, last.key, Some(&journal))?;
         self.save_cancellation(&d, &b, last.key, &rows, journal, now)?;
         self.update_rest_after_correction(now);
-        self.cancel_in_journal(&last.path, now)?;
+        if let Err(e) = self.cancel_in_journal(&last.path, now) {
+            tracing::warn!(
+                "the journal {} lacks its cancellation and cannot be written now: {e}",
+                last.path.display()
+            );
+        }
         self.set_selected(last.division, None);
         Ok(())
     }
@@ -3336,7 +3368,7 @@ impl MatSession {
         let dir = self.journals.join(division.0.to_string());
         let mut items = Vec::new();
         let mut paths = Vec::new();
-        for &bout in &reverted {
+        for &bout in reverted.iter().rev() {
             // A reverted bout keeps its number (`Bracket::reopen_bout`).
             let number = b.bout(bout).map(|x| x.number).ok();
             let path = number.and_then(|n| latest_journal(&dir, n));

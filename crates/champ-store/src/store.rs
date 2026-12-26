@@ -54,6 +54,8 @@ pub struct AssignmentMetadata {
     pub id: DivisionId,
     pub code: Option<String>,
     pub seq: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
 }
 
 pub struct ResultsDivision {
@@ -522,13 +524,15 @@ impl Store {
 
     pub fn assignment_metadata(&self, mat: u16) -> Result<Vec<AssignmentMetadata>, StoreError> {
         self.read(|c| {
-            let mut statement =
-                c.prepare("SELECT id, code, seq FROM division WHERE mat_id = ?1 ORDER BY seq, id")?;
+            let mut statement = c.prepare(
+                "SELECT id, code, seq, name FROM division WHERE mat_id = ?1 ORDER BY seq, id",
+            )?;
             let rows = statement.query_map([mat], |row| {
                 Ok(AssignmentMetadata {
                     id: DivisionId(row.get(0)?),
                     code: row.get(1)?,
                     seq: row.get(2)?,
+                    name: row.get(3)?,
                 })
             })?;
             Ok(rows.collect::<Result<Vec<_>, _>>()?)
@@ -687,8 +691,8 @@ impl Store {
             }
             for item in metadata {
                 c.execute(
-                    "UPDATE division SET code = ?1, seq = ?2 WHERE id = ?3 AND mat_id = ?4",
-                    (&item.code, item.seq, item.id.0, mat),
+                    "UPDATE division SET code = ?1, seq = ?2, name = COALESCE(?5, name) WHERE id = ?3 AND mat_id = ?4",
+                    (&item.code, item.seq, item.id.0, mat, &item.name),
                 )?;
             }
             Ok(())

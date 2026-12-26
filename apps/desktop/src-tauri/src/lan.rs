@@ -59,7 +59,7 @@ pub(crate) const BRACKET_STATUS_EVENT: &str = "lan-bracket-sync";
 
 #[derive(Clone, Serialize)]
 pub struct HostInfo {
-    address: String,
+    pub(crate) address: String,
     code: String,
 }
 
@@ -457,6 +457,7 @@ const ASSIGNMENT_STAGE_UPGRADE: &str = "operator.assignment.stageUpgradeRequired
 
 fn assignment_connection(path: &Path) -> Result<rusqlite::Connection, String> {
     let c = rusqlite::Connection::open(path).map_err(message)?;
+    let _ = c.busy_timeout(std::time::Duration::from_secs(5));
     c.execute_batch("CREATE TABLE IF NOT EXISTS lan_assignment_release(division_id INTEGER PRIMARY KEY, old_mat INTEGER NOT NULL, new_mat INTEGER, released INTEGER NOT NULL DEFAULT 0, request_id TEXT NOT NULL, claim_until INTEGER, approved_revision TEXT)").map_err(message)?;
     if !c.query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info('lan_assignment_release') WHERE name='claim_until')", [], |row| row.get::<_, bool>(0)).map_err(message)? {
         c.execute_batch("ALTER TABLE lan_assignment_release ADD COLUMN claim_until INTEGER").map_err(message)?;
@@ -813,14 +814,14 @@ pub(crate) fn all_local_ips() -> Vec<IpAddr> {
 
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     let script = r#"
-        $adapters = Get-NetAdapter -Physical | Where-Object Status -eq Up
+        $adapters = Get-NetAdapter | Where-Object Status -eq Up
         $addresses = foreach ($adapter in $adapters) {
             $config = Get-NetIPConfiguration -InterfaceIndex $adapter.ifIndex
             foreach ($ip in $config.IPv4Address) {
                 if ($ip.AddressState -eq 'Preferred' -and
                     $ip.IPAddress -notlike '169.254.*') {
                     $desc = "$($adapter.InterfaceDescription) $($adapter.Name)"
-                    $isTunnelOrTether = $desc -match 'VPN|TAP|TUN|WireGuard|Tailscale|ZeroTier|Outline|MantaRay|Hyper-V|WSL|Virtual|Bluetooth|NDIS|Mobile|Cellular|USB'
+                    $isTunnelOrTether = $desc -match 'VPN|TAP|TUN|WireGuard|Tailscale|ZeroTier|Outline|MantaRay|Hyper-V|WSL|Virtual|Bluetooth|RNDIS|NDIS|Mobile|Cellular|Android|Tether'
                     $nonLan192 = ($ip.IPAddress -notlike '192.168.*') -or ($ip.IPAddress -like '192.168.137.*')
                     [pscustomobject]@{
                         Address = $ip.IPAddress
@@ -1251,7 +1252,8 @@ fn exchange_with_limit(
         ));
     }
     let transport = |error| RequestFailure::Transport(message(error));
-    let mut stream = TcpStream::connect_timeout(&server, TIMEOUT).map_err(transport)?;
+    let mut stream =
+        TcpStream::connect_timeout(&server, Duration::from_secs(3)).map_err(transport)?;
     configure(&stream).map_err(transport)?;
     stream.write_all(MAGIC).map_err(transport)?;
     write_packet(&mut stream, &packet).map_err(transport)?;
@@ -2566,6 +2568,7 @@ impl Client {
 
     fn save_result_receipts(&self, ids: &[String], locally_applied: bool) -> Result<(), String> {
         let mut c = rusqlite::Connection::open(&self.path).map_err(message)?;
+        let _ = c.busy_timeout(Duration::from_secs(5));
         c.execute_batch(
             "CREATE TABLE IF NOT EXISTS lan_result_receipt(id TEXT PRIMARY KEY);
          CREATE TABLE IF NOT EXISTS lan_local_result_receipt(id TEXT PRIMARY KEY)",
@@ -2617,6 +2620,7 @@ impl Client {
         let banner_revision;
         let transfer_after = {
             let db = rusqlite::Connection::open(&self.path).map_err(message)?;
+            let _ = db.busy_timeout(Duration::from_secs(5));
             banner_revision = crate::tournament_banner::revision(&db).unwrap_or_default();
             if db
                 .table_exists(None, "lan_transfer_cursor")
@@ -2715,8 +2719,9 @@ impl Client {
         // Install it with the draw so a transferred final retains the semifinal
         // timestamp. The store verifies the revision and all cached local rows,
         // and records imported results as acknowledged before the queue opens.
-        for (division, bracket, _, _) in &snapshot.assigned {
-            let incoming_draw = bracket.is_some() && !local_metadata.contains_key(&division.id);
+        for (division, bracket, scored, _) in &snapshot.assigned {
+            let incoming_draw = (bracket.is_some() || scored.is_some())
+                && !local_metadata.contains_key(&division.id);
             if bracket.as_ref().is_some_and(bracket_has_protest_history)
                 || snapshot.receipts.iter().any(|row| {
                     row.division == division.id.0
@@ -2768,6 +2773,7 @@ impl Client {
             history_ids.iter().map(|&id| (id, Vec::new())).collect();
         if membership_changed {
             let c = rusqlite::Connection::open(&self.path).map_err(message)?;
+            let _ = c.busy_timeout(Duration::from_secs(5));
             c.execute_batch("CREATE TABLE IF NOT EXISTS lan_result_receipt(id TEXT PRIMARY KEY)")
                 .map_err(message)?;
             let outbox = local.load_outbox().map_err(message)?;
@@ -2846,6 +2852,7 @@ impl Client {
         // Record only completed moves involving this mat, once per local copy.
         if let Some(latest) = snapshot.transfers.first() {
             let db = rusqlite::Connection::open(&self.path).map_err(message)?;
+            let _ = db.busy_timeout(Duration::from_secs(5));
             db.execute_batch("CREATE TABLE IF NOT EXISTS lan_transfer_cursor(id INTEGER PRIMARY KEY,seq INTEGER NOT NULL)").map_err(message)?;
             db.execute(
                 "INSERT OR REPLACE INTO lan_transfer_cursor(id,seq) VALUES (1,?1)",
@@ -2864,6 +2871,7 @@ impl Client {
             // Read only after queue removal. Writes now require ownership and
             // cannot race the durable snapshot, even after a lost release ACK.
             let c = rusqlite::Connection::open(&self.path).map_err(message)?;
+            let _ = c.busy_timeout(Duration::from_secs(5));
             let mut attendance = Vec::new();
             for &(id, _) in &snapshot.release {
                 attendance.extend(champ_store::attendance::for_division(&c, id).map_err(message)?);
@@ -4877,6 +4885,35 @@ pub(super) mod tests {
         assert!(payload.get("metadata").is_none());
         assert!(payload.get("stale_codes").is_none());
         assert!(payload.get("report_officials").is_none());
+    }
+
+    #[test]
+    fn renamed_division_name_propagates_to_paired_mat() {
+        let dir = tempfile::tempdir().unwrap();
+        let head = prepared(dir.path(), "secretary.champ", 2, json!({}));
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let host = Host::serve(head.clone(), listener, "127.0.0.1".parse().unwrap()).unwrap();
+        let client = join(
+            &host.info.address,
+            &host.info.code,
+            2,
+            dir.path().join("mat.champ"),
+        )
+        .unwrap();
+        let renamed = "Туль, Девушки, 10-11 лет, 9-10 гуп";
+        let db = rusqlite::Connection::open(&head).unwrap();
+        db.execute("UPDATE division SET name = ?1 WHERE mat_id = 2", [renamed])
+            .unwrap();
+        drop(db);
+        let actions = Mutex::new(());
+        client.synchronize(&actions, || Ok(())).unwrap();
+        let local_db = rusqlite::Connection::open(&client.path).unwrap();
+        let name: String = local_db
+            .query_row("SELECT name FROM division WHERE mat_id = 2", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(name, renamed);
     }
 
     #[test]

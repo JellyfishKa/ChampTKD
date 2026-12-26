@@ -1,0 +1,30 @@
+{
+  "yo": "ё",
+  "ye": "е",
+  "defaultSourceFile": "Ручное добавление",
+  "defaultSexMale": "м",
+  "defaultSexFemale": "ж",
+  "defaultTechQual": "10 гуп",
+  "defaultDisciplines": "Туль, Силомер",
+  "grades": [
+    "10 гуп", "9 гуп", "8 гуп", "7 гуп", "6 гуп", "5 гуп", "4 гуп", "3 гуп", "2 гуп", "1 гуп",
+    "1 дан", "2 дан", "3 дан", "4 дан", "5 дан", "6 дан"
+  ],
+  "disciplines": [
+    { "key": "tul", "label": "Туль", "pattern": "^(туль?|tul)$" },
+    { "key": "sparring", "label": "Спарринг", "pattern": "^(спарринг|спаринг|масоги|мацоги|sparring|sparring_standard)$" },
+    { "key": "power", "label": "Силомер", "pattern": "^(силомер|сила(\\s+удара)?|силовой\\s+тест|power(_meter)?)$" },
+    { "key": "breaking", "label": "Разбивание досок", "pattern": "^(разбивание(\\s+досок)?|breaking)$" }
+  ],
+  "categoryPatterns": {
+    "female": "(девуш|девоч|юниорк|женщин|ж\\b)",
+    "male": "(юнош|мальч|юниор[^к]|мужчин|м\\b)",
+    "ageRange": "(\\d{1,2})\\s*[-–]\\s*(\\d{1,2})\\s*лет",
+    "agePlus": "(\\d{1,2})\\+\\s*лет|от\\s*(\\d{1,2})\\s*лет",
+    "ageSingle": "(\\d{1,2})\\s*лет",
+    "gup": "(\\d{1,2})\\s*гуп",
+    "dan": "(\\d)\\s*дан",
+    "weightRange": "(\\d{2,3})\\s*[-–]\\s*(\\d{2,3})\\s*кг",
+    "weightSingle": "(?:до|свыше|от)\\s*(\\d{2,3})\\s*кг"
+  }
+}

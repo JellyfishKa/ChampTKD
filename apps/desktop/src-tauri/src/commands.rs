@@ -79,6 +79,8 @@ pub const COMMANDS: &[&str] = &[
     "secretary_register_late_entry",
     "secretary_mandate",
     "secretary_correct_entry",
+    "secretary_edit_group",
+    "secretary_update_roster",
     "secretary_import_xlsx",
     "preview_secretary_workbook",
     "import_mapped_secretary_workbook",
@@ -124,6 +126,8 @@ pub const COMMANDS: &[&str] = &[
     "finish_equipment_check",
     "test_sound",
     "phone_server_status",
+    "phone_wifi_qr",
+    "phone_current_wifi_ssid",
     "start_phone_server",
     "stop_phone_server",
     "set_phone_server_options",
@@ -288,11 +292,10 @@ impl AppState {
     fn saved_lan_host_path(&self) -> Option<PathBuf> {
         let settings = self.current();
         let path = settings.secretary_tournament?;
-        if lock(&self.notice).is_some()
-            || settings.last_mat_practice == Some(true)
-            || settings.last_tournament.is_some_and(|last| last != path)
-            || !lan::has_saved_host(&path)
-        {
+        let remote_mat_open = settings.last_tournament.is_some_and(|last| {
+            last != path && last.with_extension("mat").is_file()
+        });
+        if lock(&self.notice).is_some() || remote_mat_open || !lan::has_saved_host(&path) {
             return None;
         }
         Some(path)
@@ -1130,6 +1133,7 @@ pub fn get_tournament_banner(
     let db =
         rusqlite::Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
             .map_err(|error| error.to_string())?;
+    let _ = db.busy_timeout(Duration::from_secs(5));
     crate::tournament_banner::changed(&db, revision.as_deref())
 }
 
@@ -1189,7 +1193,18 @@ pub fn start_lan_host(state: tauri::State<AppState>) -> Result<lan::HostInfo, St
         .ok_or("Prepare a tournament first")?;
     let mut active = lock(&state.lan_host);
     if let Some(host) = active.as_ref().filter(|host| host.path == path) {
-        return Ok(host.info.clone());
+        let fresh_ip = lan::available_host_address();
+        if host.info.address.starts_with("127.") && fresh_ip.is_some() {
+            // Was bound to loopback before Wi-Fi connected; restart to bind 0.0.0.0.
+        } else {
+            let mut info = host.info.clone();
+            if let Some(ip) = fresh_ip {
+                if let Some((_, port)) = info.address.rsplit_once(':') {
+                    info.address = format!("{ip}:{port}");
+                }
+            }
+            return Ok(info);
+        }
     }
     drop(active.take());
     let host = lan::Host::start(path.clone(), state.mat_actions.clone())?;
@@ -1539,21 +1554,27 @@ pub fn host_assign_category(
     secretary_version: Option<String>,
 ) -> Result<crate::category_assignment::Overview, String> {
     state.wait_started();
-    let _actions = lock(&state.mat_actions);
-    if let Some(client) = current_lan_client(&state) {
-        if secretary_version.is_some() || mat != Some(client.mat) {
-            return Err("operator.assignment.hostOnly".into());
+    let client_for_claim = {
+        let _actions = lock(&state.mat_actions);
+        if let Some(client) = current_lan_client(&state) {
+            if secretary_version.is_some() || mat != Some(client.mat) {
+                return Err("operator.assignment.hostOnly".into());
+            }
+            if state.bout_on_board() {
+                return Err("operator.assignment.onBoard".into());
+            }
+            Some(client)
+        } else {
+            None
         }
-        if state.bout_on_board() {
-            return Err("operator.assignment.onBoard".into());
-        }
+    };
+    if let Some(client) = client_for_claim {
         let moved = client.claim_category(
             DivisionId(division),
             expected_mat,
             confirmed,
             expected_revision,
         )?;
-        drop(_actions);
         // A successful host response does not itself install a local draw.
         // Use the ordinary roster/history sync. The UI enables conducting only
         // when the category actually appears in the operator's local queue.
@@ -1564,6 +1585,7 @@ pub fn host_assign_category(
         }
         return Ok(moved);
     }
+    let _actions = lock(&state.mat_actions);
     let path = if let Some(version) = secretary_version {
         let path = secretary_transfer_path(&state)?;
         crate::category_assignment::check_secretary_version(&path, DivisionId(division), &version)?;
@@ -1671,8 +1693,13 @@ pub fn save_secretary_draft_file(
     else {
         return Ok(None);
     };
-    if path.extension().is_none() {
-        path.set_extension("champ");
+    if !path
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("champ"))
+    {
+        let mut os = path.into_os_string();
+        os.push(".champ");
+        path = PathBuf::from(os);
     }
     secretary_draft::save(&path, &payload)?;
     Ok(Some(path.to_string_lossy().into_owned()))
@@ -1891,6 +1918,50 @@ pub fn secretary_correct_entry(
     state.mutate_secretary(app, true, |source| {
         let target = state.new_secretary_path()?;
         let document = secretary::correct_entry(source, &target, payload)?;
+        if let Err(error) = copy_journals(source, &target) {
+            let _ = mat::remove_tournament(&target);
+            return Err(error);
+        }
+        state.publish_secretary(target)?;
+        Ok(document)
+    })
+}
+
+#[tauri::command(async)]
+pub fn secretary_edit_group(
+    app: AppHandle,
+    state: tauri::State<AppState>,
+    edit: crate::secretary_groups::GroupEdit,
+) -> Result<SecretaryDocument, String> {
+    state.wait_started();
+    if let crate::secretary_groups::GroupEdit::Rename { source, name } = edit {
+        return state.mutate_secretary(app, false, |path| {
+            secretary::rename_group_in_place(path, &source, &name)
+        });
+    }
+    state.mutate_secretary(app, true, |source| {
+        let target = state.new_secretary_path()?;
+        let document = secretary::edit_group_saved(source, &target, edit)?;
+        if let Err(error) = copy_journals(source, &target) {
+            let _ = mat::remove_tournament(&target);
+            return Err(error);
+        }
+        state.publish_secretary(target)?;
+        Ok(document)
+    })
+}
+
+#[tauri::command(async)]
+pub fn secretary_update_roster(
+    app: AppHandle,
+    state: tauri::State<AppState>,
+    signup_rows: Vec<crate::secretary_excel::SignupRow>,
+    ldj_files: Vec<champ_core::LdjFile>,
+) -> Result<SecretaryDocument, String> {
+    state.wait_started();
+    state.mutate_secretary(app, true, |source| {
+        let target = state.new_secretary_path()?;
+        let document = secretary::update_roster_saved(source, &target, signup_rows, ldj_files)?;
         if let Err(error) = copy_journals(source, &target) {
             let _ = mat::remove_tournament(&target);
             return Err(error);
@@ -2788,6 +2859,67 @@ pub fn phone_server_status(
     state.phone_remotes.status()
 }
 
+fn escape_wifi_qr_field(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for ch in value.chars() {
+        if matches!(ch, '\\' | ';' | ',' | '"' | ':') {
+            out.push('\\');
+        }
+        out.push(ch);
+    }
+    out
+}
+
+#[tauri::command(async)]
+pub fn phone_wifi_qr(ssid: String, password: String) -> Result<String, String> {
+    let ssid = ssid.trim();
+    if ssid.is_empty() || ssid.len() > 128 || password.len() > 128 {
+        return Err("Invalid Wi-Fi credentials".into());
+    }
+    let esc_ssid = escape_wifi_qr_field(ssid);
+    let payload = if password.is_empty() {
+        format!("WIFI:T:nopass;S:{esc_ssid};;")
+    } else {
+        let esc_pass = escape_wifi_qr_field(&password);
+        format!("WIFI:T:WPA;S:{esc_ssid};P:{esc_pass};;")
+    };
+    champ_phone::qr::render_svg(&payload).map_err(|e| e.to_string())
+}
+
+#[tauri::command(async)]
+pub fn phone_current_wifi_ssid() -> Option<String> {
+    #[cfg(windows)]
+    {
+        use std::{os::windows::process::CommandExt, process::Command};
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let output = Command::new("cmd")
+            .args(["/c", "chcp 65001 >nul && netsh wlan show interfaces"])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+            .ok()?;
+        if !output.status.success() {
+            return None;
+        }
+        let text = String::from_utf8_lossy(&output.stdout);
+        for line in text.lines() {
+            let trimmed = line.trim();
+            if let Some(rest) = trimmed.strip_prefix("SSID") {
+                if let Some((_, val)) = rest.split_once(':') {
+                    let ssid = val.trim();
+                    if !ssid.is_empty() && !ssid.contains('\u{FFFD}') {
+                        return Some(ssid.to_owned());
+                    }
+                }
+            }
+        }
+        None
+    }
+    #[cfg(not(windows))]
+    {
+        None
+    }
+}
+
 #[tauri::command(async)]
 pub fn start_phone_server(
     app: AppHandle,
@@ -3376,6 +3508,14 @@ mod tests {
         assert!(st.set_language(Language::En).is_err());
         assert_eq!(st.current().language, Language::Ru);
     }
+    #[test]
+    fn phone_wifi_qr_escapes_special_chars_and_rejects_empty_ssid() {
+        assert_eq!(escape_wifi_qr_field(r"a;b,c:d\e"), r"a\;b\,c\:d\\e");
+        assert!(phone_wifi_qr("  ".into(), "secret".into()).is_err());
+        let svg = phone_wifi_qr("TP-Link_Hall".into(), "pass;word:1".into()).unwrap();
+        assert!(svg.starts_with("<svg "));
+    }
+
     #[test]
     fn ui_message_is_one_line_and_bounded() {
         let long = format!("a\r\nb\nc{}", "x".repeat(5000));

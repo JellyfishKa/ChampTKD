@@ -110,7 +110,10 @@ pub(crate) fn save(path: &Path, image: Option<&str>, date: Option<&str>) -> Resu
     validate(image, date)?;
     let mut db =
         Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE).map_err(message)?;
-    let tx = db.transaction().map_err(message)?;
+    let _ = db.busy_timeout(std::time::Duration::from_secs(5));
+    let tx = db
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .map_err(message)?;
     let stored = start_date(&tx)?;
     let date = date.or(stored.as_deref());
     let revision = digest(image, date);

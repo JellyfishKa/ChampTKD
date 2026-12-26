@@ -1582,17 +1582,247 @@ pub fn mandate(source: &Path, target: &Path, rows: &str) -> Result<SecretaryDocu
             return Err(error);
         }
     } else {
-        let officials = store.load_report_officials().map_err(report_failure)?;
         document.preview = prepare(target, document.input.clone())?;
-        if officials != champ_store::ReportOfficials::default() {
-            let saved = Store::open(target)
-                .and_then(|mut target_store| target_store.save_report_officials(&officials));
-            if let Err(error) = saved {
-                let _ = fs::remove_file(target);
-                return Err(report_failure(error));
+        copy_saved_metadata(source, target, &store)?;
+    }
+    Ok(document)
+}
+
+fn copy_saved_metadata(source: &Path, target: &Path, store: &Store) -> Result<(), String> {
+    let officials = store.load_report_officials().map_err(report_failure)?;
+    if officials != champ_store::ReportOfficials::default() {
+        let saved = Store::open(target)
+            .and_then(|mut target_store| target_store.save_report_officials(&officials));
+        if let Err(error) = saved {
+            let _ = fs::remove_file(target);
+            return Err(report_failure(error));
+        }
+    }
+    if let Ok(src_db) =
+        rusqlite::Connection::open_with_flags(source, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+    {
+        if let Ok(Some(banner)) = crate::tournament_banner::changed(&src_db, None) {
+            if banner.data_url.is_some() {
+                let _ = crate::tournament_banner::save(
+                    target,
+                    banner.data_url.as_deref(),
+                    banner.date.as_deref(),
+                );
             }
         }
     }
+    Ok(())
+}
+
+pub fn rename_group_in_place(
+    path: &Path,
+    div_key: &str,
+    name: &str,
+) -> Result<SecretaryDocument, String> {
+    let trimmed = name.trim();
+    if trimmed.is_empty() || trimmed.chars().count() > 200 {
+        return Err("secretary.errors.groupEdit".into());
+    }
+    let mut connection = rusqlite::Connection::open(path).map_err(report_failure)?;
+    let _ = connection.busy_timeout(std::time::Duration::from_secs(5));
+    let transaction = connection
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .map_err(report_failure)?;
+    let mut document = read_document(&transaction)?;
+    let found = document
+        .preview
+        .divisions
+        .iter_mut()
+        .find(|d| d.id == div_key)
+        .ok_or_else(|| "secretary.errors.groupEdit".to_owned())?;
+    found.name = trimmed.to_owned();
+    document
+        .input
+        .group_edits
+        .push(crate::secretary_groups::GroupEdit::Rename {
+            source: div_key.to_owned(),
+            name: trimmed.to_owned(),
+        });
+    transaction
+        .execute(
+            "UPDATE division SET name = ?1 WHERE COALESCE(CAST(source_category_id AS TEXT), 'manual-' || id) = ?2",
+            (trimmed, div_key),
+        )
+        .map_err(report_failure)?;
+    write_document(&transaction, &document.input, &document.preview)?;
+    transaction.commit().map_err(report_failure)?;
+    drop(connection);
+    load_live_brackets(path)
+}
+
+pub fn edit_group_saved(
+    source: &Path,
+    target: &Path,
+    edit: crate::secretary_groups::GroupEdit,
+) -> Result<SecretaryDocument, String> {
+    let mut document = load(source)?;
+    let store = Store::open(source).map_err(report_failure)?;
+    let mat_state = store.load_mat_state().map_err(report_failure)?;
+    if mat_state.as_ref().is_some_and(|state| state.on_board) {
+        return Err("secretary.errors.boutOnBoard".into());
+    }
+    if let crate::secretary_groups::GroupEdit::Rename {
+        source: ref div_key,
+        ref name,
+    } = edit
+    {
+        let div_key = div_key.clone();
+        let trimmed = name.trim().to_owned();
+        if trimmed.is_empty() || trimmed.chars().count() > 200 {
+            return Err("secretary.errors.groupEdit".into());
+        }
+        let found = document
+            .preview
+            .divisions
+            .iter_mut()
+            .find(|d| d.id == div_key)
+            .ok_or_else(|| "secretary.errors.groupEdit".to_owned())?;
+        found.name = trimmed.clone();
+        document.input.group_edits.push(edit);
+        crate::commands::copy_tournament(source, target)?;
+        let update = || -> Result<(), String> {
+            let mut connection = rusqlite::Connection::open(target).map_err(report_failure)?;
+            let transaction = connection.transaction().map_err(report_failure)?;
+            transaction
+                .execute(
+                    "UPDATE division SET name = ?1 WHERE COALESCE(CAST(source_category_id AS TEXT), 'manual-' || id) = ?2",
+                    (&trimmed, &div_key),
+                )
+                .map_err(report_failure)?;
+            write_document(&transaction, &document.input, &document.preview)?;
+            transaction.commit().map_err(report_failure)
+        };
+        if let Err(error) = update() {
+            let _ = fs::remove_file(target);
+            return Err(error);
+        }
+        return Ok(document);
+    }
+
+    let started = mat_state.is_some() || !store.load_outbox().map_err(report_failure)?.is_empty();
+    if started {
+        return Err("secretary.errors.alreadyStarted".into());
+    }
+
+    let affected: BTreeSet<String> = match &edit {
+        crate::secretary_groups::GroupEdit::Place { target, .. } => BTreeSet::from([target.clone()]),
+        crate::secretary_groups::GroupEdit::Split { source, .. }
+        | crate::secretary_groups::GroupEdit::Rename { source, .. } => {
+            BTreeSet::from([source.clone()])
+        }
+        crate::secretary_groups::GroupEdit::Merge { source, target, .. }
+        | crate::secretary_groups::GroupEdit::Move { source, target, .. }
+        | crate::secretary_groups::GroupEdit::SwapBetween { source, target, .. } => {
+            BTreeSet::from([source.clone(), target.clone()])
+        }
+    };
+    document
+        .input
+        .bracket_edits
+        .retain(|b| !affected.contains(b.group()));
+    document
+        .input
+        .category_codes
+        .retain(|id, _| !affected.contains(id));
+    document.input.group_edits.push(edit);
+
+    document.preview = prepare(target, document.input.clone())?;
+    copy_saved_metadata(source, target, &store)?;
+    Ok(document)
+}
+
+pub fn update_roster_saved(
+    source: &Path,
+    target: &Path,
+    signup_rows: Vec<SignupRow>,
+    ldj_files: Vec<champ_core::LdjFile>,
+) -> Result<SecretaryDocument, String> {
+    let mut document = load(source)?;
+    let store = Store::open(source).map_err(report_failure)?;
+    let mat_state = store.load_mat_state().map_err(report_failure)?;
+    if mat_state.as_ref().is_some_and(|state| state.on_board) {
+        return Err("secretary.errors.boutOnBoard".into());
+    }
+    let started = mat_state.is_some() || !store.load_outbox().map_err(report_failure)?.is_empty();
+    if started {
+        return Err("secretary.errors.alreadyStarted".into());
+    }
+    let old_keys: Vec<(String, String, String)> = document
+        .input
+        .signup_rows
+        .iter()
+        .map(|r| {
+            (
+                r.full_name.trim().to_lowercase(),
+                r.birth_date.trim().to_owned(),
+                r.sex.trim().to_lowercase(),
+            )
+        })
+        .collect();
+    let new_keys: Vec<(String, String, String)> = signup_rows
+        .iter()
+        .map(|r| {
+            (
+                r.full_name.trim().to_lowercase(),
+                r.birth_date.trim().to_owned(),
+                r.sex.trim().to_lowercase(),
+            )
+        })
+        .collect();
+    let ordinal_shifted = old_keys.len() != new_keys.len()
+        || old_keys
+            .iter()
+            .zip(&new_keys)
+            .any(|(a, b)| a != b);
+    document.input.signup_rows = signup_rows;
+    document.input.ldj_files = ldj_files;
+    if ordinal_shifted {
+        // Sequential athlete/entrant IDs change when rows are inserted, deleted, or reordered.
+        // Drop ID-keyed overrides so they never silently apply to the wrong athletes.
+        document.input.entry_overrides.clear();
+        document.input.entry_form_overrides.clear();
+        document.input.mandate_by_athlete.clear();
+        document.input.teams.clear();
+        document.input.bracket_edits.clear();
+        document.input.group_edits.retain(|edit| {
+            matches!(edit, crate::secretary_groups::GroupEdit::Rename { .. })
+        });
+    }
+    if let Ok(next_preview) = preview(document.input.clone()) {
+        let valid_ids: BTreeSet<String> = next_preview
+            .divisions
+            .iter()
+            .map(|d| d.id.clone())
+            .collect();
+        document
+            .input
+            .category_codes
+            .retain(|id, _| valid_ids.contains(id));
+    } else if !document.input.group_edits.is_empty() {
+        document.input.group_edits.retain(|edit| {
+            matches!(edit, crate::secretary_groups::GroupEdit::Rename { .. })
+        });
+        if let Ok(next_preview) = preview(document.input.clone()) {
+            let valid_ids: BTreeSet<String> = next_preview
+                .divisions
+                .iter()
+                .map(|d| d.id.clone())
+                .collect();
+            document
+                .input
+                .category_codes
+                .retain(|id, _| valid_ids.contains(id));
+        } else {
+            document.input.group_edits.clear();
+        }
+    }
+    document.preview = prepare(target, document.input.clone())?;
+    copy_saved_metadata(source, target, &store)?;
     Ok(document)
 }
 
