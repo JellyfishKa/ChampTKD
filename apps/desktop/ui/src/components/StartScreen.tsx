@@ -1,3 +1,4 @@
+import { stageDraft } from "../secretary/draftFile";
 import { useId, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { isCommandError, joinLanMat, logUiError, openSecretaryTournament, startTrainingTournament, type StartupNotice } from "../api";
@@ -101,6 +102,7 @@ export default function StartScreen({
                 void openSecretaryTournament()
                   .then((workspace) => {
                     if (workspace) {
+                      stageDraft("draftPayload" in workspace ? workspace : null);
                       try { window.localStorage.removeItem("champtkd.secretaryDraft"); } catch { /* ignore */ }
                       window.location.hash = "#/secretary";
                     }

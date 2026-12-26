@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type ChangeEvent, type FormEvent } from "react";
+import { useEffect, useEffectEvent, useMemo, useRef, useState, type ChangeEvent, type FormEvent } from "react";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { useTranslation } from "react-i18next";
 import {
@@ -20,6 +20,7 @@ import {
   getSecretaryLiveMatContext,
   openSecretaryMat,
   openSecretaryTournament,
+  saveSecretaryDraftFile,
   prepareSecretaryTournament,
   previewSecretaryTournament,
   saveSecretaryPlan,
@@ -42,6 +43,9 @@ import ServiceSettings from "../components/ServiceSettings";
 import { Dialog } from "../operator/Dialog";
 import { CallSheetButton } from "../print/CallSheet";
 import { DayEstimate, defaultDayPlan } from "./DayEstimate";
+import { MatPlanner } from "./MatPlanner";
+import { validBanner } from "../lib/tournamentBanner";
+import { getTournamentBanner, setTournamentBanner } from "../api";
 import { computeLiveMatSchedule, programmeBlock, tournamentDay, tulFinishAlerts } from "./liveEta";
 import MatMonitor from "./MatMonitor";
 import { Mandate } from "./Mandate";
@@ -63,10 +67,11 @@ import { Protests } from "./Protests";
 import { Statistics } from "./Statistics";
 import { CategoryCodes, validateCategoryCodes } from "./CategoryCodes";
 import { RegulationImportDialog } from "./RegulationImportDialog";
+import { decodeDraft, pendingDraft, stageDraft } from "./draftFile";
 import "./secretary.css";
 
 const errorKinds = new Set([
-  "missingName", "tooLong", "tooManySignups", "noEntries", "notPrepared", "teamSignup", "rowColumns", "rowRequired", "rowYear", "rowSex",
+  "draftInvalid", "draftProtected", "soloDivision", "missingName", "tooLong", "tooManySignups", "noEntries", "notPrepared", "teamSignup", "rowColumns", "rowRequired", "rowYear", "rowSex",
   "rowWeight", "duplicateEntry", "invalidMat", "noBouts", "failed", "exists", "invalidDate", "invalidPlan",
   "alreadyStarted", "rowAthlete", "rowAdmission", "workbook", "workbookHeaders", "workbookRegion", "workbookFlag",
   "invalidLdj", "rowQual", "rowDiscipline", "duplicateAthlete", "duplicateDocument",
@@ -215,7 +220,8 @@ function LiveMatStatus({ saved, workspaceRevision }: { saved: boolean; workspace
 
 export default function SecretaryScreen({ onOpened, matOpen = false }: { onOpened: () => void; matOpen?: boolean }) {
   const { t } = useTranslation();
-  const [initialDraft] = useState<SecretaryInput | null>(() => readStoredSecretaryDraft());
+  const [incoming] = useState(pendingDraft);
+  const [initialDraft] = useState<SecretaryInput | null>(() => incoming?.input ?? readStoredSecretaryDraft());
   const [input, setInput] = useState<SecretaryInput>(() => initialDraft ?? { name: "", signups: "" });
   const [summary, setSummary] = useState<SecretarySummary | null>(null);
   const [saved, setSaved] = useState(false);
@@ -274,9 +280,9 @@ export default function SecretaryScreen({ onOpened, matOpen = false }: { onOpene
   const [backupMissing, setBackupMissing] = useState<number | null>(null);
   const [journalReport, setJournalReport] = useState<SecretaryJournalReport | null>(null);
   const [notice, setNotice] = useState("");
-  const [hasBanner, setHasBanner] = useState(() => {
-    try { return Boolean(window.localStorage.getItem("champtkd.tournamentBanner")); } catch { return false; }
-  });
+  const [savedBanner, setSavedBanner] = useState(false);
+  const hasBanner = saved ? savedBanner : Boolean(input.tournamentBanner);
+  const bannerRevision = useRef(0);
   const [bannerStatus, setBannerStatus] = useState("");
   const [showBoutFormats, setShowBoutFormats] = useState(false);
   const [showBracketPrint, setShowBracketPrint] = useState(false);
@@ -541,6 +547,26 @@ export default function SecretaryScreen({ onOpened, matOpen = false }: { onOpene
     }
   }
 
+  async function restoreDraft(file: ReturnType<typeof decodeDraft>) {
+    clearDraft();
+    editDraft(file.input);
+    setSavedDraftSnapshot(JSON.stringify(file.input));
+    setDraftDirty(false);
+    setNotice(t("secretary.champOpened", { path: file.path }));
+    if (file.preview) {
+      setSummary(await previewSecretaryTournament(file.input));
+      setTab(file.tab === "plan" || file.tab === "entries" || file.tab === "mandate" ? file.tab : "groups");
+    }
+  }
+
+  const openIncoming = useEffectEvent((file: ReturnType<typeof decodeDraft>) => run(() => restoreDraft(file)));
+  useEffect(() => {
+    if (incoming && pendingDraft() === incoming) {
+      stageDraft(null);
+      void openIncoming(incoming);
+    }
+  }, [incoming]);
+
   function clearDraft() {
     clearStoredSecretaryView();
     clearStoredSecretaryDraft();
@@ -718,6 +744,8 @@ export default function SecretaryScreen({ onOpened, matOpen = false }: { onOpene
     swappable.set(key, block);
   }
   const codeDivisions = sortedDivisions.map((division) => ({ ...division, mat: input.matByDivision?.[division.id] ?? division.mat }));
+  const missingMat = codeDivisions.filter(d => !Number.isInteger(d.mat) || d.mat < 1 || d.mat > 50);
+  const solo = codeDivisions.filter(d => d.athleteCount < 2);
   const persistedCodes = saved ? summary?.divisions : undefined;
   const codeErrors = validateCategoryCodes(codeDivisions, input.categoryCodes ?? {}, persistedCodes);
   function isValidMatDraft(id: string) {
@@ -746,45 +774,56 @@ export default function SecretaryScreen({ onOpened, matOpen = false }: { onOpene
   const dateOf = (value: Date) => ({ year: value.getFullYear(), month: value.getMonth() + 1, day: value.getDate() });
   const currentDate = input.date ?? dateOf(new Date());
   const date = `${currentDate.year}-${String(currentDate.month).padStart(2, "0")}-${String(currentDate.day).padStart(2, "0")}`;
+  const bannerDate = date.split("-").reverse().join(".");
   useEffect(() => {
-    try {
-      const formatted = `${String(currentDate.day).padStart(2, "0")}.${String(currentDate.month).padStart(2, "0")}.${currentDate.year}`;
-      window.localStorage.setItem("champtkd.tournamentDate", formatted);
-    } catch {
-      // Storage may be unavailable in restricted contexts.
-    }
-  }, [currentDate.year, currentDate.month, currentDate.day]);
+    if (!saved) return;
+    let active = true;
+    const revision = bannerRevision.current;
+    void (async () => {
+      try {
+        const banner = await getTournamentBanner(true, null);
+        if (active && revision === bannerRevision.current) setSavedBanner(Boolean(banner?.dataUrl));
+      } catch {
+        // The tournament can still be managed without a banner.
+      }
+    })();
+    return () => { active = false; };
+  }, [saved, input.name, date, workspaceRevision]);
 
-  function onSelectBanner(event: ChangeEvent<HTMLInputElement>) {
-    const file = event.target.files?.[0];
-    event.target.value = "";
-    if (!file) return;
-    if (file.size > 1_500_000) {
+  async function publishBanner(url: string | null) {
+    try {
+      await setTournamentBanner(url, bannerDate);
+      bannerRevision.current++;
+      setSavedBanner(Boolean(url));
+      setBannerStatus(t(url ? "secretary.banner.saved" : "secretary.banner.cleared"));
+    } catch {
+      setBannerStatus(t("secretary.banner.failed"));
+    }
+  }
+
+  function changeBanner(file: File | null) {
+    if (file && file.size > 1_500_000) {
       setBannerStatus(t("secretary.banner.tooLarge"));
       return;
     }
-    const reader = new FileReader();
-    reader.onload = () => {
-      if (typeof reader.result !== "string" || !reader.result.startsWith("data:image/")) return;
-      try {
-        window.localStorage.setItem("champtkd.tournamentBanner", reader.result);
-        setHasBanner(true);
-        setBannerStatus(t("secretary.banner.saved"));
-      } catch {
-        setBannerStatus(t("secretary.banner.tooLarge"));
+    void run(async () => {
+      let url: string | null = null;
+      if (file) {
+        const reader = new FileReader();
+        url = await new Promise<string>((resolve) => {
+          reader.onloadend = () => resolve(typeof reader.result === "string" ? reader.result : "");
+          reader.readAsDataURL(file);
+        });
+        if (!validBanner(url)) {
+          setBannerStatus(t("secretary.banner.failed"));
+          return;
+        }
       }
-    };
-    reader.readAsDataURL(file);
-  }
-
-  function clearBanner() {
-    try {
-      window.localStorage.removeItem("champtkd.tournamentBanner");
-    } catch {
-      // Storage may be unavailable in restricted contexts.
-    }
-    setHasBanner(false);
-    setBannerStatus(t("secretary.banner.cleared"));
+      if (saved) return publishBanner(url);
+      setInput(prev => ({ ...prev, tournamentBanner: url ?? undefined }));
+      setDraftDirty(true);
+      setBannerStatus(t(url ? "secretary.banner.draft" : "secretary.banner.cleared"));
+    });
   }
   const reporting = (division: SecretarySummary["divisions"][number]) => input.reportingByDivision?.[division.id] ?? division.reporting ?? false;
   function sortDivisions() {
@@ -835,6 +874,25 @@ export default function SecretaryScreen({ onOpened, matOpen = false }: { onOpene
     <main className="secretary" data-route="secretary" aria-busy={busy}>
       <header className="secretary-header">
         <div className="secretary-identity"><h1>{t("route.secretary")}</h1>{input.name && <p>{input.name}</p>}</div>
+        {!saved && <button type="button" className="secretary-button" disabled={busy || editorDirty || weightDirty || invalidMats.length > 0}
+          onClick={() => void run(async () => {
+            const next = { ...input, date: currentDate };
+            const path = await saveSecretaryDraftFile(JSON.stringify({ input: next, tab, preview: !!summary }));
+            if (!path) return;
+            setInput(next);
+            persistDraft(next);
+            setSavedDraftSnapshot(JSON.stringify(next));
+            setDraftDirty(false);
+            setPlanDirty(false);
+            setNotice(t("secretary.champSaved", { path }));
+          })}>{t("secretary.saveChamp")}</button>}
+        {saved && planDirty && <button type="button" className="secretary-button secretary-primary" disabled={busy || codeErrors.length > 0 || invalidMats.length > 0}
+          onClick={() => void run(async () => {
+            startWorkspace(await saveSecretaryPlan(input), { sameTournament: true });
+            if (tab === "plan") setPaceStale(true);
+          })}>{t("secretary.savePlan")}</button>}
+        {saved && !planDirty && <button type="button" className="secretary-button" disabled={busy || unsaved}
+          onClick={() => setPrivateExport("tournament")}>{t("secretary.saveChamp")}</button>}
         {!saved && hasDraftContent(input) && (
           <button type="button" className="secretary-button" disabled={busy} onClick={() => {
             if (persistDraft(input)) {
@@ -889,6 +947,7 @@ export default function SecretaryScreen({ onOpened, matOpen = false }: { onOpene
         }}>{t("secretary.new")}</button>
         <button type="button" className="secretary-button" disabled={busy} onClick={() => transition(() => void run(async () => {
           const workspace = await openSecretaryTournament();
+          if (workspace && "draftPayload" in workspace) return restoreDraft(decodeDraft(workspace));
           if (workspace) {
             setCategorySearch("");
             startWorkspace(workspace);
@@ -907,9 +966,13 @@ export default function SecretaryScreen({ onOpened, matOpen = false }: { onOpene
         }}>{t("secretary.boutFormats.title")}</button>}
         <label className="secretary-button">
           {t(hasBanner ? "secretary.banner.replace" : "secretary.banner.upload")}
-          <input type="file" accept="image/*" hidden onChange={onSelectBanner} />
+          <input type="file" accept="image/png,image/jpeg,image/webp,image/gif" disabled={busy} hidden onChange={e => {
+            const file = e.target.files?.[0];
+            e.target.value = "";
+            if (file) changeBanner(file);
+          }} />
         </label>
-        {hasBanner && <button type="button" className="secretary-button" onClick={clearBanner}>{t("secretary.banner.clear")}</button>}
+        {hasBanner && <button type="button" className="secretary-button" disabled={busy} onClick={() => changeBanner(null)}>{t("secretary.banner.clear")}</button>}
         {!saved && <button type="button" className="secretary-button" disabled={busy} onClick={() => setShowRegulationImport(true)}>
           {t("secretary.regulation.openButton")}
         </button>}
@@ -1106,6 +1169,24 @@ export default function SecretaryScreen({ onOpened, matOpen = false }: { onOpene
           </div>
           {summary ? (
             <>
+              {(!saved || !networked) && <MatPlanner
+                divisions={codeDivisions}
+                visibleIds={visibleDivisions.filter(({ division, finished }) =>
+                  !finished && !(saved && division.formatLock)).map(({ division }) => division.id)}
+                busy={busy}
+                created={input.extraMats ?? []}
+                onCreate={number => {
+                  setInput(prev => ({ ...prev, extraMats: [...new Set([...(prev.extraMats ?? []), number])] }));
+                  setPlanDirty(true);
+                }}
+                onAssign={(ids, number) => {
+                  const assignments = Object.fromEntries(ids.map(id => [id, number]));
+                  setMatDrafts(prev => ({ ...prev, ...Object.fromEntries(ids.map(id => [id, String(number)])) }));
+                  setInput(prev => ({ ...prev, matByDivision: { ...prev.matByDivision, ...assignments } }));
+                  setPlanDirty(true);
+                  setError(null);
+                }}
+              />}
               <div className="secretary-queue-tools">
                 <LaunchPanel className="secretary-launch-wrap">
                   {LaunchPanel === "details" && <summary>{t("secretaryFlow.switch")}</summary>}
@@ -1114,10 +1195,7 @@ export default function SecretaryScreen({ onOpened, matOpen = false }: { onOpene
                   {!saved && tab === "groups" && <button type="button" className="secretary-button" disabled={busy} onClick={() => changeTab("plan")}>{t("secretaryFlow.goPlan")}</button>}
                   {saved ? (
                     <>
-                      {planDirty ? <button type="button" className="secretary-button secretary-primary" disabled={busy || codeErrors.length > 0 || invalidMats.length > 0} onClick={() => void run(async () => {
-                        startWorkspace(await saveSecretaryPlan(input), { sameTournament: true });
-                        if (tab === "plan") setPaceStale(true);
-                      })}>{t("secretary.savePlan")}</button> : <>
+                      {planDirty ? null : <>
                         <p role="status">{t("secretary.saved")}</p>
                         {!mats.length && <span>{t("secretaryFlow.emptyMat")}</span>}
                         <label>{t("secretary.mat")}{" "}<select value={selectedMat} disabled={busy || !mats.length}
@@ -1133,13 +1211,18 @@ export default function SecretaryScreen({ onOpened, matOpen = false }: { onOpene
                       </>}
                     </>
                   ) : (
-                    <button type="button" className="secretary-button secretary-primary" disabled={busy || codeErrors.length > 0 || invalidMats.length > 0 || !summary.divisionCount || Boolean(summary.unassigned?.length)} onClick={() => void run(async () => {
-                      const prepared = { ...input, dayPlan: input.dayPlan ?? defaultDayPlan };
-                      startWorkspace({ input: prepared, preview: await prepareSecretaryTournament(prepared) });
+                    <button type="button" className="secretary-button secretary-primary" disabled={busy || codeErrors.length > 0 || invalidMats.length > 0 || missingMat.length > 0 || solo.length > 0 || !summary.divisionCount || Boolean(summary.unassigned?.length)} onClick={() => void run(async () => {
+                      const { tournamentBanner, ...draft } = input;
+                      const prepared = { ...draft, dayPlan: draft.dayPlan ?? defaultDayPlan };
+                      const preview = await prepareSecretaryTournament(prepared);
+                      if (tournamentBanner) await publishBanner(tournamentBanner);
+                      startWorkspace({ input: prepared, preview });
                     })}>{t("secretary.prepare")}</button>
                   )}
                 </div>
                 </LaunchPanel>
+              {!saved && missingMat.length > 0 && <p role="alert" className="secretary-error">{t("secretary.drawMissing", { names: missingMat.map(d => d.name).join(", ") })}</p>}
+              {!saved && solo.length > 0 && <p role="alert" className="secretary-error">{t("secretary.drawSolo", { names: solo.map(d => d.name).join(", ") })}</p>}
                 {tab === "groups" && <GroupEditor summary={summary} saved={saved} busy={busy}
                   onRegister={(group, row) => void run(async () => startWorkspace(await registerSecretaryLateEntry(group, row, true), { preservePlan: true, sameTournament: true }))}
                   onGroup={(edit) => {

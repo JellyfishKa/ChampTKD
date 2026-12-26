@@ -73,6 +73,8 @@ pub struct SecretaryInput {
     pub entry_form_overrides: BTreeMap<i64, SignupRow>,
     #[serde(default)]
     pub mat_by_division: BTreeMap<String, u8>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub extra_mats: Vec<u8>,
     #[serde(default)]
     pub category_codes: BTreeMap<String, String>,
     #[serde(default)]
@@ -200,6 +202,8 @@ pub struct SecretaryDocument {
 pub struct SecretaryPlan {
     #[serde(default)]
     mat_by_division: BTreeMap<String, u8>,
+    #[serde(default)]
+    extra_mats: Vec<u8>,
     #[serde(default)]
     category_codes: BTreeMap<String, String>,
     #[serde(default)]
@@ -1271,6 +1275,14 @@ pub fn save_plan(path: &Path, plan: SecretaryPlan) -> Result<SecretaryDocument, 
         })
         .collect();
     document.input.mat_by_division = plan.mat_by_division;
+    let mut extra_mats: Vec<u8> = plan
+        .extra_mats
+        .into_iter()
+        .filter(|&mat| (1..=50).contains(&mat))
+        .collect();
+    extra_mats.sort_unstable();
+    extra_mats.dedup();
+    document.input.extra_mats = extra_mats;
     document.input.category_codes = plan
         .category_codes
         .into_iter()
@@ -3756,6 +3768,7 @@ mod tests {
                 bout_formats: None,
                 category_codes: exchanged,
                 mat_by_division: initial.input.mat_by_division,
+                extra_mats: Vec::new(),
                 order_by_division: initial.input.order_by_division,
                 reporting_by_division: initial.input.reporting_by_division,
                 day_plan: initial.input.day_plan,
@@ -3797,6 +3810,7 @@ mod tests {
                 bout_formats: None,
                 category_codes: BTreeMap::new(),
                 mat_by_division: document.input.mat_by_division,
+                extra_mats: Vec::new(),
                 order_by_division: document.input.order_by_division,
                 reporting_by_division: document.input.reporting_by_division,
                 day_plan: document.input.day_plan,
@@ -3948,6 +3962,7 @@ mod tests {
                     bout_formats: None,
                     category_codes: codes,
                     mat_by_division: initial.input.mat_by_division.clone(),
+                    extra_mats: Vec::new(),
                     order_by_division: initial.input.order_by_division.clone(),
                     reporting_by_division: initial.input.reporting_by_division.clone(),
                     day_plan: initial.input.day_plan.clone(),
@@ -4202,6 +4217,7 @@ mod tests {
                 bout_formats: None,
                 category_codes: BTreeMap::new(),
                 mat_by_division: BTreeMap::from([(first.clone(), 2)]),
+                extra_mats: Vec::new(),
                 order_by_division: BTreeMap::from([(second.clone(), 1), (first.clone(), 2)]),
                 reporting_by_division: BTreeMap::from([(first.clone(), true)]),
                 day_plan: Some(DayPlan {
@@ -4347,6 +4363,37 @@ mod tests {
         assert_eq!(pairs[0].0.entrants.len(), 2);
         assert_eq!(pairs[0].0.sex, None);
         assert_eq!(draft.teams[0].sex, None);
+    }
+
+    #[test]
+    fn secretary_prepare_guard_checks_teams_mats_and_unassigned_entries() {
+        use crate::commands::validate_draw;
+        let mut data = input(SIGNUPS);
+        let ready = preview(data.clone()).unwrap();
+        validate_draw(&ready).unwrap();
+        let id = ready.divisions[0].id.clone();
+        data.mat_by_division.insert(id.clone(), 0);
+        assert_eq!(
+            validate_draw(&preview(data.clone()).unwrap()).unwrap_err(),
+            "secretary.errors.invalidMat"
+        );
+        data.mat_by_division.insert(id, 1);
+        data.world_cup_teams = true;
+        data.teams = vec![SecretaryTeam {
+            name: "Сборная".into(),
+            member_ids: vec![1, 2, 3],
+            discipline: TeamDiscipline::Sparring,
+        }];
+        assert_eq!(
+            validate_draw(&preview(data).unwrap()).unwrap_err(),
+            "secretary.errors.soloDivision"
+        );
+        let mut unassigned = input(SIGNUPS);
+        unassigned.signups.push_str("\nРебёнок\tКлуб\t2025\tМ\t20");
+        assert_eq!(
+            validate_draw(&preview(unassigned).unwrap()).unwrap_err(),
+            "secretary.errors.unassigned"
+        );
     }
 
     #[test]

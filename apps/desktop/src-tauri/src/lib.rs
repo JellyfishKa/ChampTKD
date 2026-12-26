@@ -26,5 +26,6 @@ pub mod settings;
 pub mod sound;
 pub mod startup;
 mod team_signup_template;
+pub mod tournament_banner;
 mod vk_coach_export;
 mod vk_power;

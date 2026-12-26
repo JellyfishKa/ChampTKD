@@ -21,6 +21,7 @@ import ExportLogsButton from "./components/ExportLogsButton";
 import MatNotices, { useMatNotices } from "./components/MatNotices";
 import StartScreen, { LanJoin } from "./components/StartScreen";
 import { LanRebind } from "./components/LanRebind";
+import { followMatBanner } from "./lib/tournamentBanner";
 import MatSessionActions from "./components/MatSessionActions";
 import "./shell.css";
 import { routeOf } from "./lib/route";
@@ -91,6 +92,9 @@ export default function App() {
 
   // The hall's window never listens to the operator's feed nor to the mat's notices.
   const hall = routeOf(window.location.hash) === "board";
+  useEffect(() => {
+    if (!hall && status?.open) return followMatBanner();
+  }, [hall, status?.open]);
   const notices = useMatNotices(!hall);
   const { matBack } = notices;
 

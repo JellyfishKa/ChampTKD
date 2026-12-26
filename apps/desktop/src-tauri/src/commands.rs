@@ -28,6 +28,7 @@ use crate::sound::{SoundPlayer, SoundSlot};
 
 mod mat_backup;
 mod mat_session;
+mod secretary_draft;
 
 /// Longest UI-supplied log message, in characters.
 pub const UI_LOG_MAX_CHARS: usize = 2000;
@@ -70,6 +71,7 @@ pub const COMMANDS: &[&str] = &[
     "host_save_category_format",
     "secretary_load",
     "secretary_open_tournament",
+    "save_secretary_draft_file",
     "secretary_save_plan",
     "secretary_edit_bracket",
     "mat_bracket_editor",
@@ -106,6 +108,8 @@ pub const COMMANDS: &[&str] = &[
     "get_call_sheet",
     "get_bout_protocol",
     "get_board_view",
+    "get_tournament_banner",
+    "set_tournament_banner",
     "list_monitors",
     "choose_board_monitor",
     "set_winner_display",
@@ -1097,11 +1101,64 @@ pub fn secretary_preview(input: SecretaryInput) -> Result<SecretaryPreview, Stri
 }
 
 #[tauri::command(async)]
+pub fn set_tournament_banner(
+    state: tauri::State<AppState>,
+    data_url: Option<String>,
+    date: Option<String>,
+) -> Result<(), String> {
+    let _actions = lock(&state.mat_actions);
+    crate::tournament_banner::save(
+        &state.secretary_path()?,
+        data_url.as_deref(),
+        date.as_deref(),
+    )
+}
+
+#[tauri::command(async)]
+pub fn get_tournament_banner(
+    state: tauri::State<AppState>,
+    secretary: bool,
+    revision: Option<String>,
+) -> Result<Option<crate::tournament_banner::Banner>, String> {
+    let settings = state.current();
+    let path = if secretary {
+        settings.secretary_tournament
+    } else {
+        settings.last_tournament
+    };
+    let Some(path) = path else { return Ok(None) };
+    let db =
+        rusqlite::Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .map_err(|error| error.to_string())?;
+    crate::tournament_banner::changed(&db, revision.as_deref())
+}
+
+#[tauri::command(async)]
 pub fn secretary_prepare(
     state: tauri::State<AppState>,
     input: SecretaryInput,
 ) -> Result<SecretaryPreview, String> {
+    // Rebuild from the submitted form, never trust the webview's cached preview.
+    validate_draw(&secretary::preview(input.clone())?)?;
     state.prepare_secretary(input)
+}
+
+pub(crate) fn validate_draw(preview: &SecretaryPreview) -> Result<(), String> {
+    if !preview.unassigned.is_empty() || preview.divisions.is_empty() {
+        return Err("secretary.errors.unassigned".into());
+    }
+    if preview.divisions.iter().any(|division| division.mat == 0) {
+        return Err("secretary.errors.invalidMat".into());
+    }
+    // One team counts as one entrant, regardless of its roster size.
+    if preview
+        .divisions
+        .iter()
+        .any(|division| division.athlete_count < 2)
+    {
+        return Err("secretary.errors.soloDivision".into());
+    }
+    Ok(())
 }
 
 #[tauri::command(async)]
@@ -1591,11 +1648,41 @@ fn file_dialog(app: &AppHandle) -> rfd::FileDialog {
     }
 }
 
+#[derive(Serialize)]
+#[serde(untagged)]
+pub enum OpenedTournament {
+    Workspace(Box<SecretaryDocument>),
+    #[serde(rename_all = "camelCase")]
+    Draft {
+        draft_payload: String,
+        draft_path: String,
+    },
+}
+
+#[tauri::command(async)]
+pub fn save_secretary_draft_file(
+    app: AppHandle,
+    payload: String,
+) -> Result<Option<String>, String> {
+    let Some(mut path) = file_dialog(&app)
+        .add_filter("ChampTKD", &["champ"])
+        .set_file_name("ChampTKD-draft.champ")
+        .save_file()
+    else {
+        return Ok(None);
+    };
+    if path.extension().is_none() {
+        path.set_extension("champ");
+    }
+    secretary_draft::save(&path, &payload)?;
+    Ok(Some(path.to_string_lossy().into_owned()))
+}
+
 #[tauri::command(async)]
 pub fn secretary_open_tournament(
     app: AppHandle,
     state: tauri::State<AppState>,
-) -> Result<Option<SecretaryDocument>, String> {
+) -> Result<Option<OpenedTournament>, String> {
     let Some(picked) = file_dialog(&app)
         .add_filter("ChampTKD", &["champ", "zip"])
         .pick_file()
@@ -1625,6 +1712,12 @@ pub fn secretary_open_tournament(
     } else {
         picked
     };
+    if let Some(draft_payload) = secretary_draft::read(&path)? {
+        return Ok(Some(OpenedTournament::Draft {
+            draft_payload,
+            draft_path: path.to_string_lossy().into_owned(),
+        }));
+    }
     let document = secretary::load_live_brackets(&path)?;
     state.update(|s| s.secretary_tournament = Some(path.clone()))?;
     crate::logging::set_secretary_log(Some(&path));
@@ -1633,7 +1726,7 @@ pub fn secretary_open_tournament(
         version = env!("CARGO_PKG_VERSION"),
         "Secretary tournament opened"
     );
-    Ok(Some(document))
+    Ok(Some(OpenedTournament::Workspace(Box::new(document))))
 }
 
 #[tauri::command(async)]

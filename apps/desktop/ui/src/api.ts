@@ -269,6 +269,8 @@ export interface SecretaryInput {
   legacySchemeId?: number;
   discipline?: "sparring" | "tul" | "both" | "scored";
   matByDivision?: Record<string, number>;
+  extraMats?: number[];
+  tournamentBanner?: string;
   categoryCodes?: Record<string, string>;
   orderByDivision?: Record<string, number>;
   reportingByDivision?: Record<string, boolean>;
@@ -610,13 +612,19 @@ export function loadSecretaryTournament(): Promise<SecretaryWorkspace | null> {
   return invoke<SecretaryWorkspace | null>("secretary_load");
 }
 
-export function openSecretaryTournament(): Promise<SecretaryWorkspace | null> {
-  return invoke<SecretaryWorkspace | null>("secretary_open_tournament");
+export interface SecretaryDraftFile { draftPayload: string; draftPath: string }
+
+export function saveSecretaryDraftFile(payload: string): Promise<string | null> {
+  return invoke<string | null>("save_secretary_draft_file", { payload });
+}
+
+export function openSecretaryTournament(): Promise<SecretaryWorkspace | SecretaryDraftFile | null> {
+  return invoke<SecretaryWorkspace | SecretaryDraftFile | null>("secretary_open_tournament");
 }
 
 export function saveSecretaryPlan(input: SecretaryInput): Promise<SecretaryWorkspace> {
-  const { dayPlan, matByDivision, orderByDivision, reportingByDivision, categoryCodes } = input;
-  return invoke<SecretaryWorkspace>("secretary_save_plan", { plan: { dayPlan, matByDivision, orderByDivision, reportingByDivision, categoryCodes } });
+  const { dayPlan, matByDivision, extraMats, orderByDivision, reportingByDivision, categoryCodes } = input;
+  return invoke<SecretaryWorkspace>("secretary_save_plan", { plan: { dayPlan, matByDivision, extraMats, orderByDivision, reportingByDivision, categoryCodes } });
 }
 
 export function applySecretaryMandate(rows: string): Promise<SecretaryWorkspace> {
@@ -633,6 +641,16 @@ export function prepareSecretaryTournament(input: SecretaryInput): Promise<Secre
 
 export function openSecretaryMat(mat?: number, practice = true): Promise<void> {
   return invoke<void>("secretary_open_mat", { mat, practice });
+}
+
+export type TournamentBanner = { revision: string; dataUrl: string | null; date: string | null };
+
+export function getTournamentBanner(secretary: boolean, revision: string | null) {
+  return invoke<TournamentBanner | null>("get_tournament_banner", { secretary, revision });
+}
+
+export function setTournamentBanner(dataUrl: string | null, date: string) {
+  return invoke<void>("set_tournament_banner", { dataUrl, date });
 }
 
 export interface LanHost {

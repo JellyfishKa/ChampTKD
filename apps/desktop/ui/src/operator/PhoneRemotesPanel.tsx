@@ -290,6 +290,10 @@ export function PhoneRemotesPanel({
                 </label>
               )}
               <div className="ph-url">{displayUrl}</div>
+              {activeIp && !activeIp.startsWith("192.168.") && (
+                <p className="ph-firewall-note" role="status">{t("phones.nonLanWarning", { ip: activeIp })}</p>
+              )}
+              <p className="ph-firewall-note">{t("phones.offlineWifiHint")}</p>
               <p className="ph-firewall-note">{t("phones.firewallHint", { port: status.port })}</p>
               <div className="ph-pin-row">
                 <span className="ph-seat-meta">{t("phones.pinLabel")}:</span>

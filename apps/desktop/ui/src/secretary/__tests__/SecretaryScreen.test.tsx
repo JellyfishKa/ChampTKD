@@ -965,3 +965,34 @@ test("remounting the same saved tournament restores the last clean tab and filte
   render(<SecretaryScreen onOpened={vi.fn()} />);
   expect(await screen.findByRole("button", { name: "Groups and draws" })).toHaveAttribute("aria-current", "step");
 });
+
+test("portable draft saves an empty new tournament without drawing", async () => {
+  vi.mocked(api.saveSecretaryDraftFile).mockResolvedValue("cup.champ");
+  render(<SecretaryScreen onOpened={vi.fn()} />);
+  fireEvent.click(await screen.findByRole("button", { name: "Save .champ…" }));
+  await screen.findByText("Draft saved to cup.champ");
+  const payload = JSON.parse(vi.mocked(api.saveSecretaryDraftFile).mock.calls[0][0]);
+  expect(payload).toMatchObject({ input: { name: "", signups: "" }, tab: "entries", preview: false });
+  expect(api.prepareSecretaryTournament).not.toHaveBeenCalled();
+});
+
+test("portable draft reopens the plan and blocks a draw for missing mats and solo entries", async () => {
+  const input = { name: "Cup", signups: "in progress", matByDivision: { "1": 0 }, extraMats: [2] };
+  vi.mocked(api.openSecretaryTournament).mockResolvedValue({
+    draftPath: "cup.champ", draftPayload: JSON.stringify({ input, tab: "plan", preview: true }),
+  });
+  vi.mocked(api.previewSecretaryTournament).mockResolvedValue({
+    ...summary, divisions: [summary.divisions[0], { ...summary.divisions[1], athleteCount: 1 }],
+  });
+  render(<SecretaryScreen onOpened={vi.fn()} />);
+  fireEvent.click(await screen.findByRole("button", { name: "Open tournament" }));
+  await screen.findByText(/Unassigned groups .*Junior boys/);
+  expect(screen.getByText(/Single entries .*Junior girls/)).toBeVisible();
+  expect(screen.getByRole("button", { name: "Create mat 3" })).toBeVisible();
+  expect(screen.getByRole("button", { name: "Mats and day plan" })).toHaveAttribute("aria-current", "step");
+  const draw = screen.getByRole("button", { name: "Draw brackets and save" });
+  expect(draw).toBeDisabled();
+  fireEvent.change(screen.getByRole("spinbutton", { name: "Mat for Junior boys" }), { target: { value: "2" } });
+  expect(draw).toBeDisabled();
+  expect(api.prepareSecretaryTournament).not.toHaveBeenCalled();
+});

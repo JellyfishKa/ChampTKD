@@ -286,6 +286,8 @@ enum Request {
         history_proofs: Option<Vec<(i64, AssignmentHistoryProof)>>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         transfer_after: Option<i64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        banner_revision: Option<String>,
     },
     AssignmentReleased {
         token: String,
@@ -423,6 +425,8 @@ type NetworkAssignment = (
 );
 #[derive(Serialize, Deserialize)]
 struct AssignmentSnapshot {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    banner: Option<crate::tournament_banner::Banner>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     transfers: Vec<crate::category_assignment::Transfer>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -815,16 +819,21 @@ pub(crate) fn all_local_ips() -> Vec<IpAddr> {
             foreach ($ip in $config.IPv4Address) {
                 if ($ip.AddressState -eq 'Preferred' -and
                     $ip.IPAddress -notlike '169.254.*') {
+                    $desc = "$($adapter.InterfaceDescription) $($adapter.Name)"
+                    $isTunnelOrTether = $desc -match 'VPN|TAP|TUN|WireGuard|Tailscale|ZeroTier|Outline|MantaRay|Hyper-V|WSL|Virtual|Bluetooth|NDIS|Mobile|Cellular|USB'
+                    $nonLan192 = ($ip.IPAddress -notlike '192.168.*') -or ($ip.IPAddress -like '192.168.137.*')
                     [pscustomobject]@{
                         Address = $ip.IPAddress
-                        NoGateway = !$config.IPv4DefaultGateway
+                        IsTunnelOrTether = [int]$isTunnelOrTether
+                        NonLan192 = [int]$nonLan192
+                        NoGateway = [int](!$config.IPv4DefaultGateway)
                         Metric = $config.NetIPv4Interface.InterfaceMetric
                         Index = $adapter.ifIndex
                     }
                 }
             }
         }
-        $addresses | Sort-Object NoGateway, Metric, Index, Address |
+        $addresses | Sort-Object IsTunnelOrTether, NonLan192, NoGateway, Metric, Index, Address |
             Select-Object -ExpandProperty Address
     "#;
     let mut ips = Vec::new();
@@ -1551,6 +1560,7 @@ fn handle(
             cached_codes,
             history_proofs,
             transfer_after,
+            banner_revision,
         } => {
             check_mat_token(pairing, mat, &token)?;
             // Old mats still appear in the monitor, but a normal poll must
@@ -1714,6 +1724,12 @@ fn handle(
                 );
             }
             let bytes = serde_json::to_vec(&AssignmentSnapshot {
+                banner: banner_revision.as_deref().and_then(|revision| {
+                    crate::tournament_banner::changed(&c, Some(revision)).unwrap_or_else(|error| {
+                        tracing::warn!(%error, "Cannot read tournament banner");
+                        None
+                    })
+                }),
                 transfers: match transfer_after {
                     Some(seq) => crate::category_assignment::transfers(&c, Some(mat), seq, -1)
                         .map_err(message)?,
@@ -2598,8 +2614,10 @@ impl Client {
             .map(|item| (item.id, item))
             .collect();
         let cached_codes = local.cached_assignment_codes(self.mat).map_err(message)?;
+        let banner_revision;
         let transfer_after = {
             let db = rusqlite::Connection::open(&self.path).map_err(message)?;
+            banner_revision = crate::tournament_banner::revision(&db).unwrap_or_default();
             if db
                 .table_exists(None, "lan_transfer_cursor")
                 .map_err(message)?
@@ -2648,6 +2666,7 @@ impl Client {
                 cached_codes: cached_codes.clone(),
                 history_proofs: Some(history_proofs.clone()),
                 transfer_after: Some(transfer_after),
+                banner_revision: Some(banner_revision.clone()),
             })
         };
         let response = match receive() {
@@ -2675,6 +2694,16 @@ impl Client {
             .unwrap_or_else(PoisonError::into_inner) = snapshot.log_epoch;
         let _actions = try_lock_or_busy(actions, BRACKET_WAITING)?;
         self.check_sender()?;
+        if let Some(banner) = snapshot.banner {
+            // A bad image or a busy cache must never block result delivery.
+            if let Err(error) = crate::tournament_banner::save(
+                &self.path,
+                banner.data_url.as_deref(),
+                banner.date.as_deref(),
+            ) {
+                tracing::warn!(%error, "Cannot cache tournament banner");
+            }
+        }
         if let Some(officials) = snapshot.report_officials.as_ref() {
             if local.load_report_officials().map_err(message)? != *officials {
                 local.save_report_officials(officials).map_err(message)?;
@@ -4851,6 +4880,52 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn tournament_banner_follows_join_change_reconnect_and_clear() {
+        use crate::tournament_banner::{changed, save};
+        let dir = tempfile::tempdir().unwrap();
+        let head = prepared(dir.path(), "secretary.champ", 2, json!({}));
+        let read = |path: &Path, revision: Option<&str>| {
+            let db = rusqlite::Connection::open(path).unwrap();
+            changed(&db, revision).unwrap()
+        };
+        let empty = read(&head, None).unwrap();
+        assert!(empty.data_url.is_none());
+        assert_eq!(empty.date.unwrap().len(), 10);
+        let image = "data:image/png;base64,iVBORw0KGgo=";
+        save(&head, Some(image), Some("22.11.2026")).unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let host = Host::serve(head.clone(), listener, "127.0.0.1".parse().unwrap()).unwrap();
+        let client = join(
+            &host.info.address,
+            &host.info.code,
+            2,
+            dir.path().join("mat.champ"),
+        )
+        .unwrap();
+        let first = read(&client.path, None).unwrap();
+        assert_eq!(first.data_url.as_deref(), Some(image));
+        assert_eq!(first.date.as_deref(), Some("22.11.2026"));
+        assert!(read(&head, Some(&first.revision)).is_none());
+        assert!(save(&head, Some("data:image/svg+xml;base64,YQ=="), None).is_err());
+        assert!(read(&head, Some(&first.revision)).is_none());
+        let next = "data:image/jpeg;base64,/9j/2Q==";
+        save(&head, Some(next), Some("23.11.2026")).unwrap();
+        let actions = Mutex::new(());
+        client.token.lock().unwrap().clear();
+        client.synchronize(&actions, || Ok(())).unwrap();
+        let updated = read(&client.path, Some(&first.revision)).unwrap();
+        assert_eq!(updated.data_url.as_deref(), Some(next));
+        assert_eq!(updated.date.as_deref(), Some("23.11.2026"));
+        save(&head, None, None).unwrap();
+        client.synchronize(&actions, || Ok(())).unwrap();
+        assert!(read(&client.path, Some(&updated.revision))
+            .unwrap()
+            .data_url
+            .is_none());
+        assert_eq!(read(&head, None), read(&client.path, None));
+    }
+
+    #[test]
     fn a_paired_mat_receives_report_officials_without_rejoining() {
         let (_dir, head, _host, client, _, _) = swap_fixture();
         let mut head = Store::open(&head).unwrap();
@@ -5757,6 +5832,7 @@ pub(super) mod tests {
                 cached_codes: vec![],
                 history_proofs: None,
                 transfer_after: None,
+                banner_revision: None,
             };
             assert_eq!(
                 request(server, &old_poll).unwrap_err(),
@@ -6056,6 +6132,7 @@ pub(super) mod tests {
                     cached_codes: vec![],
                     history_proofs: None,
                     transfer_after: None,
+                    banner_revision: None,
                 },
             )
             .unwrap();
