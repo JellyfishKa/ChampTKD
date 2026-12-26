@@ -3,13 +3,16 @@ import type { BoutStage, SecretaryBoutFormat as Format } from "../api";
 export const presets = ["final", "semi", "quarter", "eighth"];
 export type Fields = { tuls: 1 | 2; rounds: string; seconds: string };
 export type Stage = { id: number; stage: string; count: string; fields: Fields };
-export type Draft = { first: Fields; later: Stage[]; enabled: boolean };
+export type Draft = { strikes?: number; first: Fields; later: Stage[]; enabled: boolean };
 
 function list<T>(value?: T | T[]): T[] {
   return value == null ? [] : Array.isArray(value) ? value : [value];
 }
 
 export function initially(format: Format): Draft {
+  if (format.kind === "powerMeter") {
+    return { strikes: format.strikes, first: { tuls: 1, rounds: "", seconds: "" }, later: [], enabled: false };
+  }
   const first: Fields = format.kind === "tul"
     ? { tuls: format.tuls, rounds: "", seconds: "" }
     : { tuls: 1, rounds: String(format.rounds), seconds: String(format.roundSeconds) };
@@ -82,6 +85,7 @@ function packed<T>(rules: T[]) {
 }
 
 export function applied(format: Format, draft: Draft): Format {
+  if (format.kind === "powerMeter") return { kind: "powerMeter", strikes: draft.strikes ?? format.strikes };
   const rules = draft.enabled ? draft.later : [];
   if (format.kind === "tul") {
     return { kind: "tul", tuls: draft.first.tuls,

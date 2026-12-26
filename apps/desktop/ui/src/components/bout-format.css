@@ -91,3 +91,14 @@
   .op-dialog .secretary-bout-category-list { max-block-size: 4.5rem; }
   .op-dialog .bout-bulk .secretary-form { gap: 4px; }
 }
+
+.bout-format .bout-strikes {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .5rem 1.5rem;
+  padding: .25rem .75rem;
+  border: 1px solid #8795aa;
+  border-radius: .5rem;
+}
+.bout-strikes .bout-check { min-block-size: 48px; cursor: pointer; }
+.bout-strikes input[type="radio"] { min-height: 0; width: 1.125rem; height: 1.125rem; }

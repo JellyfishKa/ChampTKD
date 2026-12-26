@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
-import type { SecretaryBracketEdit, SecretaryDivision, SecretaryGroupEdit, SecretarySummary, SecretarySignupRow } from "../api";
+import type { SecretaryBracketEdit, SecretaryDivision, SecretaryGroupEdit, SecretaryParticipant, SecretarySummary, SecretarySignupRow } from "../api";
 import { LateEntrantForm } from "./LateEntrantForm";
 import { Dialog } from "../operator/Dialog";
 import presets from "./roster-presets.json";
@@ -160,7 +160,23 @@ export function GroupEditor({ summary, saved, busy, onGroup, onBracket, onRegist
   onBracket: (edit: SecretaryBracketEdit, confirmed: boolean) => void;
   onInspectAthlete?: (name: string) => void;
 }) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
+  const details = useMemo(() => {
+    const kg = new Intl.NumberFormat(i18n.language, { maximumFractionDigits: 3 });
+    return new Map(summary.athletes?.map(({ id, age, qualification, weightGrams }) => {
+      const rank = qualification?.match(/^(\d+) (гуп|дан)$/i);
+      const parts = [
+        age != null && t("secretary.groupEditor.age", { count: age }),
+        rank ? t(rank[2].toLowerCase() === "гуп" ? "statistics.gup" : "statistics.dan", { number: rank[1] }) : qualification,
+        weightGrams != null && weightGrams > 0 && t("secretary.groupEditor.weight", { value: kg.format(weightGrams / 1000) }),
+      ].filter(Boolean);
+      return [id, parts.join(" · ")] as const;
+    }));
+  }, [summary.athletes, i18n.language, t]);
+  function participantText({ name, participant }: { name: string; participant: SecretaryParticipant }) {
+    const info = "Athlete" in participant && details.get(participant.Athlete);
+    return info ? `${name} · ${info}` : name;
+  }
   const [source, setSource] = useState("");
   const [target, setTarget] = useState("");
   const [selected, setSelected] = useState<number[]>([]);
@@ -220,6 +236,9 @@ export function GroupEditor({ summary, saved, busy, onGroup, onBracket, onRegist
 
   const entrants = group?.entrants ?? [];
   const checked = selected.filter((id) => entrants.some((e) => e.id === id));
+  const canMakeSubgroup = group?.discipline === "tul" && !group.blackBelt
+    && entrants.length >= 6 && entrants.every((e) => "Athlete" in e.participant);
+  const validSubgroup = (checked.length === 3 || checked.length === 4) && entrants.length - checked.length >= 3;
   const targetEntrants = destination?.entrants ?? [];
   const activeTargetEntrant = targetSelected !== null && targetEntrants.some((e) => e.id === targetSelected)
     ? targetSelected
@@ -250,7 +269,7 @@ export function GroupEditor({ summary, saved, busy, onGroup, onBracket, onRegist
   return <section className="secretary-day ge-root" aria-label={t("secretary.groupEditor.title")}>
     {(summary.unassigned?.length ?? 0) > 0 && <div role="status">
       <h4>{t("secretary.groupEditor.unassigned")}</h4>
-      <ul>{summary.unassigned?.map((u, index) => <li key={index}>{u.name}: {u.reason}{" "}
+      <ul>{summary.unassigned?.map((u, index) => <li key={index}>{participantText(u)}: {u.reason}{" "}
         {!saved && group && u.eligibleGroupIds?.includes(group.id) && <button className="secretary-button" type="button" disabled={busy} onClick={() => onGroup({ kind: "place", participant: u.participant, target: group.id })}>
           {t("secretary.groupEditor.place", { name: group.name })}
         </button>}
@@ -338,7 +357,7 @@ export function GroupEditor({ summary, saved, busy, onGroup, onBracket, onRegist
                       checked={checked.includes(e.id)}
                       onChange={(event) => setSelected(event.target.checked ? [...checked, e.id] : checked.filter((id) => id !== e.id))}
                     />
-                    <span>{e.name}</span>
+                    <span>{participantText(e)}</span>
                   </label>
                   <div className="ge-toolbar">
                     {onInspectAthlete && (
@@ -475,7 +494,7 @@ export function GroupEditor({ summary, saved, busy, onGroup, onBracket, onRegist
                               checked={activeTargetEntrant === e.id}
                               onChange={(event) => setTargetSelected(event.target.checked ? e.id : null)}
                             />
-                            <span>{e.name}</span>
+                            <span>{participantText(e)}</span>
                           </label>
                           {onInspectAthlete && (
                             <button
@@ -537,7 +556,17 @@ export function GroupEditor({ summary, saved, busy, onGroup, onBracket, onRegist
           >
             {t("secretary.groupEditor.split")}
           </button>
+          {canMakeSubgroup && <button
+            className="secretary-button"
+            type="button"
+            aria-describedby="ge-subgroup-hint"
+            disabled={busy || Boolean(group.formatLock) || !validSubgroup}
+            onClick={() => onGroup({ kind: "split", source: group.id, entrants: checked })}
+          >
+            {t("secretary.groupEditor.createSubgroup")}
+          </button>}
           <span className="secretary-muted">{t(saved ? "secretary.groupEditor.savedRedraw" : "secretary.groupEditor.redraw")}</span>
+          {canMakeSubgroup && <span className="secretary-muted" id="ge-subgroup-hint">{t("secretary.groupEditor.createSubgroupHint")}</span>}
         </div>}
 
         {group && group.discipline !== "scored" && <>
@@ -548,7 +577,7 @@ export function GroupEditor({ summary, saved, busy, onGroup, onBracket, onRegist
             <button className="secretary-button" type="button" disabled={busy || checked.length !== 2} onClick={() => apply({ kind: "swap", group: group.id, first: checked[0], second: checked[1] })}>{t("secretary.groupEditor.swap")}</button>
             <button className="secretary-button" type="button" disabled={busy || checked.length !== 1} onClick={() => apply({ kind: "remove", group: group.id, entrant: checked[0] })}>{t("secretary.groupEditor.remove")}</button>
             {candidate && <><label>{t("secretary.groupEditor.late")}{" "}<select value={candidate.id} disabled={busy} onChange={(e) => setAdd(e.target.value)}>
-              {candidates.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
+              {candidates.map((a) => <option key={a.id} value={a.id}>{participantText(a)}</option>)}
             </select></label><button className="secretary-button" type="button" disabled={busy} onClick={() => apply({ kind: "add", group: group.id, participant: candidate.participant })}>{t("secretary.groupEditor.add")}</button></>}
           </div>
         </>}

@@ -152,6 +152,7 @@ export function computeLiveMatSchedule(
   plan: SecretaryDayPlan,
   nowClockMinutes?: number,
   today = 1,
+  explicitOrder = false,
 ): MatEtaSummary[] {
   const clock = new Date();
   const now = nowClockMinutes ?? clock.getHours() * 60 + clock.getMinutes();
@@ -178,7 +179,7 @@ export function computeLiveMatSchedule(
     const prepared = items.map((div) => prepare(div, plan)).sort((a, b) =>
       Number(Boolean(b.div.liveTiming?.onBoard)) - Number(Boolean(a.div.liveTiming?.onBoard)) ||
       Number(a.status === "finished") - Number(b.status === "finished") ||
-      programmeBlock(a.div) - programmeBlock(b.div) ||
+      (explicitOrder ? 0 : programmeBlock(a.div) - programmeBlock(b.div)) ||
       Number(b.status === "running") - Number(a.status === "running") ||
       (a.div.order ?? 0) - (b.div.order ?? 0) ||
       (codes?.[a.div.id] ?? a.div.code ?? "").localeCompare(codes?.[b.div.id] ?? b.div.code ?? ""));

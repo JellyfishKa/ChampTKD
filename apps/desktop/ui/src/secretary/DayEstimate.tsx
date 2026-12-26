@@ -19,7 +19,8 @@ function minutesOf(time: string): number {
   return 60 * hours + minutes;
 }
 
-export function DayEstimate({ tournamentName = "", divisions, assignments, codes, plan, onChange, busy, live, stale, planDirty, date }: {
+export function DayEstimate({ tournamentName = "", divisions, assignments, codes, plan, onChange, busy, live, stale, planDirty, date, explicitOrder }: {
+  explicitOrder?: boolean;
   live?: boolean;
   stale?: boolean;
   planDirty?: boolean;
@@ -104,7 +105,7 @@ export function DayEstimate({ tournamentName = "", divisions, assignments, codes
     && overhead >= 0 && overhead <= 3600 && available >= 0;
 
   const today = tournamentDay(date);
-  const liveSchedule = valid ? computeLiveMatSchedule(divisions, assignments, codes, plan, undefined, today) : [];
+  const liveSchedule = valid ? computeLiveMatSchedule(divisions, assignments, codes, plan, undefined, today, explicitOrder) : [];
   const clockAt = (minutes: number): string => {
     const formatted = formatClockMinutes(minutes);
     const extraDays = Math.floor(minutes / 1440);

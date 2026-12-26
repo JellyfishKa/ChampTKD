@@ -547,6 +547,7 @@ export type BoutStage = { from: "lastRounds" | "afterRounds"; count: number };
 type SparringTiming = { rounds: number; roundSeconds: number };
 type Later<T> = (BoutStage & T) | (BoutStage & T)[];
 export type SecretaryBoutFormat =
+  | { kind: "powerMeter"; strikes: number }
   | { kind: "tul"; tuls: 1 | 2; later?: Later<{ tuls: 1 | 2 }> }
   | ({ kind: "sparring"; fixedRounds?: boolean; later?: Later<SparringTiming> } & SparringTiming);
 
@@ -586,6 +587,7 @@ export interface SecretaryDivision {
 
 export interface SecretaryAthlete {
   id: number;
+  age?: number | null;
   name: string;
   club: string;
   region?: string;

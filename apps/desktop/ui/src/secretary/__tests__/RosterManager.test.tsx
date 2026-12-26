@@ -115,3 +115,15 @@ test("quick discipline checkboxes use valid backend names and preserve distinct 
   expect(updated).toContain("Спарринг");
   expect(updated).toContain("Силомер");
 });
+
+
+test("editing only the coach does not rewrite imported name or birth date", async () => {
+  const onReplace = vi.fn().mockResolvedValue(true);
+  const row = { ...baseRows[0], fullName: "  Example Athlete  ", birthDate: " 01.01.2010 " };
+  render(<RosterManager rows={[row]} summary={null} busy={false} onReplaceRows={onReplace} />);
+  fireEvent.click(screen.getByRole("button", { name: "Example Athlete" }));
+  const dialog = within(screen.getByRole("dialog"));
+  fireEvent.change(dialog.getByLabelText("Coach"), { target: { value: "Replacement Coach" } });
+  fireEvent.click(dialog.getByRole("button", { name: "Save and regroup" }));
+  await waitFor(() => expect(onReplace).toHaveBeenCalledWith([{ ...row, coach: "Replacement Coach" }]));
+});

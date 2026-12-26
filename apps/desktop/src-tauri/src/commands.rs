@@ -1686,9 +1686,13 @@ pub fn save_secretary_draft_file(
     app: AppHandle,
     payload: String,
 ) -> Result<Option<String>, String> {
+    let suggested_name = format!(
+        "ChampTKD-draft-{}.champ",
+        chrono::Local::now().format("%Y-%m-%d_%H-%M-%S")
+    );
     let Some(mut path) = file_dialog(&app)
         .add_filter("ChampTKD", &["champ"])
-        .set_file_name("ChampTKD-draft.champ")
+        .set_file_name(suggested_name)
         .save_file()
     else {
         return Ok(None);

@@ -975,7 +975,7 @@ test("remounting the same saved tournament restores the last clean tab and filte
 test("portable draft saves an empty new tournament without drawing", async () => {
   vi.mocked(api.saveSecretaryDraftFile).mockResolvedValue("cup.champ");
   render(<SecretaryScreen onOpened={vi.fn()} />);
-  fireEvent.click(await screen.findByRole("button", { name: "Save .champ…" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Save draft .champ…" }));
   await screen.findByText("Draft saved to cup.champ");
   const payload = JSON.parse(vi.mocked(api.saveSecretaryDraftFile).mock.calls[0][0]);
   expect(payload).toMatchObject({ input: { name: "", signups: "" }, tab: "entries", preview: false });
@@ -1000,5 +1000,70 @@ test("portable draft reopens the plan and blocks a draw for missing mats and sol
   expect(draw).toBeDisabled();
   fireEvent.change(screen.getByRole("spinbutton", { name: "Mat for Junior boys" }), { target: { value: "2" } });
   expect(draw).toBeDisabled();
+  expect(api.prepareSecretaryTournament).not.toHaveBeenCalled();
+});
+
+test("the draft button writes the whole category plan; it reopens with no browser cache", async () => {
+  const input = {
+    name: "Cup backup", signups: "test roster",
+    categoryRules: "custom categories", extraMats: [2, 3],
+    matByDivision: { "1": 1, "2": 2 }, orderByDivision: { "1": 4, "2": 7 },
+    categoryCodes: { "1": "10101", "2": "10201" },
+    groupEdits: [{ kind: "split", source: "1", entrants: [11, 12, 13] }],
+    bracketEdits: [{ kind: "thirdPlace", group: "2", enabled: true }],
+  };
+  vi.mocked(api.openSecretaryTournament).mockResolvedValueOnce({
+    draftPath: "original.champ", draftPayload: JSON.stringify({ input, tab: "plan", preview: true }),
+  });
+  vi.mocked(api.previewSecretaryTournament).mockResolvedValue(summary);
+  vi.mocked(api.saveSecretaryDraftFile).mockResolvedValue("backup.champ");
+  const first = render(<SecretaryScreen onOpened={vi.fn()} />);
+  fireEvent.click(await screen.findByRole("button", { name: "Open tournament" }));
+  await screen.findByText("Opened draft original.champ");
+  fireEvent.change(screen.getByRole("spinbutton", { name: "Mat for Junior boys" }), { target: { value: "3" } });
+  fireEvent.click(screen.getByRole("button", { name: "Save draft .champ…" }));
+  await screen.findByText("Draft saved to backup.champ");
+  const draftPayload = vi.mocked(api.saveSecretaryDraftFile).mock.calls[0][0];
+  const savedInput = JSON.parse(draftPayload).input;
+  expect(savedInput).toMatchObject({ ...input, matByDivision: { "1": 3, "2": 2 } });
+  first.unmount();
+  window.localStorage.clear();
+  vi.mocked(api.openSecretaryTournament).mockResolvedValueOnce({ draftPath: "backup.champ", draftPayload });
+  render(<SecretaryScreen onOpened={vi.fn()} />);
+  fireEvent.click(await screen.findByRole("button", { name: "Open tournament" }));
+  await vi.waitFor(() => expect(api.previewSecretaryTournament).toHaveBeenLastCalledWith(savedInput));
+  expect(await screen.findByRole("button", { name: "Mats and day plan" })).toHaveAttribute("aria-current", "step");
+  expect(screen.getByRole("spinbutton", { name: "Mat for Junior boys" })).toHaveValue(3);
+  expect(api.prepareSecretaryTournament).not.toHaveBeenCalled();
+});
+
+test("a draft withdrawal persists the selected bracket edit and retains the other mat plan", async () => {
+  const input = {
+    name: "Cup", signups: "in progress", matByDivision: { "1": 1, "2": 2 },
+    categoryCodes: { "2": "A02" },
+  };
+  vi.mocked(api.openSecretaryTournament).mockResolvedValue({
+    draftPath: "cup.champ", draftPayload: JSON.stringify({ input, tab: "groups", preview: true }),
+  });
+  vi.mocked(api.previewSecretaryTournament).mockResolvedValue({
+    ...summary, divisions: [
+      { ...summary.divisions[0], hasBracket: true, discipline: "sparring", entrants: [
+        { id: 10, name: "Alex", participant: { Athlete: 1 } },
+        { id: 11, name: "Sam", participant: { Athlete: 2 } },
+      ] },
+      { ...summary.divisions[1], mat: 2, code: "A02" },
+    ],
+  });
+  render(<SecretaryScreen onOpened={vi.fn()} />);
+  fireEvent.click(await screen.findByRole("button", { name: "Open tournament" }));
+  fireEvent.click(await screen.findByText("Edit groups and brackets", { selector: "summary" }));
+  fireEvent.click(screen.getByRole("checkbox", { name: "Sam" }));
+  fireEvent.click(screen.getByRole("button", { name: "Remove from bracket" }));
+  await vi.waitFor(() => {
+    const next = JSON.parse(window.localStorage.getItem("champtkd.secretaryDraft") ?? "{}");
+    expect(next).toMatchObject({
+      ...input, bracketEdits: [{ kind: "remove", group: "1", entrant: 11 }],
+    });
+  });
   expect(api.prepareSecretaryTournament).not.toHaveBeenCalled();
 });

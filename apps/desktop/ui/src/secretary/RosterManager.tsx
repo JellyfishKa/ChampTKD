@@ -109,7 +109,11 @@ export function AthleteModal({
       disabled: !canSave || busy,
       onClick: () => {
         if (!canSave || busy) return;
-        void onSave({ ...form, fullName: form.fullName.trim(), birthDate: form.birthDate.trim() });
+        void onSave({
+          ...form,
+          fullName: form.fullName === initial.fullName ? initial.fullName : form.fullName.trim(),
+          birthDate: form.birthDate === initial.birthDate ? initial.birthDate : form.birthDate.trim(),
+        });
       },
     },
   ];

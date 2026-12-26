@@ -70,6 +70,13 @@ test("replacing a signup preserves ordinal entries, measured weights and plan wh
   expect(replacement.rows?.map((row) => row.fullName)).toEqual(["First athlete", "Second athlete", "Other athlete"]);
   expect(replacement.rows?.[0]).toMatchObject({ weight: "60", coach: "New coach" });
   expect(changedRoster(input, { signupRows: replacement.rows }).groupEdits).toBe(input.groupEdits);
+  const replaceFirst = (patch: Partial<api.SecretarySignupRow>) =>
+    changedRoster(input, { signupRows: [{ ...first, ...patch }, second, other] });
+  expect(replaceFirst({ coach: "New", fullName: "  First   athlete  " }).matByDivision).toBe(input.matByDivision);
+  expect(replaceFirst({ fullName: "Other name" }).matByDivision).toBeUndefined();
+  expect(replaceFirst({ rowNo: 6 }).matByDivision).toBeUndefined();
+  expect(replaceFirst({ weightCategory: "-65" }).matByDivision).toBeUndefined();
+  expect(changedRoster(input, { signupRows: [second, other] }).matByDivision).toBeUndefined();
   expect(replaceSignupFile(input.signupRows!, [other], "third.xlsx").existing?.sourceFile).toBe("south.xlsx");
   const sameName = replaceSignupFile(input.signupRows!, [{ ...other, fullName: "New athlete" }], "north.xlsx");
   expect(sameName.rows?.map((row) => row.sourceFile)).toEqual(["north.xlsx", "north.xlsx", "south.xlsx", "north.xlsx (2)"]);

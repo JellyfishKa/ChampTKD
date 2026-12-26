@@ -12,6 +12,19 @@ const summary: SecretarySummary = {
   }],
 };
 
+test("category details follow athlete IDs and omit missing weights and team details", () => {
+  const athletes = [
+    { id: 2, name: "Sam", club: "", admitted: true, age: 18, qualification: "1 дан", weightGrams: 0 },
+    { id: 1, name: "Alex", club: "", admitted: true, age: 12, qualification: "7 гуп", weightGrams: 32250 },
+    { id: 3, name: "Bob", club: "", admitted: true, age: 16, weightGrams: null },
+  ];
+  render(<GroupEditor summary={{ ...summary, athletes }} saved busy={false} onGroup={vi.fn()} onBracket={vi.fn()} />);
+  fireEvent.click(screen.getByText("Edit groups and brackets"));
+  expect(screen.getByRole("checkbox", { name: "Alex · 12 years · 7 gup · 32.25 kg" })).toBeInTheDocument();
+  expect(screen.getByRole("checkbox", { name: "Sam · 18 years · 1 dan" })).toBeInTheDocument();
+  expect(screen.getByRole("option", { name: "Team A" })).toBeInTheDocument();
+});
+
 test("saved edits require confirmation and team late-entry keeps its participant kind", () => {
   const onBracket = vi.fn();
   render(<GroupEditor summary={summary} saved busy={false} onGroup={vi.fn()} onBracket={onBracket} />);
@@ -31,6 +44,32 @@ test("splitting a draft sends only selected entrant ids", () => {
   fireEvent.click(screen.getByRole("checkbox", { name: "Sam" }));
   fireEvent.click(screen.getByRole("button", { name: "Split selected entrants" }));
   expect(onGroup).toHaveBeenCalledWith({ kind: "split", source: "1", entrants: [11] });
+});
+
+test.each([3, 4])("creates an independent Tul category from %i selected athletes", (count) => {
+  const onGroup = vi.fn();
+  const entries = Array.from({ length: 7 }, (_, i) => ({
+    id: i + 10, name: `Athlete ${i + 1}`, participant: { Athlete: i + 1 },
+  }));
+  const division = { ...summary.divisions[0], athleteCount: entries.length, entrants: entries };
+  const multi = { ...summary, divisions: [division] };
+  const props = { saved: true, busy: false, onGroup, onBracket: vi.fn() };
+  const { rerender } = render(<GroupEditor summary={multi} {...props} />);
+  fireEvent.click(screen.getByText("Edit groups and brackets"));
+  const subgroup = () => screen.getByRole("button", { name: "Create subgroup (3–4)" });
+  fireEvent.click(subgroup());
+  expect(onGroup).not.toHaveBeenCalled();
+  for (const e of entries.slice(0, count)) fireEvent.click(screen.getByRole("checkbox", { name: e.name }));
+  expect(subgroup()).toBeEnabled();
+  for (const e of entries.slice(count, 5)) fireEvent.click(screen.getByRole("checkbox", { name: e.name }));
+  expect(subgroup()).toBeDisabled();
+  for (const e of entries.slice(count, 5)) fireEvent.click(screen.getByRole("checkbox", { name: e.name }));
+  fireEvent.click(subgroup());
+  expect(onGroup).toHaveBeenCalledExactlyOnceWith({ kind: "split", source: "1", entrants: entries.slice(0, count).map((e) => e.id) });
+  rerender(<GroupEditor summary={{ ...multi, divisions: [{ ...division, formatLock: "shared" }] }} {...props} />);
+  expect(subgroup()).toBeDisabled();
+  rerender(<GroupEditor summary={{ ...multi, divisions: [{ ...division, blackBelt: true }] }} {...props} />);
+  expect(screen.queryByRole("button", { name: "Create subgroup (3–4)" })).not.toBeInTheDocument();
 });
 
 test("SEC-07 & SEC-V2: move/merge default to override: false and do not silently fall back when target disappears", () => {

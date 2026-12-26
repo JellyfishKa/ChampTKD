@@ -52,8 +52,12 @@ fn rule_set(d: &Division) -> RuleSet {
     }
 }
 
-/// The public code stays stable when moving a division. Within each day keep
-/// the chief secretary's sequence inside the two programme blocks.
+/// The queue travels to offline mats as seq, without the secretary document.
+/// Reserve a bit above all legal category counts for an explicitly ordered day.
+/// Keep the low bits consecutive and sortable, including in SQLite.
+pub const EXPLICIT_ORDER: u32 = 1 << 30;
+
+/// Honour the secretary's full running order, otherwise use programme blocks.
 pub fn queue_order(d: &Division) -> (u8, u8, u32, champ_core::DivisionId) {
     let day = d
         .code
@@ -65,7 +69,11 @@ pub fn queue_order(d: &Division) -> (u8, u8, u32, champ_core::DivisionId) {
         Discipline::Sparring(_) | Discipline::Traditional => 1,
         _ => 2,
     };
-    (day, block, d.seq, d.id)
+    if d.seq & EXPLICIT_ORDER != 0 {
+        (day, 0, d.seq & !EXPLICIT_ORDER, d.id)
+    } else {
+        (day, block, d.seq, d.id)
+    }
 }
 
 /// Category title with the discipline, including when a custom title is set.
@@ -452,6 +460,21 @@ mod tests {
             assert_eq!(setup.mode, expected);
             assert!(Engine::new(setup).is_ok(), "{expected:?}");
         }
+    }
+
+    #[test]
+    fn explicit_queue_can_put_junior_sparring_before_later_tul() {
+        let mut tul = division(champ_core::Mode::Individual, Discipline::Tul, &[1, 2]);
+        let mut sparring = tul.clone();
+        sparring.discipline = Discipline::Sparring(SparringVariant::Standard);
+        tul.seq = 3;
+        sparring.seq = 2;
+        assert!(queue_order(&tul) < queue_order(&sparring));
+        tul.seq |= EXPLICIT_ORDER;
+        sparring.seq |= EXPLICIT_ORDER;
+        assert!(queue_order(&sparring) < queue_order(&tul));
+        sparring.code = Some("20101".into());
+        assert!(queue_order(&tul) < queue_order(&sparring));
     }
 
     #[test]

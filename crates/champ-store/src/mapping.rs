@@ -895,6 +895,39 @@ pub(crate) fn read_teams(c: &Connection) -> Result<Vec<Team>, StoreError> {
 // --- Division ---
 
 pub(crate) fn write_bout_format(c: &Connection, d: &Division) -> Result<(), StoreError> {
+    if d.discipline == Discipline::PowerMeter {
+        let format = d
+            .scored_format
+            .as_ref()
+            .filter(|f| {
+                (1..=5).contains(&f.strikes)
+                    && (f.strike_names.is_empty() || f.strike_names.len() == usize::from(f.strikes))
+            })
+            .ok_or_else(|| StoreError::Corrupt("power meter scored_format".into()))?;
+        // The performance order and round rows are independent of the strike count.
+        // Recheck the live list inside the same transaction as the secretary document.
+        let list = read_scored(c, d.id)?
+            .ok_or_else(|| StoreError::NotFound("power meter scored list".into()))?;
+        if list.closed
+            || list.rounds.len() != 1
+            || list.entrants.iter().any(|entry| entry.withdrawn)
+            || list.rows.iter().any(|row| !row.strikes.is_empty())
+        {
+            return Err(StoreError::DivisionAlreadyStarted);
+        }
+        if c.execute(
+            "UPDATE division SET scored_format_json = ?2 WHERE id = ?1 AND discipline = 'power_meter'",
+            params![d.id.0, to_string(format)?],
+        )? != 1
+        {
+            return Err(StoreError::NotFound("power meter category".into()));
+        }
+        c.execute(
+            "UPDATE scored_list SET strikes = ?2, strike_names_json = ?3 WHERE division_id = ?1",
+            params![d.id.0, format.strikes, to_string(&format.strike_names)?],
+        )?;
+        return Ok(());
+    }
     let rules = d.round_rules.as_ref();
     let count = c.execute(
         "UPDATE division SET round_seconds = ?2, break_seconds = ?3,

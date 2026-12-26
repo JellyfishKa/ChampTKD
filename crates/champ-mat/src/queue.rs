@@ -178,7 +178,9 @@ impl Ready {
     ) -> Option<(DivisionId, BoutKey)> {
         let (day, block, _, _) = queue_order(&before.division);
         let (next_day, next_block, _, _) = queue_order(&self.division);
-        if (day, block) != (next_day, next_block) {
+        if (day, block) != (next_day, next_block)
+            || self.division.discipline != before.division.discipline
+        {
             return None;
         }
         self.pairs.iter().find_map(|&(key, pair)| {

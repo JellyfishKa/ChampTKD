@@ -73,3 +73,16 @@ test("the desk removes an existing banner on the tournament server", async () =>
   await screen.findByText("Banner removed (title and date will be shown).");
   expect(api.setTournamentBanner).toHaveBeenCalledExactlyOnceWith(null, "22.11.2026");
 });
+
+test("quick mat buttons update the plan and respect locked categories", async () => {
+  vi.mocked(api.loadSecretaryTournament).mockResolvedValue({
+    input: { name: "Saved", signups: "", extraMats: [2] },
+    preview: { ...preview, divisions: [preview.divisions[0], { ...preview.divisions[1], formatLock: "started" }] },
+  });
+  render(<SecretaryScreen onOpened={vi.fn()} />);
+  const button = await screen.findByRole("button", { name: "Assign Group A to mat 2" });
+  expect(screen.queryByRole("button", { name: "Assign Group B to mat 2" })).toBeNull();
+  fireEvent.click(button);
+  expect(button).toHaveAttribute("aria-pressed", "true");
+  expect(screen.getByRole("spinbutton", { name: "Mat for Group A" })).toHaveValue(2);
+});

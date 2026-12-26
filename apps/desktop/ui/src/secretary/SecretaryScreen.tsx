@@ -350,7 +350,8 @@ export default function SecretaryScreen({ onOpened, matOpen = false }: { onOpene
     const { input: persisted, preview } = livePlan;
     const day = tournamentDay(persisted.date);
     return computeLiveMatSchedule(preview.divisions, persisted.matByDivision,
-      persisted.categoryCodes, persisted.dayPlan ?? defaultDayPlan, undefined, day);
+      persisted.categoryCodes, persisted.dayPlan ?? defaultDayPlan, undefined, day,
+      Boolean(Object.keys(persisted.orderByDivision ?? {}).length));
   }, [livePlan, saved, paceStale]);
   const alerts = useMemo(() => {
     if (!saved || !livePlan || paceStale) return [];
@@ -390,6 +391,7 @@ export default function SecretaryScreen({ onOpened, matOpen = false }: { onOpene
         clearStoredSecretaryDraft();
         setLivePlan(workspace);
         setInput(workspace.input);
+        setAllowAlternating(Boolean(Object.keys(workspace.input.orderByDivision ?? {}).length));
         setSummary(workspace.preview);
         setSaved(true);
         setHasWorkspace(true);
@@ -446,6 +448,7 @@ export default function SecretaryScreen({ onOpened, matOpen = false }: { onOpene
     setLivePlan(workspace);
     setWorkspaceRevision((revision) => revision + 1);
     if (!sameTournament) {
+      setAllowAlternating(Boolean(Object.keys(workspace.input.orderByDivision ?? {}).length));
       clearStoredSecretaryView();
       setCategorySearch("");
       setEditingMat(null);
@@ -732,6 +735,11 @@ export default function SecretaryScreen({ onOpened, matOpen = false }: { onOpene
     return division.matches.filter((m) => Boolean(m.winner)).length >= division.boutCount;
   };
   const sortedDivisions = [...(summary?.divisions ?? [])].sort((a, b) => orderOf(a) - orderOf(b));
+  const explicitOrder = Boolean(Object.keys(input.orderByDivision ?? {}).length);
+  const juniorBelts = new Set(summary?.athletes?.filter(a =>
+    a.age != null && a.age >= 14 && a.age <= 17 &&
+    /^(?:[12]\s*(?:гуп|gup)|\d+\s*(?:дан|dan))$/i.test(a.qualification?.trim() ?? "")
+  ).map(a => a.id));
   const query = categorySearch.trim().toLocaleLowerCase();
   const matOf = (d: SecretarySummary["divisions"][number]) => input.matByDivision?.[d.id] ?? d.mat;
   const dayOf = (d: SecretarySummary["divisions"][number]) => Number((input.categoryCodes?.[d.id] || d.code || "1")[0]) || 1;
@@ -745,7 +753,7 @@ export default function SecretaryScreen({ onOpened, matOpen = false }: { onOpene
       .some((value) => value?.toLocaleLowerCase().includes(query)))
     .sort((a, b) => Number(a.finished) - Number(b.finished) ||
       dayOf(a.division) - dayOf(b.division) ||
-      (allowAlternating && tab === "plan" ? 0 : programmeBlock(a.division) - programmeBlock(b.division)));
+      (explicitOrder || (allowAlternating && tab === "plan") ? 0 : programmeBlock(a.division) - programmeBlock(b.division)));
   const finishedCount = filtered.filter(row => row.finished).length;
   const visibleDivisions = filtered.filter(row => showFinished || !row.finished);
   const swappable = new Map<string, string[]>();
@@ -759,6 +767,8 @@ export default function SecretaryScreen({ onOpened, matOpen = false }: { onOpene
     swappable.set(key, block);
   }
   const codeDivisions = sortedDivisions.map((division) => ({ ...division, mat: input.matByDivision?.[division.id] ?? division.mat }));
+  const quickMats = [...new Set([1, 2, ...(input.extraMats ?? []), ...codeDivisions.map(d => d.mat)])]
+    .filter(n => n > 0 && n <= 50).sort((a, b) => a - b);
   const missingMat = codeDivisions.filter(d => !Number.isInteger(d.mat) || d.mat < 1 || d.mat > 50);
   const solo = codeDivisions.filter(d => d.athleteCount < 2);
   const persistedCodes = saved ? summary?.divisions : undefined;
@@ -782,12 +792,29 @@ export default function SecretaryScreen({ onOpened, matOpen = false }: { onOpene
         const next = { ...input, bracketEdits: [...(input.bracketEdits ?? []), edit] };
         setSummary(await previewSecretaryTournament(next));
         setInput(next);
+        persistDraft(next);
+        setDraftDirty(true);
       }
     });
   }
   const ldjFiles = input.ldjFiles ?? [];
   const dateOf = (value: Date) => ({ year: value.getFullYear(), month: value.getMonth() + 1, day: value.getDate() });
   const currentDate = input.date ?? dateOf(new Date());
+  const canSaveDraftFile = !busy && !editorDirty && !weightDirty && !formatsDirty && invalidMats.length === 0;
+
+  async function saveDraftFile(destination?: string) {
+    const next = { ...input, date: currentDate };
+    const path = await saveSecretaryDraftFile(JSON.stringify({ input: next, tab, preview: !!summary }));
+    if (!path) return;
+    setInput(next);
+    // The exported file is the backup. Browser storage remains a convenience copy.
+    persistDraft(next);
+    setSavedDraftSnapshot(JSON.stringify(next));
+    setDraftDirty(false);
+    setPlanDirty(false);
+    setNotice(t("secretary.champSaved", { path }));
+    if (destination) window.location.hash = destination;
+  }
   const date = `${currentDate.year}-${String(currentDate.month).padStart(2, "0")}-${String(currentDate.day).padStart(2, "0")}`;
   const bannerDate = date.split("-").reverse().join(".");
   useEffect(() => {
@@ -919,18 +946,8 @@ export default function SecretaryScreen({ onOpened, matOpen = false }: { onOpene
     <main className="secretary" data-route="secretary" aria-busy={busy}>
       <header className="secretary-header">
         <div className="secretary-identity"><h1>{t("route.secretary")}</h1>{input.name && <p>{input.name}</p>}</div>
-        {!saved && <button type="button" className="secretary-button" disabled={busy || editorDirty || weightDirty || invalidMats.length > 0}
-          onClick={() => void run(async () => {
-            const next = { ...input, date: currentDate };
-            const path = await saveSecretaryDraftFile(JSON.stringify({ input: next, tab, preview: !!summary }));
-            if (!path) return;
-            setInput(next);
-            persistDraft(next);
-            setSavedDraftSnapshot(JSON.stringify(next));
-            setDraftDirty(false);
-            setPlanDirty(false);
-            setNotice(t("secretary.champSaved", { path }));
-          })}>{t("secretary.saveChamp")}</button>}
+        {!saved && <button type="button" className="secretary-button" disabled={!canSaveDraftFile}
+          onClick={() => void run(() => saveDraftFile())}>{t("secretary.saveDraft")}</button>}
         {saved && planDirty && <button type="button" className="secretary-button secretary-primary" disabled={busy || codeErrors.length > 0 || invalidMats.length > 0}
           onClick={() => void run(async () => {
             startWorkspace(await saveSecretaryPlan(input), { sameTournament: true });
@@ -938,18 +955,6 @@ export default function SecretaryScreen({ onOpened, matOpen = false }: { onOpene
           })}>{t("secretary.savePlan")}</button>}
         {saved && !planDirty && <button type="button" className="secretary-button" disabled={busy || unsaved}
           onClick={() => setPrivateExport("tournament")}>{t("secretary.saveChamp")}</button>}
-        {!saved && hasDraftContent(input) && (
-          <button type="button" className="secretary-button" disabled={busy} onClick={() => {
-            if (persistDraft(input)) {
-              setSavedDraftSnapshot(JSON.stringify(input));
-              setDraftDirty(false);
-              setPlanDirty(false);
-              const now = new Date();
-              const time = `${String(now.getHours()).padStart(2, "0")}:${String(now.getMinutes()).padStart(2, "0")}`;
-              setNotice(t("secretary.draftSaved", { time }));
-            }
-          }}>{t("secretary.saveDraft")}</button>
-        )}
         {!saved && <ServiceSettings className="secretary-button" />}
         <button type="button" className="secretary-button" disabled={busy} onClick={() => back("#/home")}>{t("route.home")}</button>
         {matOpen && <button type="button" className="secretary-button" disabled={busy} onClick={() => back()}>{t("secretary.back")}</button>}
@@ -1221,24 +1226,6 @@ export default function SecretaryScreen({ onOpened, matOpen = false }: { onOpene
           </div>
           {summary ? (
             <>
-              {tab === "plan" && (!saved || !networked) && <MatPlanner
-                divisions={codeDivisions}
-                visibleIds={visibleDivisions.filter(({ division, finished }) =>
-                  !finished && !(saved && division.formatLock)).map(({ division }) => division.id)}
-                busy={busy}
-                created={input.extraMats ?? []}
-                onCreate={number => {
-                  setInput(prev => ({ ...prev, extraMats: [...new Set([...(prev.extraMats ?? []), number])] }));
-                  setPlanDirty(true);
-                }}
-                onAssign={(ids, number) => {
-                  const assignments = Object.fromEntries(ids.map(id => [id, number]));
-                  setMatDrafts(prev => ({ ...prev, ...Object.fromEntries(ids.map(id => [id, String(number)])) }));
-                  setInput(prev => ({ ...prev, matByDivision: { ...prev.matByDivision, ...assignments } }));
-                  setPlanDirty(true);
-                  setError(null);
-                }}
-              />}
               <div className="secretary-queue-tools">
                 <LaunchPanel className="secretary-launch-wrap">
                   {LaunchPanel === "details" && <summary>{t("secretaryFlow.switch")}</summary>}
@@ -1401,6 +1388,42 @@ export default function SecretaryScreen({ onOpened, matOpen = false }: { onOpene
                   </div>
                 </details>
               </div>
+              {tab === "plan" && (!saved || !networked) && <MatPlanner
+                dayPlan={input.dayPlan ?? defaultDayPlan}
+                seniorIds={codeDivisions.filter(d => d.discipline !== "scored" &&
+                  d.entrants?.some(e => "Athlete" in e.participant && juniorBelts.has(e.participant.Athlete))
+                ).map(d => d.id)}
+                onAutoPlan={networked || invalidMats.length || codeDivisions.some(d =>
+                  d.formatLock || isDivisionFinished(d) || d.liveTiming?.onBoard || d.scoredPlayed
+                ) ? undefined : ordered => {
+                  const assignments = Object.fromEntries(ordered.map(d => [d.id, d.mat]));
+                  const orderByDivision = Object.fromEntries(ordered.map((d, i) => [d.id, i + 1]));
+                  setInput(prev => ({ ...prev, matByDivision: assignments, orderByDivision }));
+                  setMatDrafts({});
+                  setAllowAlternating(true);
+                  setPlanDirty(true);
+                  setError(null);
+                  setFilterMat("");
+                  setFilterType("");
+                  setCategorySearch("");
+                }}
+                divisions={codeDivisions.map(d => ({ ...d, code: input.categoryCodes?.[d.id] ?? d.code }))}
+                visibleIds={visibleDivisions.filter(({ division, finished }) =>
+                  !finished && !(saved && division.formatLock)).map(({ division }) => division.id)}
+                busy={busy}
+                created={input.extraMats ?? []}
+                onCreate={number => {
+                  setInput(prev => ({ ...prev, extraMats: [...new Set([...(prev.extraMats ?? []), number])] }));
+                  setPlanDirty(true);
+                }}
+                onAssign={(ids, number) => {
+                  const assignments = Object.fromEntries(ids.map(id => [id, number]));
+                  setMatDrafts(prev => ({ ...prev, ...Object.fromEntries(ids.map(id => [id, String(number)])) }));
+                  setInput(prev => ({ ...prev, matByDivision: { ...prev.matByDivision, ...assignments } }));
+                  setPlanDirty(true);
+                  setError(null);
+                }}
+              />}
               <span className="secretary-muted" role="status">{moveStatus}</span>
               {tab === "plan" && (
                 <div className="secretary-actions">
@@ -1446,9 +1469,10 @@ export default function SecretaryScreen({ onOpened, matOpen = false }: { onOpene
                           disabled={busy || unsaved || Boolean(division.formatLock)}
                           aria-label={t("secretary.queue.edit", { name: division.name })}
                           onClick={() => { setError(null); setFormatCategory(division.id); setShowBoutFormats(true); }}>
-                          {fmt.kind === "tul" ? t("secretary.queue.patterns", { total: fmt.tuls })
+                          {fmt.kind === "powerMeter" ? t("secretary.boutFormats.strikeCount", { count: fmt.strikes })
+                            : fmt.kind === "tul" ? t("secretary.queue.patterns", { total: fmt.tuls })
                             : `${fmt.rounds} × ${Math.floor(fmt.roundSeconds / 60)}:${String(fmt.roundSeconds % 60).padStart(2, "0")}`}
-                          {fmt.later && t("secretary.queue.stages")}
+                          {fmt.kind !== "powerMeter" && fmt.later && t("secretary.queue.stages")}
                         </button>}
                       </th>
                       <td>{input.categoryCodes?.[division.id] ?? division.code ?? "—"}</td>
@@ -1458,19 +1482,30 @@ export default function SecretaryScreen({ onOpened, matOpen = false }: { onOpene
                         <button className="secretary-button" type="button" disabled={busy || unsaved}
                           aria-label={t("secretary.queue.transfer", { name: division.name, mat: matOf(division) || "—" })}
                           onClick={() => setTransferId(division.id)}>{matOf(division) || "—"} ⇄</button>
-                      ) : <input
-                        type="number"
-                        min={0}
-                        max={50}
-                        step={1}
-                        disabled={busy}
-                        aria-label={t("secretary.matFor", { name: division.name })}
-                        value={matDrafts[division.id] ?? input.matByDivision?.[division.id] ?? division.mat}
-                        aria-invalid={!isValidMatDraft(division.id)}
-                        onFocus={() => setEditingMat(division.id)}
-                        onBlur={() => setEditingMat(null)}
-                        onChange={(event) => assignMat(division.id, event.target.value)}
-                      />}</td>
+                      ) : <div className="mat-quick">
+                        {quickMats.length <= 5 && quickMats.map(number => {
+                          const active = isValidMatDraft(division.id) && matOf(division) === number;
+                          const label = t("secretary.matPlanner.quick", { name: division.name, mat: number });
+                          return <button type="button" className="secretary-button" key={number}
+                            aria-label={label} title={label} aria-pressed={active} disabled={busy}
+                            onClick={() => { if (!active) assignMat(division.id, String(number)); }}>
+                            {number}
+                          </button>;
+                        })}
+                        <input
+                          type="number"
+                          min={0}
+                          max={50}
+                          step={1}
+                          disabled={busy}
+                          aria-label={t("secretary.matFor", { name: division.name })}
+                          value={matDrafts[division.id] ?? input.matByDivision?.[division.id] ?? division.mat}
+                          aria-invalid={!isValidMatDraft(division.id)}
+                          onFocus={() => setEditingMat(division.id)}
+                          onBlur={() => setEditingMat(null)}
+                          onChange={(event) => assignMat(division.id, event.target.value)}
+                        />
+                      </div>}</td>
                       {tab === "groups" && saved && <td>{Boolean(division.matches?.length) && (
                         <button className="secretary-button" type="button" disabled={busy || unsaved}
                           aria-label={t("secretary.draw.openEditorFor", { name: division.name })}
@@ -1532,7 +1567,7 @@ export default function SecretaryScreen({ onOpened, matOpen = false }: { onOpene
               )}
               {tab === "plan" && <CategoryCodes divisions={codeDivisions} codes={input.categoryCodes} persisted={persistedCodes} busy={busy}
                 onChange={(categoryCodes) => { setInput({ ...input, categoryCodes }); setPlanDirty(true); }} />}
-              {tab === "plan" && <DayEstimate tournamentName={input.name} divisions={sortedDivisions.map((d) => ({ ...d, order: orderOf(d) }))} assignments={input.matByDivision} codes={input.categoryCodes} busy={busy}
+              {tab === "plan" && <DayEstimate explicitOrder={explicitOrder} tournamentName={input.name} divisions={sortedDivisions.map((d) => ({ ...d, order: orderOf(d) }))} assignments={input.matByDivision} codes={input.categoryCodes} busy={busy}
                 live={saved} planDirty={planDirty} stale={paceStale || draftDirty || editorDirty || weightDirty} date={input.date}
                 plan={input.dayPlan ?? defaultDayPlan} onChange={(dayPlan) => {
                   setInput({ ...input, dayPlan });
@@ -1711,19 +1746,12 @@ export default function SecretaryScreen({ onOpened, matOpen = false }: { onOpene
       })()}
       {pendingTransition && <Dialog title={t("secretary.unsaved.title")} onClose={() => setPendingTransition(null)} actions={[
         { label: t("secretary.unsaved.stay"), tone: "main", onClick: () => setPendingTransition(null) },
-        ...(pendingTransition.leaveDestination && !saved && hasDraftContent(input) ? [{
+        ...(pendingTransition.leaveDestination && !saved && hasDraftContent(input) && canSaveDraftFile ? [{
           label: t("secretary.unsaved.saveAndLeave"),
           onClick: () => {
             const destination = pendingTransition.leaveDestination!;
-            if (persistDraft(input)) {
-              setSavedDraftSnapshot(JSON.stringify(input));
-              setDraftDirty(false);
-              setPlanDirty(false);
-              setPendingTransition(null);
-              window.location.hash = destination;
-            } else {
-              setPendingTransition(null);
-            }
+            setPendingTransition(null);
+            void run(() => saveDraftFile(destination));
           },
         }] : []),
         { label: t("secretary.unsaved.discard"), tone: "danger", onClick: () => {

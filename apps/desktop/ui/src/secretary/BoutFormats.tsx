@@ -6,6 +6,7 @@ import type { SecretaryBoutFormat, SecretaryDivision } from "../api";
 
 function formatBadge(format: SecretaryBoutFormat | undefined, t: TFunction): string | null {
   if (!format) return null;
+  if (format.kind === "powerMeter") return t("secretary.boutFormats.strikeCount", { count: format.strikes });
   const base = format.kind === "tul"
     ? t(`secretary.boutFormats.stages.${format.tuls === 1 ? "oneTul" : "twoTuls"}`)
     : `${format.rounds} × ${Math.floor(format.roundSeconds / 60)}:${String(format.roundSeconds % 60).padStart(2, "0")}`;
@@ -35,7 +36,10 @@ export default function BoutFormats({ divisions, busy, onSave, onDirtyChange, in
   const select = (ids: string[], preserveDraft = false) => {
     const filtered = ids.filter((id) => availableIds.has(id));
     setCategoryIds(filtered);
-    if (!preserveDraft) {
+    // A previous 1–2 strike draft must never silently replace a legacy format.
+    const addsLegacy = available.some(({ id, boutFormat }) =>
+      filtered.includes(id) && !categoryIds.includes(id) && boutFormat?.kind === "powerMeter" && boutFormat.strikes > 2);
+    if (!preserveDraft || addsLegacy) {
       editor.reset();
     } else if (filtered.length > 0) {
       if (!selectionChanged && !editor.mixed) {
@@ -55,12 +59,15 @@ export default function BoutFormats({ divisions, busy, onSave, onDirtyChange, in
     <div className="secretary-form-row">
       <label>{t("secretary.boutFormats.discipline")}
         <select value={kind} disabled={busy} onChange={(event) => {
-          setKind(event.target.value === "sparring" ? "sparring" : "tul");
+          const value = event.target.value;
+          setKind(value === "sparring" || value === "powerMeter" ? value : "tul");
           setMat("");
           select([]);
         }}>
           <option value="tul">{t("secretary.boutFormats.tul")}</option>
           <option value="sparring">{t("secretary.boutFormats.sparring")}</option>
+          {divisions.some(d => d.boutFormat?.kind === "powerMeter") &&
+            <option value="powerMeter">{t("secretary.boutFormats.powerMeter")}</option>}
         </select>
       </label>
       <label>{t("secretary.mat")}
@@ -119,6 +126,8 @@ export default function BoutFormats({ divisions, busy, onSave, onDirtyChange, in
       }}>{t("secretary.boutFormats.stages.removeUnavailable")}</button>
     </div>
       : <p className="secretary-muted">{t("secretary.boutFormats.stages.choose")}</p>}
+    {targets.some(({ boutFormat }) => boutFormat?.kind === "powerMeter" && boutFormat.strikes > 2) &&
+      <p role="status">{t("secretary.boutFormats.legacyStrikes")}</p>}
     {targets.length > 0 && <fieldset className="bout-format-wrap" disabled={busy}>{editor.fields}</fieldset>}
     </div>
     <div className="secretary-actions bout-save">

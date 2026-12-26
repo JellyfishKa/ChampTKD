@@ -230,3 +230,37 @@ test("keyboard users keep focus on the new or adjacent stage and then the format
   await user.keyboard("{Enter}");
   expect(screen.getByLabelText("Change format at a later stage")).toHaveFocus();
 });
+
+const power = (id: string, strikes: number) => ({
+  id, name: "Power " + id, mat: 1, athleteCount: 4, boutCount: 0,
+  discipline: "scored" as const, boutFormat: { kind: "powerMeter" as const, strikes },
+});
+
+test("power meter opens with its own strike count and no bracket stages", () => {
+  const save = vi.fn();
+  const initial = power("17", 2);
+  render(<BoutFormats initial={initial} divisions={[initial, power("18", 1)]} busy={false} onSave={save} />);
+  expect(screen.getByLabelText("Discipline")).toHaveValue("powerMeter");
+  expect(screen.getByRole("radio", { name: "2 strikes" })).toBeChecked();
+  expect(screen.queryByLabelText("Change format at a later stage")).toBeNull();
+  fireEvent.click(screen.getByRole("radio", { name: "1 strike" }));
+  click("Save settings");
+  expect(save).toHaveBeenCalledExactlyOnceWith({ 17: { kind: "powerMeter", strikes: 1 } });
+});
+
+test("power meter bulk updates require mixed-format approval and skip locked groups", () => {
+  const save = vi.fn();
+  render(<BoutFormats busy={false} onSave={save} divisions={[
+    power("1", 1), power("2", 2), { ...power("3", 1), formatLock: "started" },
+    { ...power("4", 1), discipline: "tul", boutFormat: tul },
+  ]} />);
+  change("Discipline", "powerMeter");
+  click("Select all shown");
+  fireEvent.click(screen.getByRole("radio", { name: "2 strikes" }));
+  expect(screen.getByRole("button", { name: "Save settings" })).toBeDisabled();
+  toggle("Apply the same strike count to all selected categories");
+  click("Save settings");
+  expect(save).toHaveBeenCalledExactlyOnceWith({
+    1: { kind: "powerMeter", strikes: 2 }, 2: { kind: "powerMeter", strikes: 2 },
+  });
+});

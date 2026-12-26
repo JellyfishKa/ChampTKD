@@ -28,6 +28,31 @@ test("shows current format badges without altering checkbox accessible names", (
   expect(screen.getByText("2 × 1:30")).toBeInTheDocument();
 });
 
+test.each([3, 4, 5])("preserves the original %i-strike format until an explicit choice", (strikes) => {
+  const save = vi.fn();
+  const old: SecretaryDivision = { ...makeDivisions()[0], boutFormat: { kind: "powerMeter", strikes } };
+  render(<BoutFormats initial={old} divisions={[old]} busy={false} onSave={save} />);
+  expect(screen.getAllByText(`${strikes} strikes`)).toHaveLength(2);
+  expect(screen.getByRole("radio", { name: "2 strikes" })).not.toBeChecked();
+  const submit = screen.getByRole("button", { name: "Save settings" });
+  expect(submit).toBeDisabled();
+  fireEvent.click(screen.getByRole("radio", { name: "1 strike" }));
+  fireEvent.click(submit);
+  expect(save).toHaveBeenCalledWith({ "1": { kind: "powerMeter", strikes: 1 } });
+});
+
+test("a draft for another division cannot silently replace a legacy strike count", () => {
+  const [a, b] = makeDivisions();
+  const current: SecretaryDivision = { ...a, boutFormat: { kind: "powerMeter", strikes: 2 } };
+  const legacy: SecretaryDivision = { ...b, boutFormat: { kind: "powerMeter", strikes: 5 } };
+  render(<BoutFormats initial={current} divisions={[current, legacy]} busy={false} onSave={vi.fn()} />);
+  fireEvent.click(screen.getByRole("radio", { name: "1 strike" }));
+  fireEvent.click(screen.getByRole("checkbox", { name: /10101/ }));
+  fireEvent.click(screen.getByRole("checkbox", { name: /10102/ }));
+  expect(screen.getByRole("button", { name: "Save settings" })).toBeDisabled();
+  expect(screen.getByRole("radio", { name: "1 strike" })).not.toBeChecked();
+});
+
 test("a team-only draft must not turn a solo bout into five rounds", () => {
   const save = vi.fn();
   const solo = makeDivisions()[3];

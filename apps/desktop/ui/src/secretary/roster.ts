@@ -1,7 +1,11 @@
 import type { SecretaryInput, SecretaryLdjRow, SecretarySignupRow } from "../api";
 
+// Mirrors Rust tidy_name: only whitespace is normalized, not spelling or case.
+const rosterName = (name: string) => name.replace(/\p{White_Space}+/gu, " ").replace(/^ | $/g, "");
+
 const sameSportData = (before: SecretarySignupRow, after: SecretarySignupRow) =>
-  before.fullName === after.fullName && before.birthDate === after.birthDate &&
+  before.rowNo === after.rowNo && before.weightCategory === after.weightCategory &&
+  rosterName(before.fullName) === rosterName(after.fullName) && before.birthDate === after.birthDate &&
   before.sex === after.sex && before.techQual === after.techQual &&
   before.tulQual === after.tulQual && before.weight === after.weight &&
   before.club === after.club && before.region === after.region && before.federation === after.federation &&

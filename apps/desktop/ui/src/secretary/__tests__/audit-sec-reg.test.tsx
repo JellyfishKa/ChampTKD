@@ -97,18 +97,34 @@ describe("Stage 2 audit regressions (SEC-01..07, REG-01..03)", () => {
 
   it("SEC-05 & SEC-06: date-only draft enables Save draft and explicit save keeps draft on leaving", async () => {
     const user = userEvent.setup();
+    vi.mocked(api.saveSecretaryDraftFile).mockResolvedValue("backup.champ");
     render(<SecretaryScreen onOpened={vi.fn()} />);
     const dateField = await screen.findByLabelText<HTMLInputElement>("Tournament date");
-    expect(screen.queryByRole("button", { name: "Save draft" })).toBeNull();
     // The form starts on today's date. Always trigger a real change, even on the fixture date.
     const day = dateField.value === "2026-12-25" ? 26 : 25;
     fireEvent.change(dateField, { target: { value: `2026-12-${day}` } });
-    const saveBtn = await screen.findByRole("button", { name: "Save draft" });
+    const saveBtn = await screen.findByRole("button", { name: "Save draft .champ…" });
     await user.click(saveBtn);
+    await screen.findByText("Draft saved to backup.champ");
     await user.click(screen.getByRole("button", { name: "Home" }));
     expect(window.location.hash).toBe("#/home");
     const draft = JSON.parse(window.localStorage.getItem("champtkd.secretaryDraft") ?? "null");
     expect(draft).toMatchObject({ date: { year: 2026, month: 12, day } });
+  });
+
+  it("cancelling Save draft and leave does not leave or mark the draft saved", async () => {
+    const user = userEvent.setup();
+    vi.mocked(api.saveSecretaryDraftFile).mockResolvedValue(null);
+    render(<SecretaryScreen onOpened={vi.fn()} />);
+    await user.type(await screen.findByLabelText("Tournament name"), "Unsaved Cup");
+    await user.click(screen.getByRole("button", { name: "Home" }));
+    await user.click(screen.getByRole("button", { name: "Save draft and leave" }));
+    expect(api.saveSecretaryDraftFile).toHaveBeenCalledOnce();
+    expect(window.location.hash).toBe("#/secretary");
+    expect(screen.queryByText(/Draft saved to/)).not.toBeInTheDocument();
+    expect(screen.getByLabelText("Tournament name")).toHaveValue("Unsaved Cup");
+    await user.click(screen.getByRole("button", { name: "Home" }));
+    expect(screen.getByRole("button", { name: "Save draft and leave" })).toBeInTheDocument();
   });
 
   it("SEC-07: groupEligibility rejection prompts Chief Secretary override before sending override: true", async () => {

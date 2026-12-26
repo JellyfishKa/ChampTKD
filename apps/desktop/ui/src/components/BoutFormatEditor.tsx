@@ -15,7 +15,7 @@ export function useBoutFormat(formats: Format[]) {
   const [confirmed, setConfirmed] = useState(false);
   const editable = formats.filter(f => f.kind !== "sparring" || !f.fixedRounds);
   const candidates = editable.length ? editable : formats;
-  const source = candidates.find(f => f.later) ?? candidates[0];
+  const source = candidates.find(f => f.kind !== "powerMeter" && f.later) ?? candidates[0];
   const initial = source && initially(source);
   const draft = changes ?? initial;
   const reset = () => { setChanges(null); setConfirmed(false); };
@@ -26,7 +26,7 @@ export function useBoutFormat(formats: Format[]) {
     if (editable.length && solo.length) return;
     // A team's fixed rounds are never a default for newly selected solo bouts.
     const candidates = solo.length ? solo : next;
-    const base = initially(candidates.find(f => f.later) ?? candidates[0]);
+    const base = initially(candidates.find(f => f.kind !== "powerMeter" && f.later) ?? candidates[0]);
     setChanges({ ...changes,
       first: { ...changes.first, rounds: base.first.rounds },
       later: changes.later.map(rule => {
@@ -37,6 +37,7 @@ export function useBoutFormat(formats: Format[]) {
     });
   };
   const mixed = mixedFormats(formats, initial);
+  const invalidStrikes = source?.kind === "powerMeter" && draft.strikes !== 1 && draft.strikes !== 2;
   const active = draft?.enabled ? draft.later : [];
   const duplicates = duplicateIds(active);
   return {
@@ -46,11 +47,11 @@ export function useBoutFormat(formats: Format[]) {
     dirty: changes !== null || confirmed,
     changed: (mixed && confirmed) || (changes !== null && (!source ||
       JSON.stringify(applied(source, changes)) !== JSON.stringify(applied(source, initial)))),
-    blocked: !source || (mixed && !confirmed) || duplicates.size > 0 || !active.every(validCount),
+    blocked: !source || invalidStrikes || (mixed && !confirmed) || duplicates.size > 0 || !active.every(validCount),
     valueFor: (format: Format) => applied(format, draft),
     fields: source && <BoutFormatEditor kind={source.kind} draft={draft} setDraft={setChanges}
       fixed={!editable.length} hasTeams={editable.length < formats.length} duplicates={duplicates}
-      hasStages={formats.some(f => f.later)} mixed={mixed} confirmed={confirmed} onConfirm={setConfirmed} />,
+      hasStages={formats.some(f => f.kind !== "powerMeter" && f.later)} mixed={mixed} confirmed={confirmed} onConfirm={setConfirmed} />,
   };
 }
 
@@ -76,6 +77,21 @@ function BoutFormatEditor({ kind, draft, setDraft, fixed, hasTeams, hasStages, m
     focusAfterEdit.current = null;
     (target === "toggle" ? toggle.current : stageControls.current.get(target))?.focus();
   }, [later]);
+  if (kind === "powerMeter") return <div className="bout-format">
+    {mixed && <p role="status">{t(path + "mixedStrikes")}</p>}
+    <fieldset className="bout-strikes">
+      <legend>{t(path + "strikes")}</legend>
+      {[1, 2].map(strikes => <label key={strikes} className="bout-check">
+        <input type="radio" name="strikes" value={strikes} checked={draft.strikes === strikes}
+          onChange={() => setDraft({ ...draft, strikes })} />
+        {t(path + (strikes === 1 ? "oneStrike" : "twoStrikes"))}
+      </label>)}
+    </fieldset>
+    {mixed && <label className="bout-check">
+      <input type="checkbox" required checked={confirmed} onChange={e => onConfirm(e.target.checked)} />
+      {t(path + "replaceStrikes")}
+    </label>}
+  </div>;
   function add() {
     const next = appendStage(draft);
     focusAfterEdit.current = next.later[next.later.length - 1].id;

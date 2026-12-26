@@ -26,3 +26,50 @@
 .mat-planner-list label:focus-within { outline: 2px solid #025fb3; outline-offset: -2px; }
 .mat-planner input[type="checkbox"] { width: 18px; height: 18px; margin: 0; vertical-align: middle; }
 .mat-planner [aria-live]:not(:empty) { display: block; margin-top: 6px; }
+
+.mat-planner-load, .mat-quick {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: .375rem;
+}
+.mat-planner-load:not(:empty), .mat-planner-programmes { margin-block: .5rem; }
+.mat-planner-load span {
+  padding: .35rem .65rem;
+  font-size: .875rem;
+  border-radius: .4rem;
+  background: #e6eefb;
+  color: #234674;
+  font-variant-numeric: tabular-nums;
+}
+[data-theme="dark"] .mat-planner-load span { background: #213858; color: #e4efff; }
+.mat-quick { min-inline-size: 7rem; }
+.mat-quick .secretary-button {
+  justify-content: center;
+  padding: .25rem;
+  min-inline-size: 2.25rem;
+  min-block-size: 2.25rem;
+  min-height: 2.25rem;
+  font-variant-numeric: tabular-nums;
+}
+.secretary .mat-quick .secretary-button[aria-pressed="true"] {
+  background: #1f5fbf;
+  border-color: #1f5fbf;
+  color: white;
+  text-decoration: underline;
+  text-underline-offset: .2em;
+}
+.secretary .mat-planner label:has(> input[type="checkbox"]) { min-block-size: 44px; }
+.mat-planner input[type="checkbox"] { accent-color: #1f5fbf; }
+@media (pointer: coarse) {
+  .mat-quick .secretary-button { min-inline-size: 48px; min-height: 48px; }
+}
+
+.mat-auto { display: grid; gap: .65rem; margin-block: .75rem; }
+.mat-auto p { margin: .25rem 0; }
+.mat-auto fieldset { min-width: 0; border: 1px solid #8795aa; border-radius: .5rem; }
+.mat-auto legend { font-weight: 600; }
+.mat-auto summary { cursor: pointer; padding: .55rem; background: #647cad1c; border-radius: .4rem; }
+.mat-auto ol { line-height: 1.65; max-height: 16rem; overflow: auto; }
+.mat-auto fieldset > label { display: flex; align-items: center; gap: .5rem; }
+.mat-auto .mat-planner-list label:has(input:checked) { background: #267be924; }

@@ -843,6 +843,56 @@ fn v5_division_is_readable_without_migration_and_upgrades_with_no_stage_rule() {
 }
 
 #[test]
+fn power_meter_count_preserves_order_and_rejects_started_lists() {
+    let (_dir, path) = temp_db();
+    let (mut d, _) = scored_fixture();
+    d.discipline = Discipline::PowerMeter;
+    d.format = DivisionFormat::ScoredList;
+    let mut list = ScoredList::from_order(
+        scored_format(),
+        TiedThird::Reround,
+        &[e(4), e(2), e(1), e(3)],
+    );
+    let mut store = Store::open(&path).unwrap();
+    store.save_division(&d, None, Some(&list)).unwrap();
+    Connection::open(&path)
+        .unwrap()
+        .execute_batch(
+            "CREATE TABLE secretary_document (id INTEGER PRIMARY KEY, json TEXT);
+             INSERT INTO secretary_document VALUES (1, '{}');",
+        )
+        .unwrap();
+    let one = ScoredFormat {
+        strikes: 1,
+        strike_names: vec![],
+    };
+    d.scored_format = Some(one.clone());
+    store
+        .save_bout_formats_with_secretary_document(std::slice::from_ref(&d), "[1]")
+        .unwrap();
+    list.format = one;
+    assert_eq!(
+        store.load_division(d.id).unwrap(),
+        (d.clone(), None, Some(list.clone()))
+    );
+    list.set_strike(e(4), 1, 1, StrikeResult::Points(0))
+        .unwrap();
+    store.save_division(&d, None, Some(&list)).unwrap();
+    let mut changed = d.clone();
+    changed.scored_format = Some(scored_format());
+    assert!(matches!(
+        store.save_bout_formats_with_secretary_document(&[changed], "[2]"),
+        Err(StoreError::DivisionAlreadyStarted)
+    ));
+    assert_eq!(store.load_division(d.id).unwrap(), (d, None, Some(list)));
+    let json: String = Connection::open(&path)
+        .unwrap()
+        .query_row("SELECT json FROM secretary_document", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(json, "[1]");
+}
+
+#[test]
 fn stage_format_survives_both_write_paths_and_can_be_cleared() {
     let (_dir, path) = temp_db();
     let (b, numbers, _) = draw(&draw_entrants(4), DrawMode::Spread, 3).unwrap();
