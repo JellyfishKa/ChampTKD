@@ -473,6 +473,24 @@
       "done": "Mat {{mat}} · groups assigned: {{count}}",
       "limit": "All 50 mats created"
     },
+    "powerStands": {
+      "openButton": "Split by power stands",
+      "title": "Power-meter stand distribution",
+      "hint": "All stands stay on the same mat: configure stand count and age-group routing, then print a separate sheet for each stand.",
+      "standCount": "Number of stands",
+      "mode": "Auto-distribution",
+      "modeLoad": "Balance by workload",
+      "modeAge": "By age (youngest -> oldest)",
+      "resetAuto": "Reset to auto",
+      "ageRules": "Age-group routing",
+      "autoChoice": "Auto",
+      "standShort": "Stand #{{stand}}",
+      "sheetTitle": "POWER STAND #{{stand}}",
+      "sheetMat": "Mat #{{mats}}",
+      "sheetSummary": "Categories: {{categories}} · athletes: {{athletes}}",
+      "emptyStand": "No categories assigned to this stand.",
+      "print": "Print stand sheets"
+    },
     "rosterManager": {
       "title": "Loaded entries ({{shown}} of {{total}})",
       "addButton": "+ Add athlete",

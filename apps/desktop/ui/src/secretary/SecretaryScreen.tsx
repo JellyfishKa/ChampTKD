@@ -1455,6 +1455,8 @@ export default function SecretaryScreen({ onOpened, matOpen = false }: { onOpene
                 </details>
               </div>
               {tab === "plan" && (!saved || !networked) && <MatPlanner
+                tournamentName={input.name}
+                tournamentDate={bannerDate}
                 dayPlan={input.dayPlan ?? defaultDayPlan}
                 seniorIds={codeDivisions.filter(d => d.discipline !== "scored" &&
                   d.entrants?.some(e => "Athlete" in e.participant && juniorBelts.has(e.participant.Athlete))

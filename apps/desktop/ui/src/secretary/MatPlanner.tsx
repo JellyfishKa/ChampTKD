@@ -3,6 +3,7 @@ import { useTranslation } from "react-i18next";
 import type { SecretaryDayPlan } from "../api";
 import { autoMatPlan, juniorRedBlack, reservedForScoring, type PlanAssignment, type PlanDivision } from "./autoMatPlan";
 import { defaultDayPlan } from "./DayEstimate";
+import { PowerStandPlanner } from "./PowerStandPlanner";
 import "./mat-planner.css";
 
 type MatPlannerProps = {
@@ -15,15 +16,18 @@ type MatPlannerProps = {
   onAssign: (ids: string[], mat: number) => void;
   created?: number[];
   onCreate?: (mat: number) => void;
+  tournamentName?: string;
+  tournamentDate?: string;
 };
 
 const numbers = Array.from({ length: 50 }, (_, i) => i + 1);
 
-export function MatPlanner({ divisions, visibleIds, busy, onAssign, created, onCreate, dayPlan, seniorIds, onAutoPlan }: MatPlannerProps) {
+export function MatPlanner({ divisions, visibleIds, busy, onAssign, created, onCreate, dayPlan, seniorIds, onAutoPlan, tournamentName, tournamentDate }: MatPlannerProps) {
   const { t } = useTranslation();
   const panel = useId();
   const autoPanel = useId();
   const [autoOpen, setAutoOpen] = useState(false);
+  const [powerStandsOpen, setPowerStandsOpen] = useState(false);
   const [local, setLocal] = useState<number[]>([]);
   const [open, setOpen] = useState(false);
   const [destination, setDestination] = useState(0);
@@ -76,6 +80,10 @@ export function MatPlanner({ divisions, visibleIds, busy, onAssign, created, onC
         aria-controls={autoPanel} aria-expanded={autoOpen}
         onClick={() => { setAutoOpen(!autoOpen); setOpen(false); setMessage(""); }}>
         {t("secretary.matPlanner.auto")}
+      </button>}
+      {divisions.some(d => d.discipline === "scored") && <button type="button" className="secretary-button" disabled={busy}
+        onClick={() => setPowerStandsOpen(true)}>
+        {t("secretary.powerStands.openButton")}
       </button>}
       <span>{t("secretary.matPlanner.pending", { count: divisions.filter(d => !d.mat).length })}</span>
     </div>
@@ -130,6 +138,14 @@ export function MatPlanner({ divisions, visibleIds, busy, onAssign, created, onC
       </>}
     </div>
     <span aria-live="polite">{message}</span>
+    {powerStandsOpen && (
+      <PowerStandPlanner
+        divisions={divisions}
+        tournamentName={tournamentName ?? ""}
+        tournamentDate={tournamentDate}
+        onClose={() => setPowerStandsOpen(false)}
+      />
+    )}
   </section>;
 }
 
