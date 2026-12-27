@@ -2653,7 +2653,10 @@ fn compatible_group_ids(source: &Division, divisions: &[Division]) -> Vec<String
         .filter(|target| {
             target.id != source.id
                 && target.mode == source.mode
-                && target.discipline == source.discipline
+                && crate::secretary_groups::compatible_override_discipline(
+                    target.discipline,
+                    source.discipline,
+                )
         })
         .map(crate::secretary_groups::key)
         .collect()

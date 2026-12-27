@@ -8,7 +8,10 @@ use serde::{Deserialize, Serialize};
 const INVALID: &str = "secretary.errors.groupEdit";
 pub const INELIGIBLE: &str = "secretary.errors.groupEligibility";
 
-fn compatible_override_discipline(a: champ_core::Discipline, b: champ_core::Discipline) -> bool {
+pub(crate) fn compatible_override_discipline(
+    a: champ_core::Discipline,
+    b: champ_core::Discipline,
+) -> bool {
     a == b
         || matches!(
             (a, b),
