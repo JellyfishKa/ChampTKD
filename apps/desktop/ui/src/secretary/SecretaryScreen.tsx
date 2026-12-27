@@ -298,6 +298,7 @@ export default function SecretaryScreen({ onOpened, matOpen = false }: { onOpene
   const [showBoutFormats, setShowBoutFormats] = useState(false);
   const [showBracketPrint, setShowBracketPrint] = useState(false);
   const [showRegulationImport, setShowRegulationImport] = useState(false);
+  const [savedEntryTarget, setSavedEntryTarget] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [initialLoading, setInitialLoading] = useState(() => !initialDraft);
   const [initialLoadFailed, setInitialLoadFailed] = useState(false);
@@ -1246,9 +1247,9 @@ export default function SecretaryScreen({ onOpened, matOpen = false }: { onOpene
           />
         )}
         {!saved && tab === "entries" && ((input.signupRows?.length ?? 0) > 0 || ldjFiles.length > 0) && <ApplicantEditor input={input} busy={busy} onChange={reviewRosterEdit} />}
-        {saved && tab === "entries" && <SavedEntryEditor key={JSON.stringify(input.correctionLog)} busy={busy} onDirtyChange={setEditorDirty} onSave={(payload) => run(async () => {
+        {saved && tab === "entries" && <SavedEntryEditor key={`${JSON.stringify(input.correctionLog)}:${savedEntryTarget ?? ""}`} summary={summary} initialAthleteName={savedEntryTarget} busy={busy} onDirtyChange={setEditorDirty} onSave={(payload) => run(async () => {
           startWorkspace(await correctSecretaryEntry(payload), { preservePlan: true, sameTournament: true });
-          setTab("mandate");
+          setSavedEntryTarget(null);
           setNotice(t("secretary.mandate.applied"));
         })} />}
         {saved && tab === "entries" && <RegisteredForms key={JSON.stringify(input.correctionLog)} busy={busy} onExport={(form) => setPrivateExport(form)} />}
@@ -1319,11 +1320,21 @@ export default function SecretaryScreen({ onOpened, matOpen = false }: { onOpene
               {!saved && solo.length > 0 && <p role="alert" className="secretary-error">{t("secretary.drawSolo", { names: solo.map(d => d.name).join(", ") })}</p>}
                 {tab === "groups" && <GroupEditor summary={summary} saved={saved} busy={busy}
                   onRegister={(group, row) => void run(async () => startWorkspace(await registerSecretaryLateEntry(group, row, true), { preservePlan: true, sameTournament: true }))}
-                  onInspectAthlete={(input.signupRows?.length ?? 0) > 0 ? (name) => {
+                  onOpenBracket={(id) => {
+                    setError(null);
+                    setDrawDivision(id);
+                    setEditDrawId(id);
+                  }}
+                  onInspectAthlete={(saved || (input.signupRows?.length ?? 0) > 0) ? (name) => {
                     const norm = (s: string) => s.trim().replace(/\s+/g, " ").toLowerCase().replace(new RegExp(rosterPresets.yo, "g"), rosterPresets.ye);
                     const target = norm(name);
                     const idx = (input.signupRows ?? []).findIndex((r) => norm(r.fullName) === target);
-                    if (idx >= 0) setInspectedRowIndex(idx);
+                    if (idx >= 0) {
+                      setInspectedRowIndex(idx);
+                    } else if (saved) {
+                      setSavedEntryTarget(name);
+                      setTab("entries");
+                    }
                   } : undefined}
                   onGroup={(edit) => {
                     const applyGroupEdit = (candidate: SecretaryGroupEdit) => void run(async () => {
@@ -1583,6 +1594,16 @@ export default function SecretaryScreen({ onOpened, matOpen = false }: { onOpene
                             : `${fmt.rounds} × ${Math.floor(fmt.roundSeconds / 60)}:${String(fmt.roundSeconds % 60).padStart(2, "0")}`}
                           {fmt.kind !== "powerMeter" && fmt.later && t("secretary.queue.stages")}
                         </button>}
+                        {tab === "plan" && Boolean(division.matches?.length) && (
+                          <button type="button" className="secretary-button"
+                            disabled={busy || (saved && unsaved)}
+                            aria-label={t("secretary.draw.openEditorFor", { name: division.name })}
+                            onClick={() => {
+                              setError(null);
+                              setDrawDivision(division.id);
+                              setEditDrawId(division.id);
+                            }}>{t("secretary.draw.openEditor")}</button>
+                        )}
                       </th>
                       <td>{input.categoryCodes?.[division.id] ?? division.code ?? "—"}</td>
                       <td>
@@ -1737,11 +1758,11 @@ export default function SecretaryScreen({ onOpened, matOpen = false }: { onOpene
           setNotice(t("secretary.boutFormats.saved"));
         })} />
       </Dialog>}
-      {saved && editDraw && <Dialog title={t("secretary.draw.editTitle", { name: editDraw.name })}
+      {editDraw && <Dialog title={t("secretary.draw.editTitle", { name: editDraw.name })} wide
         onClose={() => setEditDrawId(null)}
         actions={[{ label: t("operator.events.close"), onClick: () => setEditDrawId(null) }]}>
         {error && <p className="secretary-error" role="alert">{error}</p>}
-        <BracketEditor key={editDraw.id} group={editDraw} busy={busy} onApply={(edit) => changeBracket(edit, true)} />
+        <BracketEditor key={editDraw.id} group={editDraw} busy={busy} onApply={(edit) => changeBracket(edit, saved)} />
       </Dialog>}
       {workbookMapping && <WorkbookMapping key={workbookMapping.revision} {...workbookMapping} busy={busy} error={error} onClose={() => setWorkbookMapping(null)}
         onReload={() => void loadWorkbook(workbookMapping.kind, workbookMapping.replaceSource)}

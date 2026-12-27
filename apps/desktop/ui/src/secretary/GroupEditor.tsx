@@ -154,12 +154,13 @@ function matchesQuery(division: SecretaryDivision, query: string): boolean {
   return words.every((w) => haystack.includes(w));
 }
 
-export function GroupEditor({ summary, saved, busy, onGroup, onBracket, onRegister, onInspectAthlete }: {
+export function GroupEditor({ summary, saved, busy, onGroup, onBracket, onRegister, onInspectAthlete, onOpenBracket }: {
   summary: SecretarySummary; saved: boolean; busy: boolean;
   onRegister?: (group: string, row: SecretarySignupRow) => void;
   onGroup: (edit: SecretaryGroupEdit) => void;
   onBracket: (edit: SecretaryBracketEdit, confirmed: boolean) => void;
   onInspectAthlete?: (name: string) => void;
+  onOpenBracket?: (divisionId: string) => void;
 }) {
   const { t, i18n } = useTranslation();
   const details = useMemo(() => {
@@ -397,6 +398,17 @@ export function GroupEditor({ summary, saved, busy, onGroup, onBracket, onRegist
                   <button className="secretary-button" type="button" disabled={busy} onClick={() => beginRename(group)}>
                     {t("secretary.groupEditor.rename")}
                   </button>
+                  {onOpenBracket && Boolean(group.matches?.length) && (
+                    <button
+                      className="secretary-button"
+                      type="button"
+                      disabled={busy}
+                      title={t("secretary.draw.openEditorFor", { name: group.name })}
+                      onClick={() => onOpenBracket(group.id)}
+                    >
+                      {t("secretary.draw.openEditor")}
+                    </button>
+                  )}
                 </div>
               )}
 
@@ -532,6 +544,17 @@ export function GroupEditor({ summary, saved, busy, onGroup, onBracket, onRegist
                         <button className="secretary-button" type="button" disabled={busy} onClick={() => beginRename(destination)}>
                           {t("secretary.groupEditor.renameTarget")}
                         </button>
+                        {onOpenBracket && Boolean(destination.matches?.length) && (
+                          <button
+                            className="secretary-button"
+                            type="button"
+                            disabled={busy}
+                            title={t("secretary.draw.openEditorFor", { name: destination.name })}
+                            onClick={() => onOpenBracket(destination.id)}
+                          >
+                            {t("secretary.draw.openEditor")}
+                          </button>
+                        )}
                       </div>
                     )
                   )}
