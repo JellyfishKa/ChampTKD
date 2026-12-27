@@ -219,21 +219,22 @@ export function PowerStandPlanner({
 <meta charset="utf-8" />
 <title>${escapeHtml(t("secretary.powerStands.title"))}</title>
 <style>
-  @page { size: A4 portrait; margin: 14mm; }
-  body { font-family: "Segoe UI", Arial, sans-serif; color: #111; margin: 0; }
+  @page { size: A4 portrait; margin: 12mm; }
+  body { font-family: "Segoe UI", Arial, sans-serif; color: #000; margin: 0; }
   .sheet { page-break-after: always; break-after: page; }
   .sheet:last-child { page-break-after: auto; break-after: auto; }
-  .sheet-head { border-bottom: 3px solid #111; padding-bottom: 10px; margin-bottom: 16px; }
-  .meta { font-size: 14pt; color: #333; margin-bottom: 6px; }
-  h1 { font-size: 30pt; margin: 0 0 6px; letter-spacing: 0.02em; }
-  .summary { font-size: 13pt; font-weight: 600; color: #222; }
-  table { width: 100%; border-collapse: collapse; font-size: 14pt; }
-  th, td { border-bottom: 1px solid #bbb; padding: 9px 6px; text-align: left; }
-  th { border-bottom: 2px solid #111; font-size: 12pt; text-transform: uppercase; }
-  td.num { width: 32px; font-weight: 700; }
-  td.code { width: 78px; font-family: Consolas, monospace; font-weight: 700; }
-  td.name { font-weight: 600; }
-  td.cnt { width: 64px; text-align: right; font-weight: 700; }
+  .sheet-head { border: 4px solid #000; border-radius: 8px; padding: 14px 18px; margin-bottom: 18px; text-align: center; }
+  .meta { font-size: 14pt; font-weight: 600; color: #222; margin-bottom: 6px; }
+  h1 { font-size: 44pt; font-weight: 900; margin: 0 0 6px; letter-spacing: 0.04em; line-height: 1.05; }
+  .summary { font-size: 15pt; font-weight: 700; color: #111; }
+  table { width: 100%; border-collapse: collapse; font-size: 17pt; line-height: 1.3; }
+  th, td { border-bottom: 2px solid #999; padding: 11px 8px; text-align: left; }
+  th { border-bottom: 3px solid #000; font-size: 13pt; text-transform: uppercase; }
+  tbody tr:nth-child(even) { background: #f2f4f7; }
+  td.num { width: 38px; font-weight: 800; font-size: 18pt; }
+  td.code { width: 92px; font-family: Consolas, monospace; font-weight: 800; font-size: 17pt; }
+  td.name { font-weight: 700; font-size: 17pt; }
+  td.cnt { width: 72px; text-align: right; font-weight: 800; font-size: 18pt; }
 </style>
 </head>
 <body>${pages}</body>
