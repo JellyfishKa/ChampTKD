@@ -1912,6 +1912,82 @@ pub fn secretary_mandate(
     })
 }
 
+fn replace_tournament_in_place(source: &Path, temp_target: &Path) -> Result<(), String> {
+    {
+        let db = rusqlite::Connection::open(source).map_err(|error| error.to_string())?;
+        let _ = db.busy_timeout(std::time::Duration::from_secs(5));
+        let has_receipts: bool = db
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='lan_result_receipt')",
+                [],
+                |row| row.get(0),
+            )
+            .map_err(|error| error.to_string())?;
+        if has_receipts {
+            let count: i64 = db
+                .query_row("SELECT COUNT(*) FROM lan_result_receipt", [], |row| {
+                    row.get(0)
+                })
+                .map_err(|error| error.to_string())?;
+            if count > 0 {
+                return Err("secretary.errors.alreadyStarted".into());
+            }
+        }
+        let has_releases: bool = db
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='lan_assignment_release')",
+                [],
+                |row| row.get(0),
+            )
+            .map_err(|error| error.to_string())?;
+        if has_releases {
+            let count: i64 = db
+                .query_row("SELECT COUNT(*) FROM lan_assignment_release", [], |row| {
+                    row.get(0)
+                })
+                .map_err(|error| error.to_string())?;
+            if count > 0 {
+                return Err("secretary.errors.sharedRoster".into());
+            }
+        }
+        let _ = db.execute_batch("PRAGMA wal_checkpoint(TRUNCATE); PRAGMA journal_mode=DELETE;");
+    }
+    {
+        let db = rusqlite::Connection::open(temp_target).map_err(|error| error.to_string())?;
+        let _ = db.busy_timeout(std::time::Duration::from_secs(5));
+        let _ = db.execute_batch("PRAGMA wal_checkpoint(TRUNCATE); PRAGMA journal_mode=DELETE;");
+    }
+    for suffix in ["-wal", "-shm"] {
+        let mut side = source.as_os_str().to_os_string();
+        side.push(suffix);
+        let _ = std::fs::remove_file(PathBuf::from(side));
+    }
+    let mut last_error = None;
+    for attempt in 0..4 {
+        match std::fs::copy(temp_target, source) {
+            Ok(_) => {
+                last_error = None;
+                break;
+            }
+            Err(error) => {
+                last_error = Some(error);
+                if attempt < 3 {
+                    std::thread::sleep(std::time::Duration::from_millis(60));
+                }
+            }
+        }
+    }
+    let _ = mat::remove_tournament(temp_target);
+    if let Some(error) = last_error {
+        return Err(error.to_string());
+    }
+    if let Ok(db) = rusqlite::Connection::open(source) {
+        let _ = db.busy_timeout(std::time::Duration::from_secs(5));
+        let _ = db.execute_batch("PRAGMA journal_mode=WAL;");
+    }
+    Ok(())
+}
+
 #[tauri::command(async)]
 pub fn secretary_correct_entry(
     app: AppHandle,
@@ -1919,9 +1995,21 @@ pub fn secretary_correct_entry(
     payload: secretary::EntryCorrectionInput,
 ) -> Result<SecretaryDocument, String> {
     state.wait_started();
-    state.mutate_secretary(app, true, |source| {
+    let shared = {
+        let path = state.secretary_path()?;
+        let host = lock(&state.lan_host);
+        check_secretary_replacement(&path, host.as_ref().map(|h| h.path.as_path())).is_err()
+    };
+    state.mutate_secretary(app, false, |source| {
         let target = state.new_secretary_path()?;
         let document = secretary::correct_entry(source, &target, payload)?;
+        if shared {
+            if let Err(error) = replace_tournament_in_place(source, &target) {
+                let _ = mat::remove_tournament(&target);
+                return Err(error);
+            }
+            return Ok(document);
+        }
         if let Err(error) = copy_journals(source, &target) {
             let _ = mat::remove_tournament(&target);
             return Err(error);
@@ -1943,9 +2031,21 @@ pub fn secretary_edit_group(
             secretary::rename_group_in_place(path, &source, &name)
         });
     }
-    state.mutate_secretary(app, true, |source| {
+    let shared = {
+        let path = state.secretary_path()?;
+        let host = lock(&state.lan_host);
+        check_secretary_replacement(&path, host.as_ref().map(|h| h.path.as_path())).is_err()
+    };
+    state.mutate_secretary(app, false, |source| {
         let target = state.new_secretary_path()?;
         let document = secretary::edit_group_saved(source, &target, edit)?;
+        if shared {
+            if let Err(error) = replace_tournament_in_place(source, &target) {
+                let _ = mat::remove_tournament(&target);
+                return Err(error);
+            }
+            return Ok(document);
+        }
         if let Err(error) = copy_journals(source, &target) {
             let _ = mat::remove_tournament(&target);
             return Err(error);
@@ -1963,9 +2063,21 @@ pub fn secretary_update_roster(
     ldj_files: Vec<champ_core::LdjFile>,
 ) -> Result<SecretaryDocument, String> {
     state.wait_started();
-    state.mutate_secretary(app, true, |source| {
+    let shared = {
+        let path = state.secretary_path()?;
+        let host = lock(&state.lan_host);
+        check_secretary_replacement(&path, host.as_ref().map(|h| h.path.as_path())).is_err()
+    };
+    state.mutate_secretary(app, false, |source| {
         let target = state.new_secretary_path()?;
         let document = secretary::update_roster_saved(source, &target, signup_rows, ldj_files)?;
+        if shared {
+            if let Err(error) = replace_tournament_in_place(source, &target) {
+                let _ = mat::remove_tournament(&target);
+                return Err(error);
+            }
+            return Ok(document);
+        }
         if let Err(error) = copy_journals(source, &target) {
             let _ = mat::remove_tournament(&target);
             return Err(error);

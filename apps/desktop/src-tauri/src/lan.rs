@@ -1635,6 +1635,20 @@ fn handle(
                     }
                 }
                 if known.contains(&id.0) {
+                    if let Some(proof) =
+                        history_proofs.as_ref().and_then(|proofs| proofs.get(&id.0))
+                    {
+                        let revision = store.bracket_revision(id).map_err(message)?;
+                        let empty_prefix =
+                            outbox_prefix(std::iter::empty::<&champ_store::OutboxItem>())?;
+                        if proof.revision != revision && proof.prefix == empty_prefix {
+                            let (division, bracket, scored) =
+                                store.load_division(id).map_err(message)?;
+                            assigned.push((division, bracket, scored, revision));
+                            canonical_history.push(id);
+                            continue;
+                        }
+                    }
                     if metadata {
                         plan.push(item);
                     }
