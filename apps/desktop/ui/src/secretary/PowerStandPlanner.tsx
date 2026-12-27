@@ -1,4 +1,5 @@
 import { useMemo, useState } from "react";
+import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
 import { Dialog } from "../operator/Dialog";
 import type { PlanDivision } from "./autoMatPlan";
@@ -59,14 +60,6 @@ function extractAgeGroup(name: string): { label: string; sortKey: number } {
     return { label: mSingle[0].trim(), sortKey: age * 100 + age };
   }
   return { label: "—", sortKey: 9999 };
-}
-
-function escapeHtml(value: string): string {
-  return value
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;");
 }
 
 export function PowerStandPlanner({
@@ -174,101 +167,70 @@ export function PowerStandPlanner({
     return loads;
   }, [items, state]);
 
+  const mats = [...new Set(scored.map((d) => d.mat).filter((m) => m > 0))].sort((a, b) => a - b);
+  const matLabel = mats.length ? t("secretary.powerStands.sheetMat", { mats: mats.join(", ") }) : "";
+  const [printing, setPrinting] = useState(false);
+
   function printSheets() {
-    const mats = [...new Set(scored.map((d) => d.mat).filter((m) => m > 0))].sort((a, b) => a - b);
-    const matLabel = mats.length ? t("secretary.powerStands.sheetMat", { mats: mats.join(", ") }) : "";
-    const pages = stands
-      .filter((s) => s.items.length > 0)
-      .map((s) => {
-        const totalAthletes = s.items.reduce((sum, i) => sum + i.division.athleteCount, 0);
-        const rows = s.items
-          .map(
-            (item, idx) =>
-              `<tr>
-                <td class="num">${idx + 1}</td>
-                <td class="code">${escapeHtml(item.division.code ?? "")}</td>
-                <td class="name">${escapeHtml(item.division.name)}</td>
-                <td class="cnt">${item.division.athleteCount}</td>
-              </tr>`,
-          )
-          .join("");
-        return `<section class="sheet">
-          <header class="sheet-head">
-            <div class="meta">${escapeHtml(tournamentName)}${tournamentDate ? ` · ${escapeHtml(tournamentDate)}` : ""}${matLabel ? ` · ${escapeHtml(matLabel)}` : ""}</div>
-            <h1>${escapeHtml(t("secretary.powerStands.sheetTitle", { stand: s.stand }))}</h1>
-            <div class="summary">${escapeHtml(t("secretary.powerStands.sheetSummary", { categories: s.items.length, athletes: totalAthletes }))}</div>
-          </header>
-          <table>
-            <thead>
-              <tr>
-                <th>#</th>
-                <th>${escapeHtml(t("categoryCodes.code"))}</th>
-                <th>${escapeHtml(t("secretary.category"))}</th>
-                <th>${escapeHtml(t("secretary.athletes"))}</th>
-              </tr>
-            </thead>
-            <tbody>${rows}</tbody>
-          </table>
-        </section>`;
-      })
-      .join("");
-
-    const html = `<!doctype html>
-<html lang="ru">
-<head>
-<meta charset="utf-8" />
-<title>${escapeHtml(t("secretary.powerStands.title"))}</title>
-<style>
-  @page { size: A4 portrait; margin: 12mm; }
-  body { font-family: "Segoe UI", Arial, sans-serif; color: #000; margin: 0; }
-  .sheet { page-break-after: always; break-after: page; }
-  .sheet:last-child { page-break-after: auto; break-after: auto; }
-  .sheet-head { border: 4px solid #000; border-radius: 8px; padding: 14px 18px; margin-bottom: 18px; text-align: center; }
-  .meta { font-size: 14pt; font-weight: 600; color: #222; margin-bottom: 6px; }
-  h1 { font-size: 44pt; font-weight: 900; margin: 0 0 6px; letter-spacing: 0.04em; line-height: 1.05; }
-  .summary { font-size: 15pt; font-weight: 700; color: #111; }
-  table { width: 100%; border-collapse: collapse; font-size: 17pt; line-height: 1.3; }
-  th, td { border-bottom: 2px solid #999; padding: 11px 8px; text-align: left; }
-  th { border-bottom: 3px solid #000; font-size: 13pt; text-transform: uppercase; }
-  tbody tr:nth-child(even) { background: #f2f4f7; }
-  td.num { width: 38px; font-weight: 800; font-size: 18pt; }
-  td.code { width: 92px; font-family: Consolas, monospace; font-weight: 800; font-size: 17pt; }
-  td.name { font-weight: 700; font-size: 17pt; }
-  td.cnt { width: 72px; text-align: right; font-weight: 800; font-size: 18pt; }
-</style>
-</head>
-<body>${pages}</body>
-</html>`;
-
-    const frame = document.createElement("iframe");
-    frame.style.position = "fixed";
-    frame.style.right = "0";
-    frame.style.bottom = "0";
-    frame.style.width = "0";
-    frame.style.height = "0";
-    frame.style.border = "0";
-    document.body.appendChild(frame);
-    const doc = frame.contentWindow?.document;
-    if (!doc || !frame.contentWindow) {
-      frame.remove();
-      return;
-    }
-    doc.open();
-    doc.write(html);
-    doc.close();
-    const cleanup = () => {
-      setTimeout(() => frame.remove(), 500);
+    setPrinting(true);
+    document.body.classList.add("psp-printing");
+    const finish = () => {
+      document.body.classList.remove("psp-printing");
+      setPrinting(false);
+      window.removeEventListener("afterprint", finish);
     };
-    frame.contentWindow.onafterprint = cleanup;
+    window.addEventListener("afterprint", finish);
     setTimeout(() => {
-      frame.contentWindow?.focus();
-      frame.contentWindow?.print();
-    }, 150);
+      window.print();
+      setTimeout(finish, 1500);
+    }, 80);
   }
 
   const standNumbers = Array.from({ length: state.standCount }, (_, i) => i + 1);
 
   return (
+    <>
+    {printing && createPortal(
+      <div className="psp-print-portal">
+        {stands.filter((s) => s.items.length > 0).map((s) => (
+          <section key={s.stand} className="psp-print-sheet">
+            <header className="psp-print-head">
+              <div className="psp-print-meta">
+                {tournamentName}{tournamentDate ? ` · ${tournamentDate}` : ""}{matLabel ? ` · ${matLabel}` : ""}
+              </div>
+              <h1>{t("secretary.powerStands.sheetTitle", { stand: s.stand })}</h1>
+              <div className="psp-print-summary">
+                {t("secretary.powerStands.sheetSummary", {
+                  categories: s.items.length,
+                  athletes: s.items.reduce((sum, i) => sum + i.division.athleteCount, 0),
+                })}
+              </div>
+            </header>
+            <table className="psp-print-table">
+              <thead>
+                <tr>
+                  <th>#</th>
+                  <th>{t("categoryCodes.code")}</th>
+                  <th>{t("secretary.category")}</th>
+                  <th>{t("secretary.athletes")}</th>
+                </tr>
+              </thead>
+              <tbody>
+                {s.items.map((item, idx) => (
+                  <tr key={item.division.id}>
+                    <td className="psp-p-num">{idx + 1}</td>
+                    <td className="psp-p-code">{item.division.code ?? ""}</td>
+                    <td className="psp-p-name">{item.division.name}</td>
+                    <td className="psp-p-cnt">{item.division.athleteCount}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </section>
+        ))}
+      </div>,
+      document.body,
+    )}
     <Dialog
       title={t("secretary.powerStands.title")}
       wide
@@ -403,5 +365,6 @@ export function PowerStandPlanner({
         </div>
       </div>
     </Dialog>
+    </>
   );
 }

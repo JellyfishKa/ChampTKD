@@ -89,3 +89,92 @@
   color: #ffffff;
   border-color: #1f5fbf;
 }
+
+.psp-print-portal {
+  display: none;
+}
+
+@media print {
+  @page {
+    size: A4 portrait;
+    margin: 12mm;
+  }
+
+  body.psp-printing > *:not(.psp-print-portal) {
+    display: none !important;
+  }
+
+  body.psp-printing .psp-print-portal {
+    display: block !important;
+    font-family: "Segoe UI", Arial, sans-serif;
+    color: #000000;
+    background: #ffffff;
+  }
+
+  .psp-print-sheet {
+    page-break-after: always;
+    break-after: page;
+  }
+
+  .psp-print-sheet:last-child {
+    page-break-after: auto;
+    break-after: auto;
+  }
+
+  .psp-print-head {
+    border: 4px solid #000000;
+    border-radius: 10px;
+    padding: 16px 20px;
+    margin-bottom: 20px;
+    text-align: center;
+  }
+
+  .psp-print-meta {
+    font-size: 14pt;
+    font-weight: 600;
+    color: #222222;
+    margin-bottom: 6px;
+  }
+
+  .psp-print-head h1 {
+    font-size: 48pt;
+    font-weight: 900;
+    margin: 0 0 6px;
+    letter-spacing: 0.04em;
+    line-height: 1.05;
+  }
+
+  .psp-print-summary {
+    font-size: 16pt;
+    font-weight: 700;
+  }
+
+  .psp-print-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 18pt;
+    line-height: 1.35;
+  }
+
+  .psp-print-table th,
+  .psp-print-table td {
+    border-bottom: 2px solid #888888;
+    padding: 12px 8px;
+    text-align: left;
+  }
+
+  .psp-print-table th {
+    border-bottom: 3px solid #000000;
+    font-size: 13pt;
+    text-transform: uppercase;
+  }
+
+  .psp-print-table tbody tr:nth-child(even) {
+    background: #f2f4f7;
+  }
+
+  .psp-p-num { width: 40px; font-weight: 800; font-size: 19pt; }
+  .psp-p-code { width: 96px; font-family: Consolas, monospace; font-weight: 800; font-size: 17pt; }
+  .psp-p-name { font-weight: 700; font-size: 18pt; }
+  .psp-p-cnt { width: 76px; text-align: right; font-weight: 800; font-size: 19pt; }
+}
