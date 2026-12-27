@@ -29,7 +29,7 @@ export function BracketEditor({ group, busy, initialTarget, onApply }: {
   const { t } = useTranslation();
   const [selection, setSelection] = useState<Selection | null>(() => selectTarget(group, initialTarget));
   const [context, setContext] = useState<EditorContext | null>(null);
-  const initialRow = useRef<HTMLTableRowElement>(null);
+  const initialRow = useRef<HTMLDivElement>(null);
   const dragging = useRef<number | null>(null);
   const [dragFrom, setDragFrom] = useState<number | null>(null);
   const [dragTo, setDragTo] = useState<number | null>(null);
@@ -75,7 +75,7 @@ export function BracketEditor({ group, busy, initialTarget, onApply }: {
     event.stopPropagation();
     if (busy || dragging.current !== null) return;
     const at = event.target instanceof Element ? event.target.closest<HTMLElement>("button:not(:disabled)") : null;
-    const anchor = at ?? (event.currentTarget.matches("tr")
+    const anchor = at ?? (event.currentTarget.matches(".bracket-tree-match")
       ? event.currentTarget.querySelector<HTMLElement>("button:not(:disabled)")
       : event.currentTarget);
     if (!anchor) return;
@@ -127,77 +127,98 @@ export function BracketEditor({ group, busy, initialTarget, onApply }: {
     }
   }
 
+  const rounds: { round: number; items: SecretaryMatch[] }[] = [];
+  for (const match of matches) {
+    const existing = rounds.find((r) => r.round === match.round);
+    if (existing) existing.items.push(match);
+    else rounds.push({ round: match.round, items: [match] });
+  }
+
   return <div className="bracket-editor" onContextMenu={(event) => event.preventDefault()}>
     <p>{t(hasEditableSlots ? "secretary.draw.editPick" : "secretary.draw.editUnavailable")}</p>
-    {matches.length > 0 && <div className="bracket-editor-table" role="region" aria-label={t("secretary.draw.title")} tabIndex={0}>
-      <table>
-        <thead><tr>
-          <th scope="col">{t("secretary.draw.bout")}</th>
-          <th scope="col">{t("secretary.draw.round")}</th>
-          <th scope="col">{t("secretary.draw.red")}</th>
-          <th scope="col">{t("secretary.draw.blue")}</th>
-          <th scope="col">{t("secretary.draw.colors")}</th>
-        </tr></thead>
-        <tbody>{matches.map((match, index) => {
-          const { number, round, canSwap, redId, blueId } = match;
-          const wholePair = canMovePair(match);
-          const athlete = (name: string | null, id: number | null | undefined, side: "red" | "blue") => (
-            canSwap && id != null && name
-              ? <button type="button" className="bracket-editor-athlete" disabled={busy}
-                  data-corner={side} data-drag-from={dragFrom === id || undefined} data-drag-to={dragTo === id || undefined}
-                  draggable={!busy} aria-pressed={pressed("swap", id)}
-                  aria-label={t("secretary.draw.selectAthlete", { name, side: t(`secretary.draw.${side}`), number })}
-                  onClick={() => pick("swap", id)}
-                  onContextMenu={(event) => openContext(event, number, id)}
-                  onKeyDown={(event) => openContext(event, number, id)}
-                  onDragStart={(event) => {
-                    if (busy) {
-                      event.preventDefault();
-                      return;
-                    }
-                    event.dataTransfer.effectAllowed = "move";
-                    event.dataTransfer.setData("application/x-champtkd-athlete", String(id));
-                    dragging.current = id;
-                    setDragFrom(id);
-                  }}
-                  onDragOver={(event) => {
-                    if (busy || dragging.current === null || dragging.current === id) return;
-                    event.preventDefault();
-                    event.dataTransfer.dropEffect = "move";
-                    setDragTo(id);
-                  }}
-                  onDragLeave={() => setDragTo((target) => target === id ? null : target)}
-                  onDragEnd={stopDrag}
-                  onDrop={(event) => {
-                    const first = dragging.current;
-                    if (busy || first === null || first === id) return;
-                    event.preventDefault();
-                    const source = event.dataTransfer.getData("application/x-champtkd-athlete");
-                    stopDrag();
-                    if (source === String(first)) apply({ kind: "swap", group: group.id, first, second: id });
-                  }}>{name}</button>
-              : name || "—"
-          );
-          return <tr key={round + "-" + number + "-" + index}
-            ref={number === initialNumber ? initialRow : undefined}
-            onContextMenu={wholePair ? (event) => openContext(event, number) : undefined}
-            onKeyDown={wholePair ? (event) => openContext(event, number) : undefined}>
-            <th scope="row">{wholePair
-              ? <button type="button" disabled={busy || (pairRound !== undefined && pairRound !== round)} aria-pressed={pressed("swapPairs", number)}
-                  aria-label={t("secretary.draw.selectPair", { number })}
-                  onClick={() => pick("swapPairs", number)}>{number}</button>
-              : number || "—"}</th>
-            <td>{round}</td>
-            <td>{athlete(match.red, redId, "red")}</td>
-            <td>{athlete(match.blue, blueId, "blue")}</td>
-            <td>{wholePair ? <button type="button" disabled={busy}
-                aria-label={t("secretary.draw.swapColorsFor", { number })}
-                onClick={() => apply({ kind: "swapColors", group: group.id, number })}>
-                {t("secretary.draw.swapColors")}
-              </button> : match.winner ? t("lan.winner") + " · " + match.winner : "—"}</td>
-          </tr>;
-        })}</tbody>
-      </table>
+    {matches.length > 0 && <div className="bracket-editor-tree" role="region" aria-label={t("secretary.draw.title")} tabIndex={0}>
+      {rounds.map(({ round, items }) => (
+        <div className="bracket-tree-round" key={round}>
+          <div className="bracket-tree-round-title">{round}</div>
+          <div className="bracket-tree-column">
+            {items.map((match, index) => {
+              const { number, canSwap, redId, blueId } = match;
+              const wholePair = canMovePair(match);
+              const athlete = (name: string | null, id: number | null | undefined, side: "red" | "blue") => (
+                canSwap && id != null && name
+                  ? <button type="button" className="bracket-editor-athlete" disabled={busy}
+                      data-corner={side} data-drag-from={dragFrom === id || undefined} data-drag-to={dragTo === id || undefined}
+                      draggable={!busy} aria-pressed={pressed("swap", id)}
+                      aria-label={t("secretary.draw.selectAthlete", { name, side: t(`secretary.draw.${side}`), number })}
+                      onClick={() => pick("swap", id)}
+                      onContextMenu={(event) => openContext(event, number, id)}
+                      onKeyDown={(event) => openContext(event, number, id)}
+                      onDragStart={(event) => {
+                        if (busy) {
+                          event.preventDefault();
+                          return;
+                        }
+                        event.dataTransfer.effectAllowed = "move";
+                        event.dataTransfer.setData("application/x-champtkd-athlete", String(id));
+                        dragging.current = id;
+                        setDragFrom(id);
+                      }}
+                      onDragOver={(event) => {
+                        if (busy || dragging.current === null || dragging.current === id) return;
+                        event.preventDefault();
+                        event.dataTransfer.dropEffect = "move";
+                        setDragTo(id);
+                      }}
+                      onDragLeave={() => setDragTo((target) => target === id ? null : target)}
+                      onDragEnd={stopDrag}
+                      onDrop={(event) => {
+                        const first = dragging.current;
+                        if (busy || first === null || first === id) return;
+                        event.preventDefault();
+                        const source = event.dataTransfer.getData("application/x-champtkd-athlete");
+                        stopDrag();
+                        if (source === String(first)) apply({ kind: "swap", group: group.id, first, second: id });
+                      }}>{name}</button>
+                  : <span className="bracket-tree-slot" data-corner={side}>{name || "—"}</span>
+              );
+              return (
+                <div
+                  key={round + "-" + number + "-" + index}
+                  ref={number === initialNumber ? initialRow : undefined}
+                  className="bracket-tree-match"
+                  data-decided={Boolean(match.winner) || undefined}
+                  onContextMenu={wholePair ? (event) => openContext(event, number) : undefined}
+                  onKeyDown={wholePair ? (event) => openContext(event, number) : undefined}
+                >
+                  <div className="bracket-tree-match-head">
+                    {wholePair ? (
+                      <button type="button" className="bracket-tree-bout-btn" disabled={busy || (pairRound !== undefined && pairRound !== round)} aria-pressed={pressed("swapPairs", number)}
+                        aria-label={t("secretary.draw.selectPair", { number })}
+                        onClick={() => pick("swapPairs", number)}>#{number}</button>
+                    ) : (
+                      <span className="bracket-tree-bout-num" role="rowheader">{number || "—"}</span>
+                    )}
+                    {wholePair ? (
+                      <button type="button" className="bracket-tree-swap-btn" disabled={busy}
+                        aria-label={t("secretary.draw.swapColorsFor", { number })}
+                        title={t("secretary.draw.swapColors")}
+                        onClick={() => apply({ kind: "swapColors", group: group.id, number })}>
+                        {t("secretary.draw.swapColors")}
+                      </button>
+                    ) : match.winner ? (
+                      <span className="bracket-tree-winner">{t("lan.winner")} · {match.winner}</span>
+                    ) : null}
+                  </div>
+                  <div className="bracket-tree-slots">
+                    {athlete(match.red, redId, "red")}
+                    {athlete(match.blue, blueId, "blue")}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      ))}
     </div>}
     {hasEditableSlots && <div className="bracket-editor-actions">
       <p role="status">{selection && t("secretary.draw.swapSelected", { count: selection.second === undefined ? 1 : 2 })}</p>

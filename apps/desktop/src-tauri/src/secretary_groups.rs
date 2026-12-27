@@ -8,6 +8,20 @@ use serde::{Deserialize, Serialize};
 const INVALID: &str = "secretary.errors.groupEdit";
 pub const INELIGIBLE: &str = "secretary.errors.groupEligibility";
 
+fn compatible_override_discipline(a: champ_core::Discipline, b: champ_core::Discipline) -> bool {
+    a == b
+        || matches!(
+            (a, b),
+            (
+                champ_core::Discipline::PowerMeter,
+                champ_core::Discipline::Breaking
+            ) | (
+                champ_core::Discipline::Breaking,
+                champ_core::Discipline::PowerMeter
+            )
+        )
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum GroupEdit {
@@ -280,7 +294,9 @@ pub fn apply_groups(
                 if *allow_override {
                     let from_div = &grouping.divisions[a];
                     let to_div = &grouping.divisions[b];
-                    if from_div.mode != to_div.mode || from_div.discipline != to_div.discipline {
+                    if from_div.mode != to_div.mode
+                        || !compatible_override_discipline(from_div.discipline, to_div.discipline)
+                    {
                         return Err(INELIGIBLE.into());
                     }
                     if from_div.entrants.iter().any(|entry| {
@@ -302,9 +318,18 @@ pub fn apply_groups(
                     champ_mat::board_category(&grouping.divisions[b], champ_mat::Lang::Ru);
                 let source_label =
                     champ_mat::board_category(&grouping.divisions[a], champ_mat::Lang::Ru);
+                let mut source_for_merge = grouping.divisions[a].clone();
+                if *allow_override
+                    && compatible_override_discipline(
+                        source_for_merge.discipline,
+                        grouping.divisions[b].discipline,
+                    )
+                {
+                    source_for_merge.discipline = grouping.divisions[b].discipline;
+                }
                 let mut merged = Division::merge(
                     &grouping.divisions[b],
-                    &grouping.divisions[a],
+                    &source_for_merge,
                     grouping.divisions[b].id,
                 )
                 .map_err(|_| INVALID)?;
@@ -361,8 +386,11 @@ pub fn apply_groups(
                     .find(|entry| entry.id == DivisionEntryId(*entrant))
                     .ok_or(INVALID)?
                     .participant;
+                let orig_from_discipline = from.discipline;
                 if *allow_override {
-                    if from.mode != to.mode || from.discipline != to.discipline {
+                    if from.mode != to.mode
+                        || !compatible_override_discipline(from.discipline, to.discipline)
+                    {
                         return Err(INELIGIBLE.into());
                     }
                     if to
@@ -372,11 +400,13 @@ pub fn apply_groups(
                     {
                         return Err(INVALID.into());
                     }
+                    from.discipline = to.discipline;
                 } else if !eligible(&to, participant) {
                     return Err(INELIGIBLE.into());
                 }
                 champ_core::move_entrant(&mut from, &mut to, DivisionEntryId(*entrant), next_entry)
                     .map_err(|_| INVALID)?;
+                from.discipline = orig_from_discipline;
                 grouping.divisions[b] = to;
                 if from.entrants.is_empty() {
                     grouping.divisions.remove(a);
@@ -443,7 +473,10 @@ pub fn apply_groups(
                     return Err(INVALID.into());
                 }
                 if grouping.divisions[a].mode != grouping.divisions[b].mode
-                    || grouping.divisions[a].discipline != grouping.divisions[b].discipline
+                    || !compatible_override_discipline(
+                        grouping.divisions[a].discipline,
+                        grouping.divisions[b].discipline,
+                    )
                 {
                     return Err(INELIGIBLE.into());
                 }

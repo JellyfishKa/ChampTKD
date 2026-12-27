@@ -1,19 +1,106 @@
-.bracket-editor-table {
+.bracket-editor-tree {
+  display: flex;
+  gap: 24px;
+  align-items: stretch;
   max-width: 100%;
   overflow-x: auto;
+  padding: 8px 4px 12px;
 }
 
-.bracket-editor table {
-  width: 100%;
-  border-collapse: collapse;
+.bracket-tree-round {
+  display: flex;
+  flex-direction: column;
+  min-width: 240px;
+  flex: 1 0 240px;
 }
 
-.bracket-editor th,
-.bracket-editor td {
-  border-bottom: 1px solid #d9e1eb;
-  padding: 6px 4px;
-  text-align: left;
-  overflow-wrap: break-word;
+.bracket-tree-round-title {
+  font-weight: 700;
+  font-size: 0.9rem;
+  color: #3a526e;
+  padding: 0 4px 8px;
+  border-bottom: 2px solid #d9e1eb;
+  margin-bottom: 10px;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+}
+
+.bracket-tree-column {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-around;
+  flex: 1;
+  gap: 12px;
+}
+
+.bracket-tree-match {
+  position: relative;
+  border: 1px solid #c6d4e4;
+  border-radius: 8px;
+  background: #ffffff;
+  padding: 8px;
+  box-shadow: 0 1px 3px rgba(18, 38, 63, 0.06);
+}
+
+.bracket-tree-round:not(:last-child) .bracket-tree-match::after {
+  content: "";
+  position: absolute;
+  top: 50%;
+  right: -24px;
+  width: 24px;
+  border-top: 2px solid #c6d4e4;
+  pointer-events: none;
+}
+
+.bracket-tree-match[data-decided="true"] {
+  background: #f8fafc;
+}
+
+.bracket-tree-match-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  margin-bottom: 6px;
+  font-size: 0.82rem;
+}
+
+.bracket-tree-bout-num {
+  font-weight: 600;
+  color: #456078;
+}
+
+.bracket-tree-winner {
+  color: #166534;
+  font-weight: 600;
+  font-size: 0.8rem;
+}
+
+.bracket-tree-slots {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.bracket-tree-slot {
+  display: block;
+  padding: 6px 8px;
+  border-radius: 5px;
+  border: 1px solid #e2e8f0;
+  border-inline-start: 4px solid var(--athlete-corner, #cbd5e1);
+  background: #f8fafc;
+  color: #475569;
+  font-size: 0.92rem;
+}
+
+.bracket-tree-slot[data-corner="red"] { --athlete-corner: #b3261e; }
+.bracket-tree-slot[data-corner="blue"] { --athlete-corner: #1f5fbf; }
+
+.bracket-editor button.bracket-tree-bout-btn,
+.bracket-editor button.bracket-tree-swap-btn {
+  min-height: 26px;
+  padding: 2px 8px;
+  font-size: 0.8rem;
 }
 
 .bracket-editor button {
